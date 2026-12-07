@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { agentMessages, projectAgentConversation, inlineCardView, earlyCardFits, earlyCardQuiet, chiefReplyCount, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, toolProgressLabel, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
+import { agentMessages, projectAgentConversation, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, toolProgressLabel, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
 
 const step=(modelId,stepIndex=0)=>({type:"step.started",data:{turnId:"turn_0",stepIndex,modelId}});
 const reply=(text,stepIndex=0)=>({type:"message.completed",data:{turnId:"turn_0",stepIndex,message:text}});
@@ -619,4 +619,52 @@ test("a card that comes before Chief's reply text moves into the reply as the tu
   // Only the kind stays: `SystemConversation` keys the card by it at one fixed place, so neither the
   // moving anchor nor a new revision remounts it (`tests/chief-inline-card-stays.browser.mjs` checks that).
   assert.deepEqual(new Set(views.map(view=>view.card.kind)),new Set(["github"]));
+});
+
+test("earlier turns that hosted an inline card get a static receipt once the live card moves below",()=>{
+  const at=(turnId,id,type,data)=>({type,meta:{id},data:{turnId,...data}});
+  const source=(turnId,id,toolName)=>at(turnId,id,"action.result",{result:{toolName,output:{projectId:"proj-1",card:{kind:"github",projectId:"proj-1"}}}});
+  const turn1=[
+    at("turn_1","u1","message.received",{message:"create a github repo"}),
+    source("turn_1","s1a","source_repositories_new"),
+    at("turn_1","m1","message.completed",{message:"Use the GitHub card below."}),
+    source("turn_1","s1b","source_repositories_list"),
+  ];
+  // Multiple Source results in the same turn never create a receipt for that turn.
+  const afterTurn1=projectAgentConversation(turn1);
+  assert.deepEqual(afterTurn1.previousInlineCards,[]);
+  assert.deepEqual(movedInlineCards(null,afterTurn1.inlineCard,afterTurn1.previousInlineCards),[]);
+  // Before Turn 2's Source result lands, an early card at Send moves the live card below, so Turn 1 gets a receipt right away.
+  const earlyTurn2={kind:"github",projectId:"proj-1",baseRevision:afterTurn1.inlineCard.revision,baseReplies:1};
+  assert.deepEqual(movedInlineCards(earlyTurn2,afterTurn1.inlineCard,afterTurn1.previousInlineCards),[
+    {kind:"github",assistantId:":turn_1:assistant:0",precedingId:"u1:user"},
+  ]);
+  // Turn 2's Source result lands: Turn 1 stays a receipt and Turn 2 owns the live card.
+  const turn2=[
+    ...turn1,
+    at("turn_2","u2","message.received",{message:"add another repo"}),
+    source("turn_2","s2","source_repositories_list"),
+    at("turn_2","m2","message.completed",{message:"Use the GitHub card below to add another repo."}),
+  ];
+  const afterTurn2=projectAgentConversation(turn2);
+  assert.equal(afterTurn2.inlineCard?.assistantId,":turn_2:assistant:0");
+  assert.deepEqual(afterTurn2.previousInlineCards,[
+    {kind:"github",assistantId:":turn_1:assistant:0",precedingId:"u1:user"},
+  ]);
+  // Even while earlyTurn2 is still set, Turn 2 itself is NOT duplicated as a moved receipt.
+  assert.deepEqual(movedInlineCards(earlyTurn2,afterTurn2.inlineCard,afterTurn2.previousInlineCards),[
+    {kind:"github",assistantId:":turn_1:assistant:0",precedingId:"u1:user"},
+  ]);
+  // A third turn adds Turn 2 to the receipts while Turn 3 hosts the live card.
+  const afterTurn3=projectAgentConversation([
+    ...turn2,
+    at("turn_3","u3","message.received",{message:"check github"}),
+    source("turn_3","s3","source_readiness"),
+    at("turn_3","m3","message.completed",{message:"Still connected."}),
+  ]);
+  assert.equal(afterTurn3.inlineCard?.assistantId,":turn_3:assistant:0");
+  assert.deepEqual(afterTurn3.previousInlineCards,[
+    {kind:"github",assistantId:":turn_1:assistant:0",precedingId:"u1:user"},
+    {kind:"github",assistantId:":turn_2:assistant:0",precedingId:"u2:user"},
+  ]);
 });

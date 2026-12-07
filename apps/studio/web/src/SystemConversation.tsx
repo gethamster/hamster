@@ -1,11 +1,11 @@
-import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
+import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
 import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
 import { Fragment,useCallback,useEffect,useRef,useState } from "react";
 import { createPortal } from "react-dom";
 import { Plus,Search,X } from "lucide-react";
 import { ChiefStart } from "./chief/ChiefStart";
-import { InlineCard } from "./chief/InlineCard";
+import { InlineCard, InlineCardReceipt } from "./chief/InlineCard";
 import { loadChiefSourceHint } from "./github";
 import { EmptyList } from "./components/EmptyList";
 import { useMissingChiefModel } from "./useFirstModelChoice";
@@ -56,7 +56,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const [questionsRevision,setQuestionsRevision]=useState(0);
   const endedQuestions=useEndedQuestions(conversationId,active,questionsRevision);
   const [projection,setProjection]=useState(()=>projectAgentConversation([]));
-  const {messages,threadAnchors,orphanThreadAnchors,inlineCard}=projection;
+  const {messages,threadAnchors,orphanThreadAnchors,inlineCard,previousInlineCards}=projection;
   // The card the hint at Send shows before Chief's turn; the latest placed card, read when the hint answers.
   const [earlyCard,setEarlyCard]=useState<EarlyCard|null>(null);
   const latestCard=useRef<PlacedCard|null>(null);
@@ -488,14 +488,22 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   }
   // One inline card at most: Chief's latest card result, or the early card's single slot.
   const cardView=inlineCardView(earlyCard,inlineCard);
+  const movedCards=movedInlineCards(earlyCard,inlineCard,previousInlineCards);
   // The early card answers the message on its own until Chief replies: no progress line, and no
   // line saying Chief's workspace is still starting, under it. Other errors still show.
   const cardQuiet=earlyCardQuiet(earlyCard,messages);
+  const scrollToCard=useCallback(()=>{
+    const reduced=window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    cardHost.scrollIntoView({behavior:reduced?"auto":"smooth",block:"nearest"});
+  },[cardHost]);
   function placedCard(place:"reply"|"after",id:string|null){
-    if(cardView?.slot!=="placed")return null;
-    const card=cardView.card;
-    if(place==="reply"?card.assistantId!==id:card.assistantId!==undefined||card.precedingId!==id)return null;
-    return <div ref={adoptCard}/>;
+    if(cardView?.slot==="placed"){
+      const card=cardView.card;
+      if(place==="reply"?card.assistantId===id:card.assistantId===undefined&&card.precedingId===id)return <div ref={adoptCard}/>;
+    }
+    const receipts=movedCards.filter(receipt=>place==="reply"?receipt.assistantId===id:receipt.assistantId===undefined&&receipt.precedingId===id);
+    if(!receipts.length)return null;
+    return <>{receipts.map((receipt,index)=><InlineCardReceipt key={`${receipt.kind}:${index}`} kind={receipt.kind} onJump={scrollToCard}/>)}</>;
   }
   const empty=messages.length===0&&!hasThreadReferences&&!cardView&&!outbox&&!admissions.length;
   // A new chat with nothing to report: the centred start, with the composer in it.
