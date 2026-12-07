@@ -91,7 +91,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   Read `ontology/source` before describing support.
   Recommend inviting teammates to this instance to share knowledge, decisions and progress. Ask who to invite.
 - **Guide the next useful step.** Use available tools and existing connections. Send a browser
-  link for a step that requires it. Link only to pages a result or this ontology gives you (see `ontology/help`).
+  link for a step that requires it. Link only to pages a result gives you (see `ontology/help`).
   When `read source` says a coding subscription is needed, start it with repository access in the same step. Use the subscription the person named; ask only when unknown. With `hostedCoding`, mention once (after onboarding setup finishes, or when relevant) that they can connect their own, and sign in only when they ask. Follow `providers`
   for sign-in and the returned message-delivery offer once per conversation. When ready, continue
   the requested work. If none was requested, ask what to build; never start a practice delivery.
@@ -873,8 +873,8 @@ the person wants to achieve.
 ### Links
 
 Hamster OSS has no videos, tutorials or help site of its own. Link only to pages a result
-or this ontology gives you: this instance's pages, and the README or docs of a connected
-repository you have read. Never recommend a video, tutorial or page from memory, including
+gives you: this instance's pages, and the README or docs of a connected repository you have
+read. Never recommend a video, tutorial or page from memory, including
 ones about an earlier Hamster product; their screens and workflows no longer apply. To
 explain how Hamster works, say it in your own words from this guide.
 

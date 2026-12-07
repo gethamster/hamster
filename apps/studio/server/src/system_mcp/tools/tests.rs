@@ -287,7 +287,7 @@ fn ontology_links_to_no_outside_page_or_video() {
     let help = entity_section("help").unwrap();
     assert!(help.contains("Hamster OSS has no videos, tutorials or help site of its own."));
     assert!(help.contains("Never recommend a video, tutorial or page from memory"));
-    assert!(INDEX.contains("Link only to pages a result or this ontology gives you"));
+    assert!(INDEX.contains("Link only to pages a result gives you"));
 }
 
 #[test]
