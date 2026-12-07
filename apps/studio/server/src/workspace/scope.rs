@@ -572,6 +572,15 @@ pub(crate) async fn on_join(
     }
 }
 
+/// A thread near a raise or join: what is shared, whether it likely still works there, and
+/// when its newest change there moved.
+type Found = (
+    Uuid,
+    Vec<Shared>,
+    bool,
+    Option<chrono::DateTime<chrono::Utc>>,
+);
+
 /// Where to look for the threads near a raise or join.
 struct Near {
     /// The project's repositories the work is in.
@@ -609,13 +618,7 @@ async fn nearest(
             areas(&state.pool, near).await?
         }
     };
-    // (thread, what is shared, whether it likely still works there, when it last moved)
-    let mut found: Vec<(
-        Uuid,
-        Vec<Shared>,
-        bool,
-        Option<chrono::DateTime<chrono::Utc>>,
-    )> = changed
+    let mut found: Vec<Found> = changed
         .iter()
         .map(|(id, (theirs, at, open))| (*id, shared(mine, theirs), *open, Some(*at)))
         .collect();
