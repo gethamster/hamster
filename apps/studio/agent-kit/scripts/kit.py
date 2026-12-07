@@ -82,7 +82,7 @@ def _prune(base, keep):
             shutil.rmtree(path, ignore_errors=True)
 
 
-def _register(root, home, version, client):
+def _register(root, home, version, client, now=None):
     own = hooks._load_json(root / "instance.json")
     url = hooks.normal_url(own.get("mcpUrl") or "")
     path = hooks.instances_path(home)
@@ -91,18 +91,27 @@ def _register(root, home, version, client):
     entry.setdefault("name", own.get("name") or hooks.instance_name(url))
     entry["kit"] = {**(entry.get("kit") or {}), "installed": version}
     hooks._write_json(path, {**cache, url: entry})
+    if isinstance(own.get("repositories"), list) and own["repositories"] and not entry.get("repositories"):
+        hooks.save_repositories(
+            url,
+            {"provider": own.get("provider"), "repositories": own["repositories"]},
+            home,
+            now or hooks.dt.datetime.now(hooks.dt.timezone.utc),
+        )
     installed_path = hooks.kit_home(home) / "installed.json"
     hooks._write_json(installed_path, {**hooks._load_json(installed_path), client: version})
     return url
 
 
-def _run(*args):
+def _run(*args, max_output=800):
     try:
         done = subprocess.run(list(args), capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.SubprocessError) as error:
         return {"command": " ".join(args), "ok": False, "output": str(error)}
     output = (done.stdout + done.stderr).strip()
-    return {"command": " ".join(args), "ok": done.returncode == 0, "output": output[-800:]}
+    if max_output is not None:
+        output = output[-max_output:]
+    return {"command": " ".join(args), "ok": done.returncode == 0, "output": output}
 
 
 def _codex_home(home):
@@ -208,13 +217,13 @@ def _file_uninstall(client, home):
 
 
 def _claude_install(active):
-    listed = _run("claude", "plugin", "marketplace", "list")
+    listed = _run("claude", "plugin", "marketplace", "list", max_output=None)
     steps = []
     if MARKETPLACE in listed.get("output", ""):
         steps.append(_run("claude", "plugin", "marketplace", "update", MARKETPLACE))
     else:
         steps.append(_run("claude", "plugin", "marketplace", "add", str(active / "claude")))
-    plugins = _run("claude", "plugin", "list")
+    plugins = _run("claude", "plugin", "list", max_output=None)
     verb = "update" if f"{PLUGIN}@{MARKETPLACE}" in plugins.get("output", "") else "install"
     steps.append(_run("claude", "plugin", verb, f"{PLUGIN}@{MARKETPLACE}"))
     return {"steps": steps, "ok": all(s["ok"] for s in steps),
@@ -253,7 +262,7 @@ def install(client, home, now, cwd=None):
     else:
         result = _codex_install(active, home)
     if result.get("ok", True):
-        url = _register(root, home, manifest["version"], client)
+        url = _register(root, home, manifest["version"], client, now)
         git = _git_install(active, root)
     else:
         url, git = None, None
@@ -306,7 +315,7 @@ def _git_uninstall(home):
 
 def _client_check(client, home):
     if client == "claude":
-        listed = _run("claude", "plugin", "list")
+        listed = _run("claude", "plugin", "list", max_output=None)
         return {"plugin": f"{PLUGIN}@{MARKETPLACE}" in listed.get("output", "")}
     if client in ("cursor", "antigravity"):
         skill, path, _ = _file_client(client, home)
