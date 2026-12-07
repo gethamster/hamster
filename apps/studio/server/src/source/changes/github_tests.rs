@@ -1570,11 +1570,26 @@ async fn postgres_adopt_external_pr_stale_merge_reconcile_unavailable_and_commen
         assert!(matches!(stale_err, Err(AppError::Conflict(_))), "{stale_err:?}");
         assert_eq!(fixture.lock().unwrap().merges, 0);
 
-        // 11. Merged on GitHub completes on next read (lazy reconcile).
+        // 11. Merged on GitHub completes on the very first thread read (lazy reconcile
+        // updates both `thread_external_changes.merged_at` and `status["attention"]`).
         fixture.lock().unwrap().merged = true;
-        let (tc, _) =
-            super::super::thread_changes(&state, admin, org, project, local_thread, &[]).await?;
-        assert_eq!(tc?[0].summary["state"], "merged");
+        let mut first_status = crate::team_work::status(&state, admin, org, local_thread).await?;
+        assert_eq!(first_status["attention"]["waitingFor"]["kind"], "change_review");
+        crate::team_work::add_source_changes(
+            &state,
+            admin,
+            org,
+            project,
+            local_thread,
+            &mut first_status,
+        )
+        .await;
+        assert_eq!(first_status["sourceChange"]["state"], "merged");
+        assert_eq!(
+            first_status["attention"]["state"], "Done",
+            "first read after host-side merge must refresh attention to Done: {first_status}"
+        );
+        assert_eq!(first_status["attention"]["status"]["key"], "done");
         let merged_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
             "SELECT merged_at FROM thread_external_changes WHERE thread_id=$1",
         )
