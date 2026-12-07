@@ -810,7 +810,13 @@ impl SystemMcp {
                 ]
                 .contains(&call.operation()) =>
             {
-                tools::outcome_recorded(&self.state.pool, &access.grant, &call, self.changes(&call, access).await?).await
+                tools::outcome_recorded(
+                    &self.state.pool,
+                    &access.grant,
+                    &call,
+                    self.changes(&call, access).await?,
+                )
+                .await
             }
             Ok(tools::Resolved::Call(call))
                 if variables::OPERATIONS.contains(&call.operation()) =>
@@ -818,20 +824,44 @@ impl SystemMcp {
                 self.variables(&call, access).await?
             }
             Ok(tools::Resolved::Call(call)) if delivery::OPERATIONS.contains(&call.operation()) => {
-                tools::outcome_recorded(&self.state.pool, &access.grant, &call, self.delivery(&call, access).await?).await
+                tools::outcome_recorded(
+                    &self.state.pool,
+                    &access.grant,
+                    &call,
+                    self.delivery(&call, access).await?,
+                )
+                .await
             }
             Ok(tools::Resolved::Call(call)) if media::OPERATIONS.contains(&call.operation()) => {
-                tools::outcome_recorded(&self.state.pool, &access.grant, &call, self.media(&call, access).await?).await
+                tools::outcome_recorded(
+                    &self.state.pool,
+                    &access.grant,
+                    &call,
+                    self.media(&call, access).await?,
+                )
+                .await
             }
             Ok(tools::Resolved::Call(call)) if signals::OPERATIONS.contains(&call.operation()) => {
-                tools::outcome_recorded(&self.state.pool, &access.grant, &call, self.signals(&call, access).await?).await
+                tools::outcome_recorded(
+                    &self.state.pool,
+                    &access.grant,
+                    &call,
+                    self.signals(&call, access).await?,
+                )
+                .await
             }
             Ok(tools::Resolved::Call(call))
                 if setup::OPERATIONS.contains(&call.operation())
                     || models::OPERATIONS.contains(&call.operation())
                     || source_export::OPERATIONS.contains(&call.operation()) =>
             {
-                tools::outcome_recorded(&self.state.pool, &access.grant, &call, self.setup(&call, access).await?).await
+                tools::outcome_recorded(
+                    &self.state.pool,
+                    &access.grant,
+                    &call,
+                    self.setup(&call, access).await?,
+                )
+                .await
             }
             Ok(tools::Resolved::Call(call)) => {
                 let outcome = self.perform(&call, access, context, None).await?;
@@ -840,7 +870,8 @@ impl SystemMcp {
                 }
                 let outcome = self.with_listed_media(&call, access, outcome).await;
                 let outcome = self.with_waiting_help(&call, access, outcome).await;
-                let result = tools::outcome_recorded(&self.state.pool, &access.grant, &call, outcome).await;
+                let result =
+                    tools::outcome_recorded(&self.state.pool, &access.grant, &call, outcome).await;
                 let result = self.with_walkthrough(&call, access, result).await;
                 self.with_delivery_offer(&call, access, result).await
             }
@@ -860,7 +891,10 @@ impl SystemMcp {
         let Ok(mut body) = outcome else {
             return outcome;
         };
-        let thread = match call.arguments["threadId"].as_str().map(str::parse::<uuid::Uuid>) {
+        let thread = match call.arguments["threadId"]
+            .as_str()
+            .map(str::parse::<uuid::Uuid>)
+        {
             Some(Ok(thread)) if tools::SERVES_HELP.contains(&call.operation()) => thread,
             _ => return Ok(body),
         };
@@ -877,7 +911,9 @@ impl SystemMcp {
         match help.await {
             Ok(Some(help)) if body.is_object() => body["help"] = help,
             Ok(_) => {}
-            Err(error) => tracing::warn!(%error, %thread, "waiting help could not be read for the call result"),
+            Err(error) => {
+                tracing::warn!(%error, %thread, "waiting help could not be read for the call result")
+            }
         }
         Ok(body)
     }
@@ -1475,6 +1511,7 @@ impl SystemMcp {
             "threadId",
             "repositoryId",
             "branch",
+            "changeNumber",
         ] {
             if let Some(value) = call.arguments[name].as_str() {
                 subject.insert(name.to_owned(), serde_json::json!(value));
@@ -1564,11 +1601,9 @@ impl SystemMcp {
             return Ok(listed);
         }
         if call.operation() == tools::CHANGES_RAISE {
-            let id = |name: &str| {
-                text(name)
-                    .and_then(|value| value.parse::<uuid::Uuid>().ok())
-                    .ok_or(AppError::NotFound)
-            };
+            let thread_id = text("threadId")
+                .and_then(|value| value.parse::<uuid::Uuid>().ok())
+                .ok_or(AppError::NotFound)?;
             let operation = tools::change_operation(
                 call.operation(),
                 grant,
@@ -1577,11 +1612,12 @@ impl SystemMcp {
             let mut receipt = crate::source::raise_as_member(
                 &self.state,
                 grant,
-                id("threadId")?,
-                id("repositoryId")?,
+                thread_id,
+                text("repositoryId").ok_or(AppError::NotFound)?,
                 text("branch").ok_or(AppError::NotFound)?,
                 text("headSha").ok_or(AppError::NotFound)?,
                 text("title"),
+                text("changeNumber"),
                 text("body"),
                 serde_json::from_value(call.arguments["mediaIds"].clone()).unwrap_or_default(),
                 operation,

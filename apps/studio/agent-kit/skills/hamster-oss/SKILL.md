@@ -205,7 +205,8 @@ When an edit is refused for that, do step 1 (or mark a small fix), then edit aga
 Do not open a thread any other way. A thread is a record of one idea, started from
 Chief; it is not an agent. Delivery runs in a delivery sandbox. Work done elsewhere
 links to the idea's thread as a change raised for merge. Joining adds no authority and
-starts no delivery.
+starts no delivery. An external host's pull request is refused on a thread the session has
+not joined.
 
 **Fallback: claim notes.** If the instance answers `read threads?q=` or
 `create threads/<threadId>/participants` with `not_found` or `method_not_allowed`, it
@@ -376,14 +377,26 @@ lists documents in `published`, put each on the thread with
    on another host for a repository the project keeps in Our Git. When the push says
    Authentication failed, run the kit's doctor and follow its `git` next step. When it
    says the person cannot push here, tell them they need Write Git on the project.
+
+   When `read source` gives the repository `provider` other than `our_git` (an external
+   Git host, GitHub today), push to that host with the developer's own credential for it,
+   to the repository's `cloneUrl`. Then open or update the pull request as the developer
+   (GitHub: `gh pr create --base <baseBranch>`, with the thread's link in the body).
+   Never use an installation credential, and never open the pull request as a bot.
 3. **Raise it as a change on the thread:**
-   `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
+   - **Our Git:** `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
    with the repository's id from `read source`, the pushed commit as `head`, and always
    both the change's title (`title`) and its description (the body), written
    as [thread writing](references/thread-writing.md#the-change-its-title-and-description)
    says, so each change on the thread reads as its own work, not as the thread.
    Percent-encode a space in `title` as `%20`. An isolated `+` is read as a
    space; write a plus sign as `%2B`. Do not encode a space as `+`.
+   - **An external Git host (GitHub today):** `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>[&number=<n>][&media=<mediaId>,…]`
+   with the description as the body. The pull request's own title names the change, so
+   `title` is not used. The result gives `changeId`, `prUrl`, `studioUrl` and
+   `evidenceCheck`. Raise again after a new push or after leaving draft. Review comments
+   go on the pull request; a person with Merge Git and write access on the host approves
+   and merges it in Hamster.
 
    Pass the before and after already on the thread with the raise:
    `&media=<beforeId>,<afterId>` (up to 16 items). The result's `evidenceCheck` says whether

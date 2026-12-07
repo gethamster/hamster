@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 mod accepted;
 pub(crate) mod cache;
+mod external;
 mod github;
 pub(crate) use github::thread_merge as github_thread_merge;
 #[cfg(test)]
@@ -107,6 +108,8 @@ pub(super) struct Change {
     #[serde(skip_serializing_if = "Option::is_none")]
     author: Option<String>,
     state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     merge_sha: Option<String>,
     /// The live branch to open when this frozen submission is no longer current.
@@ -212,7 +215,10 @@ impl Permissions {
             };
         }
         if change.provider != "our_git" {
-            return change;
+            return Change {
+                can_approve: change.can_approve && self.merge,
+                ..change
+            };
         }
         Change {
             can_review: change.can_review && self.write,
@@ -300,6 +306,69 @@ async fn repository_permissions(
     })
 }
 
+/// What `actor` may do with the changes of one external repository.
+async fn external_access(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    permissions: Permissions,
+    host: external::Host,
+    repository: &str,
+    fresh: bool,
+) -> AppResult<Permissions> {
+    if permissions.github {
+        return Ok(Permissions {
+            merge: true,
+            ..permissions
+        });
+    }
+    if !permissions.read {
+        return Err(AppError::Forbidden);
+    }
+    match host {
+        external::Host::Github => {
+            let repo_id: i64 = repository.parse().map_err(|_| AppError::NotFound)?;
+            let row = github::selected(state, org, project, repo_id).await?;
+            let reach = cache::reach(state, actor, &row.binder, fresh).await?;
+            if reach < crate::github::repositories::Reach::Read {
+                return Err(AppError::Forbidden);
+            }
+            Ok(Permissions {
+                github: true,
+                merge: permissions.merge && reach == crate::github::repositories::Reach::Write,
+                ..permissions
+            })
+        }
+    }
+}
+
+/// Repositories on GitHub that `actor` reaches for reads in `project`.
+/// Returns `None` for admins (all repositories allowed, no reach check).
+async fn reachable_github_repos(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    permissions: Permissions,
+) -> AppResult<Option<std::collections::HashSet<i64>>> {
+    if permissions.github {
+        return Ok(None);
+    }
+    if !permissions.read {
+        return Ok(Some(std::collections::HashSet::new()));
+    }
+    let repos = github::repositories(state, org, project).await?;
+    let mut allowed = std::collections::HashSet::new();
+    for repo in repos {
+        let reach = cache::reach(state, actor, &repo.binder, false).await?;
+        if reach >= crate::github::repositories::Reach::Read {
+            allowed.insert(repo.binder.repository_id);
+        }
+    }
+    Ok(Some(allowed))
+}
+
 async fn visible_change(
     state: &AppState,
     actor: Uuid,
@@ -308,6 +377,25 @@ async fn visible_change(
     change: &Change,
     permissions: Permissions,
 ) -> AppResult<Permissions> {
+    if change.provider == "github" {
+        if change.state == "unavailable" && permissions.github {
+            return Ok(Permissions {
+                merge: true,
+                ..permissions
+            });
+        }
+        return external_access(
+            state,
+            actor,
+            org,
+            project,
+            permissions,
+            external::Host::Github,
+            &change.repository_id,
+            false,
+        )
+        .await;
+    }
     if !permissions.allows(&change.provider) {
         return Err(AppError::Forbidden);
     }
@@ -368,7 +456,19 @@ async fn list_serialized(
     let cache_key = (actor, org, project, recorded);
 
     let watermark = cache::list_watermark(&state.pool, org, project).await?;
-    let cacheable = recorded || (watermark.thread_bindings == 0 && !permissions.github);
+    let has_github_repos: bool = if recorded || permissions.github {
+        false
+    } else {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM project_repositories WHERE project_id=$1 AND org_id=$2)",
+        )
+        .bind(project)
+        .bind(org)
+        .fetch_one(&state.pool)
+        .await?
+    };
+    let cacheable =
+        recorded || (watermark.thread_bindings == 0 && !permissions.github && !has_github_repos);
 
     if cacheable
         && let Some(hit) = cache::get_list(&cache_key)
@@ -440,8 +540,10 @@ async fn list_as_with_permissions(
             }
         },
         async {
-            if permissions.github && !recorded {
-                github::list(state, org, project).await
+            if (permissions.github || permissions.read) && !recorded {
+                let allowed =
+                    reachable_github_repos(state, actor, org, project, permissions).await?;
+                github::list(state, org, project, allowed.as_ref()).await
             } else {
                 Ok((vec![], vec![]))
             }
@@ -459,11 +561,9 @@ async fn list_as_with_permissions(
             Err(error) => errors.push(public_error(&error)),
         }
     }
-    changes.extend(
-        accepted?
-            .into_iter()
-            .filter(|change| permissions.allows(&change.provider)),
-    );
+    changes.extend(accepted?.into_iter().filter(|change| {
+        permissions.allows(&change.provider) || (change.provider == "github" && permissions.read)
+    }));
     let represented = changes
         .iter()
         .filter(|change| !change.id.starts_with("revision:"))
@@ -801,15 +901,18 @@ pub(crate) async fn readable_batch(
         Err(error) => return Err(error),
     };
     let mut submissions: Vec<(Uuid, &str)> = Vec::new();
+    let mut github_changes: Vec<(i64, &str)> = Vec::new();
     let mut fallback: Vec<&str> = Vec::new();
     for raw in change_ids {
         let Ok(parsed) = ChangeId::parse(raw) else {
             continue;
         };
         match parsed {
-            ChangeId::Github(..) => {
-                if permissions.allows("github") {
+            ChangeId::Github(repo_id, _) => {
+                if permissions.github {
                     allowed.insert(raw.clone());
+                } else if permissions.read {
+                    github_changes.push((repo_id, raw.as_str()));
                 }
             }
             ChangeId::Submission(id) => {
@@ -819,6 +922,36 @@ pub(crate) async fn readable_batch(
             }
             ChangeId::Thread(..) | ChangeId::Revision(..) => {
                 fallback.push(raw.as_str());
+            }
+        }
+    }
+    if !github_changes.is_empty() {
+        let mut github_allowed: BTreeMap<i64, bool> = BTreeMap::new();
+        for (repo_id, raw) in github_changes {
+            let ok = if let Some(&cached) = github_allowed.get(&repo_id) {
+                cached
+            } else {
+                let ok = match external_access(
+                    state,
+                    actor,
+                    org,
+                    project,
+                    permissions,
+                    external::Host::Github,
+                    &repo_id.to_string(),
+                    false,
+                )
+                .await
+                {
+                    Ok(_) => true,
+                    Err(AppError::Forbidden | AppError::NotFound) => false,
+                    Err(error) => return Err(error),
+                };
+                github_allowed.insert(repo_id, ok);
+                ok
+            };
+            if ok {
+                allowed.insert(raw.to_owned());
             }
         }
     }
@@ -876,7 +1009,19 @@ async fn require_change(
 ) -> AppResult<Permissions> {
     let permissions = authorize(state, actor, org, project).await?;
     let (provider, repository): (String, Option<String>) = match id {
-        ChangeId::Github(..) => ("github".into(), None),
+        ChangeId::Github(repository, _) => {
+            return external_access(
+                state,
+                actor,
+                org,
+                project,
+                permissions,
+                external::Host::Github,
+                &repository.to_string(),
+                false,
+            )
+            .await;
+        }
         ChangeId::Thread(thread, repository) => {
             if !permissions.read {
                 return Err(AppError::Forbidden);
@@ -893,6 +1038,20 @@ async fn require_change(
             "SELECT s.provider,s.repository_id FROM source_merged_revisions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3",
         ).bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?,
     };
+    if provider == "github" {
+        let repository = repository.ok_or(AppError::NotFound)?;
+        return external_access(
+            state,
+            actor,
+            org,
+            project,
+            permissions,
+            external::Host::Github,
+            &repository,
+            false,
+        )
+        .await;
+    }
     if !permissions.allows(&provider) {
         return Err(AppError::Forbidden);
     }
@@ -1040,6 +1199,30 @@ async fn approve_as(
     input: ApprovalInput,
 ) -> AppResult<Change> {
     let id = ChangeId::parse(id)?;
+    if let ChangeId::Github(repository, number) = id {
+        let permissions = authorize(state, actor, org, project).await?;
+        let access = external_access(
+            state,
+            actor,
+            org,
+            project,
+            permissions,
+            external::Host::Github,
+            &repository.to_string(),
+            true,
+        )
+        .await?;
+        if access.archived || !access.merge {
+            return Err(AppError::Forbidden);
+        }
+        let change = github::approve(state, actor, org, project, repository, number, input).await?;
+        if change.state == "merged"
+            && let Some(url) = &change.url
+        {
+            crate::team_work::touch_linking(state, project, url).await?;
+        }
+        return Ok(change);
+    }
     let access = require_change(state, actor, org, project, &id).await?;
     if access.archived {
         return Err(AppError::Forbidden);
@@ -1084,16 +1267,7 @@ async fn approve_as(
                 require_change(state, actor, org, project, &ChangeId::Submission(id)).await?;
             Ok(current.apply(change))
         }
-        ChangeId::Github(repository, number) => {
-            let change =
-                github::approve(state, actor, org, project, repository, number, input).await?;
-            if change.state == "merged"
-                && let Some(url) = &change.url
-            {
-                crate::team_work::touch_linking(state, project, url).await?;
-            }
-            Ok(change)
-        }
+        ChangeId::Github(..) => unreachable!(),
         ChangeId::Thread(..) => Err(AppError::Conflict(
             "Review the exact change before approving it.".into(),
         )),
@@ -1154,7 +1328,15 @@ pub(crate) async fn thread_changes(
         pull_requests,
         permissions,
     );
-    Ok(tokio::join!(changes, addresses))
+    let (changes, mut addresses) = tokio::join!(changes, addresses);
+    if let (Ok(visible), Ok(urls)) = (&changes, &mut addresses) {
+        let shown: std::collections::HashSet<&str> = visible
+            .iter()
+            .filter_map(|change| change.pull_request.as_deref())
+            .collect();
+        urls.retain(|url| !shown.contains(url.as_str()));
+    }
+    Ok((changes, addresses))
 }
 
 /// The changes made by this thread on `permissions`: none for an Our Git repository while the
@@ -1218,12 +1400,20 @@ async fn read_changes(
                 .await,
         );
     }
-    if permissions.github {
+    if permissions.github || permissions.read {
+        let allowed = reachable_github_repos(member, actor, org, project, permissions).await?;
         results.extend(
-            github::thread_changes(member, org, project, thread, pull_requests)
-                .await?
-                .into_iter()
-                .map(|result| result.map(Some)),
+            github::thread_changes(
+                member,
+                org,
+                project,
+                thread,
+                pull_requests,
+                allowed.as_ref(),
+            )
+            .await?
+            .into_iter()
+            .map(|result| result.map(Some)),
         );
     }
     let changes = gather(thread, results, "A repository change could not be read")?;
@@ -1396,11 +1586,11 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
     let access = if permissions.archived {
         json!({"review": false, "approve": false})
     } else if change.provider == "github" {
-        json!({"review": false, "approve": permissions.github})
+        json!({"review": false, "approve": permissions.merge})
     } else {
         json!({"review": permissions.write, "approve": permissions.merge})
     };
-    json!({
+    let mut out = json!({
         "id": change.id, "provider": change.provider, "state": change.state,
         "title": change.title, "threadTitle": change.thread_title,
         "description": change.description, "repositoryId": change.repository_id,
@@ -1412,7 +1602,14 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
         "previousHeads": change.previous_heads, "files": listed, "fileCount": files.len(),
         "additions": total("additions"), "deletions": total("deletions"),
         "project": project,
-    })
+    });
+    if let Some(reason) = change.reason {
+        out["reason"] = json!(reason);
+    }
+    if let Some(url) = change.url {
+        out["url"] = json!(url);
+    }
+    out
 }
 
 /// The project's changes as the grant's member sees them from their agent, on their own
@@ -1650,16 +1847,59 @@ pub(crate) async fn raise_as_member(
     state: &AppState,
     grant: &Grant,
     thread: Uuid,
-    repository: Uuid,
+    repository: String,
     branch: String,
     head_sha: String,
     title: Option<String>,
+    change_number: Option<String>,
     description: Option<String>,
     media: Vec<Uuid>,
     operation: Uuid,
 ) -> AppResult<Value> {
     let member = crate::member_state(state).await?;
     let (org, project) = (grant.org_id, grant.project_id);
+    member
+        .authz
+        .check(grant.actor_id, org, project, "git_write")
+        .await?;
+    member
+        .authz
+        .check(grant.actor_id, org, thread, "read")
+        .await?;
+    let source = super::project_sources(&member.pool, project)
+        .await?
+        .into_iter()
+        .find(|source| source.binding.repository_id == repository);
+    let repository_uuid = match source.map(|source| source.binding.provider) {
+        Some(super::Provider::Github) => {
+            return external::adopt_as(
+                &member,
+                grant.actor_id,
+                org,
+                project,
+                external::Adopt {
+                    operation_id: operation,
+                    thread_id: thread,
+                    repository_id: repository,
+                    number: change_number,
+                    branch,
+                    head_sha,
+                    description,
+                    media,
+                },
+            )
+            .await;
+        }
+        Some(super::Provider::OurGit) | None => match repository.parse::<Uuid>() {
+            Ok(id) => id,
+            Err(_) => {
+                return Err(AppError::ConflictWithRecovery {
+                    message: "This project has no repository with that id.".into(),
+                    recovery: "Read source for the project's repositories, and raise with the repositoryId of the one you pushed to.".into(),
+                });
+            }
+        },
+    };
     let id = super::raise::raise_as(
         &member,
         grant.actor_id,
@@ -1668,7 +1908,7 @@ pub(crate) async fn raise_as_member(
         super::raise::Raise {
             operation_id: operation,
             thread_id: thread,
-            repository_id: repository,
+            repository_id: repository_uuid,
             branch,
             head_sha,
             title,
@@ -1848,6 +2088,7 @@ mod tests {
             url: url.map(str::to_owned),
             author: None,
             state: "merged".into(),
+            reason: None,
             merge_sha: Some("c".repeat(40)),
             latest_change_id: None,
             held_reason: None,
@@ -1920,6 +2161,7 @@ mod tests {
             url: None,
             author: None,
             state: "pending".into(),
+            reason: None,
             merge_sha: None,
             latest_change_id: None,
             held_reason: None,
@@ -1934,14 +2176,32 @@ mod tests {
             files: Some(files.clone()),
             diff: Some("secret patch".into()),
         };
-        let permissions = Permissions {
+        let read_only_github = Permissions {
             read: true,
             write: true,
             merge: false,
             github: true,
             archived: false,
         };
-        let github = summary(permissions.apply(change("github")), permissions, "Shop");
+        let github_read = summary(
+            read_only_github.apply(change("github")),
+            read_only_github,
+            "Shop",
+        );
+        assert_eq!(
+            github_read["access"],
+            json!({"review": false, "approve": false})
+        );
+        assert_eq!(
+            (&github_read["canReview"], &github_read["canApprove"]),
+            (&json!(true), &json!(false)),
+            "git_read with reach must not see canApprove: true"
+        );
+        let merge_github = Permissions {
+            merge: true,
+            ..read_only_github
+        };
+        let github = summary(merge_github.apply(change("github")), merge_github, "Shop");
         assert_eq!(github["access"], json!({"review": false, "approve": true}));
         assert_eq!(
             (&github["canReview"], &github["canApprove"]),
@@ -1962,7 +2222,11 @@ mod tests {
         );
         assert_eq!(github["project"], "Shop");
         assert!(!github.to_string().contains("secret patch"));
-        let ours = summary(permissions.apply(change("our_git")), permissions, "Shop");
+        let ours = summary(
+            read_only_github.apply(change("our_git")),
+            read_only_github,
+            "Shop",
+        );
         assert_eq!(ours["access"], json!({"review": true, "approve": false}));
         assert_eq!(ours["canApprove"], false, "no git_merge, no approval");
     }

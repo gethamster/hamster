@@ -81,7 +81,7 @@ pub(super) async fn respond(
     } else if path.ends_with("/pulls") {
         json!(state.pulls)
     } else if path.ends_with("/pulls/7") {
-        json!({"number":7,"title":"Fix login","head":{"sha":state.head,"ref":state.head_ref,"repo":{"id":9}},"base":{"sha":"b".repeat(40),"ref":"main","repo":{"id":9}},"state":if state.merged {"closed"}else{"open"},"merged":state.merged,"merged_at":if state.merged{json!("2026-11-06T00:00:00Z")}else{Value::Null},"merge_commit_sha":if state.merged{json!("c".repeat(40))}else{Value::Null},"draft":false,"mergeable":true})
+        json!({"number":7,"title":"Fix login","html_url":"https://github.com/owner/repo/pull/7","user":{"login":"author"},"body":"Fix login flow.","head":{"sha":state.head,"ref":state.head_ref,"repo":{"id":9}},"base":{"sha":"b".repeat(40),"ref":"main","repo":{"id":9}},"state":if state.merged {"closed"}else{"open"},"merged":state.merged,"merged_at":if state.merged{json!("2026-11-06T00:00:00Z")}else{Value::Null},"merge_commit_sha":if state.merged{json!("c".repeat(40))}else{Value::Null},"draft":false,"mergeable":true})
     } else {
         json!({"allow_squash_merge":true})
     };
@@ -385,7 +385,7 @@ async fn github_thread(
     (_, id, name): Repo,
 ) -> anyhow::Result<Uuid> {
     let thread = Uuid::new_v4();
-    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3) ON CONFLICT DO NOTHING")
         .bind(project).bind(org).bind(actor).execute(pool).await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,kind,creator_id,data) VALUES($1,$2,$3,'thread',$4,$5)")
         .bind(thread).bind(org).bind(project).bind(actor).bind(json!({"title":"Green button"})).execute(pool).await?;
@@ -426,18 +426,41 @@ async fn thread_change(pool: sqlx::PgPool) -> anyhow::Result<()> {
         None,
         "another project's repositories name nothing"
     );
-    // A member who reads Git but can't manage the organization never reads the pull request.
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3) ON CONFLICT DO NOTHING")
+        .bind(project)
+        .bind(org)
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+    // A member who reads Git without reach never reads the pull request.
     let reader = add_member(&pool, org, "Git reader", &["read", "git_read"]).await?;
+    let plain_reader = add_member(&pool, org, "Plain reader", &["read"]).await?;
     let thread = Uuid::new_v4();
     let url = Some("https://github.com/owner/repo/pull/7");
-    for member in [reader, Uuid::new_v4()] {
+    for member in [reader, plain_reader, Uuid::new_v4()] {
         assert!(
             super::super::thread_change(&state, member, org, project, thread, url)
                 .await?
                 .is_none(),
-            "no manage_org, no pull request"
+            "no reach, no pull request"
         );
     }
+    // With reach set, `git_read` reaches the GitHub lookup (same error as admin with no App);
+    // `read` without `git_read` still reads nothing even with reach set.
+    super::super::cache::set_reach(reader, 9, crate::github::repositories::Reach::Write);
+    super::super::cache::set_reach(plain_reader, 9, crate::github::repositories::Reach::Write);
+    assert!(
+        super::super::thread_change(&state, reader, org, project, thread, url)
+            .await
+            .is_err(),
+        "git_read with reach reaches GitHub lookup"
+    );
+    assert!(
+        super::super::thread_change(&state, plain_reader, org, project, thread, url)
+            .await?
+            .is_none(),
+        "read without git_read reads nothing even with reach"
+    );
     assert!(
         super::super::thread_change(&state, actor, org, project, thread, None)
             .await?
@@ -695,4 +718,961 @@ async fn merge_own_thread(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(changed_at(&pool, follow_up).await?, at);
     server.abort();
     Ok(())
+}
+
+// ============================================================================
+// Phase 1 external (GitHub) PR adoption DB tests (§8 items 1-13, 15)
+// ============================================================================
+
+struct AdoptFixture {
+    head: String,
+    base_ref: String,
+    head_ref: String,
+    head_repo_id: i64,
+    number: u64,
+    title: String,
+    body: String,
+    draft: bool,
+    closed: bool,
+    merged: bool,
+    checks_passed: bool,
+    files: Vec<Value>,
+    pr_calls: usize,
+    merges: usize,
+    extra_open_pulls: Vec<Value>,
+}
+
+impl AdoptFixture {
+    fn open(head: &str, branch: &str) -> Self {
+        Self {
+            head: head.to_owned(),
+            base_ref: "main".into(),
+            head_ref: branch.to_owned(),
+            head_repo_id: 9,
+            number: 7,
+            title: "Adopt external PR".into(),
+            body: "Not checked here: fixture test.".into(),
+            draft: false,
+            closed: false,
+            merged: false,
+            checks_passed: true,
+            files: vec![json!({
+                "filename": "src/app.rs",
+                "status": "modified",
+                "additions": 2,
+                "deletions": 1,
+                "patch": "@@ -1 +1 @@\n-old\n+new"
+            })],
+            pr_calls: 0,
+            merges: 0,
+            extra_open_pulls: Vec::new(),
+        }
+    }
+
+    fn pr_json(&self) -> Value {
+        let state = if self.merged || self.closed {
+            "closed"
+        } else {
+            "open"
+        };
+        json!({
+            "number": self.number,
+            "title": self.title,
+            "body": self.body,
+            "html_url": format!("https://github.com/owner/repo/pull/{}", self.number),
+            "user": {"login": "edwin"},
+            "head": {"sha": self.head, "ref": self.head_ref, "repo": {"id": self.head_repo_id}},
+            "base": {"sha": "b".repeat(40), "ref": self.base_ref, "repo": {"id": 9}},
+            "state": state,
+            "merged": self.merged,
+            "merged_at": if self.merged { json!("2026-12-07T00:00:00Z") } else { Value::Null },
+            "merge_commit_sha": if self.merged { json!("c".repeat(40)) } else { Value::Null },
+            "draft": self.draft,
+            "mergeable": true,
+        })
+    }
+}
+
+async fn respond_adopt(
+    State(fixture): State<Arc<Mutex<AdoptFixture>>>,
+    Path(path): Path<String>,
+    method: axum::http::Method,
+    body: Bytes,
+) -> Response {
+    // Authority endpoints (App key mode)
+    if path == "app/installations/1" {
+        return axum::Json(json!({
+            "id": 1,
+            "app_id": 1,
+            "account": {"login": "owner", "type": "Organization"},
+            "permissions": {"contents": "write", "metadata": "read", "pull_requests": "write", "checks": "read"}
+        }))
+        .into_response();
+    }
+    if path == "app/installations/1/access_tokens" {
+        return (
+            StatusCode::CREATED,
+            axum::Json(json!({
+                "token": "ghs_adopt_fixture",
+                "expires_at": "2099-01-01T00:00:00Z",
+                "permissions": {"contents": "write", "metadata": "read", "pull_requests": "write", "checks": "read"},
+                "repositories": [{"id": 9, "full_name": "owner/repo", "default_branch": "main", "private": true}]
+            })),
+        )
+            .into_response();
+    }
+    if path == "installation/token" && method == Method::DELETE {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    if path.starts_with("repositories/") {
+        return axum::Json(json!({"id": 9, "full_name": "owner/repo"})).into_response();
+    }
+    if path.starts_with("user/") {
+        return axum::Json(json!({"id": 42, "login": "binder"})).into_response();
+    }
+    if path.contains("/collaborators/") && path.ends_with("/permission") {
+        return axum::Json(json!({
+            "permission": "write",
+            "user": {"id": 42, "login": "binder"}
+        }))
+        .into_response();
+    }
+
+    let mut state = fixture.lock().unwrap();
+    if path.contains("/git/commits/") {
+        return axum::Json(json!({"sha": "c".repeat(40), "tree": {"sha": "e".repeat(40)}}))
+            .into_response();
+    }
+    if path.ends_with("/check-runs") {
+        return axum::Json(json!({
+            "total_count": 1,
+            "check_runs": [{
+                "name": "test",
+                "status": "completed",
+                "conclusion": if state.checks_passed { "success" } else { "failure" }
+            }]
+        }))
+        .into_response();
+    }
+    if path.ends_with("/status") {
+        return axum::Json(json!({"total_count": 0, "statuses": []})).into_response();
+    }
+    if path.ends_with("/files") {
+        state.pr_calls += 1;
+        return axum::Json(json!(state.files)).into_response();
+    }
+    if path.ends_with("/reviews") {
+        if method == Method::POST {
+            return axum::Json(json!({"id": 1})).into_response();
+        }
+        return axum::Json(json!([])).into_response();
+    }
+    if path.ends_with("/merge") {
+        let payload: Value = serde_json::from_slice(&body).unwrap_or_default();
+        if payload["sha"].as_str() != Some(state.head.as_str()) {
+            return StatusCode::CONFLICT.into_response();
+        }
+        state.merges += 1;
+        state.merged = true;
+        return axum::Json(json!({"merged": true, "sha": "c".repeat(40)})).into_response();
+    }
+    if path.ends_with("/pulls") {
+        state.pr_calls += 1;
+        let mut rows = Vec::new();
+        if !state.merged && !state.closed {
+            rows.push(state.pr_json());
+        }
+        rows.extend(state.extra_open_pulls.clone());
+        return axum::Json(json!(rows)).into_response();
+    }
+    if path.contains("/pulls/") {
+        state.pr_calls += 1;
+        let num_str = path.rsplit('/').next().unwrap_or_default();
+        if num_str == state.number.to_string() {
+            return axum::Json(state.pr_json()).into_response();
+        }
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    axum::Json(json!({"allow_squash_merge": true})).into_response()
+}
+
+async fn start_adopt_fixture(
+    fixture: Arc<Mutex<AdoptFixture>>,
+) -> anyhow::Result<(
+    tokio::task::JoinHandle<()>,
+    crate::github::app::TestAppGuard,
+)> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let api = format!("http://{}", listener.local_addr()?);
+    let router = Router::new()
+        .route("/{*path}", any(respond_adopt))
+        .with_state(fixture);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let app = Arc::new(GitHubApp::fixture(&api));
+    let guard = crate::github::app::install_test_app(app);
+    Ok((server, guard))
+}
+
+async fn setup_adopt_thread(
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Uuid,
+    creator: Uuid,
+    title: &str,
+    private: bool,
+) -> anyhow::Result<Uuid> {
+    let thread = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id,data)
+         VALUES($1,$2,$3,$3,'thread',$4,$5,$6)",
+    )
+    .bind(thread)
+    .bind(org)
+    .bind(project)
+    .bind(private)
+    .bind(creator)
+    .bind(json!({"title": title}))
+    .execute(&mut *tx)
+    .await?;
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, org, thread, creator)
+        .await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,'Brief')")
+        .bind(thread)
+        .bind(title)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(thread)
+}
+
+async fn record_join(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    actor: Uuid,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO thread_activity(id,org_id,project_id,thread_id,actor_id,kind,data,operation_id)
+         VALUES($1,$2,$3,$4,$5,'joined',$6,$7)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(org)
+    .bind(project)
+    .bind(thread)
+    .bind(actor)
+    .bind(json!({"repository":"owner/repo","branch":"edwin/topic"}))
+    .bind(format!("join:{thread}:{actor}:{}", Uuid::new_v4()))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+fn test_grant(actor: Uuid, org: Uuid, project: Uuid) -> crate::agent_access::Grant {
+    crate::agent_access::Grant {
+        id: Uuid::new_v4(),
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        client_id: "local-session".into(),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("adopt_ext_lifecycle", |pool| async move {
+        let (state, admin, org, project) = github_project(&pool, OWNER_REPO).await?;
+        // Link the binder (`admin`) so authority minting succeeds.
+        sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,42,'binder','{\"1\":[9]}')")
+            .bind(admin)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(admin).execute(&pool).await?;
+
+        let writer = add_member(&pool, org, "Writer", &["read", "git_read", "git_write"]).await?;
+        let head1 = "a".repeat(40);
+        let head2 = "d".repeat(40);
+        let fixture = Arc::new(Mutex::new(AdoptFixture::open(&head1, "edwin/topic")));
+        let (server, _app_guard) = start_adopt_fixture(fixture.clone()).await?;
+
+        let thread1 = setup_adopt_thread(&state, &pool, org, project, admin, "Thread One", false).await?;
+        let thread2 = setup_adopt_thread(&state, &pool, org, project, admin, "Thread Two", false).await?;
+        let private_thread = setup_adopt_thread(&state, &pool, org, project, admin, "Secret Thread", true).await?;
+        record_join(&pool, org, project, thread1, writer).await?;
+        record_join(&pool, org, project, thread2, writer).await?;
+        super::super::cache::set_reach(writer, 9, crate::github::repositories::Reach::Write);
+        super::super::cache::set_reach(admin, 9, crate::github::repositories::Reach::Write);
+
+        let grant = test_grant(writer, org, project);
+        let key1 = Uuid::new_v4();
+
+        // 1. Idempotent re-raise: adopt twice with one key -> one row, same receipt.
+        let r1 = super::super::raise_as_member(
+            &state,
+            &grant,
+            thread1,
+            "9".into(),
+            "edwin/topic".into(),
+            head1.clone(),
+            Some("Ignored title".into()),
+            Some("7".into()),
+            Some("Initial description.".into()),
+            Vec::new(),
+            key1,
+        )
+        .await?;
+        assert_eq!(r1["changeId"], "github:9:7");
+        assert_eq!(r1["state"], "pending");
+        assert_eq!(r1["prUrl"], "https://github.com/owner/repo/pull/7");
+
+        let r1_again = super::super::raise_as_member(
+            &state,
+            &grant,
+            thread1,
+            "9".into(),
+            "edwin/topic".into(),
+            head1.clone(),
+            None,
+            Some("7".into()),
+            Some("Initial description.".into()),
+            Vec::new(),
+            key1,
+        )
+        .await?;
+        assert_eq!(r1_again["changeId"], r1["changeId"]);
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_external_changes")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 1);
+
+        // New key after new head -> same row, description replaced, second `raised` entry.
+        fixture.lock().unwrap().head = head2.clone();
+        let key2 = Uuid::new_v4();
+        let r2 = super::super::raise_as_member(
+            &state,
+            &grant,
+            thread1,
+            "9".into(),
+            "edwin/topic".into(),
+            head2.clone(),
+            None,
+            None, // omit number: resolved via ?head= query
+            Some("Updated description.".into()),
+            Vec::new(),
+            key2,
+        )
+        .await?;
+        assert_eq!(r2["changeId"], "github:9:7");
+        assert_eq!(r2["headSha"], head2);
+        let entries: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND kind='change' AND data->>'state'='raised'",
+        )
+        .bind(thread1)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(entries, 2);
+
+        // Re-raise without body keeps description.
+        let key3 = Uuid::new_v4();
+        let _ = super::super::raise_as_member(
+            &state,
+            &grant,
+            thread1,
+            "9".into(),
+            "edwin/topic".into(),
+            head2.clone(),
+            None,
+            Some("7".into()),
+            None,
+            Vec::new(),
+            key3,
+        )
+        .await?;
+        let desc: Option<String> = sqlx::query_scalar(
+            "SELECT description FROM thread_external_changes WHERE thread_id=$1",
+        )
+        .bind(thread1)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(desc.as_deref(), Some("Updated description."));
+
+        // 2. One key, one pull request: key reused for another number -> conflict.
+        fixture.lock().unwrap().number = 8;
+        let reuse_err = super::super::raise_as_member(
+            &state,
+            &grant,
+            thread1,
+            "9".into(),
+            "edwin/topic".into(),
+            head2.clone(),
+            None,
+            Some("8".into()),
+            None,
+            Vec::new(),
+            key3,
+        )
+        .await;
+        assert!(
+            matches!(reuse_err, Err(AppError::Conflict(_))),
+            "reused key for another PR must conflict: {reuse_err:?}"
+        );
+        fixture.lock().unwrap().number = 7;
+
+        // 3. One pull request, one thread: adopting on thread2 refused and names Thread One.
+        let other_err = super::super::raise_as_member(
+            &state,
+            &grant,
+            thread2,
+            "9".into(),
+            "edwin/topic".into(),
+            head2.clone(),
+            None,
+            Some("7".into()),
+            None,
+            Vec::new(),
+            Uuid::new_v4(),
+        )
+        .await;
+        assert!(
+            matches!(&other_err, Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("Thread One")),
+            "{other_err:?}"
+        );
+
+        // Caller who cannot read the first thread gets no title leaked.
+        fixture.lock().unwrap().number = 11;
+        let admin_grant = test_grant(admin, org, project);
+        let _ = super::super::raise_as_member(
+            &state,
+            &admin_grant,
+            private_thread,
+            "9".into(),
+            "edwin/topic".into(),
+            head2.clone(),
+            None,
+            Some("11".into()),
+            None,
+            Vec::new(),
+            Uuid::new_v4(),
+        )
+        .await?;
+        let blind_err = super::super::raise_as_member(
+            &state,
+            &grant,
+            thread2,
+            "9".into(),
+            "edwin/topic".into(),
+            head2.clone(),
+            None,
+            Some("11".into()),
+            None,
+            Vec::new(),
+            Uuid::new_v4(),
+        )
+        .await;
+        assert!(
+            matches!(&blind_err, Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("another thread") && !message.contains("Secret Thread")),
+            "{blind_err:?}"
+        );
+
+        // 4. Strict guards at adopt: fork, wrong base, closed, stale head, unselected repo, another project's repo, another tenant's thread.
+        fixture.lock().unwrap().number = 12;
+        fixture.lock().unwrap().head_repo_id = 999; // fork
+        assert!(matches!(
+            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            Err(AppError::ConflictWithRecovery { .. })
+        ));
+        fixture.lock().unwrap().head_repo_id = 9;
+        fixture.lock().unwrap().base_ref = "develop".into(); // wrong base
+        assert!(matches!(
+            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            Err(AppError::ConflictWithRecovery { .. })
+        ));
+        fixture.lock().unwrap().base_ref = "main".into();
+        fixture.lock().unwrap().closed = true; // closed
+        assert!(matches!(
+            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("closed")
+        ));
+        fixture.lock().unwrap().closed = false;
+        // Stale head
+        assert!(matches!(
+            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), "f".repeat(40), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("is now at")
+        ));
+        // Unselected repository
+        assert!(matches!(
+            super::super::raise_as_member(&state, &grant, thread2, "9999".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("no repository")
+        ));
+        // Another project's repository
+        let other_project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Other','other')")
+            .bind(other_project).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,1,77,'owner/other','main',$3)")
+            .bind(other_project).bind(org).bind(admin).execute(&pool).await?;
+        assert!(matches!(
+            super::super::raise_as_member(&state, &grant, thread2, "77".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("no repository")
+        ));
+        // Another tenant's thread
+        let mut other_tx = pool.begin().await?;
+        let other_org = state.authz.bootstrap_org_in_tx(&mut other_tx, admin).await?;
+        let other_org_project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'OP','op')")
+            .bind(other_org_project).bind(other_org).execute(&mut *other_tx).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(other_org_project).bind(other_org).bind(admin).execute(&mut *other_tx).await?;
+        other_tx.commit().await?;
+        let foreign_thread = setup_adopt_thread(&state, &pool, other_org, other_org_project, admin, "Foreign", false).await?;
+        assert!(matches!(
+            super::super::raise_as_member(&state, &grant, foreign_thread, "9".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            Err(AppError::NotFound | AppError::Forbidden)
+        ));
+
+        server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_adopt_external_pr_confused_deputy_matrix() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("adopt_ext_confused_deputy", |pool| async move {
+        let (state, admin, org, project) = github_project(&pool, OWNER_REPO).await?;
+        sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,42,'binder','{\"1\":[9]}')")
+            .bind(admin)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(admin).execute(&pool).await?;
+
+        let head = "a".repeat(40);
+        let fixture = Arc::new(Mutex::new(AdoptFixture::open(&head, "edwin/topic")));
+        let (server, _app_guard) = start_adopt_fixture(fixture.clone()).await?;
+        let thread = setup_adopt_thread(&state, &pool, org, project, admin, "Deputy Thread", false).await?;
+
+        let writer_no_reach = add_member(&pool, org, "Writer no reach", &["read", "git_read", "git_write"]).await?;
+        let reader_only = add_member(&pool, org, "Reader only", &["read"]).await?;
+        let git_reader = add_member(&pool, org, "Git reader", &["read", "git_read"]).await?;
+        let writer_unjoined = add_member(&pool, org, "Writer unjoined", &["read", "git_read", "git_write"]).await?;
+        let merger_no_reach = add_member(&pool, org, "Merger no reach", &["read", "git_read", "git_merge"]).await?;
+        let merger_read_reach = add_member(&pool, org, "Merger read reach", &["read", "git_read", "git_merge"]).await?;
+        let merger_write_reach = add_member(&pool, org, "Merger write reach", &["read", "git_read", "git_merge"]).await?;
+
+        record_join(&pool, org, project, thread, writer_no_reach).await?;
+        record_join(&pool, org, project, thread, reader_only).await?;
+
+        // 5. Confused deputy, raise:
+        // git_write + no reach -> refused, no row, fixture saw 0 calls with binder token.
+        let calls_before = fixture.lock().unwrap().pr_calls;
+        let err = super::super::raise_as_member(
+            &state,
+            &test_grant(writer_no_reach, org, project),
+            thread,
+            "9".into(),
+            "edwin/topic".into(),
+            head.clone(),
+            None,
+            Some("7".into()),
+            None,
+            Vec::new(),
+            Uuid::new_v4(),
+        )
+        .await;
+        assert!(
+            matches!(&err, Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("no access")),
+            "{err:?}"
+        );
+        assert_eq!(
+            fixture.lock().unwrap().pr_calls,
+            calls_before,
+            "binder token must not be used before caller reach passes"
+        );
+
+        // reach without git_write -> forbidden.
+        super::super::cache::set_reach(reader_only, 9, crate::github::repositories::Reach::Write);
+        assert!(matches!(
+            super::super::raise_as_member(
+                &state,
+                &test_grant(reader_only, org, project),
+                thread,
+                "9".into(),
+                "edwin/topic".into(),
+                head.clone(),
+                None,
+                Some("7".into()),
+                None,
+                Vec::new(),
+                Uuid::new_v4(),
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ));
+
+        // reach + git_write without join -> join refusal; after join -> adopted.
+        super::super::cache::set_reach(writer_unjoined, 9, crate::github::repositories::Reach::Write);
+        let unjoined_err = super::super::raise_as_member(
+            &state,
+            &test_grant(writer_unjoined, org, project),
+            thread,
+            "9".into(),
+            "edwin/topic".into(),
+            head.clone(),
+            None,
+            Some("7".into()),
+            None,
+            Vec::new(),
+            Uuid::new_v4(),
+        )
+        .await;
+        assert!(
+            matches!(&unjoined_err, Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("not joined")),
+            "{unjoined_err:?}"
+        );
+        record_join(&pool, org, project, thread, writer_unjoined).await?;
+        let adopted = super::super::raise_as_member(
+            &state,
+            &test_grant(writer_unjoined, org, project),
+            thread,
+            "9".into(),
+            "edwin/topic".into(),
+            head.clone(),
+            None,
+            Some("7".into()),
+            None,
+            Vec::new(),
+            Uuid::new_v4(),
+        )
+        .await?;
+        assert_eq!(adopted["changeId"], "github:9:7");
+
+        // 6. Confused deputy, read:
+        // git_read without reach -> forbidden, readable false, readable_batch empty, thread shows address only.
+        assert!(matches!(
+            super::super::change_as_member(&state, &test_grant(git_reader, org, project), "github:9:7").await,
+            Err(AppError::Forbidden)
+        ));
+        assert!(!super::super::readable(&state, git_reader, org, project, "github:9:7").await?);
+        assert!(
+            super::super::readable_batch(&state, git_reader, org, project, &["github:9:7".into()])
+                .await?
+                .is_empty()
+        );
+        let (changes, addresses) =
+            super::super::thread_changes(&state, git_reader, org, project, thread, &[]).await?;
+        assert!(changes?.is_empty());
+        assert_eq!(addresses?, vec!["https://github.com/owner/repo/pull/7"]);
+
+        // git_read + reach -> readable, no duplicate address, canApprove false.
+        super::super::cache::set_reach(git_reader, 9, crate::github::repositories::Reach::Write);
+        let read_change =
+            super::super::change_as_member(&state, &test_grant(git_reader, org, project), "github:9:7").await?;
+        assert_eq!(read_change["id"], "github:9:7");
+        assert_eq!(read_change["canApprove"], false);
+        let (changes, addresses) =
+            super::super::thread_changes(&state, git_reader, org, project, thread, &[]).await?;
+        assert_eq!(changes?.len(), 1);
+        assert!(addresses?.is_empty(), "must not duplicate address when change is returned");
+
+        // reach without git_read -> forbidden.
+        assert!(matches!(
+            super::super::change_as_member(&state, &test_grant(reader_only, org, project), "github:9:7").await,
+            Err(AppError::Forbidden)
+        ));
+
+        // admin -> readable with no reach entry.
+        let admin_read =
+            super::super::change_as_member(&state, &test_grant(admin, org, project), "github:9:7").await?;
+        assert_eq!(admin_read["id"], "github:9:7");
+        assert_eq!(admin_read["canApprove"], true);
+
+        // 7. Confused deputy, merge:
+        // git_merge without reach -> refused before claim, 0 source_review_operations rows.
+        assert!(matches!(
+            super::super::approve_as_member(
+                &state,
+                &test_grant(merger_no_reach, org, project),
+                "github:9:7",
+                head.clone(),
+                Some("b".repeat(40)),
+                None,
+                Uuid::new_v4(),
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ));
+        let ops: i64 = sqlx::query_scalar("SELECT count(*) FROM source_review_operations")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(ops, 0, "no claim row may be written when caller has no reach");
+
+        // git_read + reach -> approve forbidden.
+        assert!(matches!(
+            super::super::approve_as_member(
+                &state,
+                &test_grant(git_reader, org, project),
+                "github:9:7",
+                head.clone(),
+                Some("b".repeat(40)),
+                None,
+                Uuid::new_v4(),
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ));
+
+        // git_merge + Reach::Read -> forbidden.
+        super::super::cache::set_reach(merger_read_reach, 9, crate::github::repositories::Reach::Read);
+        assert!(matches!(
+            super::super::approve_as_member(
+                &state,
+                &test_grant(merger_read_reach, org, project),
+                "github:9:7",
+                head.clone(),
+                Some("b".repeat(40)),
+                None,
+                Uuid::new_v4(),
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ));
+
+        // git_merge + Reach::Write -> merged!
+        super::super::cache::set_reach(merger_write_reach, 9, crate::github::repositories::Reach::Write);
+        let merged = super::super::approve_as_member(
+            &state,
+            &test_grant(merger_write_reach, org, project),
+            "github:9:7",
+            head.clone(),
+            Some("b".repeat(40)),
+            None,
+            Uuid::new_v4(),
+        )
+        .await?;
+        assert_eq!(merged["state"], "merged");
+
+        // 10. Merge in Studio marks thread_external_changes.merged_at and records one `merged` entry.
+        let merged_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+            "SELECT merged_at FROM thread_external_changes WHERE thread_id=$1",
+        )
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+        assert!(merged_at.is_some());
+        let merged_entries: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND kind='change' AND data->>'state'='merged'",
+        )
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(merged_entries, 1);
+
+        server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_adopt_external_pr_stale_merge_reconcile_unavailable_and_comment_guard()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("adopt_ext_thread_integration", |pool| async move {
+        let (state, admin, org, project) = github_project(&pool, OWNER_REPO).await?;
+        sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,42,'binder','{\"1\":[9]}')")
+            .bind(admin)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(admin).execute(&pool).await?;
+
+        let head_a = "a".repeat(40);
+        let head_b = "b".repeat(40);
+        let fixture = Arc::new(Mutex::new(AdoptFixture::open(&head_a, "edwin/feature")));
+        let (server, _app_guard) = start_adopt_fixture(fixture.clone()).await?;
+
+        // Thread with running delivery work + linked PR on non-delivery branch (#13).
+        let working = working_thread(&pool, admin, org, project, "running").await?;
+        {
+            let mut tx = pool.begin().await?;
+            state
+                .authz
+                .grant_owner_in_tx(&mut tx, org, working, admin)
+                .await?;
+            tx.commit().await?;
+        }
+        let local_thread = setup_adopt_thread(&state, &pool, org, project, admin, "Local Session Thread", false).await?;
+        super::super::cache::set_reach(admin, 9, crate::github::repositories::Reach::Write);
+        let admin_grant = test_grant(admin, org, project);
+
+        // Adopt PR #7 on local_thread with no explicit description (falls back to PR body).
+        let _ = super::super::raise_as_member(
+            &state,
+            &admin_grant,
+            local_thread,
+            "9".into(),
+            "edwin/feature".into(),
+            head_a.clone(),
+            None,
+            Some("7".into()),
+            None,
+            Vec::new(),
+            Uuid::new_v4(),
+        )
+        .await?;
+
+        // 9. Linked PR is thread's change on non-delivery branch with thread_id and PR body fallback.
+        let detail = super::super::change_as_member(&state, &admin_grant, "github:9:7").await?;
+        assert_eq!(detail["threadId"], json!(local_thread));
+        assert_eq!(detail["description"], "Not checked here: fixture test.");
+        let (tc, _) =
+            super::super::thread_changes(&state, admin, org, project, local_thread, &[]).await?;
+        let tc = tc?;
+        assert_eq!(tc.len(), 1);
+        assert_eq!(tc[0].summary["id"], "github:9:7");
+
+        // 15. Comment on a github: change with a thread is refused and names the PR URL.
+        let comment_err = crate::thread_conversation::operations::execute(
+            &state,
+            &admin_grant,
+            "changes.comment",
+            &json!({
+                "changeId": "github:9:7",
+                "operationId": "c1",
+                "body": "Looks good"
+            }),
+        )
+        .await;
+        assert!(
+            matches!(&comment_err, Err(AppError::Invalid(msg)) if msg.contains("https://github.com/owner/repo/pull/7")),
+            "{comment_err:?}"
+        );
+
+        // 8. Push-after-review: fixture moves PR to head B -> approve at head A is refused as stale.
+        fixture.lock().unwrap().head = head_b.clone();
+        let stale_err = super::super::approve_as_member(
+            &state,
+            &admin_grant,
+            "github:9:7",
+            head_a.clone(),
+            Some("b".repeat(40)),
+            None,
+            Uuid::new_v4(),
+        )
+        .await;
+        assert!(matches!(stale_err, Err(AppError::Conflict(_))), "{stale_err:?}");
+        assert_eq!(fixture.lock().unwrap().merges, 0);
+
+        // 11. Merged on GitHub completes on next read (lazy reconcile).
+        fixture.lock().unwrap().merged = true;
+        let (tc, _) =
+            super::super::thread_changes(&state, admin, org, project, local_thread, &[]).await?;
+        assert_eq!(tc?[0].summary["state"], "merged");
+        let merged_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+            "SELECT merged_at FROM thread_external_changes WHERE thread_id=$1",
+        )
+        .bind(local_thread)
+        .fetch_one(&pool)
+        .await?;
+        assert!(merged_at.is_some());
+        assert!(
+            crate::team_work::status::is_thread_done(&pool, local_thread, "discovery", None)
+                .await?,
+            "local_thread must read done after merged external PR is reconciled"
+        );
+        // Second read adds no duplicate merged entry.
+        let _ = super::super::thread_changes(&state, admin, org, project, local_thread, &[]).await?;
+        let merged_entries: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND kind='change' AND data->>'state'='merged'",
+        )
+        .bind(local_thread)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(merged_entries, 1);
+
+        // 13. Merging a linked PR on a non-delivery branch does NOT stop running delivery work.
+        {
+            let mut f = fixture.lock().unwrap();
+            f.number = 8;
+            f.merged = false;
+            f.head = head_a.clone();
+            f.head_ref = "edwin/side-fix".into();
+        }
+        let _ = super::super::raise_as_member(
+            &state,
+            &admin_grant,
+            working,
+            "9".into(),
+            "edwin/side-fix".into(),
+            head_a.clone(),
+            None,
+            Some("8".into()),
+            None,
+            Vec::new(),
+            Uuid::new_v4(),
+        )
+        .await?;
+        let merged_side = super::super::approve_as_member(
+            &state,
+            &admin_grant,
+            "github:9:8",
+            head_a.clone(),
+            Some("b".repeat(40)),
+            None,
+            Uuid::new_v4(),
+        )
+        .await?;
+        assert_eq!(merged_side["state"], "merged");
+        assert_eq!(
+            work_of(&pool, admin, working).await?["state"],
+            "running",
+            "linked external PR merge must not stop delivery work"
+        );
+
+        // 12. Unavailable with reason: change base branch -> stub with reason; deselect repo -> stub with reason.
+        fixture.lock().unwrap().number = 7;
+        sqlx::query("UPDATE project_repositories SET base_branch='release' WHERE project_id=$1 AND repository_id=9")
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        let (tc, _) =
+            super::super::thread_changes(&state, admin, org, project, local_thread, &[]).await?;
+        let tc = tc?;
+        assert_eq!(tc[0].summary["state"], "unavailable");
+        assert!(
+            tc[0].summary["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("release"),
+            "{}",
+            tc[0].summary
+        );
+        sqlx::query("DELETE FROM project_repositories WHERE project_id=$1 AND repository_id=9")
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        let (tc, _) =
+            super::super::thread_changes(&state, admin, org, project, local_thread, &[]).await?;
+        let tc = tc?;
+        assert_eq!(tc[0].summary["state"], "unavailable");
+        assert!(
+            tc[0].summary["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("no longer one of this project's repositories"),
+            "{}",
+            tc[0].summary
+        );
+
+        server.abort();
+        Ok(())
+    })
+    .await
 }

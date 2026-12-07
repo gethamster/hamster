@@ -237,8 +237,14 @@ pub(super) struct CachedDetailEntry {
     pub(super) etag: String,
 }
 
-type ListStore = Mutex<(HashMap<ListCacheKey, CachedListEntry>, VecDeque<ListCacheKey>)>;
-type DetailStore = Mutex<(HashMap<DetailCacheKey, CachedDetailEntry>, VecDeque<DetailCacheKey>)>;
+type ListStore = Mutex<(
+    HashMap<ListCacheKey, CachedListEntry>,
+    VecDeque<ListCacheKey>,
+)>;
+type DetailStore = Mutex<(
+    HashMap<DetailCacheKey, CachedDetailEntry>,
+    VecDeque<DetailCacheKey>,
+)>;
 
 static LIST_CACHE: OnceLock<ListStore> = OnceLock::new();
 static DETAIL_CACHE: OnceLock<DetailStore> = OnceLock::new();
@@ -293,6 +299,86 @@ pub(super) fn put_detail(key: DetailCacheKey, entry: CachedDetailEntry) {
 
 pub(super) fn next_expiry() -> Instant {
     Instant::now() + CACHE_TTL
+}
+
+const REACH_TTL: Duration = Duration::from_secs(60);
+const MAX_REACH_ENTRIES: usize = 1024;
+type ReachKey = (Uuid, i64, i64);
+type ReachStore = Mutex<(
+    HashMap<ReachKey, (Instant, crate::github::repositories::Reach)>,
+    VecDeque<ReachKey>,
+)>;
+static REACH_CACHE: OnceLock<ReachStore> = OnceLock::new();
+
+#[cfg(test)]
+static TEST_REACH: OnceLock<Mutex<HashMap<(Uuid, i64), crate::github::repositories::Reach>>> =
+    OnceLock::new();
+
+#[cfg(test)]
+pub(super) fn set_reach(actor: Uuid, repository: i64, reach: crate::github::repositories::Reach) {
+    if let Ok(mut map) = TEST_REACH.get_or_init(Default::default).lock() {
+        map.insert((actor, repository), reach);
+    }
+}
+
+/// What `actor` reaches, kept 60 s so a thread or list read asks the key holder once.
+/// ponytail: process-local map; a member removed on GitHub keeps reads for at most 60 s on this process.
+pub(super) async fn reach(
+    state: &crate::AppState,
+    actor: Uuid,
+    repository: &crate::github::authority::BinderRow,
+    fresh: bool,
+) -> AppResult<crate::github::repositories::Reach> {
+    #[cfg(test)]
+    if let Some(overridden) = TEST_REACH
+        .get_or_init(Default::default)
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&(actor, repository.repository_id)).copied())
+    {
+        return Ok(overridden);
+    }
+    let key = (actor, repository.installation_id, repository.repository_id);
+    if !fresh {
+        let store = REACH_CACHE.get_or_init(Default::default);
+        if let Ok(guard) = store.lock()
+            && let Some((expires_at, cached)) = guard.0.get(&key)
+            && *expires_at > Instant::now()
+        {
+            return Ok(*cached);
+        }
+    }
+    let Some((github_user_id, login)) = crate::github::linked_account(&state.pool, actor).await?
+    else {
+        if let Ok(mut guard) = REACH_CACHE.get_or_init(Default::default).lock() {
+            guard.0.retain(|(a, _, _), _| *a != actor);
+            guard.1.retain(|(a, _, _)| *a != actor);
+        }
+        return Ok(crate::github::repositories::Reach::None);
+    };
+    let app = crate::github::GitHubApp::configured().await?;
+    let level = crate::github::repositories::member_reach_for_account(
+        &app,
+        actor,
+        github_user_id,
+        login,
+        repository,
+    )
+    .await?;
+    let store = REACH_CACHE.get_or_init(Default::default);
+    if let Ok(mut guard) = store.lock() {
+        if !guard.0.contains_key(&key) {
+            while guard.0.len() >= MAX_REACH_ENTRIES {
+                let Some(oldest) = guard.1.pop_front() else {
+                    break;
+                };
+                guard.0.remove(&oldest);
+            }
+            guard.1.push_back(key);
+        }
+        guard.0.insert(key, (Instant::now() + REACH_TTL, level));
+    }
+    Ok(level)
 }
 
 #[cfg(test)]
