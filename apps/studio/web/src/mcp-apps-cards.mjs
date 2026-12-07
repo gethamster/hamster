@@ -863,15 +863,15 @@ export function isChatGPTHost(openai) {
 }
 
 /** Whether an inline list's Show all grows the card in place: only on a host that lists its display modes without
- * fullscreen (Grok Bot). A host that lists fullscreen (ChatGPT, Claude), or lists none, keeps its Show all fullscreen
+ * fullscreen (Grok's desktop app). A host that lists fullscreen (ChatGPT, Claude), or lists none, keeps its Show all fullscreen
  * when it can expand, and otherwise shows none. */
 export function expandsInPlace(hostContext) {
   const modes = object(hostContext).availableDisplayModes;
-  return Array.isArray(modes) && !modes.includes("fullscreen");
+  return Array.isArray(modes) && modes.length > 0 && !modes.includes("fullscreen");
 }
 
 /** Whether the inline card keeps ChatGPT's conversation measure itself: only on a host that grows lists in place and
- * sends no container width of its own, as Grok Bot's full-width frames do. Any other host sizes the card as before. */
+ * sends no container width of its own, as the full-width frames of Grok's desktop app do. Any other host sizes the card as before. */
 export function keepsChatMeasure(hostContext) {
   const container = object(object(hostContext).containerDimensions);
   return expandsInPlace(hostContext) && container.width === undefined && container.maxWidth === undefined;

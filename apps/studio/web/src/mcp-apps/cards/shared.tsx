@@ -179,7 +179,8 @@ export function CardFrame({ full, studioUrl, studioLabel = "Open in Hamster", re
   </div>;
 }
 
-/** Inline lists show three rows, then eight with Show more. With `showAll` they show three, then every row (`useShowAll`). */
+/** Inline lists show three rows, then eight with Show more. With `showAll` they show three, then every row (`useShowAll`);
+ * where that offers no action, the Studio link carries the rest. */
 export function useRowLimit(count: number, showAll = false) {
   const [more, setMore] = useState(false);
   const all = useShowAll();
