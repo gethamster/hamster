@@ -1003,4 +1003,6 @@ test("only a host with no fullscreen grows a list in place, and only one that al
     assert.equal(keepsChatMeasure(host), false, JSON.stringify(host));
   }
   for (const containerDimensions of [{ maxWidth: 900 }, { width: 640 }]) assert.equal(keepsChatMeasure({ ...grokBot, containerDimensions }), false);
+  // A host that lists no display modes, or no context yet, keeps the earlier behaviour too.
+  for (const host of [{}, null, { displayMode: "inline" }]) assert.deepEqual([expandsInPlace(host), keepsChatMeasure(host)], [false, false]);
 });

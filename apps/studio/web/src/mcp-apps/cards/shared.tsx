@@ -77,8 +77,8 @@ export function useCardAction(progress: string | ((key: string) => string), done
   return { run, busy, locked, exit, notice };
 }
 
-/** A list's overflow as a text action: every row, fullscreen, on a host that offers it; else in place (`inPlace`), with
- * Show less to fold it back. */
+/** A list's overflow as a text action: every row in place (`inPlace`), with Show less to fold it back, on a host that
+ * grows lists in place (`expandsInPlace`); elsewhere every row fullscreen when the host can expand, or no action. */
 export function useShowAll(): { inPlace: boolean; action: Action | false } {
   const [inPlace, setInPlace] = useState(false);
   if (!bridge.expandsInPlace()) return { inPlace: false, action: bridge.canExpand() && { label: "Show all", onClick: () => void bridge.expand() } };
@@ -179,8 +179,7 @@ export function CardFrame({ full, studioUrl, studioLabel = "Open in Hamster", re
   </div>;
 }
 
-/** Inline lists show three rows, then eight with Show more. With `showAll` they show three, then every row: fullscreen,
- * or in place where the host has none (`useShowAll`). */
+/** Inline lists show three rows, then eight with Show more. With `showAll` they show three, then every row (`useShowAll`). */
 export function useRowLimit(count: number, showAll = false) {
   const [more, setMore] = useState(false);
   const all = useShowAll();

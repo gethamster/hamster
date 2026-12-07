@@ -229,6 +229,8 @@ export const CARD_WORDS = {
   appliesTo: "Applies to",
   /** The fullscreen list's way back from a decision it opened. */
   allDecisions: "All decisions",
+  /** The inline decisions list's Studio link on a host without fullscreen, when it shows only some. */
+  openAll: total => `Open all ${total} in Hamster`,
   why: "Why",
   relations: "Links",
   activity: "Activity",
@@ -860,14 +862,16 @@ export function isChatGPTHost(openai) {
   return typeof host.requestModal === "function" || typeof host.setOpenInAppUrl === "function";
 }
 
-/** Whether an inline list's Show all grows the card in place: only on a host that offers no fullscreen (Grok Bot), so a
- * host that lists fullscreen (ChatGPT, Claude) always expands there instead. */
+/** Whether an inline list's Show all grows the card in place: only on a host that lists its display modes without
+ * fullscreen (Grok Bot). A host that lists fullscreen (ChatGPT, Claude), or lists none, keeps its Show all fullscreen
+ * when it can expand, and otherwise shows none. */
 export function expandsInPlace(hostContext) {
-  return !list(object(hostContext).availableDisplayModes).includes("fullscreen");
+  const modes = object(hostContext).availableDisplayModes;
+  return Array.isArray(modes) && !modes.includes("fullscreen");
 }
 
-/** Whether the inline card keeps ChatGPT's conversation measure itself: only on a host with no fullscreen that sends no
- * container width of its own, as Grok Bot's full-width frames do. Any other host sizes the card as before. */
+/** Whether the inline card keeps ChatGPT's conversation measure itself: only on a host that grows lists in place and
+ * sends no container width of its own, as Grok Bot's full-width frames do. Any other host sizes the card as before. */
 export function keepsChatMeasure(hostContext) {
   const container = object(object(hostContext).containerDimensions);
   return expandsInPlace(hostContext) && container.width === undefined && container.maxWidth === undefined;
