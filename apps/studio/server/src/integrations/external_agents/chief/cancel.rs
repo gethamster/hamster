@@ -220,3 +220,66 @@ async fn end_questions(pool: &sqlx::PgPool, id: Uuid) -> AppResult<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cancelled(stop: &str) -> Cancellation {
+        Cancellation {
+            at: chrono::Utc::now(),
+            by: Uuid::nil(),
+            stop: stop.into(),
+        }
+    }
+
+    fn stopped(turn: &[Value], stop: &str) -> Value {
+        let fields = fields(
+            turn,
+            "https://studio.example",
+            &cancelled(stop),
+            Uuid::nil(),
+        );
+        assert_eq!(fields["status"], "cancelled");
+        fields["cancellation"]["stopped"].clone()
+    }
+
+    /// Edwin's review: a turn that completed as the cancel landed has stopped, even before its
+    /// `session.waiting` arrives.
+    #[test]
+    fn a_turn_that_completed_reads_stopped() {
+        let turn = [
+            json!({"type":"message.received"}),
+            json!({"type":"action.input.appended","data":{"toolName":"bash"}}),
+            json!({"type":"step.completed"}),
+            json!({"type":"turn.completed"}),
+        ];
+        assert_eq!(stopped(&turn, "sent"), true);
+    }
+
+    #[test]
+    fn a_running_turn_reads_stopping_until_chief_confirms() {
+        let mut turn = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"action.input.appended","data":{"toolName":"bash"}}),
+        ];
+        assert_eq!(stopped(&turn, "sent"), false);
+        turn.push(json!({"type":"turn.cancelled"}));
+        assert_eq!(stopped(&turn, "sent"), true);
+    }
+
+    /// A queued ask withdrawn before Chief received it has no turn: it reads stopped, and its
+    /// summary says it was cancelled before Chief received it.
+    #[test]
+    fn a_withdrawn_ask_reads_stopped_by_its_asker() {
+        let fields = fields(
+            &[],
+            "https://studio.example",
+            &cancelled("withdrawn"),
+            Uuid::nil(),
+        );
+        assert_eq!(fields["cancellation"]["stopped"], true);
+        assert_eq!(fields["cancellation"]["byAsker"], true);
+        assert_eq!(fields["progress"]["summary"], WITHDRAWN);
+    }
+}
