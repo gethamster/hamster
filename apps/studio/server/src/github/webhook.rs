@@ -115,12 +115,30 @@ struct EventPullRequest {
 #[derive(Deserialize)]
 struct EventHead {
     sha: String,
+    #[serde(default, deserialize_with = "deserialize_present_option")]
+    repo: Option<Option<EventRepository>>,
 }
 
 #[derive(Deserialize)]
 struct EventBase {
-    #[serde(rename = "ref")]
-    ref_name: String,
+    #[serde(default, deserialize_with = "deserialize_present_option")]
+    repo: Option<Option<EventRepository>>,
+}
+
+fn deserialize_present_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+fn matches_repo(repo: Option<&Option<EventRepository>>, repo_id: i64) -> bool {
+    match repo {
+        None => true,
+        Some(Some(repo)) => repo.id == repo_id,
+        Some(None) => false,
+    }
 }
 
 /// `POST /api/v1/github/webhook`.
@@ -187,13 +205,22 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestEvent) -> AppRes
         return Ok(());
     };
     let repo_id = event.repository.id;
+    // Reject fork PRs (including deleted-fork `head.repo: null`) and cross-repository bases.
+    if !matches_repo(event.pull_request.head.repo.as_ref(), repo_id)
+        || !matches_repo(
+            event.pull_request.base.as_ref().and_then(|b| b.repo.as_ref()),
+            repo_id,
+        )
+    {
+        return Ok(());
+    }
     let repo_str = repo_id.to_string();
     let pr_str = event.pull_request.number.to_string();
 
     // Match only projects that currently select this repository under a connected
     // installation matching the webhook's installation id and have not switched to Our Git.
-    let projects: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT x.project_id, COALESCE(r.base_branch, r.default_branch)
+    let projects: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT x.project_id
          FROM thread_external_changes x
          JOIN project_repositories r
            ON r.project_id = x.project_id
@@ -230,48 +257,27 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestEvent) -> AppRes
         event.pull_request.title.clone()
     };
     let head = event.pull_request.head.sha.trim();
-    let event_base = event
-        .pull_request
-        .base
-        .as_ref()
-        .map(|base| base.ref_name.as_str());
 
-    for (project, base_branch) in projects {
+    for project in projects {
         match event.action.as_str() {
             "closed" if event.pull_request.merged => {
-                // Only complete the thread as merged when the PR targeted this project's base branch.
-                let merged_into_base = event_base.is_none_or(|b| b == base_branch);
+                // Record same-repository merges (including stacked PRs targeting another branch
+                // in the same repository) as merged so webhook state matches lazy reconcile and
+                // Studio-driven merges.
+                let merged_at = event.pull_request.merged_at.unwrap_or_else(Utc::now);
                 let mut tx = state.pool.begin().await?;
-                if merged_into_base {
-                    let merged_at = event.pull_request.merged_at.unwrap_or_else(Utc::now);
-                    external::record_merged_in_tx(
-                        &mut tx,
-                        project,
-                        Host::Github,
-                        &repo_str,
-                        &pr_str,
-                        merged_at,
-                        None,
-                        &title,
-                        head,
-                    )
-                    .await?;
-                } else {
-                    let closed_at = event
-                        .pull_request
-                        .closed_at
-                        .or(event.pull_request.merged_at)
-                        .unwrap_or_else(Utc::now);
-                    external::record_closed_in_tx(
-                        &mut tx,
-                        project,
-                        Host::Github,
-                        &repo_str,
-                        &pr_str,
-                        closed_at,
-                    )
-                    .await?;
-                }
+                external::record_merged_in_tx(
+                    &mut tx,
+                    project,
+                    Host::Github,
+                    &repo_str,
+                    &pr_str,
+                    merged_at,
+                    None,
+                    &title,
+                    head,
+                )
+                .await?;
                 tx.commit().await?;
                 cache::invalidate_project(project);
             }
