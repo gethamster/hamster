@@ -1001,9 +1001,39 @@ mod postgres {
         let check = format!("check:{}:standalone-linux-x86_64", "c".repeat(64));
         let resolving = run(&state, &bob, "threads.holds.place", json!({"threadId": thread, "operationId": "b3", "target": format!("release:{}", "c".repeat(64)), "cause": check, "reason": "Its release check failed"})).await;
         assert_eq!(resolving["cause"]["kind"], "check", "{resolving}");
-        // A renew key used on one hold is refused on another.
-        let reused = external_agents::execute(&state, &bob, "threads.holds.renew", &json!({"threadId": thread, "holdId": resolving["hold_id"], "operationId": "r", "reason": "Again"})).await;
-        assert!(reused.is_err(), "{reused:?}");
+        // A key names its hold: the same key on another hold renews that hold, not the first.
+        let reused = run(&state, &bob, "threads.holds.renew", json!({"threadId": thread, "holdId": resolving["hold_id"], "operationId": "r", "reason": "Again"})).await;
+        assert_eq!(reused["hold_id"], resolving["hold_id"], "{reused}");
+        // The thread read lists the holds in force, for its header.
+        let read = crate::workspace::project_thread(&state, ana.actor_id, thread.parse()?).await?;
+        assert_eq!(
+            read["holds"].as_array().map(Vec::len),
+            Some(1),
+            "{}",
+            read["holds"]
+        );
+        // A hold past its backstop that the sweep has not reached ended there, even when lifted.
+        let stale = run(
+            &state,
+            &bob,
+            "threads.holds.place",
+            place("b6", "track:developer-preview"),
+        )
+        .await;
+        sqlx::query(
+            "UPDATE release_holds SET expires_at=now()-interval '1 minute' WHERE id=$1::uuid",
+        )
+        .bind(stale["hold_id"].as_str().unwrap())
+        .execute(&pool)
+        .await?;
+        let late = run(
+            &state,
+            &bob,
+            "threads.holds.lift",
+            json!({"threadId": thread, "holdId": stale["hold_id"], "operationId": "late"}),
+        )
+        .await;
+        assert_eq!(late["state"], "expired", "{late}");
         let with_thread = run(
             &state,
             &bob,
@@ -1040,7 +1070,7 @@ mod postgres {
         // The thread's own hold ended with it; the check's hold waits for its check or backstop.
         assert_eq!(
             states,
-            ["resolved", "in_force", "expired", "lifted"],
+            ["resolved", "expired", "in_force", "expired", "lifted"],
             "{listed}"
         );
         assert_eq!(listed["backstop"]["defaultHours"], 4);
@@ -1090,7 +1120,7 @@ mod postgres {
         );
         let to_ana = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM thread_activity WHERE kind='hold' AND data->>'action'='placed' AND $1=ANY(addressed)")
             .bind(ana.actor_id).fetch_one(&pool).await?;
-        assert_eq!(to_ana, 4, "the owner hears of each hold at once");
+        assert_eq!(to_ana, 5, "the owner hears of each hold at once");
         Ok(())
     }
 

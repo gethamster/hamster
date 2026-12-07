@@ -1582,7 +1582,7 @@ pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
     "answeredRequests",
     "question",
 ];
-pub(super) const THREAD_UNTRUSTED: [&str; 18] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 19] = [
     "title",
     // Members' names and words on the thread's conversation.
     "conversation",
@@ -1609,6 +1609,8 @@ pub(super) const THREAD_UNTRUSTED: [&str; 18] = [
     "knowledge",
     // Help teammates added for the thread's owner.
     "help",
+    // Holds in force: each holder's name and reason are a member's words.
+    "holds",
 ];
 
 /// Fields of a listed thread's summary (`workspace/list.rs`) that an agent or a person wrote:

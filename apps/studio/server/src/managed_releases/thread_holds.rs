@@ -14,134 +14,13 @@ use super::*;
 use crate::agent_access::Grant;
 use chrono::{DateTime, Utc};
 
-/// The named setting for the backstop a hold gets when its holder names no duration.
-pub const DEFAULT_HOURS_SETTING: &str = "STUDIO_THREAD_HOLD_DEFAULT_HOURS";
-/// The named setting for the longest backstop a hold may have; renewal starts it again.
-pub const MAX_HOURS_SETTING: &str = "STUDIO_THREAD_HOLD_MAX_HOURS";
-const DEFAULT_HOURS: i64 = 4;
-const MAX_HOURS: i64 = 24;
-/// Settings outside this range are a mistake; they fall back to the named defaults.
-const SETTING_LIMIT: i64 = 168;
-const TRACKS: [&str; 3] = ["developer-preview", "early-release", "general-release"];
 const REASON_MAX: usize = 1000;
 const LOCK: &str = "studio.thread-holds";
 const SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// The backstop settings: (default hours, most hours).
-pub fn backstop() -> (i64, i64) {
-    let read = |name: &str, fallback: i64| {
-        studio_core::env::var(name)
-            .ok()
-            .and_then(|value| value.trim().parse::<i64>().ok())
-            .filter(|hours| (1..=SETTING_LIMIT).contains(hours))
-            .unwrap_or(fallback)
-    };
-    let most = read(MAX_HOURS_SETTING, MAX_HOURS);
-    (read(DEFAULT_HOURS_SETTING, DEFAULT_HOURS).min(most), most)
-}
-
-fn hours(requested: Option<i64>) -> AppResult<i64> {
-    let (default, most) = backstop();
-    match requested {
-        None => Ok(default),
-        Some(hours) if (1..=most).contains(&hours) => Ok(hours),
-        Some(_) => Err(AppError::Invalid(format!(
-            "hours must be 1 to {most}: the backstop for a hold nobody remembers. Nothing was held. Leave hours out for {default} hours, or renew the hold with a reason later."
-        ))),
-    }
-}
-
-fn build(value: &str) -> AppResult<String> {
-    let value = value.trim().to_ascii_lowercase();
-    if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Ok(value)
-    } else {
-        Err(AppError::Invalid(
-            "Name the build by its full 64-character Releases build id. Nothing was held.".into(),
-        ))
-    }
-}
-
-fn track(value: &str) -> AppResult<String> {
-    TRACKS
-        .contains(&value)
-        .then(|| value.to_owned())
-        .ok_or_else(|| {
-            AppError::Invalid(format!(
-                "{value} is not a release track. Nothing was held. Use developer-preview, early-release or general-release."
-            ))
-        })
-}
-
-fn name(value: &str, what: &str) -> AppResult<String> {
-    let ok = !value.is_empty()
-        && value.len() <= 128
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
-    ok.then(|| value.to_owned()).ok_or_else(|| {
-        AppError::Invalid(format!(
-            "{what} must be lowercase letters, digits, - or _. Nothing was held."
-        ))
-    })
-}
-
-/// `track:<track>`, `release:<buildId>` or `rollout:<track>:<deploymentTarget>[:<install>]`, as
-/// the hold record's `target`.
-pub fn target(value: &str) -> AppResult<Value> {
-    let parts: Vec<&str> = value.trim().split(':').collect();
-    match parts.as_slice() {
-        ["track", t] => Ok(json!({"kind": "track", "track": track(t)?})),
-        ["release", b] => Ok(json!({"kind": "release", "build_id": build(b)?})),
-        ["rollout", t, d] => Ok(
-            json!({"kind": "rollout", "track": track(t)?, "deployment_target": name(d, "The deployment target")?}),
-        ),
-        ["rollout", t, d, i] => Ok(json!({
-            "kind": "rollout",
-            "track": track(t)?,
-            "deployment_target": name(d, "The deployment target")?,
-            "install": name(i, "The install")?,
-        })),
-        _ => Err(AppError::Invalid(
-            "target is track:<track>, release:<buildId> or rollout:<track>:<deploymentTarget>[:<install>]. Nothing was held.".into(),
-        )),
-    }
-}
-
-/// `thread` (the default) or `check:<buildId>:<deploymentTarget>`, as the record's `cause`.
-pub fn cause(value: Option<&str>) -> AppResult<Value> {
-    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
-        return Ok(json!({"kind": "thread"}));
-    };
-    let parts: Vec<&str> = value.split(':').collect();
-    match parts.as_slice() {
-        ["thread"] => Ok(json!({"kind": "thread"})),
-        ["check", b, d] => Ok(
-            json!({"kind": "check", "build_id": build(b)?, "deployment_target": name(d, "The deployment target")?}),
-        ),
-        _ => Err(AppError::Invalid(
-            "cause is thread, or check:<buildId>:<deploymentTarget> for a hold that ends when that release check passes. Nothing was held.".into(),
-        )),
-    }
-}
-
-/// What a target is called in a thread's words: "general-release", "build 1a2b3c4d", "the
-/// general-release rollout to standalone-linux-x86_64".
-pub fn target_words(target: &Value) -> String {
-    let text = |key: &str| target[key].as_str().unwrap_or_default().to_owned();
-    match target["kind"].as_str() {
-        Some("track") => text("track"),
-        Some("release") => format!("build {}", &text("build_id").get(..8).unwrap_or_default()),
-        Some("rollout") => {
-            let to = match target["install"].as_str() {
-                Some(install) => format!("{} ({install})", text("deployment_target")),
-                None => text("deployment_target"),
-            };
-            format!("the {} rollout to {to}", text("track"))
-        }
-        _ => "a release".to_owned(),
-    }
-}
+use super::hold_terms::hours;
+pub use super::hold_terms::{
+    DEFAULT_HOURS_SETTING, MAX_HOURS_SETTING, backstop, cause, target, target_words,
+};
 
 /// A Releases scope the thread's project owns and this Studio manages.
 #[derive(Clone, Debug)]
@@ -283,6 +162,19 @@ pub(crate) async fn in_force(
     .fetch_all(&state.pool)
     .await?;
     Ok(rows.iter().map(|row| record(state, row)).collect())
+}
+
+/// The holds placed from a thread that are in force now, as its readers see them; empty for a
+/// thread that holds nothing, so the thread read adds nothing then.
+pub(crate) async fn in_force_on_thread(state: &AppState, thread: Uuid) -> AppResult<Vec<Value>> {
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM release_holds h LEFT JOIN users u ON u.id=h.holder_id \
+         WHERE h.thread_id=$1 AND h.ended_at IS NULL AND h.expires_at>now() ORDER BY h.placed_at,h.id LIMIT 50"
+    ))
+    .bind(thread)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(rows.iter().map(|row| view(state, row)).collect())
 }
 
 /// A hold as a thread reader sees it: the record, whether it is in force, and how it ended.
@@ -444,10 +336,15 @@ async fn place(state: &AppState, grant: &Grant, thread: Uuid, args: &Value) -> A
         "what is wrong and what the hold protects",
     )?;
     let op = format!("hold:{}:{}", grant.actor_id, operation(args)?);
-    let project: Uuid = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+    let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
         .bind(thread)
         .fetch_one(&state.pool)
         .await?;
+    let project = project.ok_or_else(|| {
+        AppError::Invalid(
+            "This thread belongs to no project, so it has no release track, build or rollout to hold. Nothing was held.".into(),
+        )
+    })?;
     let scope = pick(
         scopes(state, grant.org_id, project).await?,
         text(args, "repository"),
@@ -558,7 +455,9 @@ async fn renew(state: &AppState, grant: &Grant, thread: Uuid, args: &Value) -> A
     let id = hold_id(args)?;
     let hours = hours(args.get("hours").and_then(Value::as_i64))?;
     let why = reason(text(args, "reason"), "why the hold is still needed")?;
-    let op = format!("hold:{}:{}", grant.actor_id, operation(args)?);
+    // The key names this hold too: the same key renews this hold once, and on another hold it
+    // is another renewal, never a replay of this one.
+    let op = format!("hold:{}:{id}:{}", grant.actor_id, operation(args)?);
     may_hold(state, grant, thread).await?;
     let mut tx = state.pool.begin().await?;
     let (_, project, owner) = mine(state, &mut tx, grant, thread, id).await?;
@@ -611,30 +510,37 @@ async fn lift(state: &AppState, grant: &Grant, thread: Uuid, args: &Value) -> Ap
         .map(str::trim)
         .filter(|n| !n.is_empty())
         .map(str::to_owned);
-    let op = format!("hold:{}:{}", grant.actor_id, operation(args)?);
+    // The key names this hold too, so the same key on another hold is another lift.
+    let op = format!("hold:{}:{id}:{}", grant.actor_id, operation(args)?);
     let mut tx = state.pool.begin().await?;
     let (row, project, owner) = mine(state, &mut tx, grant, thread, id).await?;
     if row.ended_at.is_none() {
-        sqlx::query(
-            "UPDATE release_holds SET ended_at=now(),ended_by=$2,end_reason='lifted' WHERE id=$1",
+        // A hold past its backstop that the sweep has not ended yet ended there, not now.
+        let ended: String = sqlx::query_scalar(
+            "UPDATE release_holds SET ended_at=now(),ended_by=$2,end_reason=CASE WHEN expires_at<=now() THEN 'expired' ELSE 'lifted' END WHERE id=$1 RETURNING end_reason",
         )
         .bind(id)
         .bind(grant.actor_id)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
         let row = one(&mut tx, id).await?;
         let addressed = [owner, Some(row.holder_id)].into_iter().flatten().collect();
+        let (action, body) = if ended == "expired" {
+            ("ended", Some("Its backstop expiry passed with no renewal."))
+        } else {
+            ("lifted", note.as_deref())
+        };
         entry(
             &mut tx,
             grant.org_id,
             project,
             thread,
-            Some(grant.actor_id),
+            Some(grant.actor_id).filter(|_| action == "lifted"),
             addressed,
-            "lifted",
+            action,
             &row,
-            note.as_deref(),
-            format!("{op}:lifted"),
+            body,
+            format!("{op}:{action}"),
         )
         .await?;
     }
@@ -693,13 +599,20 @@ pub(crate) async fn sweep(state: &AppState) -> AppResult<()> {
     let Some(alone) = crate::db_lock::Exclusive::try_take(&state.pool, LOCK).await? else {
         return Ok(());
     };
-    let swept = async {
-        end_where(state, "expires_at<=now()", "expired", None).await?;
-        resolve_checks(state).await
-    }
-    .await;
+    let expired = end_where(state, "expires_at<=now()", "expired", None).await;
     alone.release().await?;
-    swept
+    expired?;
+    // Releases is asked outside the lock, once per build; ending is idempotent per hold.
+    let passed = passed_checks(state).await?;
+    if passed.is_empty() {
+        return Ok(());
+    }
+    let Some(alone) = crate::db_lock::Exclusive::try_take(&state.pool, LOCK).await? else {
+        return Ok(());
+    };
+    let ended = end_where(state, "cause->>'kind'='check'", "resolved", Some(&passed)).await;
+    alone.release().await?;
+    ended
 }
 
 async fn end_where(
@@ -746,9 +659,10 @@ async fn end_where(
 /// A hold caused by a release check ends when that check passed on its build and deployment
 /// target, as the Releases build reports it (`releases-check-results`). A build Releases does
 /// not answer for, or with no such result yet, leaves the hold to its other ends.
-async fn resolve_checks(state: &AppState) -> AppResult<()> {
+async fn passed_checks(state: &AppState) -> AppResult<Vec<Uuid>> {
     type Waiting = (Uuid, DateTime<Utc>, Uuid, String, String, String, String);
-    let mut passed = Vec::new();
+    type Build = (Uuid, String, String, String);
+    let mut waiting: Vec<(Uuid, Build, String)> = Vec::new();
     let mut after: Option<(DateTime<Utc>, Uuid)> = None;
     // Every check-caused hold in force, oldest first, a page at a time.
     loop {
@@ -758,32 +672,44 @@ async fn resolve_checks(state: &AppState) -> AppResult<()> {
             break;
         };
         after = Some((last.1, last.0));
-        for (id, _, org, tenant, backend, build, target) in page {
-            if check_passed_now(org, &tenant, &backend, &build, &target).await {
-                passed.push(id);
-            }
+        waiting.extend(
+            page.into_iter()
+                .map(|(id, _, org, tenant, backend, build, target)| {
+                    (id, (org, tenant, backend, build), target)
+                }),
+        );
+    }
+    // One build read per build, however many holds wait on it.
+    let mut builds: std::collections::HashMap<Build, Option<Value>> =
+        std::collections::HashMap::new();
+    for (_, build, _) in &waiting {
+        if !builds.contains_key(build) {
+            let read = build_read(build).await;
+            builds.insert(build.clone(), read);
         }
     }
-    if passed.is_empty() {
-        return Ok(());
-    }
-    end_where(state, "TRUE", "resolved", Some(&passed)).await
+    Ok(waiting
+        .into_iter()
+        .filter(|(_, build, target)| {
+            builds
+                .get(build)
+                .and_then(Option::as_ref)
+                .is_some_and(|read| check_passed(read, target))
+        })
+        .map(|(id, _, _)| id)
+        .collect())
 }
 
-async fn check_passed_now(
-    org: Uuid,
-    tenant: &str,
-    backend: &str,
-    build: &str,
-    target: &str,
-) -> bool {
-    let Ok(Some(client)) = client::Client::configured(org, tenant, backend) else {
-        return false;
-    };
-    match client.get_segments(&["builds", build]).await {
-        Ok(detail) => check_passed(&detail["build"], target),
-        Err(_) => false,
-    }
+/// The Releases build read, or None when Releases does not answer for it.
+async fn build_read(
+    (org, tenant, backend, build): &(Uuid, String, String, String),
+) -> Option<Value> {
+    let client = client::Client::configured(*org, tenant, backend).ok()??;
+    client
+        .get_segments(&["builds", build])
+        .await
+        .ok()
+        .map(|detail| detail["build"].clone())
 }
 
 /// Whether a Releases build's check results say the check passed for a deployment target.

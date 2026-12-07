@@ -8,6 +8,7 @@ import type { ThreadActivity } from "./thread-activity.mjs";
 import type { UndeliveredMessage } from "./api";
 import type { StartImage } from "./start-image.mjs";
 import type { ThreadPreview } from "./preview-line.mjs";
+import type { ThreadHold } from "./thread-timeline.mjs";
 import type { ThreadScreenshot } from "./walkthrough-line.mjs";
 import type { ThreadMedia } from "./media-card.mjs";
 
@@ -357,6 +358,8 @@ export const THREAD_SLOT = {
 
 /** A thread as its own read, a command or a create gives it. */
 export interface ThreadDetail extends ThreadFields {
+  /** Holds placed from this thread that are in force (`thread_holds.rs`); absent when none. */
+  holds?: ThreadHold[];
   approvedRevision: number | null;
   feedback: string;
   age: string;

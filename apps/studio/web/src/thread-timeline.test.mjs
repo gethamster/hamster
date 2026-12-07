@@ -433,20 +433,19 @@ test('help entries carry their state and the thread counts what still waits', ()
   assert.equal(helpWaiting(null), 0);
 });
 
-// Bob holds general release from Max's thread and renews it; a second hold is lifted. Only the
-// first is in force, until its backstop passes. A thread that never held anything shows none.
-test('a thread shows the holds it placed that are still in force', () => {
+// Bob holds general release and a standalone rollout from Max's thread; the thread read lists
+// the holds in force, and their lines sit on the timeline. A thread holding nothing shows none.
+test('a thread shows the holds in force that its read lists', () => {
   const at = '2026-12-07T08:00:00Z';
-  const hold = (entryId, holdId, action, expiresAt) => ({ entryId, kind: 'hold', at, by: { memberId: 'bob', name: 'Bob' }, summary: 's', data: { holdId, action, holds: holdId === 'h1' ? 'general-release' : 'build 1a2b3c4d', expiresAt } });
-  const thread = { conversation: [
-    hold('e1', 'h1', 'placed', '2026-12-07T12:00:00Z'),
-    hold('e2', 'h2', 'placed', '2026-12-07T12:00:00Z'),
-    hold('e3', 'h1', 'renewed', '2026-12-07T18:00:00Z'),
-    hold('e4', 'h2', 'lifted', '2026-12-07T12:00:00Z'),
-  ] };
-  assert.deepEqual(activeHolds(thread, Date.parse('2026-12-07T13:00:00Z')), [{ holdId: 'h1', holds: 'general-release', expiresAt: '2026-12-07T18:00:00Z', by: 'Bob' }]);
-  assert.deepEqual(activeHolds(thread, Date.parse('2026-12-07T19:00:00Z')), []);
-  assert.deepEqual(activeHolds({ conversation: [] }), []);
-  const lines = timelineEvents({ conversation: thread.conversation.map(e => ({ ...e, visibility: 'primary' })) }).filter(e => e.entry === 'hold');
-  assert.equal(lines.length, 4);
+  const thread = {
+    holds: [
+      { hold_id: 'h1', holds: 'general-release', state: 'in_force', expires_at: '2026-12-07T18:00:00Z', holder: { member_id: 'bob', name: 'Bob' } },
+      { hold_id: 'h2', holds: 'build 1a2b3c4d', state: 'lifted', expires_at: '2026-12-07T12:00:00Z', holder: { member_id: 'bob', name: 'Bob' } },
+    ],
+    conversation: ['placed', 'renewed', 'lifted'].map((action, n) => ({ entryId: `e${n}`, kind: 'hold', visibility: 'primary', at, by: { memberId: 'bob', name: 'Bob' }, summary: 's', data: { holdId: 'h1', action } })),
+  };
+  assert.deepEqual(activeHolds(thread), [{ holdId: 'h1', holds: 'general-release', expiresAt: '2026-12-07T18:00:00Z', by: 'Bob' }]);
+  assert.deepEqual(activeHolds({ conversation: thread.conversation }), []);
+  assert.deepEqual(activeHolds(null), []);
+  assert.equal(timelineEvents(thread).filter(e => e.entry === 'hold').length, 3);
 });

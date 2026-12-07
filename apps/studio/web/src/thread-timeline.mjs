@@ -430,19 +430,13 @@ export function exchangeMessages(thread) {
 }
 
 /**
- * The holds placed from this thread that are in force at `now`: each hold's latest entry, kept
- * while it was placed or renewed and its backstop has not passed (`thread_holds.rs`). Empty on a
- * thread that never held anything.
+ * The holds placed from this thread that are in force, as the thread read gives them
+ * (`holds`, from `thread_holds.rs`). Empty on a thread that holds nothing.
  */
-export function activeHolds(thread, now = Date.now()) {
-  const latest = new Map();
-  for (const entry of thread?.conversation ?? []) {
-    const id = entry?.kind === 'hold' ? entry.data?.holdId : null;
-    if (id && valid(entry.at)) latest.set(id, entry);
-  }
-  return [...latest.values()]
-    .filter(entry => ['placed', 'renewed'].includes(entry.data?.action) && Date.parse(entry.data?.expiresAt) > now)
-    .map(entry => ({ holdId: entry.data.holdId, holds: entry.data.holds ?? 'a release', expiresAt: entry.data.expiresAt, by: entry.by?.name ?? null }));
+export function activeHolds(thread) {
+  return (Array.isArray(thread?.holds) ? thread.holds : [])
+    .filter(hold => hold?.hold_id && hold.state === 'in_force')
+    .map(hold => ({ holdId: hold.hold_id, holds: hold.holds ?? 'a release', expiresAt: hold.expires_at, by: hold.holder?.name ?? null }));
 }
 
 /** How many help entries on the thread wait for the owner's answer; 0 on a thread nobody helped. */

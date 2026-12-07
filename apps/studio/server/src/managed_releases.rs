@@ -22,6 +22,7 @@ use uuid::Uuid;
 mod action_secrets;
 mod artifacts;
 mod build_secrets;
+mod hold_terms;
 mod holds;
 pub mod thread_holds;
 pub(crate) mod client;

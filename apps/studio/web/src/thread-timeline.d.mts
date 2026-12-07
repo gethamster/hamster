@@ -56,5 +56,7 @@ export function helpWaiting(thread: { conversation?: ConversationEntry[] } | nul
 
 /** A hold placed from the thread and in force now: what it holds, its backstop expiry and who placed it. */
 export type ActiveHold = { holdId: string; holds: string; expiresAt: string; by: string | null };
-/** The holds placed from this thread that are in force at `now` (default: the current time). */
-export function activeHolds(thread: { conversation?: ConversationEntry[] } | null | undefined, now?: number): ActiveHold[];
+/** One hold in force on the thread read (`thread_holds.rs`, contracts/v1/release-hold.schema.json plus its state). */
+export type ThreadHold = { hold_id: string; holds?: string; state: string; expires_at: string; holder?: { member_id: string; name?: string | null } };
+/** The holds placed from this thread that are in force, from the thread read's `holds`. */
+export function activeHolds(thread: { holds?: ThreadHold[] } | null | undefined): ActiveHold[];
