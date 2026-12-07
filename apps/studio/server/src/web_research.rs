@@ -21,7 +21,7 @@ fn unavailable() -> AppError {
 pub(crate) async fn builtin_enabled(state: &AppState) -> AppResult<bool> {
     Ok(matches!(
         settings::load(state).await?.provider.as_str(),
-        "auto" | "builtin"
+        "auto"
     ))
 }
 
@@ -30,7 +30,7 @@ pub(crate) async fn builtin_enabled_on<'e, E: sqlx::PgExecutor<'e>>(
 ) -> AppResult<bool> {
     Ok(matches!(
         settings::load_on(executor).await?.provider.as_str(),
-        "auto" | "builtin"
+        "auto"
     ))
 }
 
@@ -52,7 +52,7 @@ pub(crate) async fn execute(
                     json!({"message":"Web search is off. An instance admin can turn it on in Settings > Web search."}),
                 );
             }
-            if matches!(settings.provider.as_str(), "auto" | "builtin") {
+            if matches!(settings.provider.as_str(), "auto") {
                 return Ok(
                     json!({"message":"Use the model’s search with Claude, GPT or OpenRouter. Otherwise, an instance admin can add a provider in Settings > Web search."}),
                 );
@@ -62,16 +62,23 @@ pub(crate) async fn execute(
                 .filter(|q| !q.trim().is_empty() && q.len() <= 600)
                 .ok_or_else(|| invalid("Enter a search query of at most 600 bytes."))?;
             reserve(state, conversation, ask, true).await?;
-            let mut results = transport::search(&settings, query).await?;
-            for result in results["results"].as_array().into_iter().flatten() {
-                remember(
-                    state,
-                    conversation,
-                    &result["url"].as_str().unwrap_or_default(),
-                    "search",
-                )
-                .await?;
-            }
+            let mut results = transport::search(
+                &settings,
+                query,
+                settings::private_server_allowed(&state.config),
+            )
+            .await?;
+            remember(
+                state,
+                conversation,
+                results["results"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|result| result["url"].as_str()),
+                "search",
+            )
+            .await?;
             results["retrievedAt"] = json!(chrono::Utc::now());
             Ok(fenced(results))
         }
@@ -96,15 +103,19 @@ pub(crate) async fn execute(
                         "That URL did not come from this conversation. Use a link from the member, search results or a page already read.",
                     ));
                 }
-                remember(state, conversation, url, "member").await?;
+                remember(state, conversation, [url], "member").await?;
             }
             reserve(state, conversation, ask, false).await?;
             let page = transport::fetch(url).await?;
-            for link in &page.links {
-                remember(state, conversation, link, "page").await?;
-            }
+            remember(
+                state,
+                conversation,
+                page.links.iter().map(String::as_str),
+                "page",
+            )
+            .await?;
             let now = chrono::Utc::now();
-            sqlx::query("UPDATE web_research_urls SET retrieved_at=$3,title=$4 WHERE conversation_id=$1 AND url=$2")
+            sqlx::query("UPDATE web_research_urls SET retrieved_at=$3,title=$4 WHERE conversation_id=$1 AND url_hash=sha256(convert_to($2,'UTF8')) AND url=$2")
                 .bind(conversation).bind(url).bind(now).bind(&page.title).execute(&state.pool).await?;
             Ok(fenced(
                 json!({"url":url,"finalUrl":page.url,"title":page.title,"retrievedAt":now,"text":page.text,"links":page.links.iter().filter(|link| link.len()<=2048).take(20).collect::<Vec<_>>(),"truncated":page.truncated}),
@@ -113,10 +124,20 @@ pub(crate) async fn execute(
         _ => Err(AppError::NotFound),
     }
 }
-async fn remember(state: &AppState, conversation: Uuid, raw: &str, source: &str) -> AppResult<()> {
-    if let Ok(url) = transport::url(raw) {
-        sqlx::query("INSERT INTO web_research_urls(conversation_id,url,url_hash,source) VALUES($1,$2,sha256(convert_to($2,'UTF8')),$3) ON CONFLICT DO NOTHING")
-            .bind(conversation).bind(url.as_str()).bind(source).execute(&state.pool).await?;
+async fn remember<'a>(
+    state: &AppState,
+    conversation: Uuid,
+    raw: impl IntoIterator<Item = &'a str>,
+    source: &str,
+) -> AppResult<()> {
+    let urls: std::collections::BTreeSet<String> = raw
+        .into_iter()
+        .filter_map(|raw| transport::url(raw).ok())
+        .map(|url| url.to_string())
+        .collect();
+    if !urls.is_empty() {
+        sqlx::query("INSERT INTO web_research_urls(conversation_id,url,url_hash,source) SELECT $1,url,sha256(convert_to(url,'UTF8')),$3 FROM unnest($2::text[]) AS links(url) ON CONFLICT DO NOTHING")
+            .bind(conversation).bind(urls.into_iter().collect::<Vec<_>>()).bind(source).execute(&state.pool).await?;
     }
     Ok(())
 }
