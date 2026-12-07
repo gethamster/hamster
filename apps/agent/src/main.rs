@@ -54,6 +54,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Some("web-tools") => std::process::exit(system_agent::web_research::main()),
         Some("system-relay") => std::process::exit(system_agent::system_relay::main()),
         // A delivery's coding session reads and searches knowledge on demand.
         Some("knowledge") => {
@@ -204,7 +205,7 @@ mod tests {
             };
             assert!(matches!(sandbox.as_ref(), adam::SandboxDefinition::Own(_)));
             // Chief reads and writes its OKF knowledge tree as files (ADR 0007) and runs
-            // journaled shell commands (#507); it never spawns child agents or fetches the web.
+            // journaled shell commands (#507). Web tools run through Studio; raw web_fetch stays absent.
             for prohibited in ["agent", "web_fetch"] {
                 let path = format!("tools/{prohibited}.rs");
                 assert!(

@@ -99,7 +99,7 @@ fn object(properties: Value, required: &[&str]) -> adam::JsonObject {
 /// The tools as the model sees them.
 pub(crate) fn specs() -> Vec<ToolSpec> {
     let path = |what: &str| json!({"type":"string","description":what});
-    [
+    let mut specs: Vec<ToolSpec> = [
         (
             "bash",
             "Run a shell command in the workspace. Returns its exit code and the start and end of its output. It stops after timeoutSeconds (default 600).",
@@ -157,7 +157,15 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
     ]
     .into_iter()
     .map(|(name, description, schema)| ToolSpec::function(name, Some(description.into()), schema))
-    .collect()
+    .collect();
+    specs.extend(crate::web_research::tools().into_iter().map(|tool| {
+        ToolSpec::function(
+            tool["name"].as_str().unwrap().to_owned(),
+            tool["description"].as_str().map(str::to_owned),
+            tool["inputSchema"].as_object().unwrap().clone(),
+        )
+    }));
+    specs
 }
 
 /// A tool's result for the model.
@@ -226,6 +234,8 @@ impl Tools {
         let field = match name {
             "bash" => "command",
             "glob" | "grep" => "pattern",
+            "search_web" => "query",
+            "fetch_url" => "url",
             _ => "filePath",
         };
         input[field].as_str().unwrap_or_default().to_owned()
@@ -246,6 +256,10 @@ impl Tools {
         cancel: &adam::CancelToken,
     ) -> Output {
         let result = match name {
+            "search_web" | "fetch_url" => crate::web_research::call(name, input)
+                .await
+                .map(Output::ok)
+                .map_err(|error| Output::error(error.to_string())),
             "bash" => self.bash(input, cancel).await,
             "read_file" => self.read(input),
             "write_file" => self.write(input),
@@ -253,7 +267,7 @@ impl Tools {
             "glob" => self.glob(input, cancel).await,
             "grep" => self.grep(input, cancel).await,
             other => Err(Output::error(format!(
-                "There is no tool named {other}. Use one of: bash, read_file, write_file, edit_file, glob, grep."
+                "There is no tool named {other}. Use one of: bash, read_file, write_file, edit_file, glob, grep, search_web, fetch_url."
             ))),
         };
         result.unwrap_or_else(|error| error)

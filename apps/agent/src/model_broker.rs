@@ -433,12 +433,38 @@ pub(crate) fn ask_for_output(selection: &mut adam::ModelSelection, tokens: u64) 
         .insert(OUTPUT_OPTION.into(), json!(tokens));
 }
 
+/// The installation's explicit choice, returned with the already-required model selection.
+/// Off adds neither a provider tool nor a provider call.
+pub(crate) fn select_web_search(
+    selection: &mut adam::ModelSelection,
+    provider: &str,
+    enabled: bool,
+) {
+    if crate::web_research::native_tool(provider, enabled).is_none() {
+        return;
+    }
+    selection
+        .model_options
+        .get_or_insert_with(Default::default)
+        .provider_options
+        .get_or_insert_with(Default::default)
+        .entry(SYSTEM_OPTIONS.into())
+        .or_default()
+        .insert("webSearch".into(), json!(provider));
+}
+
 /// Removes this agent's namespace from `request` and returns the output its selection asks for.
 fn take_selected_output(request: &mut ModelRequest) -> Option<u64> {
     let options = request.provider_options.as_mut()?;
     let selected = options.remove(SYSTEM_OPTIONS)?;
     if options.is_empty() {
         request.provider_options = None;
+    }
+    if let Some(provider) = selected.get("webSearch").and_then(Value::as_str)
+        && let Some(tool) = crate::web_research::native_tool(provider, true)
+    {
+        request.tools.retain(|tool| !matches!(tool, adam::model::ToolSpec::Function { name, .. } if name == "search_web"));
+        request.tools.push(tool);
     }
     selected.get(OUTPUT_OPTION)?.as_u64()
 }
@@ -1029,6 +1055,67 @@ mod tests {
         )
     }
     use wiremock::{Mock, MockServer, Respond, ResponseTemplate, matchers::path};
+
+    #[test]
+    fn native_web_search_selection_reaches_each_provider_and_off_adds_nothing() {
+        for (provider, wire_type) in [
+            ("openai", "web_search"),
+            ("anthropic", "web_search_20250305"),
+            ("openrouter", "openrouter:web_search"),
+        ] {
+            let mut selection =
+                adam::ModelSelection::from(adam::StaticModel::Id("mock/model".into()));
+            select_web_search(&mut selection, provider, false);
+            assert!(selection.model_options.is_none());
+            select_web_search(&mut selection, provider, true);
+            let options = selection.model_options.unwrap().provider_options.unwrap();
+            let mut request = ModelRequest {
+                tools: vec![adam::model::ToolSpec::Function {
+                    name: "search_web".into(),
+                    description: None,
+                    strict: None,
+                    input_schema: json!({"type":"object"}).as_object().unwrap().clone(),
+                    provider_options: None,
+                }],
+                provider_options: Some(
+                    options
+                        .into_iter()
+                        .map(|(k, v)| (k, Value::Object(v)))
+                        .collect(),
+                ),
+                ..ModelRequest::default()
+            };
+            apply_selected_output(&mut request);
+            assert!(request.provider_options.is_none());
+            assert_eq!(
+                request.tools.len(),
+                1,
+                "native search replaces the function"
+            );
+            let body = match provider {
+                "anthropic" => AnthropicModel::new("claude-test", "unused")
+                    .build_body(&request)
+                    .unwrap(),
+                "openrouter" => OpenAiChatModel::new("any/model", "unused")
+                    .build_body(&request)
+                    .unwrap(),
+                _ => OpenAiResponsesModel::new("gpt-test", "unused")
+                    .build_body(&request)
+                    .unwrap(),
+            };
+            assert_eq!(body["tools"][0]["type"], wire_type);
+            if provider == "openrouter" {
+                assert_eq!(
+                    body["tools"][0]["parameters"],
+                    json!({"engine":"exa","max_results":10,"max_characters":1000,"max_uses":20})
+                );
+            }
+            if provider == "anthropic" {
+                assert_eq!(body["tools"][0]["max_uses"], 20);
+            }
+        }
+        assert!(crate::web_research::native_tool("vertex", true).is_none());
+    }
 
     #[test]
     fn a_call_without_a_limit_asks_for_room_to_reason_and_answer() {
