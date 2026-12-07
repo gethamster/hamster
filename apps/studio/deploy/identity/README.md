@@ -89,8 +89,7 @@ instance. Keep its key server-side. The Studio browser client uses authorization
 code and PKCE with an exact `/auth/callback` URI and no client secret. The
 helper registers separate Studio, runtime and sandbox-owner principals, an API
 introspection client, and a confidential agent exchange client. It selects
-Ed25519 instance signing on new installations, until every verifier that accepts RSA
-(Studio, sandbox access, the agent and OpenShell) is released on every track, and enables agent impersonation
+RSA-4096/SHA-256 instance signing on new installations and enables agent impersonation
 while preserving the existing iframe policy. Restarts preserve the installed issuer's
 active signing key. Rotate existing keys separately, after updating consumers and
 allowing their public-key caches to refresh; keep old public keys until all tokens

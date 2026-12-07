@@ -140,7 +140,7 @@ def action_manifest(args) -> dict:
             "set the default password policy to 12 characters without character-class requirements",
             "create or reconcile the Studio PKCE browser OAuth client and setup capability",
             "register separate Studio, runtime and sandbox-owner principals with private credentials",
-            "register API introspection and agent exchange clients; preserve installed signing keys and use Ed25519 for new installations",
+            "register API introspection and agent exchange clients; preserve installed signing keys and use RSA-4096 for new installations",
             "enable token-exchange impersonation for registered agents while preserving existing instance login policy"],
         "preserves": ["Studio database", "existing identity database and role", "master key", "service key", "users", "sessions", "client IDs"],
         "apply_command": "Repeat this command with --apply only after reviewing these credential and access changes."}
