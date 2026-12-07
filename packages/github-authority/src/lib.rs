@@ -17,6 +17,7 @@ use std::{
 };
 use uuid::Uuid;
 
+pub mod pulls;
 pub mod wire;
 
 #[cfg(any(test, feature = "test-util"))]

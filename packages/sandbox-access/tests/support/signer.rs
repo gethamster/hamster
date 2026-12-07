@@ -6,17 +6,18 @@ use base64::{
 };
 use ring::{
     rand::SystemRandom,
-    signature::{Ed25519KeyPair, KeyPair},
+    signature::{ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
 };
 use serde_json::{Value, json};
 use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
 
 pub(crate) fn write(path: &Path, kid: &str) -> Result<Value> {
     let random = SystemRandom::new();
-    let document = Ed25519KeyPair::generate_pkcs8(&random)
+    let document = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &random)
         .map_err(|_| anyhow::anyhow!("test PKCS8 signer generation failed"))?;
-    let signer = Ed25519KeyPair::from_pkcs8(document.as_ref())
-        .map_err(|_| anyhow::anyhow!("generated test signer was rejected"))?;
+    let signer =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, document.as_ref(), &random)
+            .map_err(|_| anyhow::anyhow!("generated test signer was rejected"))?;
     let point = signer.public_key().as_ref();
     let encoded = STANDARD.encode(document.as_ref());
     let mut output = OpenOptions::new()
@@ -31,7 +32,13 @@ pub(crate) fn write(path: &Path, kid: &str) -> Result<Value> {
     }
     output.write_all(b"-----END PRIVATE KEY-----\n")?;
     output.sync_all()?;
-    Ok(
-        json!({"kty":"OKP","crv":"Ed25519","x":URL_SAFE_NO_PAD.encode(point),"kid":kid,"alg":"EdDSA","use":"sig"}),
-    )
+    Ok(json!({
+        "kty": "EC",
+        "crv": "P-384",
+        "x": URL_SAFE_NO_PAD.encode(&point[1..49]),
+        "y": URL_SAFE_NO_PAD.encode(&point[49..97]),
+        "kid": kid,
+        "alg": "ES384",
+        "use": "sig",
+    }))
 }

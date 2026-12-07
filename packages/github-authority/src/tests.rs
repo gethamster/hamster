@@ -1325,3 +1325,344 @@ async fn decide_check_carries_collaborator_levels_alongside_outcomes() {
     assert_eq!(not_covered.outcomes, vec![Outcome::NotCovered]);
     assert_eq!(not_covered.levels, vec![None]);
 }
+
+#[test]
+fn open_pull_request_wire_round_trips_and_denies_unknown_fields() {
+    let request = wire::OpenPullRequest {
+        member: Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111),
+        repository_id: 2,
+        api: DEFAULT_API.into(),
+        full_name: "acme/two".into(),
+        head: "feat/demo".into(),
+        base: "main".into(),
+        title: "Add feature".into(),
+        body: None,
+    };
+    let json = serde_json::to_value(&request).expect("serialize");
+    assert_eq!(json["repositoryId"], 2);
+    assert_eq!(json["fullName"], "acme/two");
+    let decoded: wire::OpenPullRequest = serde_json::from_value(json).expect("deserialize");
+    assert_eq!(decoded, request);
+
+    // Unknown field is rejected.
+    let mut with_extra = serde_json::to_value(&request).expect("serialize");
+    with_extra["extra"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<wire::OpenPullRequest>(with_extra).is_err());
+
+    // Omitted body defaults to None.
+    let without_body = serde_json::json!({
+        "member": request.member,
+        "repositoryId": 2,
+        "api": DEFAULT_API,
+        "fullName": "acme/two",
+        "head": "feat/demo",
+        "base": "main",
+        "title": "Add feature",
+    });
+    assert_eq!(
+        serde_json::from_value::<wire::OpenPullRequest>(without_body)
+            .expect("omit body")
+            .body,
+        None
+    );
+
+    // The three new refusals all map to 409 Conflict and round-trip their codes.
+    for (refusal, code) in [
+        (
+            wire::Refusal::MemberCredentialUnusable,
+            "github_member_credential_unusable",
+        ),
+        (
+            wire::Refusal::PullRequestExists,
+            "github_pull_request_exists",
+        ),
+        (
+            wire::Refusal::PullRequestRefused,
+            "github_pull_request_refused",
+        ),
+    ] {
+        assert_eq!(refusal.code(), code);
+        assert_eq!(refusal.status(), reqwest::StatusCode::CONFLICT);
+        assert_eq!(wire::Refusal::from_code(code), Some(refusal));
+    }
+}
+
+#[test]
+fn pulls_validate_enforces_field_bounds_and_rejects_fork_syntax() {
+    let valid = || wire::OpenPullRequest {
+        member: Uuid::from_u128(1),
+        repository_id: 2,
+        api: DEFAULT_API.into(),
+        full_name: "acme/two".into(),
+        head: "chowed/phase3a".into(),
+        base: "main".into(),
+        title: "Open PR as member".into(),
+        body: Some("Line 1\nLine 2".into()),
+    };
+    assert_eq!(pulls::validate(&valid()), Ok(()));
+
+    // Boundary lengths accepted: 256-char title and 64 KiB body.
+    let mut boundary = valid();
+    boundary.title = "a".repeat(256);
+    boundary.body = Some("b".repeat(64 * 1024));
+    assert_eq!(pulls::validate(&boundary), Ok(()));
+
+    let bad_cases: Vec<(&str, wire::OpenPullRequest)> = vec![
+        ("zero repo id", {
+            let mut r = valid();
+            r.repository_id = 0;
+            r
+        }),
+        ("missing slash in full_name", {
+            let mut r = valid();
+            r.full_name = "acme".into();
+            r
+        }),
+        ("dot-dot owner in full_name", {
+            let mut r = valid();
+            r.full_name = "../two".into();
+            r
+        }),
+        ("dot-dot repo in full_name", {
+            let mut r = valid();
+            r.full_name = "acme/..".into();
+            r
+        }),
+        ("fork head with colon", {
+            let mut r = valid();
+            r.head = "forker:feat".into();
+            r
+        }),
+        ("fork base with colon", {
+            let mut r = valid();
+            r.base = "acme:main".into();
+            r
+        }),
+        ("control char in head", {
+            let mut r = valid();
+            r.head = "feat\nnext".into();
+            r
+        }),
+        ("whitespace in base", {
+            let mut r = valid();
+            r.base = "main branch".into();
+            r
+        }),
+        ("head equals base", {
+            let mut r = valid();
+            r.head = "main".into();
+            r.base = "main".into();
+            r
+        }),
+        ("empty title", {
+            let mut r = valid();
+            r.title = "   ".into();
+            r
+        }),
+        ("title over 256 chars", {
+            let mut r = valid();
+            r.title = "x".repeat(257);
+            r
+        }),
+        ("control char in title", {
+            let mut r = valid();
+            r.title = "Line 1\nLine 2".into();
+            r
+        }),
+        ("body over 64 KiB", {
+            let mut r = valid();
+            r.body = Some("x".repeat(64 * 1024 + 1));
+            r
+        }),
+        ("nul byte in body", {
+            let mut r = valid();
+            r.body = Some("hello\0world".into());
+            r
+        }),
+    ];
+    for (label, case) in bad_cases {
+        assert_eq!(
+            pulls::validate(&case),
+            Err(wire::Refusal::InvalidRequest),
+            "expected InvalidRequest for {label}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pulls_open_maps_statuses_verifies_repo_ids_and_never_redirects_or_retries() {
+    use reqwest::StatusCode;
+    use serde_json::json;
+
+    let (github, url) = fake::GitHub::serve().await.expect("fake GitHub");
+    let request = wire::OpenPullRequest {
+        member: Uuid::from_u128(1),
+        repository_id: 2,
+        api: url.clone(),
+        full_name: "acme/two".into(),
+        head: "feat/demo".into(),
+        base: "main".into(),
+        title: "Add feature".into(),
+        body: Some("Summary".into()),
+    };
+
+    // 201 Created happy path.
+    let opened = pulls::open(&url, "hamster-test", "ghu_writer", &request)
+        .await
+        .expect("opened");
+    assert_eq!(
+        opened,
+        wire::OpenedPullRequest {
+            number: 1,
+            url: "https://github.com/acme/two/pull/1".into(),
+            author_id: fake::user_id("writer"),
+        }
+    );
+
+    // Status code mappings (including secret body marker that must never leak).
+    let secret_body = "RAW_UPSTREAM_BODY_ghu_writer_SECRET";
+    let cases = [
+        (
+            "401 unauthorized",
+            StatusCode::UNAUTHORIZED,
+            None,
+            json!({"message": secret_body}),
+            wire::Refusal::MemberCredentialUnusable,
+        ),
+        (
+            "422 already exists",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            None,
+            json!({
+                "message": "Validation Failed",
+                "errors": [{"resource": "PullRequest", "code": "custom", "message": "A pull request already exists for acme:feat/demo."}]
+            }),
+            wire::Refusal::PullRequestExists,
+        ),
+        (
+            "422 other",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            None,
+            json!({
+                "message": "Validation Failed",
+                "errors": [{"resource": "PullRequest", "code": "custom", "message": format!("No commits between main and feat/demo {secret_body}")}]
+            }),
+            wire::Refusal::PullRequestRefused,
+        ),
+        (
+            "403 forbidden",
+            StatusCode::FORBIDDEN,
+            None,
+            json!({"message": secret_body}),
+            wire::Refusal::GitHubRefused,
+        ),
+        (
+            "403 primary rate limit",
+            StatusCode::FORBIDDEN,
+            Some(("x-ratelimit-remaining".into(), "0".into())),
+            json!({"message": "API rate limit exceeded"}),
+            wire::Refusal::GitHubUnavailable,
+        ),
+        (
+            "403 secondary rate limit",
+            StatusCode::FORBIDDEN,
+            Some(("retry-after".into(), "60".into())),
+            json!({"message": "Secondary rate limit"}),
+            wire::Refusal::GitHubUnavailable,
+        ),
+        (
+            "429 too many requests",
+            StatusCode::TOO_MANY_REQUESTS,
+            None,
+            json!({"message": "rate limit"}),
+            wire::Refusal::GitHubUnavailable,
+        ),
+        (
+            "404 not found",
+            StatusCode::NOT_FOUND,
+            None,
+            json!({"message": secret_body}),
+            wire::Refusal::GitHubNotFound,
+        ),
+    ];
+    for (label, status, header, body, expected) in cases {
+        github.answer_pulls(Some((status, header, body)));
+        let err = pulls::open(&url, "hamster-test", "ghu_writer", &request)
+            .await
+            .expect_err(label);
+        assert_eq!(err, expected, "{label}");
+        let rendered = format!("{err:?} {}", err.code());
+        assert!(!rendered.contains("ghu_"), "token leaked in {label}");
+        assert!(
+            !rendered.contains(secret_body),
+            "raw body leaked in {label}"
+        );
+    }
+
+    // 5xx: maps to GitHubUnavailable and NEVER retries on POST.
+    let before_5xx = github.calls("POST", "/pulls").len();
+    github.answer_pulls(Some((
+        StatusCode::BAD_GATEWAY,
+        None,
+        json!({"message": secret_body}),
+    )));
+    assert_eq!(
+        pulls::open(&url, "hamster-test", "ghu_writer", &request).await,
+        Err(wire::Refusal::GitHubUnavailable)
+    );
+    assert_eq!(
+        github.calls("POST", "/pulls").len(),
+        before_5xx + 1,
+        "POST /pulls must not retry on 5xx"
+    );
+
+    // 307 redirect: NEVER followed with bearer token attached.
+    github.answer_pulls(Some((
+        StatusCode::TEMPORARY_REDIRECT,
+        Some(("location".into(), format!("{url}/redirected-sink"))),
+        json!({"message": "Moved"}),
+    )));
+    assert_eq!(
+        pulls::open(&url, "hamster-test", "ghu_writer", &request).await,
+        Err(wire::Refusal::GitHubRefused)
+    );
+    assert!(
+        github.calls("POST", "/redirected-sink").is_empty()
+            && github.calls("GET", "/redirected-sink").is_empty(),
+        "redirects must never be followed with the member token attached"
+    );
+
+    // Repo ID mismatch on base.repo.id -> GitHubRefused.
+    github.answer_pulls(Some((
+        StatusCode::CREATED,
+        None,
+        json!({
+            "number": 9,
+            "html_url": "https://github.com/acme/two/pull/9",
+            "user": {"id": 10},
+            "base": {"repo": {"id": 999}},
+            "head": {"repo": {"id": 2}},
+        }),
+    )));
+    assert_eq!(
+        pulls::open(&url, "hamster-test", "ghu_writer", &request).await,
+        Err(wire::Refusal::GitHubRefused)
+    );
+
+    // Repo ID mismatch on head.repo.id -> GitHubRefused.
+    github.answer_pulls(Some((
+        StatusCode::CREATED,
+        None,
+        json!({
+            "number": 10,
+            "html_url": "https://github.com/acme/two/pull/10",
+            "user": {"id": 10},
+            "base": {"repo": {"id": 2}},
+            "head": {"repo": {"id": 999}},
+        }),
+    )));
+    assert_eq!(
+        pulls::open(&url, "hamster-test", "ghu_writer", &request).await,
+        Err(wire::Refusal::GitHubRefused)
+    );
+}

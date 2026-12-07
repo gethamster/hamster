@@ -237,6 +237,7 @@ pub fn router(app: App) -> Router {
         )
         .route(route::TOKENS, post(github::token))
         .route(route::CHECKS, post(github::checks))
+        .route(route::PULLS, post(github::open_pull_request))
         .route("/openshell.v1.OpenShell/{method}", post(proxy::forward))
         .layer(axum::middleware::from_fn(platform_telemetry::observe_http))
         .with_state(app)
