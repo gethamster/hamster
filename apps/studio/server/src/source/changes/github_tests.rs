@@ -1370,8 +1370,8 @@ async fn postgres_adopt_external_pr_confused_deputy_matrix() -> anyhow::Result<(
         assert!(changes?.is_empty());
         assert_eq!(addresses?, vec!["https://github.com/owner/repo/pull/7"]);
 
-        // git_read + reach -> readable, no duplicate address, canApprove false.
-        super::super::cache::set_reach(git_reader, 9, crate::github::repositories::Reach::Write);
+        // git_read + Reach::Read -> readable, no duplicate address, canApprove false.
+        super::super::cache::set_reach(git_reader, 9, crate::github::repositories::Reach::Read);
         let read_change =
             super::super::change_as_member(&state, &test_grant(git_reader, org, project), "github:9:7").await?;
         assert_eq!(read_change["id"], "github:9:7");
@@ -1380,6 +1380,13 @@ async fn postgres_adopt_external_pr_confused_deputy_matrix() -> anyhow::Result<(
             super::super::thread_changes(&state, git_reader, org, project, thread, &[]).await?;
         assert_eq!(changes?.len(), 1);
         assert!(addresses?.is_empty(), "must not duplicate address when change is returned");
+
+        // git_read + Reach::Write -> still readable with canApprove false.
+        super::super::cache::set_reach(git_reader, 9, crate::github::repositories::Reach::Write);
+        let write_reach_read =
+            super::super::change_as_member(&state, &test_grant(git_reader, org, project), "github:9:7").await?;
+        assert_eq!(write_reach_read["id"], "github:9:7");
+        assert_eq!(write_reach_read["canApprove"], false);
 
         // reach without git_read -> forbidden.
         assert!(matches!(

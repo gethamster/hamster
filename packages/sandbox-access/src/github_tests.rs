@@ -1386,3 +1386,56 @@ async fn a_device_authorization_links_only_for_the_tenant_and_member_that_starte
     );
     assert_eq!(refused["error"]["deviceState"], "not_held");
 }
+
+#[tokio::test]
+async fn checks_serves_additive_levels_only_when_opted_in_and_tokens_omits_them() {
+    let broker = broker().await;
+    broker.link_as("tenant-a", "writer", MEMBER).await;
+    broker.github.answer("writer", "read");
+
+    // Level-1 caller (no ?levels=1): response omits `levels` so older Studios with
+    // `deny_unknown_fields` deserialize `Decided` cleanly.
+    let (status, legacy) = broker
+        .studio(
+            "tenant-a",
+            Method::POST,
+            wire::route::CHECKS,
+            binders(&[(2, MEMBER)]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{legacy}");
+    assert_eq!(legacy["outcomes"], json!(["denied"]));
+    assert!(
+        legacy.get("levels").is_none(),
+        "level-1 checks must omit levels: {legacy}"
+    );
+
+    // Level-2 caller (?levels=1): response includes `levels`.
+    let (status, level2) = broker
+        .studio(
+            "tenant-a",
+            Method::POST,
+            wire::route::CHECKS_WITH_LEVELS,
+            binders(&[(2, MEMBER)]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{level2}");
+    assert_eq!(level2["outcomes"], json!(["denied"]));
+    assert_eq!(level2["levels"], json!(["read"]));
+
+    // /tokens always omits `levels`.
+    broker.github.answer("writer", "write");
+    let (status, minted) = broker
+        .studio(
+            "tenant-a",
+            Method::POST,
+            wire::route::TOKENS,
+            binders(&[(2, MEMBER)]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{minted}");
+    assert!(
+        minted.get("levels").is_none(),
+        "/tokens must omit levels: {minted}"
+    );
+}
