@@ -850,11 +850,13 @@ export function cardKind(result, tool) {
   return cardMeta(result).kind || TOOL_KINDS[tool] || "";
 }
 
-/** Whether the view runs in ChatGPT, told by ChatGPT's own `window.openai.setOpenInAppUrl`. Grok Bot also puts a
- * `window.openai` in its frames for Apps SDK views, with only the calls MCP Apps shares, and offers no fullscreen: it is
- * no ChatGPT side panel, so its cards keep the inline layout. */
+/** Whether the view runs in ChatGPT, told by `window.openai.requestModal`, which ChatGPT's card frames have and Grok
+ * Bot's `window.openai` shim lacks (the shim has callTool, sendFollowUpMessage, openExternal, requestDisplayMode,
+ * setWidgetState, notifyIntrinsicHeight and requestClose). `setOpenInAppUrl` also counts, for a ChatGPT surface that
+ * offers it. Grok Bot offers no fullscreen and is no ChatGPT side panel, so its cards keep the inline layout. */
 export function isChatGPTHost(openai) {
-  return typeof object(openai).setOpenInAppUrl === "function";
+  const host = object(openai);
+  return typeof host.requestModal === "function" || typeof host.setOpenInAppUrl === "function";
 }
 
 /** Whether to lay the card out as a page: fullscreen, an entrypoint open, or (in ChatGPT) an inline panel that
