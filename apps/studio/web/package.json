@@ -40,6 +40,7 @@
     "test:change-link-project": "node tests/change-link-project.browser.mjs",
     "test:chatgpt-app": "node tests/chatgpt-app.browser.mjs",
     "test:settings-organization": "node tests/settings-organization.browser.mjs",
+    "test:web-search-settings": "node tests/web-search-settings.browser.mjs",
     "test:markdown-links": "node tests/markdown-links.browser.mjs",
     "test:markdown-spacing": "node tests/markdown-spacing.browser.mjs",
     "test:releases-workspace": "node tests/releases-workspace.browser.mjs",

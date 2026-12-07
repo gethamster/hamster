@@ -32,6 +32,21 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         }),
     };
     let actor = Uuid::new_v4();
+    let mut hosted = (*state.config).clone();
+    hosted.bind = "0.0.0.0:8080".parse()?;
+    hosted.public_origin = "https://tenant.example.com".into();
+    assert!(!settings::private_server_allowed(&hosted));
+    assert!(settings::private_server_allowed(&state.config));
+    hosted.local_container = true;
+    assert!(settings::private_server_allowed(&hosted));
+    hosted.local_container = false;
+    hosted.installation = "standalone".into();
+    assert!(
+        !settings::private_server_allowed(&hosted),
+        "standalone label alone grants no network exception"
+    );
+    hosted.bind = "127.0.0.1:17310".parse()?;
+    assert!(settings::private_server_allowed(&hosted));
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Web smoke')")
         .bind(actor)
@@ -60,12 +75,50 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(capable["webSearch"], true);
-    sqlx::query(
-        "INSERT INTO web_search_settings(singleton,secret_owner,provider) VALUES(true,$1,'off')",
+    sqlx::query("INSERT INTO web_search_settings(singleton,secret_owner,provider) VALUES(true,$1,'builtin')")
+        .bind(Uuid::new_v4()).execute(&pool).await?;
+    assert_eq!(
+        settings::load(&state).await?.provider,
+        "auto",
+        "saved built-in settings remain compatible with the single Automatic choice"
+    );
+    assert!(builtin_enabled(&state).await?);
+    sqlx::query("UPDATE web_search_settings SET provider='off'")
+        .execute(&pool)
+        .await?;
+
+    let links: Vec<_> = (0..500)
+        .flat_map(|i| {
+            [
+                format!("https://example.com/bulk/{i}"),
+                format!("https://example.com/bulk/{i}#section"),
+            ]
+        })
+        .collect();
+    remember(
+        &state,
+        conversation,
+        links.iter().map(String::as_str),
+        "page",
     )
-    .bind(Uuid::new_v4())
-    .execute(&pool)
     .await?;
+    remember(
+        &state,
+        conversation,
+        links.iter().map(String::as_str),
+        "page",
+    )
+    .await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM web_research_urls WHERE conversation_id=$1 AND source='page'",
+    )
+    .bind(conversation)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        count, 500,
+        "a batch deduplicates canonical URLs and is idempotent"
+    );
     assert!(
         !builtin_enabled(&state).await?,
         "explicit Off overrides automatic search"
@@ -141,7 +194,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     remember(
         &state,
         conversation,
-        &format!("https://example.com/?q={}", "a".repeat(6000)),
+        [format!("https://example.com/?q={}", "a".repeat(6000)).as_str()],
         "search",
     )
     .await?;
@@ -168,7 +221,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     reserve(&state, conversation, "ask-3", true).await?;
     // A link in another conversation grants nothing here.
     let other = conversation_row(&state, actor, org).await?;
-    remember(&state, other, "https://example.com/private-link", "search").await?;
+    remember(
+        &state,
+        other,
+        ["https://example.com/private-link"],
+        "search",
+    )
+    .await?;
     assert!(
         execute(
             &state,

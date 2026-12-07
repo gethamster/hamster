@@ -13,7 +13,7 @@ const endpoint = '/api/v1/web-search';
 const providers = [
   { id: 'auto', name: 'Automatic' }, { id: 'off', name: 'Off' }, { id: 'brave', name: 'Brave' },
   { id: 'tavily', name: 'Tavily' }, { id: 'exa', name: 'Exa' },
-  { id: 'searxng', name: 'SearXNG' }, { id: 'builtin', name: 'The model’s built-in search' },
+  { id: 'searxng', name: 'SearXNG' },
 ];
 export function WebSearchSettings() {
   const [saved, setSaved] = useState<Settings | null>(null);
@@ -55,10 +55,9 @@ export function WebSearchSettings() {
       <form className={formClass} onSubmit={save} aria-describedby={error ? 'web-search-error' : undefined}>
         <fieldset disabled={busy} className="grid min-w-0 gap-4">
           <Choice label="Provider" value={provider} items={providers} onValueChange={value => { setProvider(value); setKey(''); setNotice(''); }} />
-          {provider === 'auto' && <p className="text-muted-foreground">Claude, GPT and models on OpenRouter use their search automatically, billed with the model. For other models, choose a provider.</p>}
+          {provider === 'auto' && <p className="text-muted-foreground">Claude, GPT and models on OpenRouter use their search automatically, billed with the model. For other models, choose a provider. The model’s provider handles page access and citations without Hamster’s link and address checks.</p>}
           {needsKey && <Field label="API key"><Input type="password" autoComplete="new-password" value={key} onChange={event => { setKey(event.target.value); setNotice(''); }} required={!retainedKey} placeholder={retainedKey ? 'Saved · enter a new key to replace' : 'Enter API key'} /></Field>}
           {provider === 'searxng' && <Field label="Server address"><Input type="url" value={server} onChange={event => { setServer(event.target.value); setNotice(''); }} required placeholder="https://search.example.com" /></Field>}
-          {provider === 'builtin' && <p className="text-muted-foreground">Requires Claude, GPT or a model on OpenRouter. Searches are billed with the model. The provider handles page access and citations, without Hamster’s link and address checks.</p>}
         </fieldset>
         {error && <p id="web-search-error" role="alert" className="text-destructive">{error}</p>}
         <SettingsActions busy={busy} />
