@@ -84,16 +84,29 @@ const FILES: &str = "SELECT s.thread_id,lower(COALESCE(g.full_name,s.repository_
 const AREAS: &str = "SELECT p.thread_id,p.repository,p.area,bool_or(p.open AND p.deep AND lower(p.path) !~ $2) AS links, \
        max(p.at) AS at,bool_or(p.open) AS open FROM ({files}) p GROUP BY 1,2,3";
 
+/// Cheap candidate paths: a prefix of a canonical linking area says whether the file
+/// can share it, without deriving fine areas for every file in the project.
+const NEAR_FILES: &str = "SELECT s.thread_id,s.updated_at AS at,o.open,x.path, \
+       CASE WHEN split_part(x.path,'/',1)=ANY($1) AND split_part(x.path,'/',3)<>'' \
+         THEN split_part(x.path,'/',1)||'/'||split_part(x.path,'/',2) ELSE split_part(x.path,'/',1) END AS root \
+     FROM source_submissions s \
+     CROSS JOIN LATERAL (SELECT {open} AS open OFFSET 0) o \
+     CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.file_stats->'files')='array' THEN s.file_stats->'files' ELSE '[]'::jsonb END) f \
+     CROSS JOIN LATERAL (SELECT f->>'path' AS path) x \
+     WHERE s.state<>'rejected' AND x.path IS NOT NULL AND x.path<>'' AND {filter}";
+
 /// [`AREAS`] for the changes of a project's other threads, closed ones left out, in some
-/// repositories that moved lately, in the areas `$3` only and for the nearest threads only: those that share an area
-/// where this side can link (`$8`) first, then those with a change still waiting, then the most
+/// repositories that moved lately, in roots `$3` only. Canonical area prefixes `$8` rank
+/// shared submodules first, then changes still waiting, then the most
 /// recently changed, at most `$9`. The pattern that says which files never link is matched for
-/// those threads alone, so a raise or join reads past the rest of the project's files without it.
-const NEAR: &str = "WITH k AS MATERIALIZED (SELECT * FROM ({files}) p WHERE p.root=ANY($3)), \
+/// those threads alone. `picked` also keeps fine-area derivation after the limit, rather than
+/// letting the planner derive areas before applying the selected threads.
+const NEAR: &str = "WITH k AS MATERIALIZED (SELECT * FROM ({near}) p WHERE p.root=ANY($3)), \
      t AS (SELECT k.thread_id FROM k GROUP BY 1 \
-       ORDER BY bool_or(k.open AND k.deep AND k.area=ANY($8)) DESC,bool_or(k.open) DESC,max(k.at) DESC,1 LIMIT $9) \
-     SELECT k.thread_id,k.repository,k.area,bool_or(k.open AND k.deep AND lower(k.path) !~ $2) AS links, \
-       max(k.at) AS at,bool_or(k.open) AS open FROM k JOIN t USING (thread_id) GROUP BY 1,2,3";
+       ORDER BY bool_or(k.open AND k.path ^@ ANY($8)) DESC,bool_or(k.open) DESC,max(k.at) DESC,1 LIMIT $9), \
+     picked AS MATERIALIZED (SELECT s.* FROM source_submissions s WHERE {picked}) \
+     SELECT p.thread_id,p.repository,p.area,bool_or(p.open AND p.deep AND lower(p.path) !~ $2) AS links, \
+       max(p.at) AS at,bool_or(p.open) AS open FROM ({files}) p WHERE p.root=ANY($3) GROUP BY 1,2,3";
 const NEAR_FILTER: &str = "s.project_id=$4 AND s.thread_id<>$5 AND s.repository_id=ANY($6) AND s.updated_at>now()-make_interval(days=>$7) AND {open_thread}";
 
 /// Only a recent open change can justify a link. A later join or "more coming" line cannot
@@ -207,10 +220,16 @@ pub(crate) fn area(path: &str) -> Option<(String, bool)> {
 }
 
 /// The app/crate or top-level folder that can be described quietly even when areas differ.
-fn area_root(path: &str) -> String {
-    let parts: Vec<&str> = path.split('/').collect();
-    let depth = if GROUPING.contains(&parts[0]) { 2 } else { 1 };
-    parts[..parts.len().min(depth)].join("/")
+fn area_root(path: &str) -> &str {
+    let Some((first, rest)) = path.split_once('/') else {
+        return path;
+    };
+    if GROUPING.contains(&first) {
+        rest.find('/')
+            .map_or(path, |end| &path[..first.len() + 1 + end])
+    } else {
+        first
+    }
 }
 
 /// The places the files of one change in `repository` touch.
@@ -272,7 +291,7 @@ pub(crate) fn shared(mine: &Scope, theirs: &Scope) -> Vec<Shared> {
                     found
                         .entry(Place {
                             repository: m.repository.clone(),
-                            path: Some(area_root(a)),
+                            path: Some(area_root(a).to_owned()),
                         })
                         .or_default();
                 }
@@ -363,8 +382,8 @@ enum Filter<'a> {
 
 /// Runs [`AREAS`] and gathers its rows per thread.
 async fn areas(pool: &sqlx::PgPool, filter: Filter<'_>) -> AppResult<Areas> {
-    let files = |filter: &str| {
-        FILES
+    let build = |template: &str, filter: &str| {
+        template
             .replace("{containers}", &format!("{{{}}}", CONTAINERS.join(",")))
             .replace("{filter}", filter)
             .replace("{open_thread}", &open_thread())
@@ -373,6 +392,7 @@ async fn areas(pool: &sqlx::PgPool, filter: Filter<'_>) -> AppResult<Areas> {
                 &OPEN.replace("{link_days}", &LINK_DAYS.to_string()),
             )
     };
+    let files = |filter: &str| build(FILES, filter);
     let (sql, only) = match &filter {
         Filter::Threads(_) => (
             AREAS.replace(
@@ -392,7 +412,19 @@ async fn areas(pool: &sqlx::PgPool, filter: Filter<'_>) -> AppResult<Areas> {
             ),
             None,
         ),
-        Filter::Near { areas, .. } => (NEAR.replace("{files}", &files(NEAR_FILTER)), Some(*areas)),
+        Filter::Near { areas, .. } => (
+            NEAR.replace("{near}", &build(NEAR_FILES, NEAR_FILTER))
+                .replace(
+                    "{picked}",
+                    &format!("{NEAR_FILTER} AND s.thread_id IN (SELECT thread_id FROM t)")
+                        .replace("{open_thread}", &open_thread()),
+                )
+                .replace(
+                    "{files}",
+                    &files(NEAR_FILTER).replace("FROM source_submissions s", "FROM picked s"),
+                ),
+            Some(*areas),
+        ),
     };
     let query = sqlx::query(&sql)
         .bind(&GROUPING[..])
@@ -659,7 +691,7 @@ async fn nearest(
 ) -> AppResult<Vec<(Uuid, Vec<Shared>)>> {
     let own: Vec<String> = mine
         .keys()
-        .filter_map(|place| place.path.as_deref().map(area_root))
+        .filter_map(|place| place.path.as_deref().map(|path| area_root(path).to_owned()))
         .collect();
     let changed = match own.is_empty() {
         // Only a repository is named: every thread with a change there counts, wherever.
@@ -668,7 +700,7 @@ async fn nearest(
             let linking: Vec<String> = mine
                 .iter()
                 .filter(|(_, links)| **links)
-                .filter_map(|(place, _)| place.path.clone())
+                .filter_map(|(place, _)| place.path.as_ref().map(|path| format!("{path}/")))
                 .collect();
             let near = Filter::Near {
                 project,

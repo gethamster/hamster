@@ -943,6 +943,40 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(first["threadId"], json!(steady));
     assert_eq!(first["linked"], false);
     assert_eq!(first["moreComing"], "The help text follows.");
+
+    // Shortlisting must still favor real overlap over fourteen newer neighbours in other
+    // modules. A cheap path-prefix check is enough; computing all fine areas is not needed.
+    sqlx::query("UPDATE thread_closures SET state='reopened',reason=NULL WHERE thread_id=ANY($1)")
+        .bind(&closed)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE source_submissions SET state='pending',updated_at=now(),file_stats=$1 WHERE thread_id=ANY($2)")
+        .bind(json!({"files":[{"path":"apps/cli/src/unrelated/flags.rs"}]}))
+        .bind(&closed).execute(&pool).await?;
+    sqlx::query("UPDATE source_submissions SET state='pending',file_stats=$1 WHERE id=$2")
+        .bind(json!({"files":[{"path":"apps/cli/src/version/render.rs"}]}))
+        .bind(settled)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE source_submissions SET file_stats=$1 WHERE id=$2")
+        .bind(json!({"files":[{"path":"apps/cli/src/version/main.rs"}]}))
+        .bind(raised)
+        .execute(&pool)
+        .await?;
+    let prioritized = scope::on_raise(&state, edwin, org, project, alone, raised)
+        .await
+        .unwrap();
+    assert_eq!(prioritized["links"][0]["threadId"], json!(steady));
+    assert_eq!(prioritized["links"][0]["linked"], true);
+    assert!(
+        prioritized["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .all(|link| link["linked"] == false)
+    );
+    println!("An older true overlap stays first among fourteen newer unrelated modules");
     Ok(())
 }
 
