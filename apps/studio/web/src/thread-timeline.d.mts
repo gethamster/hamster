@@ -34,7 +34,7 @@ export type HelpOutcome = 'used' | 'handed-on' | 'declined';
 export type HelpState = { state: 'waiting' } | { state: HelpOutcome; note?: string | null; by?: string; at?: string };
 /** What a message is about, shown as a pill above its bubble: a change, a proposal, or the message a reply answers. */
 export type MessageAbout = { kind: 'change' | 'document' | 'message'; text: string; href: string | null; targetId: string | null; artifactId?: string | null };
-export type ExchangeMessage = { id: string; author: string; authorId?: string; text: string; at: string; metadata: string | null; exchange: true; outgoing: boolean; mediaIds?: string[]; about?: MessageAbout; pickedUp?: Pickup[]; help?: HelpState };
+export type ExchangeMessage = { id: string; author: string; authorId?: string; text: string; at: string; metadata: string | null; exchange: true; outgoing: boolean; mediaIds?: string[]; about?: MessageAbout; pickedUp?: Pickup[]; help?: HelpState; claim?: string };
 
 export function entryVisibility(entry: Pick<ConversationEntry, 'kind' | 'visibility' | 'data'> | null | undefined): EntryVisibility;
 export function timelineEvents(thread: (Pick<ThreadDetail, 'teamWork' | 'members' | 'records' | 'projectId' | 'title' | 'viewerId'> & { knowledgeProposals?: ThreadDetail['knowledgeProposals'] } & { origin?: ThreadDetail['origin']; localSessions?: unknown; conversation?: ConversationEntry[] }) | null | undefined): TimelineEvent[];
@@ -50,6 +50,13 @@ export function timeSpan(from: string, to: string, now?: Date): string;
 export function mergeJoins<M extends { author?: string; at?: string; metadata?: string | null }>(events: TimelineEvent[], messages: M[]): { events: TimelineEvent[]; messages: M[] };
 export function openingMessage(thread: Pick<ThreadDetail, 'messages' | 'title'> | null | undefined): { id: string; text: string; restatesTitle: boolean } | null;
 export function shownMessages<M extends { id?: string }>(thread: (Pick<ThreadDetail, 'messages' | 'title'> & { origin?: ThreadDetail['origin'] }) | null | undefined, messages: M[]): M[];
+
+/** One item of a thread's list of remaining work: who claimed it and the change raised for it. */
+export type RemainingItem = { item: number; text: string; claimedBy: string | null; change: { id: string; title: string | null; state: string | null } | null };
+/** The thread read's `moreComing` (`remaining.rs`): present only when its "more coming" line is a list. */
+export type MoreComing = { line?: string; items?: { item: number; text: string; claimedBy?: { memberId: string; name?: string | null } | null; change?: { id: string; title?: string | null; state?: string | null } | null }[] };
+/** The thread's list of remaining work; empty on a thread without a list. */
+export function remainingWork(thread: { moreComing?: MoreComing } | null | undefined): RemainingItem[];
 
 /** How many help entries on the thread wait for the owner's answer; 0 on a thread nobody helped. */
 export function helpWaiting(thread: { conversation?: ConversationEntry[] } | null | undefined): number;

@@ -454,6 +454,8 @@ export function exchangeMessages(thread) {
       ...(entry.pickedUp?.length ? { pickedUp: entry.pickedUp.filter(pickup => pickup?.as && valid(pickup.at)) } : {}),
       // A help entry: waiting until the thread's owner answers it (`help.rs`). Plain comments have none.
       ...(entry.help?.state ? { help: entry.help } : {}),
+      // A claim on an item of the thread's remaining work (`remaining.rs`): the item it names.
+      ...(entry.kind === 'comment' && entry.data?.kind === 'claim' && entry.data?.item?.text ? { claim: String(entry.data.item.text) } : {}),
     };
   });
 }
@@ -466,6 +468,20 @@ export function activeHolds(thread) {
   return (Array.isArray(thread?.holds) ? thread.holds : [])
     .filter(hold => hold?.hold_id && hold.state === 'in_force')
     .map(hold => ({ holdId: hold.hold_id, holds: hold.holds ?? 'a release', expiresAt: hold.expires_at, by: hold.holder?.name ?? null }));
+}
+
+/**
+ * The thread's list of remaining work, as the thread read gives it (`moreComing`, from
+ * `remaining.rs`): each item, who claimed it and the change raised for it. Empty on a thread
+ * whose "more coming" line is not a list, or that has none.
+ */
+export function remainingWork(thread) {
+  return (Array.isArray(thread?.moreComing?.items) ? thread.moreComing.items : [])
+    .filter(item => Number.isInteger(item?.item) && typeof item.text === 'string' && item.text)
+    .map(item => ({
+      item: item.item, text: item.text, claimedBy: item.claimedBy ? (item.claimedBy.name || 'Someone') : null,
+      change: item.change?.id ? { id: item.change.id, title: item.change.title ?? null, state: item.change.state ?? null } : null,
+    }));
 }
 
 /** How many help entries on the thread wait for the owner's answer; 0 on a thread nobody helped. */

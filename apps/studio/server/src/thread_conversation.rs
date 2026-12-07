@@ -19,6 +19,7 @@ use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 pub(crate) mod help;
+pub(crate) mod remaining;
 pub(crate) mod operations;
 pub(crate) mod pickups;
 pub(crate) mod quiet;
@@ -1377,6 +1378,13 @@ pub fn summary(entry: &Value) -> String {
             format!("{by} added help to the thread")
         }
         "comment" if data["kind"] == help::KIND => format!("{by} added help to {what}{title}"),
+        // A claim on an item of the thread's remaining work (`remaining`).
+        "comment" if data["kind"] == remaining::KIND => {
+            match data["item"]["text"].as_str().filter(|text| !text.is_empty()) {
+                Some(item) => format!("{by} claimed “{item}” from what is still coming"),
+                None => format!("{by} claimed an item of what is still coming"),
+            }
+        }
         "comment" if entry["about"].is_null() => {
             let shown = data["mediaIds"].as_array().map_or(0, Vec::len);
             match (entry["body"].is_string(), shown) {

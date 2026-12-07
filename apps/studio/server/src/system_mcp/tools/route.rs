@@ -585,6 +585,7 @@ pub(super) static ROUTES: [Route; 151] = [
             Query::List("media", "mediaIds"),
             Query::List("to", "recipientIds"),
             Query::Text("kind", "kind"),
+            Query::Int("item", "item"),
         ],
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("comments")],

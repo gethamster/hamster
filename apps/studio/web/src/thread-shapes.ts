@@ -360,6 +360,8 @@ export const THREAD_SLOT = {
 export interface ThreadDetail extends ThreadFields {
   /** Holds placed from this thread that are in force (`thread_holds.rs`); absent when none. */
   holds?: ThreadHold[];
+  /** The thread's list of remaining work; present only when its "more coming" line is a list. */
+  moreComing?: import("./thread-timeline.mjs").MoreComing;
   approvedRevision: number | null;
   feedback: string;
   age: string;
