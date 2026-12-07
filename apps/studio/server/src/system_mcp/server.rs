@@ -1294,7 +1294,7 @@ impl SystemMcp {
                 // decides here: this host decides on cards and the member holds approve.
                 let decidable = match card {
                     mcp_apps::Card::ShowDecision => content["document"]["standing"] == "proposed",
-                    mcp_apps::Card::OpenDecisions | mcp_apps::Card::FindDecisions => true,
+                    mcp_apps::Card::OpenDecisions => true,
                     _ => false,
                 };
                 let can_decide = decidable

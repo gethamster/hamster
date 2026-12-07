@@ -983,58 +983,6 @@
             }
           },
           {
-            "card": "search/results",
-            "data": {
-              "query": "Frankfurt rollout cutover",
-              "decisions": [
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000311",
-                  "path": "decisions/t11.md",
-                  "title": "[oss-jordan] Pause EU-Frankfurt rollout during Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Hold EU-Frankfurt at the 25% step through Resolve week.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000311"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000312",
-                  "path": "decisions/t12.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose holding EU-Frankfurt at the 25% rollout step through Resolve week.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000312"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000313",
-                  "path": "decisions/t13.md",
-                  "title": "[ChatGPT] Cutover steps name their rollback",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Every cutover step must explicitly name its rollback procedure before that step runs.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000313"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000314",
-                  "path": "decisions/t14.md",
-                  "title": "[Claude] Cutover steps name their rollback",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Every cutover step names its rollback before it runs.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000314"
-                }
-              ]
-            }
-          },
-          {
             "chat": [
               {
                 "from": "bot",
