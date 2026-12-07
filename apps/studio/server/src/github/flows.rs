@@ -297,10 +297,12 @@ async fn unlink_member(
 /// whoever holds the key forgets their account. If forgetting fails, nothing
 /// stands on it: Studio, which names every binder, no longer has the account.
 async fn forget(state: &AppState, authority: &Authority, member: Uuid) -> AppResult<()> {
+    super::cache::invalidate_member(member);
     tokens::unbind_member(state, member).await?;
     if let Err(error) = authority.unlink(member).await {
         tracing::warn!(%member, %error, "sandbox access still records an unlinked GitHub account");
     }
+    super::cache::invalidate_member(member);
     Ok(())
 }
 
@@ -681,6 +683,10 @@ pub(super) async fn finish_link(
     linked: &wire::Linked,
 ) -> AppResult<LinkedAccount> {
     let previous = record_link(&state.pool, member, linked).await?;
+    super::cache::invalidate_member(member);
+    if let Some(org) = org {
+        super::cache::invalidate_org(org);
+    }
     let github_user_id = linked.account.github_user_id as i64;
     let changed = previous
         .as_ref()
@@ -723,6 +729,7 @@ pub(super) async fn finish_link(
             let id = i64::try_from(found.id).map_err(|_| AppError::Forbidden)?;
             record_installation(state, member, org, id, &found.account).await?;
         }
+        super::cache::invalidate_org(org);
     }
     Ok(account)
 }

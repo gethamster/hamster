@@ -70,6 +70,8 @@ pub const DEFAULT_WEB: &str = "https://github.com";
 const MAX_PAGES: u32 = 20;
 /// Repositories outside a member's reach checked for write per listing.
 const MAX_NEW_REACH: usize = 20;
+/// Maximum concurrent collaborator permission checks while discovering new reach.
+const NEW_REACH_CONCURRENCY: usize = 8;
 /// GitHub's largest page.
 const PER_PAGE: usize = 100;
 
@@ -1169,20 +1171,36 @@ impl App {
             })
             .collect();
         outside.sort_by_key(|repository| std::cmp::Reverse(repository.id));
-        let mut written = BTreeSet::new();
-        for repository in outside.into_iter().take(MAX_NEW_REACH) {
-            match self
-                .binder_access(&minted.token, &repository.full_name, account)
+        let to_check: Vec<(u64, String)> = outside
+            .into_iter()
+            .take(MAX_NEW_REACH)
+            .map(|repository| (repository.id, repository.full_name.clone()))
+            .collect();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let token = &minted.token;
+        let stop_ref = &stop;
+        let written: BTreeSet<u64> = {
+            use futures::stream::{self, StreamExt};
+            stream::iter(to_check)
+                .map(|(repo_id, full_name)| async move {
+                    if stop_ref.load(std::sync::atomic::Ordering::Relaxed) {
+                        return None;
+                    }
+                    match self.binder_access(token, &full_name, account).await {
+                        Access::Write => Some(repo_id),
+                        Access::Denied => None,
+                        // GitHub stopped answering (rate limit or outage): ask no more.
+                        Access::Unknown => {
+                            stop_ref.store(true, std::sync::atomic::Ordering::Relaxed);
+                            None
+                        }
+                    }
+                })
+                .buffer_unordered(NEW_REACH_CONCURRENCY)
+                .filter_map(|id| async move { id })
+                .collect()
                 .await
-            {
-                Access::Write => {
-                    written.insert(repository.id);
-                }
-                Access::Denied => {}
-                // GitHub stopped answering (rate limit or outage): ask no more.
-                Access::Unknown => break,
-            }
-        }
+        };
         self.revoke(&minted.token).await;
         Ok(pushable
             .into_iter()

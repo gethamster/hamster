@@ -376,6 +376,7 @@ pub(crate) async fn save_with(
     )
     .await?;
     tx.commit().await?;
+    crate::github::cache::invalidate_org(org);
     for id in deselected_our_git {
         super::export_cache::remove(id).await;
     }
