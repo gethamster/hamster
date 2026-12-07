@@ -747,6 +747,14 @@ esac
         profile = (self.root / "home/.zprofile").read_text()
         self.assertEqual(profile.count(f'export PATH="{prefix}/bin:$PATH"'), 1)
 
+    def test_a_profile_path_line_says_how_new_terminals_get_it(self):
+        result = self.run_install(SHELL="/bin/bash", SYSTEM_SKIP_LANDLOCK_CHECK="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        profile = self.root / "home/.profile"
+        self.assertIn(f"in {profile}; new terminals get it after you sign in again. "
+                      f"Until then, run `. {profile}` in the terminal you are using", result.stdout)
+        self.assertNotIn("open a new terminal", result.stdout)
+
     def fake_landlock(self, abi):
         self.command("python3", "#!/bin/sh\nprintf '%s\\n' \"" + str(abi) + "\"\n")
 
