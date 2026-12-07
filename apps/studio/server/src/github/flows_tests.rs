@@ -319,9 +319,16 @@ async fn postgres_failed_browser_callback_preserves_own_waiting_device_code() ->
                 && detail.contains("Do not start another authorization"),
             "{detail}"
         );
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let browser = axum::body::to_bytes(response.into_body(), 64 * 1024).await?;
-        assert_eq!(std::str::from_utf8(&browser)?, detail);
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .expect("redirect location");
+        assert!(
+            location.starts_with("/?githubConnectionError=") && location.contains("&githubScope=organization"),
+            "{location}"
+        );
         Ok(())
     })
     .await
@@ -562,9 +569,13 @@ async fn postgres_unknown_or_foreign_callback_never_replaces_waiting_authorizati
                     Some(super::super::device::Progress::Waiting),
                 );
             }
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            let browser = axum::body::to_bytes(response.into_body(), 64 * 1024).await?;
-            assert!(std::str::from_utf8(&browser)?.contains("Read source"));
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            let location = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .expect("redirect location");
+            assert!(location.starts_with("/?githubConnectionError="), "{location}");
         }
         Ok(())
     })
@@ -684,7 +695,13 @@ async fn postgres_nonadmin_callback_never_prescribes_admin_authorization() -> an
                     "GitHub authorization state changed; the current step is in Source."
                 );
             }
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            let location = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .expect("redirect location");
+            assert!(location.starts_with("/?githubConnectionError="), "{location}");
         }
         Ok(())
     })
@@ -873,9 +890,18 @@ async fn personal_callback_failure(pool: PgPool, two_memberships: bool) -> anyho
         }),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let browser = axum::body::to_bytes(response.into_body(), 64 * 1024).await?;
-    let detail = std::str::from_utf8(&browser)?;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let location = response
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .expect("redirect location");
+    assert!(
+        location.starts_with("/?githubConnectionError=") && !location.contains("githubScope=organization"),
+        "{location}"
+    );
+    let event = fixture.event().await?;
+    let detail = event["data"]["detail"].as_str().expect("failure detail");
     let expected = crate::source::readiness::github_pending_step(
         &json!({"provider": "github", "githubConnected": false}),
         false,
@@ -888,8 +914,6 @@ async fn personal_callback_failure(pool: PgPool, two_memberships: bool) -> anyho
         !detail.contains("github/installations") && !detail.contains("KEEP-CODE"),
         "{detail}"
     );
-    let event = fixture.event().await?;
-    assert_eq!(event["data"]["detail"], detail);
     assert_no_authorization_material(&event);
     if let Some(elsewhere) = elsewhere.as_mut() {
         let event = elsewhere.event().await?;
@@ -3781,3 +3805,29 @@ async fn polling_bounded(exercise: impl Future<Output = anyhow::Result<()>>) -> 
 }
 
 include!("device_poll_regressions.rs");
+
+#[test]
+fn callback_error_redirects_with_code_and_scope() {
+    for (error, expected_code) in [
+        (AppError::NotFound, "not-installed"),
+        (AppError::LoginExpired, "expired"),
+        (AppError::Forbidden, "forbidden"),
+        (AppError::Conflict("dup".into()), "conflict"),
+        (AppError::Unavailable("down".into()), "failed"),
+    ] {
+        let code = failure_code(&error);
+        assert_eq!(code, expected_code);
+        let org_resp = error_redirect(code, "&githubScope=organization");
+        assert_eq!(org_resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            org_resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some(format!("/?githubConnectionError={expected_code}&githubScope=organization").as_str()),
+        );
+        let personal_resp = error_redirect(code, "");
+        assert_eq!(personal_resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            personal_resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some(format!("/?githubConnectionError={expected_code}").as_str()),
+        );
+    }
+}

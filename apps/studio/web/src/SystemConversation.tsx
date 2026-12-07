@@ -422,9 +422,11 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     stick();const observer=new ResizeObserver(stick);observer.observe(el);for(const child of el.children)observer.observe(child);
     return()=>observer.disconnect();
   },[active,messages,outbox,responding]);
-  async function send(){
-    if(pending||responding||sessionEnded||!draft.trim())return;
-    if(!withinTextLimit(draft,CHIEF_MESSAGE_LIMIT_BYTES)){setError("Keep the message to 32,000 bytes or fewer.");return;}
+  async function send(overrideText?:string){
+    const retryPending=conversationId?pendingOperation<{text:string}>(`chief-message:${conversationId}`):undefined;
+    const text=overrideText??retryPending?.value.text??draft;
+    if(pending||responding||sessionEnded||!text.trim())return;
+    if(!withinTextLimit(text,CHIEF_MESSAGE_LIMIT_BYTES)){setError("Keep the message to 32,000 bytes or fewer.");return;}
     setPending(true);setResponding(true);followLatest.current=true;setError("");setDeliveryError("");setTurnError("");setStalled("");
     const current=++generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;delivery.current=controller;
     const ownsDelivery=()=>generation.current===current&&delivery.current===controller;
@@ -433,14 +435,14 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     setEarlyCard(null);
     const baseRevision=latestCard.current?.revision??0;
     const baseReplies=chiefReplyCount(messages);
-    if(projectId)void loadChiefSourceHint(orgId,projectId,draft).then(card=>{
+    if(projectId&&overrideText===undefined)void loadChiefSourceHint(orgId,projectId,text).then(card=>{
       if(card&&generation.current===current&&earlyCardFits(baseRevision,latestCard.current))setEarlyCard({...card,baseRevision,baseReplies});
     },()=>{});
     const isCurrent=()=>!controller.signal.aborted&&ownsDelivery();
     let observing=false;
     let targetId=conversationId;
     let created:Conversation|undefined;
-    const waiting=pendingMessage(events.current,draft);
+    const waiting=pendingMessage(events.current,text);
     awaitingDelivery.current=waiting;setOutbox(waiting);
     try{
       if(!targetId){
@@ -449,7 +451,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         created=conversation;targetId=conversation.id;
       }
       const activeId=targetId;
-      const receipt=await durableAction(`chief-message:${activeId}`,{text:draft},operation=>{
+      const receipt=await durableAction(`chief-message:${activeId}`,{text},operation=>{
         const waiting={...pendingMessage(events.current,operation.value.text),deliveryId:`${apiSession()?.user.id}:${operation.operationId}`};
         awaitingDelivery.current=waiting;setOutbox(waiting);
         return request(`/api/v1/conversations/${encodeURIComponent(activeId)}/messages`,{method:"POST",headers:{Prefer:"respond-async"},body:JSON.stringify({...operation.value,operationId:operation.operationId})});
@@ -462,7 +464,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         setAdmissions(items=>[...items.filter(item=>item.operationId!==admitted.operationId),admitted]);
         if(receipt.state==="complete")publish(events.current);
       }
-      clearDraft();if(created)remember(created);
+      if(overrideText===undefined)clearDraft();
+      if(created)remember(created);
       // Delivery is complete; observing future events may never reach EOF.
       if(viewingConversation.current){
         const observer=controller.signal.aborted?new AbortController():controller;
@@ -471,7 +474,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         else void observe(targetId,receipt.state==="complete"?receipt.result?.agentSessionId:receipt.agentSessionId,observer,current);
       }
     }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError"){
-      if(created){copyDraftTo([orgId,"chief",created.id,"composer"]);clearDraft();remember(created);}
+      if(created){if(overrideText===undefined){copyDraftTo([orgId,"chief",created.id,"composer"]);clearDraft();}remember(created);}
+      if(overrideText!==undefined&&targetId&&pendingOperation(`chief-message:${targetId}`))setDraft(overrideText);
       setError(userMessage(cause));
       awaitingDelivery.current=undefined;setOutbox(null);if(!denyOwnResponse(cause))setResponding(ownResponseWaiting());
       setSessionEnded(cause instanceof ApiError&&cause.status===410&&cause.code==="agent_session_ended");
@@ -608,7 +612,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
           {cardView?.slot==="early"&&<div ref={adoptCard}/>}
           {/* The card's one place in the React tree for the conversation's life; its anchor above shows it. A new `revision` reads again in place. */}
-          {cardView&&createPortal(<InlineCard key={cardView.card.kind} orgId={orgId} projectId={projectId} card={cardView.card} revision={cardView.revision}/>,cardHost)}
+          {cardView&&createPortal(<InlineCard key={cardView.card.kind} orgId={orgId} projectId={projectId} card={cardView.card} revision={cardView.revision} onSaved={pending||responding||sessionEnded||(conversationId&&pendingOperation(`chief-message:${conversationId}`))?undefined:repos=>{if(repos.length)void send(`Connected ${repos.join(", ")}. Please continue.`);}}/>,cardHost)}
           <FailedTurn message={turnError||deliveryError}/>
           {accessError&&<p role="alert">{accessError}</p>}
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}

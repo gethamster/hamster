@@ -1,4 +1,5 @@
 import { request } from './api';
+import { githubReturnHashKey } from './authorization-window.mjs';
 import { PRODUCT_NAME } from './product-name.mjs';
 
 export type GitHubNextStep = { action: string; codeExpiresAt?: string };
@@ -36,10 +37,15 @@ export const loadGitHubOrganization = (org: string, signal?: AbortSignal) => req
 export const loadGitHubProject = (org: string, project: string, signal?: AbortSignal) => request<GitHubOrganizationData>(`${admin(org)}/projects/${project}/github`, { signal });
 /** Whether Web Chief shows the GitHub card the moment a message is sent, before Chief's turn
  * (`github::source_hint`). Any other answer is no card. */
-export async function loadChiefSourceHint(org: string, project: string, text: string): Promise<{ kind: 'github'; projectId: string; ourGitCreationAvailable?: boolean } | null> {
-  const { card } = await request<{ card?: { kind?: unknown; projectId?: unknown; ourGitCreationAvailable?: unknown } | null }>(`${admin(org)}/projects/${project}/chief/source-hint`, { method: 'POST', body: JSON.stringify({ text }) });
+export async function loadChiefSourceHint(org: string, project: string, text: string): Promise<{ kind: 'github'; projectId: string; ourGitCreationAvailable?: boolean; openPicker?: boolean } | null> {
+  const { card } = await request<{ card?: { kind?: unknown; projectId?: unknown; ourGitCreationAvailable?: unknown; openPicker?: unknown } | null }>(`${admin(org)}/projects/${project}/chief/source-hint`, { method: 'POST', body: JSON.stringify({ text }) });
   if (card?.kind !== 'github' || typeof card.projectId !== 'string' || !card.projectId) return null;
-  return { kind: 'github', projectId: card.projectId, ...(typeof card.ourGitCreationAvailable === 'boolean' ? { ourGitCreationAvailable: card.ourGitCreationAvailable } : {}) };
+  return {
+    kind: 'github',
+    projectId: card.projectId,
+    ...(typeof card.ourGitCreationAvailable === 'boolean' ? { ourGitCreationAvailable: card.ourGitCreationAvailable } : {}),
+    ...(typeof card.openPicker === 'boolean' ? { openPicker: card.openPicker } : {}),
+  };
 }
 /** Set while a connect this page started is out at GitHub, so the callback it returns by is known not to be an assistant's. */
 const installationsStartedHereKey = 'studio.githubInstallationsStartedHere';
@@ -52,17 +58,79 @@ export const disconnectGitHubInstallation = (org: string, installation: number) 
 export const selectProjectRepositories = (org: string, project: string, repositories: { installationId: number; repositoryId: number; baseBranch?: string }[]) =>
   request<{ projectId: string; repositories: string[] }>(`${admin(org)}/projects/${project}/repositories`, { method: 'PUT', body: JSON.stringify({ repositories }) });
 
-/** Callback parameters: an installation or account connection (`githubConnected`, `githubScope`) and an App created from a manifest (`githubApp`, `githubAppError`). */
-const callbackParams = ['githubConnected', 'githubScope', 'githubApp', 'githubAppError'];
+/** Callback parameters: an installation or account connection (`githubConnected`, `githubConnectionError`, `githubScope`) and an App created from a manifest (`githubApp`, `githubAppError`). */
+const callbackParams = ['githubConnected', 'githubConnectionError', 'githubScope', 'githubApp', 'githubAppError'];
+const chiefReturnErrorKey = 'studio.githubChiefReturnError';
+
+/** User-facing message for a GitHub OAuth callback error code (`flows::failure_cause` / `personal_failure_cause`). */
+export function gitHubConnectionErrorMessage(code: string, organization = false): string {
+  if (!organization) {
+    switch (code) {
+      case 'forbidden': return 'GitHub did not authorize your account. Try again.';
+      case 'expired': return 'That GitHub sign-in link expired or was already used. Try again.';
+      default: return 'GitHub did not finish linking your account. Try again.';
+    }
+  }
+  switch (code) {
+    case 'not-installed': return 'This GitHub account has write access to no repository the App is installed on. Install the App on the account or organization that owns the repository, or add the repository to the App’s repository list. Then try again.';
+    case 'expired': return 'That GitHub connect link expired or was already used. Try again.';
+    case 'forbidden': return 'This GitHub user needs write access to a repository in the installation, and you must be an organization admin.';
+    case 'conflict': return 'That GitHub account or installation conflicts with an existing connection.';
+    default: return 'GitHub did not finish connecting. Try again.';
+  }
+}
+
+/** When a blocked-popup OAuth flow started in Web Chief (`#system…`) returns to `/?githubConnected=1`
+ * or `/?githubConnectionError=…`, restore that Chief hash instead of opening Settings, and stash any
+ * error for `ChiefGitHubCard` to display inline. */
+export function restoreChiefGitHubReturnHash(): boolean {
+  const params = new URLSearchParams(window.location.search);
+  const hasConnect = params.has('githubConnected') || params.has('githubConnectionError');
+  if (!hasConnect || params.has('githubApp') || params.has('githubAppError')) return false;
+  let savedHash: string | null = null;
+  try { savedHash = sessionStorage.getItem(githubReturnHashKey); } catch { return false; }
+  if (!savedHash || !savedHash.startsWith('#system')) return false;
+  try {
+    sessionStorage.removeItem(githubReturnHashKey);
+    sessionStorage.removeItem(installationsStartedHereKey);
+    const errorCode = params.get('githubConnectionError');
+    if (errorCode) {
+      sessionStorage.setItem(chiefReturnErrorKey, JSON.stringify({
+        code: errorCode,
+        organization: params.get('githubScope') === 'organization',
+      }));
+    }
+  } catch { /* ignore storage failure */ }
+  for (const name of ['githubConnected', 'githubConnectionError', 'githubScope']) params.delete(name);
+  const query = params.toString();
+  window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${savedHash}`);
+  return true;
+}
+
+/** Consume any same-tab OAuth return error stashed for `ChiefGitHubCard`. */
+export function takeChiefGitHubReturnError(): string | null {
+  try {
+    const raw = sessionStorage.getItem(chiefReturnErrorKey);
+    if (!raw) return null;
+    sessionStorage.removeItem(chiefReturnErrorKey);
+    const parsed = JSON.parse(raw) as { code?: unknown; organization?: unknown };
+    if (typeof parsed.code === 'string' && parsed.code) {
+      return gitHubConnectionErrorMessage(parsed.code, parsed.organization === true);
+    }
+  } catch { /* ignore storage failure */ }
+  return null;
+}
 
 /** The callback's result, read once and removed from the address bar. */
-export function takeGitHubCallbackResult(): { connected: boolean; organization: boolean; startedHere: boolean; appCreated: boolean; appError: string | null } | null {
+export function takeGitHubCallbackResult(): { connected: boolean; connectionError: string | null; organization: boolean; startedHere: boolean; appCreated: boolean; appError: string | null } | null {
   if (!gitHubCallbackPending()) return null;
   const params = new URLSearchParams(window.location.search);
   const startedHere = sessionStorage.getItem(installationsStartedHereKey) !== null;
   sessionStorage.removeItem(installationsStartedHereKey);
   const result = {
-    connected: params.has('githubConnected'), organization: params.get('githubScope') === 'organization', startedHere,
+    connected: params.has('githubConnected'),
+    connectionError: params.get('githubConnectionError'),
+    organization: params.get('githubScope') === 'organization', startedHere,
     appCreated: params.get('githubApp') === 'created', appError: params.get('githubAppError'),
   };
   callbackParams.forEach(name => params.delete(name));

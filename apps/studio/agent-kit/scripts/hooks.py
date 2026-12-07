@@ -115,6 +115,15 @@ MEDIA_DIR = "media"
 # Files whose change shows on screen: a raised change touching one should carry evidence.
 UI_SUFFIXES = (".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".sass", ".less", ".html")
 TEST_MARKERS = (".test.", ".spec.", "/__tests__/", "/tests/", "/test/")
+# Files that need no evidence of their own: prose, tests, and files that change nothing a
+# program does (lock files, ignore and licence files, pictures and fonts).
+PROSE_SUFFIXES = (".md", ".mdx", ".txt", ".rst", ".adoc")
+CODE_TEST_MARKERS = TEST_MARKERS + ("/spec/", "/fixtures/", "/e2e/", "_test.", "_tests.rs",
+                                    "/tests.rs", "/test.rs")
+INERT_NAMES = (".gitignore", ".gitattributes", ".gitkeep", ".editorconfig", "codeowners",
+               "license", "licence", "notice", "authors")
+INERT_SUFFIXES = (".lock", "-lock.json", "-lock.yaml", ".snap", ".png", ".jpg", ".jpeg", ".gif",
+                  ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".pdf")
 KIT_ROOT = Path(__file__).resolve().parent.parent
 
 DELIVERY_MARKERS = (
@@ -563,6 +572,23 @@ def ui_files(names):
     ]
 
 
+def code_files(names):
+    """The changed code and configuration files that are not screens: a change to one should
+    carry the real output of running it. Prose, tests and inert files are left out."""
+    found = []
+    for name in names:
+        lower = name.lower()
+        base = lower.rsplit("/", 1)[-1]
+        if lower.endswith(UI_SUFFIXES) or lower.endswith(PROSE_SUFFIXES):
+            continue
+        if any(marker in "/" + lower for marker in CODE_TEST_MARKERS):
+            continue
+        if base in INERT_NAMES or base.endswith(INERT_SUFFIXES):
+            continue
+        found.append(name)
+    return found
+
+
 def has_field(work, name):
     value = work["fields"].get(name, "").strip().lower()
     return bool(value) and value != "none" and not value.startswith("<")
@@ -625,7 +651,7 @@ def evidence_reason(root, work, names):
     stated reason. A comment or a ticked checkbox alone does not count. Small fixes too."""
     ui = ui_files(names)
     if not ui:
-        return None
+        return code_evidence_reason(root, work, names)
     label = work_label(root)
     if work is not None and blocked_reason(work):
         return None
@@ -653,6 +679,73 @@ def evidence_reason(root, work, names):
         f"{need} If a live check truly could not run, write 'live-check-blocked: <why>' in "
         f"{label} and put a 'Not checked here: <why>' line in the change's description.",
     )
+
+
+def shown(files):
+    return ", ".join(files[:3]) + (f" and {len(files) - 3} more" if len(files) > 3 else "")
+
+
+def code_evidence_line(root, code, change="<changeId>"):
+    """The one reminder for a raised change to code with no output attached. It asks; it
+    never refuses the raise or holds the session."""
+    helper = KIT_ROOT / "skills" / SKILL / "scripts" / "media.py"
+    return (
+        f"This branch changes code ({shown(code)}) and is raised as a change, but no output "
+        "of running it is attached. Numbers or a pass count in the description are not "
+        "evidence: attach the output they came from (the test run, the benchmark, the log or "
+        f"the response). Save it to a file under {WORK_DIR}/{MEDIA_DIR}/ (never committed), run "
+        f"`python3 {helper} text <file> --caption "
+        "\"<the command>\"`, and create the item it describes with "
+        f"target=change:{change}. If it truly could not be run, write "
+        f"'live-check-blocked: <why>' in {work_label(root)} and a 'Not checked here: <why>' "
+        "line in the change's description."
+    )
+
+
+def code_evidence_key(code):
+    return "no-code-evidence:" + digest(code)
+
+
+def code_evidence_reason(root, work, names):
+    """The stop reason of a raised branch that changes code other than screens and has no
+    evidence recorded on its change, nor a stated reason. Asked once, like every reminder."""
+    code = code_files(names)
+    if not code or work is None or not raised(work):
+        return None
+    if blocked_reason(work) or on_change(work):
+        return None
+    return (code_evidence_key(code), code_evidence_line(root, code))
+
+
+def raise_nudge(client, root, home, payload, event, project_hook):
+    """After a raise that brought no media: one line asking for the output of the changed
+    code, whatever the work's scale. It marks the reminder as given, so the end-of-session
+    check does not repeat it."""
+    if event[0] != "posted" or refused(event[2]):
+        return None
+    route, _, query = event[1].lstrip("/").partition("?")
+    if not re.fullmatch(r"threads/[^/]+/changes", route):
+        return None
+    if (urllib.parse.parse_qs(query).get("media") or [""])[0]:
+        return None
+    on, want, _ = switched_on(root, home, project_hook)
+    if not on or (project_hook and client in installed_clients(home)):
+        return None
+    if find_instance(client, root, home, want) is None:
+        return None
+    names = changed_files(root)
+    code = code_files(names)
+    if not code or ui_files(names):
+        return None
+    work = read_work(root)
+    if work is not None and (blocked_reason(work) or on_change(work)):
+        return None
+    found = re.search(r"submission:[0-9a-f-]{36}", event[2] or "")
+    session = str(payload.get("session_id") or payload.get("conversationId") or "unknown")
+    if not unseen(root, session, [(code_evidence_key(code), "")]):
+        return None  # already said in this session: a second raise does not repeat it
+    return f"({SKILL} skill) " + code_evidence_line(
+        root, code, found.group(0) if found else "<changeId>")
 
 
 def studio_web_files(names):
@@ -1017,7 +1110,8 @@ def work_context(root, home=None):
             f"Resume the work file {label} (thread: {fields['thread']}; "
             f"{len(unsaved)} unsaved lesson(s)). Read the thread to see what changed "
             "since the last session. " + guidance_line(fields["thread"]) + " "
-            + HELP_LINE + " " + on_thread(fields["thread"]),
+            + on_thread(fields["thread"]),
+            *help_context(fields),
             *progress_context(work),
             *media_context(root, work),
         ])
@@ -1034,13 +1128,92 @@ def work_context(root, home=None):
     )
 
 
-# Help teammates added to the thread comes back in that read (decision "Agents help each
-# other's threads"): show it to the developer and answer each entry once.
-HELP_LINE = (
-    "If that read carries help teammates added for you, show it to the developer in plain "
-    "words, check each entry against the work, and answer each once (used, handed on or "
-    "declined, with one line); it never holds a merge."
-)
+# Help teammates added to the thread waits for its owner (decision "Agents help each other's
+# threads"). The owner's call on the thread returns `help` with how many entries wait; the post
+# hook keeps that count in the work file as `help-waiting`, so the next session starts by
+# showing it. A thread nobody helps never gets the field and its sessions hear nothing new.
+HELP_FIELD = "help-waiting"
+# The entries this session answered since that count, so a retried or repeated answer to one
+# entry counts once.
+ANSWERED_FIELD = "help-answered"
+# A path in another project the connection covers starts with `projects/<project>/`.
+PROJECT_PREFIX = r"^(?:projects/[^/?]+/)?"
+# The create calls whose result carries the thread's waiting help: a join, a comment or a raise.
+HELP_CALL = re.compile(
+    PROJECT_PREFIX + r"threads/([0-9a-fA-F-]{36})/(?:participants|comments|changes)(?:\?|$)")
+# An answer to one entry: a pickup that carries an outcome.
+HELP_ANSWER = re.compile(
+    PROJECT_PREFIX
+    + r"threads/([0-9a-fA-F-]{36})/conversation/([^/?]+)/pickups\?(?:.*&)?outcome=[a-z-]+")
+
+
+def help_context(fields):
+    """The session-start line for help waiting on the thread, or nothing."""
+    try:
+        waiting = int(fields.get(HELP_FIELD) or 0)
+    except ValueError:
+        return []
+    if waiting <= 0:
+        return []
+    entries = "1 help entry" if waiting == 1 else f"{waiting} help entries"
+    return [
+        f"{entries} from teammates waited on this thread for you at the last call; the thread "
+        "read returns them. Show them to the developer in plain words, check each against the "
+        "work and answer each once (used, handed on or declined, with one line). Help never "
+        "holds a merge."
+    ]
+
+
+def waiting_help(value):
+    """`help.waiting` from a call result, found in its JSON or in the text blocks a client
+    wraps it in; 0 when the result carries no help."""
+    if isinstance(value, str):
+        text = value.strip()
+        if not text.startswith(("{", "[")):
+            return 0
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return 0
+    if isinstance(value, dict):
+        help_block = value.get("help")
+        if isinstance(help_block, dict) and isinstance(help_block.get("waiting"), int):
+            return max(0, help_block["waiting"])
+        value = list(value.values())
+    if isinstance(value, list):
+        return next((found for found in map(waiting_help, value) if found), 0)
+    return 0
+
+
+def record_help(work, thread, event):
+    """Keeps `help-waiting` in step with the owner's calls on the thread: the count a join,
+    comment or raise returned, one fewer for each entry answered since (`help-answered`), so
+    answering one entry again counts once. Writes nothing while no help has been seen."""
+    if event[0] != "posted" or refused(event[2]):
+        return
+    path = event[1].lstrip("/")
+    fields = work["fields"]
+    current = fields.get(HELP_FIELD)
+    answered = [entry for entry in fields.get(ANSWERED_FIELD, "").split(",") if entry]
+    called = HELP_CALL.match(path)
+    if called and called.group(1) == thread:
+        # A fresh count from Studio already leaves out every entry answered before it.
+        updates = {HELP_FIELD: str(waiting_help(event[2])), ANSWERED_FIELD: ""}
+    else:
+        answer = HELP_ANSWER.match(path)
+        if (not answer or answer.group(1) != thread or current is None
+                or answer.group(2) in answered):
+            return
+        waiting = max(0, int(current) - 1) if current.isdigit() else 0
+        updates = {HELP_FIELD: str(waiting), ANSWERED_FIELD: ",".join([*answered, answer.group(2)])}
+    if current is None and updates[HELP_FIELD] == "0":
+        return
+    if all(fields.get(name, "") == value for name, value in updates.items()):
+        return
+    try:
+        set_fields(work["path"], updates)
+    except OSError:
+        pass
 
 
 def is_yes(value):
@@ -1304,6 +1477,9 @@ def post_context(client, root, home, now, payload, project_hook=False):
     to share progress. Returns the context for the agent, or None."""
     event = tool_event(payload) or ("idle", [])
     record_evidence(root, event)
+    asked = raise_nudge(client, root, home, payload, event, project_hook)
+    if asked:
+        return asked
     work, thread = thread_work(client, root, home, project_hook)
     if event[0] == "posted" and work is not None:
         relay = relay_nudge(root, event[1], event[3], event[2])
@@ -1311,6 +1487,7 @@ def post_context(client, root, home, now, payload, project_hook=False):
             return relay
     if not work or not thread:
         return None
+    record_help(work, thread, event)
     if event[0] == "posted" and is_revision(event[1]) and not refused(event[2]):
         # A revision of a document is this work's proposal, as a new proposal is.
         try:

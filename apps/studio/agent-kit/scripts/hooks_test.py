@@ -532,7 +532,7 @@ class WorkFileTest(Base):
 
     def test_evidence_nag_needs_a_ui_file_a_raise_and_no_evidence(self):
         self.raised_work_file()
-        self.write("server/src/lib.rs")
+        self.write("docs/guide.md")
         self.write("web/src/Page.test.tsx")
         self.assertIsNone(self.run_hook("stop"))
         # A ticked checkbox alone is no longer evidence; a recorded before and after on the
@@ -590,6 +590,86 @@ class WorkFileTest(Base):
         reason = self.run_hook("stop")["reason"]
         self.assertIn("are on the thread, but not on the change", reason)
 
+    def test_media_text_turns_raw_output_into_a_page_the_instance_accepts(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "kit_media", hooks.KIT_ROOT / "skills" / hooks.SKILL / "scripts" / "media.py")
+        media = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(media)
+        out = self.repo / "out.txt"
+        out.write_text("running 2 tests\n\x1b]0;title\x07\x1b]8;;https://x.test\x1b\\"
+                       "\x1b[32mtest a ... ok\x1b[0m\x1b]8;;\x1b\\\n<b>&x</b>\n")
+        made = media.text_page(str(out), "cargo test <store>")
+        self.assertEqual(made["type"], "text/html")
+        page = Path(made["file"]).read_text()
+        self.assertTrue(page.startswith("<!doctype html>"))
+        self.assertIn("<title>cargo test &lt;store&gt;</title>", page)
+        self.assertIn("<pre>running 2 tests\ntest a ... ok\n&lt;b&gt;&amp;x&lt;/b&gt;</pre>", page)
+        self.assertIn(f"size={len(page.encode())}&sha256=", made["query"])
+        out.write_text(" \n")
+        with self.assertRaises(media.Refused):
+            media.text_page(str(out), "empty")
+
+    def test_code_files_leave_out_screens_prose_tests_and_inert_files(self):
+        names = ["crates/adam-session/src/session/delivery_state.rs",
+                 "managed-releases/release_check_runner.py", "distribution/install.sh",
+                 "apps/agent/Cargo.toml", "README.md", "web/src/Page.tsx", "Cargo.lock",
+                 "crates/adam-session/tests/delivery_journal_prefix.rs", ".gitignore",
+                 "src/store_tests.rs", "docs/flow.png"]
+        self.assertEqual(hooks.code_files(names), names[:4])
+
+    def test_stop_reminds_once_for_a_raised_code_change_without_output(self):
+        self.raised_work_file()
+        self.write("server/src/lib.rs")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("changes code (server/src/lib.rs)", reason)
+        self.assertIn("Numbers or a pass count in the description are not evidence", reason)
+        self.assertIn("media.py text <file>", reason)
+        self.assertIsNone(self.run_hook("stop"))
+        # Evidence on the change, or a stated reason, answers it; so does not being raised.
+        self.raised_work_file(media="evidence-on-change: yes")
+        self.assertIsNone(self.run_hook("stop", session="s2"))
+        self.raised_work_file(media="live-check-blocked: needs the release host")
+        self.assertIsNone(self.run_hook("stop", session="s3"))
+        self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
+        self.assertIsNone(self.run_hook("stop", session="s4"))
+
+    def raise_call(self, query="", reply=None, session="s1"):
+        thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
+        change = "submission:15039ed0-58f1-8691-94fa-9a67d61b7687"
+        return self.run_hook(
+            "post", session=session, tool_name="mcp__foundry__create",
+            tool_input={"path": f"threads/{thread}/changes?key=k&branch=feature{query}",
+                        "body": "What changed."},
+            tool_response=reply or {"changeId": change, "state": "pending"})
+
+    def test_a_raise_of_backend_code_without_media_is_reminded_once_and_never_refused(self):
+        self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
+        self.write("server/src/lib.rs")
+        out = self.raise_call()
+        context = out["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn("decision", out)
+        self.assertIn("changes code (server/src/lib.rs)", context)
+        self.assertIn("target=change:submission:15039ed0-58f1-8691-94fa-9a67d61b7687", context)
+        self.assertIn("under .hamster-oss/media/", context)
+        # A second raise in the same session does not repeat it; a new session hears it once.
+        self.assertIsNone(self.raise_call())
+        # Said at the raise, so the end of the session does not say it again.
+        self.write(
+            ".hamster-oss/work.md",
+            "# Fix\nscale: small\nchange: https://foundry.tryhamster.dev/#releases?change=c1\n")
+        self.assertIsNone(self.run_hook("stop"))
+        self.assertIsNotNone(self.raise_call(session="s2"))
+
+    def test_a_raise_with_media_a_refused_raise_or_docs_only_gets_no_reminder(self):
+        self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
+        self.write("server/src/lib.rs")
+        self.assertIsNone(self.raise_call("&media=m1"))
+        self.assertIsNone(self.raise_call(reply={"error": {"code": "conflict"}}))
+        (self.repo / "server/src/lib.rs").unlink()
+        self.write("docs/guide.md")
+        self.assertIsNone(self.raise_call())
+
     def test_media_calls_record_the_evidence_in_the_work_file(self):
         self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
         thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
@@ -626,7 +706,7 @@ class WorkFileTest(Base):
     def test_a_raised_server_change_does_not_ask_for_the_web_build(self):
         self.raised_work_file()
         self.write("apps/studio/server/src/lib.rs")
-        self.assertIsNone(self.run_hook("stop"))
+        self.assertNotIn("npm run build", self.run_hook("stop")["reason"])
 
     def test_the_web_build_nag_waits_until_the_change_is_raised(self):
         self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
@@ -749,6 +829,65 @@ class ProgressTest(Base):
     def shared(self, path, at=NOW, reply='{"entryId":"e1"}'):
         return self.post(at, tool_name="mcp__foundry__create", tool_input={"path": path},
                          tool_response=reply)
+
+    def test_start_shows_help_waiting_only_when_the_last_call_returned_some(self):
+        self.work()
+        self.assertNotIn("help entr", self.context())
+        self.assertNotIn("help teammates", self.context())
+        # A solo thread: a comment whose result carries no help writes nothing.
+        self.shared(f"threads/{THREAD}/comments?key=c0")
+        self.assertNotIn("help-waiting", self.fields())
+        # The owner's join returns help, wrapped in the text block a client gives it.
+        help_reply = json.dumps({"threadId": THREAD, "help": {
+            "answer": "Teammates added help", "entries": [{"entryId": "e1"}], "waiting": 2}})
+        self.shared(f"threads/{THREAD}/participants?key=j1",
+                    reply=[{"type": "text", "text": help_reply}])
+        self.assertEqual(self.fields()["help-waiting"], "2")
+        text = self.context(session="s2")
+        self.assertIn("2 help entries from teammates waited on this thread", text)
+        self.assertIn("answer each once (used, handed on or declined", text)
+        # Help on another thread, a refused call or a plain pickup change nothing.
+        other = "11111111-2222-3333-4444-555555555555"
+        self.shared(f"threads/{other}/comments?key=c1", reply=help_reply.replace('"waiting": 2', '"waiting": 5'))
+        self.shared(f"threads/{THREAD}/comments?key=c2",
+                    reply='{"error":{"code":"forbidden","message":"no"}}')
+        self.shared(f"threads/{THREAD}/conversation/e9/pickups?key=p0")
+        self.assertEqual(self.fields()["help-waiting"], "2")
+        # Each answer counts one down; the last brings the line to nothing.
+        self.shared(f"threads/{THREAD}/conversation/e1/pickups?key=p1&outcome=used")
+        self.assertIn("1 help entry from teammates", self.context(session="s3"))
+        self.shared(f"threads/{THREAD}/conversation/e2/pickups?key=p2&outcome=declined",
+                    reply='{"pickedUp":true}')
+        self.assertEqual(self.fields()["help-waiting"], "0")
+        self.assertNotIn("help entr", self.context(session="s4"))
+        # A later raise that returns help again sets the count from it.
+        self.shared(f"threads/{THREAD}/changes?key=r1&repository=x&branch=feature&head=abc",
+                    reply=help_reply.replace('"waiting": 2', '"waiting": 1'))
+        self.assertEqual(self.fields()["help-waiting"], "1")
+
+    def test_help_waiting_follows_project_paths_and_counts_each_entry_once(self):
+        self.work()
+        help_reply = json.dumps({"help": {"waiting": 2}})
+        project = "projects/6347876f-a50f-4660-8610-786d3694b582"
+        # A call in another project the connection covers counts as on the thread.
+        self.shared(f"{project}/threads/{THREAD}/comments?key=c1", reply=help_reply)
+        self.assertEqual(self.fields()["help-waiting"], "2")
+        # A retried answer, or a second answer to the same entry, counts once.
+        for key in ("p1", "p1", "p2"):
+            self.shared(f"{project}/threads/{THREAD}/conversation/e1/pickups?key={key}&outcome=used")
+        self.assertEqual(self.fields()["help-waiting"], "1")
+        self.assertIn("1 help entry from teammates", self.context(session="s2"))
+        # The other entry still counts.
+        self.shared(f"threads/{THREAD}/conversation/e2/pickups?key=p3&outcome=declined",
+                    reply='{"pickedUp":true}')
+        self.assertEqual(self.fields()["help-waiting"], "0")
+        # A fresh count starts the answered list again: Studio's count already leaves them out.
+        self.shared(f"threads/{THREAD}/changes?key=r1&repository=x&branch=feature&head=abc",
+                    reply=json.dumps({"help": {"waiting": 1}}))
+        self.assertEqual(self.fields()["help-waiting"], "1")
+        self.assertEqual(self.fields().get("help-answered", ""), "")
+        self.shared(f"threads/{THREAD}/conversation/e3/pickups?key=p4&outcome=used")
+        self.assertEqual(self.fields()["help-waiting"], "0")
 
     def test_start_says_join_first_until_joined_and_never_raise_early(self):
         text = self.context()

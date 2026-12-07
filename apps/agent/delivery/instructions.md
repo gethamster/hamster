@@ -61,6 +61,9 @@ operationId and the recovery notice as `message`. A member's question about the 
 People comment on the thread, and team_status lists them. When you act on one (pass it to
 the session in delivery_run, change the work for it, or decide not to act on it), mark it
 with pickup_comment, so its author sees the delivery sandbox took it into account.
+A help entry is a teammate's fact or fix for this thread: check it against the work, then
+answer it once with pickup_comment and an outcome: used, handed-on (note: the member or
+thread it went to) or declined (note: why, in one line). Help never holds completion.
 
 A question is one line of at most 140 characters with two to four options. Ask one only
 for what a member must decide; a design choice the session can make goes up as its

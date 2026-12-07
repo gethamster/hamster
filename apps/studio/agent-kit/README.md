@@ -16,7 +16,7 @@ that adds the repository's own rules) and runs these hooks from its own
 
 | Path | What it is |
 |---|---|
-| `skills/hamster-oss/` | The generic skill: `SKILL.md`, `references/` (setup, notes, claims, media, thread-writing, pre-raise-review), `scripts/media.py` (describes a screenshot before it is shared) and `agents/openai.yaml`. No repository, instance or oss-system path. |
+| `skills/hamster-oss/` | The generic skill: `SKILL.md`, `references/` (setup, notes, claims, media, thread-writing, pre-raise-review), `scripts/media.py` (describes a screenshot before it is shared, and turns raw text output into a page that can be attached as evidence) and `agents/openai.yaml`. No repository, instance or oss-system path. |
 | `scripts/hooks.py` | The session hooks (`start`, `stop`) and `signed-in`, `repos`, `install`, `uninstall`, `doctor`, `git-credential`, `git-logout`. Standard-library Python 3.9+. |
 | `scripts/kit.py` | `install`, `uninstall` and `doctor` for one client, run from a built kit. |
 | `scripts/git_credential.py` | The Git credential helper for the instance's Our Git: browser or device sign-in, keychain storage, doctor's Git checks. |
@@ -58,6 +58,24 @@ gets the refusal in its own shape (`permissionDecision: deny`, Cursor's `permiss
 Antigravity's `decision: deny`). It never runs inside a delivery sandbox, and any error lets
 the edit through.
 
+## Evidence on a raised change
+
+The kit asks for more than an instance's own evidence check: every change that touches code
+or configuration carries the real output of running it, and an instance never has to
+enforce that. Two reminders, each given at most once per session, neither a refusal:
+
+- **After a raise** (`hooks.py post` on `create threads/<threadId>/changes`) that passes no
+  `&media=`, when the branch changes code other than screens and the work file records no
+  evidence on the change: one line asking for the output of the test run, benchmark or
+  command, with the `media.py text` call that turns it into an item. It works whatever the
+  work's scale, and with no work file.
+- **At the end of the session** (`hooks.py stop`), the same line once for a raised branch,
+  unless the raise already said it. A branch that changes screens keeps its own reminder (a
+  before and an after).
+
+Prose, tests, lock files, ignore and licence files, pictures and fonts need nothing. A
+`live-check-blocked: <why>` line in the work file answers either reminder.
+
 ## Progress on the thread
 
 People follow work on its thread, so the hooks keep a session's thread current while it
@@ -95,6 +113,13 @@ works, not only at close-out. They speak only when the work file names a thread 
     (about 2 ms more in a joined checkout, nothing elsewhere), so the reminder comes at
     most once every 30 minutes, stays quiet while the session shares, and is off until it joined.
     `HAMSTER_OSS_IDLE_MINUTES` changes the 30 minutes for both checks (live tests use 1).
+  - help teammates left for the thread's owner (decision "Agents help each other's
+    threads"): the owner's join, comment or raise on the thread returns `help` with how many
+    entries wait, and the hook keeps that count as `help-waiting` in the work file; each
+    entry answered since (a pickup with an `outcome`) counts one down once, however often it
+    is answered (`help-answered`). Paths under `projects/<project>/` count the same. The next **session start** then says
+    how many wait and to show and answer them. While no help was ever returned the field is
+    never written and nothing new is said, so a solo session sees no change.
   Nudge bookkeeping is kept in `.hamster-oss/.progress.json`.
 - **Stop** blocks once per session and reason when the session has not joined, or when the
   branch has a commit of its own and nothing reached the thread since that commit.

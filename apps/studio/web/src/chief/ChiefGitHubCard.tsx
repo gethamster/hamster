@@ -8,7 +8,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { RepositoryPicker, type PickedRepository } from "../components/RepositoryPicker";
 import {
-  connectGitHubInstallations, linkGitHubAccount, loadGitHubAccount, loadGitHubProject, selectProjectRepositories,
+  connectGitHubInstallations, gitHubConnectionErrorMessage, linkGitHubAccount, loadGitHubAccount, loadGitHubProject, selectProjectRepositories, takeChiefGitHubReturnError,
   type GitHubAccountData, type GitHubNextStep, type GitHubOrganizationData, type GitHubProjectRepository,
 } from "../github";
 import { sendOnboardingEvent } from "../onboarding-beacon";
@@ -57,22 +57,28 @@ export function ChiefGitHubCard({
   provider,
   sourceReady,
   ourGitCreationAvailable,
+  openPicker,
   newRepository: named,
   revision,
+  onSaved,
 }: {
   orgId: string;
   projectId: string;
   provider?: string;
   sourceReady?: boolean;
   ourGitCreationAvailable?: boolean;
+  openPicker?: boolean;
   newRepository?: NewGitHubRepository;
   revision?: number;
+  onSaved?: (savedRepos: string[]) => void;
 }) {
   const { session } = useAuth();
   const canConnect = !!session.organizations.find(org => org.id === orgId)?.canManageOrganization;
   const [view, setView] = useState<View | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [picking, setPicking] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  // `null`: follow `openPicker` default; `true`/`false`: explicitly opened/dismissed by the viewer.
+  const [picking, setPicking] = useState<boolean | null>(null);
   // `null`: follow the default (open automatically when the picker has no unselected repos left on the project's account).
   const [adding, setAdding] = useState<boolean | null>(null);
   const [creatingOurGit, setCreatingOurGit] = useState(false);
@@ -80,18 +86,27 @@ export function ChiefGitHubCard({
   const [baseBranch, setBaseBranch] = useState("main");
   const createOpId = useRef<string | null>(null);
   const [createdRepo, setCreatedRepo] = useState<{ name: string; branch: string } | null>(null);
+  const [continuedCreatedRepo, setContinuedCreatedRepo] = useState(false);
+  const [savedRepos, setSavedRepos] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const mounted = useRef(true);
   const pending = useRef(false);
+  const pendingNewRepo = useRef(false);
   const loading = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const returnedError = takeChiefGitHubReturnError();
+    if (returnedError) setError(returnedError);
+  }, []);
 
   async function refresh(): Promise<View | undefined> {
     loading.current?.abort();
     const controller = new AbortController();
     loading.current = controller;
     const { signal } = controller;
+    if (mounted.current) setRefreshing(true);
     try {
       const next: View = await loadGitHubProject(orgId, projectId, signal).then(
         data => ({ kind: "project" as const, data }),
@@ -106,14 +121,28 @@ export function ChiefGitHubCard({
       return next;
     } catch (failure) {
       if (mounted.current && !signal.aborted) setLoadError(userMessage(failure));
+    } finally {
+      if (mounted.current && loading.current === controller) setRefreshing(false);
     }
   }
+
+  useEffect(() => {
+    if (openPicker) setPicking(null);
+  }, [openPicker, revision]);
 
   useEffect(() => {
     mounted.current = true;
     if (provider === "our_git") return;
     void refresh();
-    const onFocus = () => { if (document.visibilityState === "visible" && !pending.current) void refresh(); };
+    const onFocus = () => {
+      if (document.visibilityState === "visible" && !pending.current) {
+        if (pendingNewRepo.current) {
+          pendingNewRepo.current = false;
+          setPicking(true);
+        }
+        void refresh();
+      }
+    };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     return () => {
@@ -128,7 +157,7 @@ export function ChiefGitHubCard({
   async function act(operation: () => Promise<string | void>, toastId: string) {
     if (pending.current) return;
     pending.current = true;
-    setBusy(true); setError(""); setNotice("");
+    setBusy(true); setError(""); setNotice(""); setSavedRepos([]);
     let said: string | void = "";
     try {
       const outcome = await runAction(async () => { said = await operation(); }, { toastId, onFormError: text => { if (mounted.current) setError(text); } });
@@ -139,18 +168,42 @@ export function ChiefGitHubCard({
     }
   }
 
-  /** Every GitHub page opens in the authorization popup: its landing closes it and this card reads again, so the person stays in the chat. */
-  function authorize(url: string | Promise<string>, toastId: string, onDone = () => { void refresh(); }) {
-    const flow = authorizeInPopup(url, onDone);
+  /** OAuth flows open in the authorization popup: its Studio landing reports success or an error code over BroadcastChannel and closes. */
+  function authorize(
+    url: string | Promise<string>,
+    toastId: string,
+    onDone: (result?: { type: "error"; code: string; scope?: string }) => void = () => { void refresh(); },
+  ) {
+    const flow = authorizeInPopup(url, result => {
+      if (result?.type === "error") {
+        if (mounted.current) setError(gitHubConnectionErrorMessage(result.code, result.scope === "organization"));
+        void refresh();
+        return;
+      }
+      onDone(result);
+    });
     void act(async () => { await flow; }, toastId);
   }
-  const install = (url: string) => { sendOnboardingEvent("github_setup_started", { orgId, projectId }); authorize(url, "chief-github:install"); };
+  /** GitHub's app install/configure page does not redirect back to Studio: always open it in a new tab so a blocked popup never replaces Chief's tab or leaks listeners. */
+  const install = (url: string) => {
+    sendOnboardingEvent("github_setup_started", { orgId, projectId });
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
   const connectInstallations = () => {
     sendOnboardingEvent("github_setup_started", { orgId, projectId });
     const connected = view?.kind === "project" ? view.data.installations.length : 0;
-    // A newly connected account closes "add another account", so the person lands on the picker with its repositories.
+    const prevReposCount = view?.kind === "project" ? view.data.repositories.length : 0;
+    // A newly connected account or newly shared repositories closes "add another account", so the person lands on the picker with the updated list.
     authorize(connectGitHubInstallations(orgId).then(r => r.redirectUrl), "chief-github:connect", () => {
-      void refresh().then(next => { if (mounted.current && next?.kind === "project" && next.data.installations.length > connected) setAdding(false); });
+      void refresh().then(next => {
+        if (
+          mounted.current
+          && next?.kind === "project"
+          && (next.data.installations.length > connected || next.data.repositories.length > prevReposCount)
+        ) {
+          setAdding(false);
+        }
+      });
     });
   };
   const linkAccount = () => authorize(linkGitHubAccount().then(r => r.redirectUrl), "chief-github:account");
@@ -170,6 +223,7 @@ export function ChiefGitHubCard({
     });
     if (mounted.current) {
       setCreatedRepo({ name, branch });
+      setContinuedCreatedRepo(false);
       setCreatingOurGit(false);
       createOpId.current = null;
     }
@@ -177,7 +231,12 @@ export function ChiefGitHubCard({
   }
 
   if (createdRepo) {
-    return <Card title="Built-in Git" description={`${createdRepo.name} · ${createdRepo.branch}`} status={<Connected />} />;
+    return <Card title="Built-in Git" description={`${createdRepo.name} · ${createdRepo.branch}`} status={<Connected />}>
+      {!continuedCreatedRepo && onSaved && <Section className="flex flex-wrap items-center justify-between gap-2">
+        <p role="status" className="m-0 text-xs text-muted-foreground">Built-in Git repository created and connected.</p>
+        <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => { setContinuedCreatedRepo(true); onSaved([createdRepo.name]); }}>Continue with Chief</Button>
+      </Section>}
+    </Card>;
   }
   if (provider === "our_git") {
     if (sourceReady === false) {
@@ -185,17 +244,19 @@ export function ChiefGitHubCard({
     }
     return <Card title="Built-in Git" description={`This project keeps its code in ${PRODUCT_NAME}.`} status={<Connected />} />;
   }
-  if (!view) {
-    return <Card title={loadError ? "Source status unavailable" : "Checking Source…"} busy={!loadError}
-      description={loadError && <span role="alert" className="text-destructive">{loadError}</span>}
-      status={loadError && <Button type="button" size="sm" variant="secondary" onClick={() => void refresh()}>Try again</Button>} />;
-  }
   const feedback = (loadError || error || notice) && <Section>
     {loadError && <p role="alert" className="m-0 text-xs text-destructive">{loadError}</p>}
     {error && <p role="alert" className="m-0 text-xs text-destructive">{error}</p>}
-    {notice && <p role="status" className="m-0 text-xs text-muted-foreground">{notice}</p>}
+    {notice && <div className="flex flex-wrap items-center justify-between gap-2">
+      <p role="status" className="m-0 text-xs text-muted-foreground">{notice}</p>
+      {savedRepos.length > 0 && onSaved && <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => {
+        const repos = savedRepos;
+        setSavedRepos([]);
+        onSaved(repos);
+      }}>Continue with Chief</Button>}
+    </div>}
   </Section>;
-  const builtInGitSection = ourGitCreationAvailable && view.kind === "project" && (
+  const builtInGitSection = ourGitCreationAvailable && view?.kind !== "member" && (
     creatingOurGit ? <Section>
       <form className="grid gap-2.5" onSubmit={event => { event.preventDefault(); void act(createOurGitRepository, "chief-source:our-git-create"); }}>
         <div className="grid gap-2 sm:grid-cols-2">
@@ -221,23 +282,44 @@ export function ChiefGitHubCard({
       <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setError(""); setCreatingOurGit(true); }}>Create repository</Button>
     </Section>
   );
+  if (!view) {
+    return <Card title={loadError ? "Source status unavailable" : "Checking Source…"} busy={!loadError || refreshing}
+      description={loadError && <span role="alert" className="text-destructive">{loadError}</span>}
+      status={loadError && <Button type="button" size="sm" variant="secondary" disabled={refreshing || busy} onClick={() => void refresh()}>Try again</Button>}>
+      {loadError && builtInGitSection}
+      {loadError && error && <Section><p role="alert" className="m-0 text-xs text-destructive">{error}</p></Section>}
+    </Card>;
+  }
   const configured = view.kind === "project" ? view.data.configured : view.account.configured;
   if (!configured) {
     const unusable = view.kind === "project" ? view.data.unusable : view.account.unusable;
+    const retryable = Boolean(unusable && /try again/i.test(unusable));
+    const retryButton = retryable ? <Button type="button" size="sm" variant="secondary" disabled={busy || refreshing} onClick={() => void refresh()}>Try again</Button> : undefined;
     if (builtInGitSection) {
-      return <Card busy={busy} title="Built-in Git or GitHub" description={unusable ?? `GitHub is not set up on this ${PRODUCT_NAME} installation yet. You can create a Built-in Git repository here.`}>
+      return <Card busy={busy || refreshing} title="Built-in Git or GitHub" description={unusable ?? `GitHub is not set up on this ${PRODUCT_NAME} installation yet. You can create a Built-in Git repository here.`} status={retryButton}>
         {builtInGitSection}
         {feedback}
       </Card>;
     }
-    return <Card title="GitHub is not set up" description={unusable ?? `An administrator of this ${PRODUCT_NAME} installation sets up the GitHub app.`} />;
+    return <Card busy={busy || refreshing} title={retryable ? "GitHub is unavailable" : "GitHub is not set up"} description={unusable ?? `An administrator of this ${PRODUCT_NAME} installation sets up the GitHub app.`} status={retryButton} />;
   }
 
   if (view.kind === "member") {
-    const login = view.account.account?.login;
+    const account = view.account.account;
+    const login = account?.login;
+    const needsReconnect = Boolean(account?.relinkToMint || account?.relinkToList);
+    const memberDescription = account?.relinkToMint
+      ? "Reconnect your GitHub account once. Until you do, repositories you added get no GitHub access."
+      : account?.relinkToList
+        ? "Reconnect your GitHub account once to list the repositories you can choose."
+        : "A member who manages this project’s repositories chooses them.";
     return <Card busy={busy} title={login ? `GitHub account ${login}` : "Connect your GitHub account"}
-      description="A member who manages this project’s repositories chooses them."
-      status={login ? <Connected /> : <Button type="button" size="sm" disabled={busy} onClick={linkAccount}>Connect</Button>}>
+      description={memberDescription}
+      status={needsReconnect
+        ? <Button type="button" size="sm" disabled={busy} onClick={linkAccount}>Reconnect</Button>
+        : login
+          ? <Connected />
+          : <Button type="button" size="sm" disabled={busy} onClick={linkAccount}>Connect</Button>}>
       {feedback}
     </Card>;
   }
@@ -253,7 +335,7 @@ export function ChiefGitHubCard({
   const owner = (key: string) => choices.find(r => String(r.id) === key)?.installationId;
   const approvals = data.githubWaitingAuthorizations?.filter(item => item.organizationId === orgId && waitingForGitHub(item.githubNextStep, now)) ?? [];
   const needsInstallation = data.installations.length === 0 || current.some(r => r.waiting === "installation_not_connected" || r.waiting === "installation_gone");
-  const canPick = !data.repositoriesUnavailable && choices.length > 0;
+  const canPick = choices.length > 0;
   // A chosen repository that gets no GitHub access is not connected: the person sees why and can choose again.
   const ready = !needsInstallation && !data.linkToListRepositories && current.length > 0 && !current.some(r => r.waiting);
   // The repository the person named to Chief, once GitHub shares it with the app: chosen in the picker, ready to save.
@@ -261,11 +343,9 @@ export function ChiefGitHubCard({
   const fresh = named?.name ? choices.find(r => !current.some(item => item.id === r.id)
     && current.every(item => item.installationId === r.installationId)
     && r.fullName.toLowerCase() === `${named.owner ?? r.fullName.split("/")[0]}/${named.name}`.toLowerCase()) : undefined;
-  const picker = picking || !!fresh || (!ready && !needsInstallation && !data.linkToListRepositories && canPick);
-  const warnings = [
-    ...(data.repositoriesUnavailable ? ["Some installations’ repositories couldn’t be loaded from GitHub."] : []),
-    ...current.filter(r => !waitingForGitHub(r.nextStep, now)).flatMap(r => waitingLine(r) ?? []),
-  ];
+  const openPickerActive = picking ?? Boolean(openPicker);
+  const picker = (openPickerActive && canPick) || !!fresh || (!ready && !needsInstallation && !data.linkToListRepositories && canPick);
+  const waitingWarnings = current.filter(r => !waitingForGitHub(r.nextStep, now)).flatMap(r => waitingLine(r) ?? []);
   // Nothing shared yet: GitHub's install page also shares more repositories with an installed app.
   const noneShared = !needsInstallation && !data.linkToListRepositories && !data.repositoriesUnavailable && !choices.length;
   // Another account's install and connect, offered from the picker while no other GitHub step is on screen.
@@ -276,9 +356,13 @@ export function ChiefGitHubCard({
   );
   const showAddAccount = adding ?? (picker && canPick && canAdd && noMoreOnAccount);
   const accounts = data.installations.filter((item, index, all) => item.newRepositoryUrl && all.findIndex(other => other.account === item.account) === index);
-  // The account the person named, when it is connected; otherwise every connected account.
+  // The account the person named, when it is connected; otherwise the project's active installation when repos are already connected; otherwise every connected account.
   const owned = accounts.filter(item => item.account.toLowerCase() === named?.owner?.toLowerCase());
-  const newRepositoryAccounts = owned.length ? owned : accounts;
+  const activeInstallationIds = new Set(current.map(r => r.installationId));
+  const activeAccounts = current.length > 0 && !named?.owner
+    ? accounts.filter(item => activeInstallationIds.has(item.id))
+    : [];
+  const newRepositoryAccounts = owned.length ? owned : activeAccounts.length ? activeAccounts : accounts;
   const offerNew = (adding !== true || !!named) && !fresh && newRepositoryAccounts.length > 0
     && (named ? !needsInstallation : picker || (!ready && !needsInstallation && !data.linkToListRepositories));
 
@@ -291,7 +375,7 @@ export function ChiefGitHubCard({
     });
     const saved = await selectProjectRepositories(orgId, projectId, repositories);
     await refresh();
-    if (mounted.current) { setPicking(false); setAdding(null); }
+    if (mounted.current) { setPicking(false); setAdding(null); setSavedRepos(saved.repositories); }
     return saved.repositories.length ? `Saved ${saved.repositories.join(", ")}.` : "No repositories selected.";
   }
 
@@ -304,7 +388,7 @@ export function ChiefGitHubCard({
     : ready ? current.map(r => `${r.fullName} · ${r.baseBranch ?? r.defaultBranch}`).join(", ")
     : noneShared ? "No repositories are shared with the GitHub app yet. Share some on GitHub, or install the app on another account."
     : null;
-  const status = ready ? (picking ? undefined : <><Connected />{canPick && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setError(""); setPicking(true); }}>Change</Button>}</>)
+  const status = ready ? (picker ? undefined : <><Connected />{canPick && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setError(""); setNotice(""); setSavedRepos([]); setPicking(true); }}>Change</Button>}</>)
     : data.linkToListRepositories ? <Button type="button" size="sm" disabled={busy} onClick={linkAccount}>Connect</Button>
     : undefined;
 
@@ -326,10 +410,16 @@ export function ChiefGitHubCard({
     </ol>
   </Section>;
 
-  return <Card busy={busy} title={title} description={description} status={status}>
+  return <Card busy={busy || refreshing} title={title} description={description} status={status}>
     {approvals.map(item => <Section key={item.organizationId}><p role="status" className="m-0 text-xs">{item.githubNextStepAdvice}</p></Section>)}
     {(needsInstallation || noneShared) && !approvals.length && installActions}
-    {warnings.length > 0 && <Section>{warnings.map(line => <p key={line} role="alert" className="m-0 text-xs text-destructive">{line}</p>)}</Section>}
+    {(data.repositoriesUnavailable || waitingWarnings.length > 0) && <Section className="grid gap-1.5">
+      {data.repositoriesUnavailable && <div className="flex flex-wrap items-center justify-between gap-2">
+        <p role="alert" className="m-0 text-xs text-destructive">Some installations’ repositories couldn’t be loaded from GitHub.</p>
+        <Button type="button" size="sm" variant="secondary" disabled={busy || refreshing} onClick={() => void refresh()}>Try again</Button>
+      </div>}
+      {waitingWarnings.map(line => <p key={line} role="alert" className="m-0 text-xs text-destructive">{line}</p>)}
+    </Section>}
     {picker && canPick && <Section>
       <RepositoryPicker key={fresh ? fresh.id : "current"} legend="GitHub repositories for this project" busy={busy}
         repositories={choices.map(r => ({ key: String(r.id), fullName: r.fullName, defaultBranch: r.defaultBranch, locked: r.locked }))}
@@ -341,13 +431,14 @@ export function ChiefGitHubCard({
         onSave={chosen => void act(() => save(chosen), "chief-github:select")}
         onCancel={() => { setPicking(false); setAdding(null); setError(""); }} />
     </Section>}
-    {picker && canPick && showAddAccount && canAdd && addAccount}
+    {((picker && canPick && showAddAccount) || adding === true) && canAdd && addAccount}
     {offerNew && <Section className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
       <span>{named ? "New repository:" : "Starting fresh?"}</span>
       {newRepositoryAccounts.map(item => <Button key={item.id} type="button" size="sm" variant="outline" nativeButton={false} role="link"
-        render={<a href={newRepositoryUrl(item.newRepositoryUrl!, named?.name)} target="_blank" rel="noopener noreferrer" />}>
+        render={<a href={newRepositoryUrl(item.newRepositoryUrl!, named?.name)} target="_blank" rel="noopener noreferrer" onClick={() => { pendingNewRepo.current = true; }} />}>
         {named?.name ? `Create ${named.name} on ${item.account}` : `New repository on ${item.account}`}<ExternalLink aria-hidden /></Button>)}
       <span>{named && "Create it on GitHub, then choose it here. "}{PRODUCT_NAME} adds a first commit to an empty repository.</span>
+      {named && canAdd && <span>Don’t see it after creating?{" "}<Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => setAdding(true)}>Share it with the app</Button></span>}
     </Section>}
     {!ready && current.length === 0 && builtInGitSection}
     {feedback}
@@ -383,7 +474,7 @@ function useNamedRepository(named: string | undefined) {
 
 function Card({ title, description, status, busy = false, children }: { title: string; description?: ReactNode; status?: ReactNode; busy?: boolean; children?: ReactNode }) {
   return <section data-chief-github-card aria-label="Source" aria-busy={busy} className="mt-2 w-full overflow-hidden rounded-lg border border-border bg-card text-foreground">
-    <div className="flex items-center gap-3 px-3.5 py-3">
+    <div className="flex flex-wrap items-center gap-3 px-3.5 py-3">
       <FolderGit2 className="size-5 shrink-0 text-muted-foreground" aria-hidden />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="text-sm leading-snug font-medium">{title}</span>
