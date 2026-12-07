@@ -76,7 +76,8 @@ impl InvocationKey {
             "answered" => digest(&status["answeredRequests"]),
             "completed" => digest(&status["result"]),
             "failed" => digest(&status["error"]),
-            "cancelled" => digest(&status["cancellation"]),
+            // One event per cancel: `stopped` turning true later is not a new report.
+            "cancelled" => digest(&status["cancellation"]["cancelledAt"]),
             _ => String::new(),
         };
         let progress = match status["progress"]["summary"].as_str() {

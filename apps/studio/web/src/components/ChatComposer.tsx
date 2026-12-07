@@ -35,14 +35,17 @@ type ChatComposerProps = {
    * The caller offers it for an empty draft and keeps it while its confirmation is open. A person's
    * edit (typing, paste, drop, a file added) closes the confirmation, so a field they write in sits
    * beside Send; text the caller puts back (a refused message) leaves it open.
-   * Enter never sends or stops while it is present.
+   * Enter never sends or stops while it is present. With `onStop` instead of a confirmation, the
+   * stop button stops at once.
    */
-  stopAction?: {
-    disabled?: boolean;
-    confirming: boolean;
-    onConfirmingChange: (confirming: boolean) => void;
-    confirmation: ReactNode;
-  };
+  stopAction?:
+    | {
+        disabled?: boolean;
+        confirming: boolean;
+        onConfirmingChange: (confirming: boolean) => void;
+        confirmation: ReactNode;
+      }
+    | { disabled?: boolean; onStop: () => void };
   textareaRef?: Ref<HTMLTextAreaElement>;
   textareaProps?: Omit<
     TextareaHTMLAttributes<HTMLTextAreaElement>,
@@ -216,7 +219,8 @@ export function ChatComposer({
   );
   const hasFiles = (transfer: DataTransfer | null) => !!transfer && Array.from(transfer.types).includes("Files");
   /** A person's edit while the stop confirmation is open closes it; nothing is sent or stopped. */
-  const edited = () => { if (stopAction?.confirming) stopAction.onConfirmingChange(false); };
+  const confirmStop = stopAction && "confirmation" in stopAction ? stopAction : undefined;
+  const edited = () => { if (confirmStop?.confirming) confirmStop.onConfirmingChange(false); };
   return (
     <form
       ref={form}
@@ -323,14 +327,16 @@ export function ChatComposer({
           ref={submitButton}
           label={stopAction ? "Stop work" : submitLabel}
           disabled={stopAction ? stopAction.disabled : disabled || submitDisabled || !!recoveryAction || !ready}
-          stop={stopAction && { expanded: stopAction.confirming, onSelect: () => stopAction.onConfirmingChange(true) }}
+          stop={stopAction && (confirmStop
+            ? { expanded: confirmStop.confirming, onSelect: () => confirmStop.onConfirmingChange(true) }
+            : { onSelect: () => { if ("onStop" in stopAction) stopAction.onStop(); } })}
         />
         </InputGroupAddon>
-        {stopAction && (
+        {confirmStop && (
           // Placed against the whole bar, end-aligned at the stop button's corner, so the text field is never covered.
           <ConfirmPopover button={submitButton} anchor={() => submitButton.current?.closest("[data-slot=input-group]") ?? null} popupRef={liftAboveConfirmation}
-            open={stopAction.confirming} onOpenChange={stopAction.onConfirmingChange} label="Stop work" side="top" align="end">
-            {stopAction.confirmation}
+            open={confirmStop.confirming} onOpenChange={confirmStop.onConfirmingChange} label="Stop work" side="top" align="end">
+            {confirmStop.confirmation}
           </ConfirmPopover>
         )}
       </InputGroup>
