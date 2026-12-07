@@ -174,6 +174,7 @@ export function whyText(item: unknown): string;
 export function inlineText(value: unknown): string;
 export function guidanceCard(data: unknown): GuidanceCard;
 export function cardKind(result: ToolResultLike | null | undefined, tool: string): string;
+export function isChatGPTHost(openai: unknown): boolean;
 export function isFullLayout(hostContext: unknown, entrypoint: boolean, chatgpt: boolean): boolean;
 export function hostShowsTitle(hostContext: unknown, entrypoint: boolean, chatgpt: boolean): boolean;
 export function isEntrypoint(tool: string, input: unknown, result: ToolResultLike | null | undefined): boolean;
@@ -205,6 +206,7 @@ export const CARD_WORDS: {
   awaitingYourDecisionBy: (actor: string) => string;
   appliesTo: string;
   allDecisions: string;
+  openAll: (total: number) => string;
   why: string;
   relations: string;
   activity: string;

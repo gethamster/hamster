@@ -176,11 +176,12 @@ export function CardFrame({ full, studioUrl, studioLabel = "Open in Hamster", re
   </div>;
 }
 
-/** Inline lists show three rows, then eight with Show more. `showAll` offers fullscreen instead, when the host has it. */
+/** Inline lists show three rows, then eight with Show more. With `showAll` the rest is fullscreen when the host has it,
+ * else no action: the card's Studio link leads to the rest. */
 export function useRowLimit(count: number, showAll = false) {
   const [more, setMore] = useState(false);
   const limit = more ? MORE_ROWS : INLINE_ROWS;
-  const action = count > limit && ((showAll && showAllAction()) || (!more && { label: "Show more", onClick: () => setMore(true) }));
+  const action = count > limit && (showAll ? showAllAction() : !more && { label: "Show more", onClick: () => setMore(true) });
   return { limit, action };
 }
 

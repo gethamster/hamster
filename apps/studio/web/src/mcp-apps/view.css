@@ -431,7 +431,7 @@ button.mcp-apps-chip {
 }
 /* A list row's subtitle wraps rather than ellipsize, so "Awaiting your decision · Sarah Chen" keeps the name; a long
    reason still ends after two lines. A subtitle led by an avatar stays a row and clamps its text. */
-:is(.mcp-apps-card, .mcp-apps-full) :is(.list-row-subtitle:not(.list-row-subtitle-lead), .list-row-subtitle-lead > .list-row-subtitle-text) {
+:is(.mcp-apps-card, .mcp-apps-full) :is(.list-row-subtitle:not(:has(> .mcp-apps-avatar)), .list-row-subtitle:has(> .mcp-apps-avatar) > span:not(.mcp-apps-avatar, .sr-only)) {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
