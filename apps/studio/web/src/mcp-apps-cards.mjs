@@ -130,12 +130,16 @@ export function rowMeta(row, canDecide, locale = undefined, now = new Date()) {
   return { text: why, name: why, person: null };
 }
 
-/** open_decisions' decisions in the server's order. `total` counts its rows before the server's limit. */
+/** Decisions in the server's order: open_decisions, or find_decisions when the result names its query (a host that
+ * kept the tool list from before find_decisions stopped drawing a card). `total` counts open_decisions' rows before the
+ * server's limit. */
 export function decisionsCard(data) {
   const source = object(data);
   const decisions = list(source.decisions).map(decisionRow);
   return {
     kind: "decisions",
+    mode: typeof source.query === "string" ? "find" : "open",
+    query: text(source.query),
     decisions,
     total: typeof source.total === "number" ? source.total : decisions.length,
     canDecide: source.canDecide === true,
@@ -839,8 +843,10 @@ export function guidanceCard(data) {
   };
 }
 
-// Before a result arrives (and on a refusal, which declares no kind) the tool that opened the view decides.
-const TOOL_KINDS = { open_decisions: "decisions", show_decision: "decision", capture: "capture", show_thread: "thread", show_message: "message", get_guidance: "guidance" };
+// Before a result arrives (and on a refusal, which declares no kind) the tool that opened the view decides. A retired card
+// keeps its entry while hosts can hold the tool list that still binds it to this view: find_decisions draws no card now,
+// and its result declares no kind. Drop the entry with the next view version (AGENTS.md).
+const TOOL_KINDS = { open_decisions: "decisions", find_decisions: "decisions", show_decision: "decision", capture: "capture", show_thread: "thread", show_message: "message", get_guidance: "guidance" };
 
 /** Which card to draw: the kind the result declares, else the tool the host names. Either may be absent. */
 export function cardKind(result, tool) {
@@ -976,11 +982,6 @@ const HOST_REFUSED = "host_refused";
 /** The result of a call the host refused to run. */
 export function hostRefused() {
   return { isError: true, structuredContent: { error: { code: HOST_REFUSED } } };
-}
-
-/** Whether a card is the error a host refusal (`hostRefused`) becomes, as opposed to a failure Studio reported. */
-export function isHostRefusal(card) {
-  return card?.kind === "error" && card.code === HOST_REFUSED;
 }
 
 /** The code of a tool call the host or the person cancelled before it returned. */

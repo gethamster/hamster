@@ -1609,6 +1609,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Update,
+            format!("discovery/{I}/cancellation?key=stop-ask-1"),
+            None,
+            "chief.cancel",
+            json!({"invocationId":I,"operationId":"stop-ask-1"}),
+        ),
+        (
+            Verb::Update,
             format!("discovery/{I}/requests/scope-choice/dismissal"),
             None,
             "chief.dismiss",

@@ -10,7 +10,9 @@ use std::time::Duration;
 use studio_core::turn_failure::TurnFailure;
 use tokio::time::Instant;
 
+mod cancel;
 mod liveness;
+pub(crate) use cancel::cancel as cancel_ask;
 pub(crate) use liveness::{LOST_AFTER, NOT_DELIVERED, NOT_SENT, SILENT_AFTER, UNCONFIRMED};
 
 const POLL_AFTER_MS: u64 = 2000;
@@ -129,6 +131,47 @@ async fn owned(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Uuid>
     }
     scoped(state, grant, id).await?;
     Ok(id)
+}
+
+/// The ask a cancel may stop, and the asker it is read and stopped as: the caller's own ask,
+/// or, for an admin of this instance, another member's ask in the connection's project.
+async fn cancellable(state: &AppState, grant: &Grant, args: &Value) -> AppResult<(Uuid, Grant)> {
+    match owned(state, grant, args).await {
+        Ok(id) => return Ok((id, grant.clone())),
+        Err(AppError::NotFound) => {}
+        Err(error) => return Err(error),
+    }
+    let id = args["invocationId"]
+        .as_str()
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .ok_or(AppError::NotFound)?;
+    let asker: Option<Uuid> = sqlx::query_scalar("SELECT creator_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND project_id=$3 AND creation_operation LIKE 'mcp-invocation-%' AND NOT isolated")
+        .bind(id)
+        .bind(grant.org_id)
+        .bind(grant.project_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(asker) = asker else {
+        return Err(AppError::NotFound);
+    };
+    // The member's own admin role, which the connection's project scope cannot see.
+    match state
+        .authz
+        .across_projects()
+        .check(grant.actor_id, grant.org_id, grant.org_id, "manage_org")
+        .await
+    {
+        Ok(_) => Ok((
+            id,
+            Grant {
+                actor_id: asker,
+                ..grant.clone()
+            },
+        )),
+        // Another member's ask stays out of sight for everyone else.
+        Err(AppError::Forbidden | AppError::NotFound) => Err(AppError::NotFound),
+        Err(error) => Err(error),
+    }
 }
 
 /// The member's own ask started in Studio's chat, read for the chat bridge's events only: not
@@ -1011,7 +1054,20 @@ async fn invocation_with(
                 .collect::<Vec<_>>()
         );
     }
+    let cancelled = match ask {
+        Some(ask) => cancel::recorded(&state.pool, id, &ask.operation).await?,
+        None => None,
+    };
     match status(events, &requests) {
+        // A cancelled ask reads cancelled however its turn ended.
+        _ if cancelled.is_some() => {
+            let cancellation = cancelled.as_ref().expect("checked above");
+            for (field, content) in
+                cancel::fields(events, state.config.origin(), cancellation, grant.actor_id)
+            {
+                value[field] = content;
+            }
+        }
         _ if parked_on_ended => {
             value["status"] = json!("completed");
             value["result"] = json!({"text": format!("Chief asked a question that ended before it was answered. {}", ended_reason.unwrap_or_default().replace("Reply below to carry on", "Send a follow-up to carry on"))});
@@ -1091,7 +1147,10 @@ async fn invocation_with(
             }
         }
     }
-    if matches!(value["status"].as_str(), Some("completed" | "failed")) {
+    if matches!(
+        value["status"].as_str(),
+        Some("completed" | "failed" | "cancelled")
+    ) {
         let started =
             observed_threads(state, grant.org_id, id, events, state.config.origin()).await?;
         if !started.is_empty() {
@@ -1519,25 +1578,28 @@ pub(super) async fn execute(
             }
         }
         "chief.cancel" => {
-            let id = owned(state, grant, args).await?;
-            let current = invocation(state, grant, id, None).await?;
-            if matches!(
-                current["status"].as_str(),
-                Some("completed" | "failed" | "cancelled")
-            ) {
-                return Ok(current);
-            }
-            // The route's general recovery (read it again, then retry) would loop: a retry is
-            // refused the same way until the ask finishes.
-            Err(AppError::ConflictWithRecovery {
-                message:
-                    "This ask is still running. A running Discovery ask cannot be stopped yet."
-                        .into(),
-                recovery: format!(
-                    "Do not retry the cancel. Wait for the ask to finish: read discovery/{id}. \
-                     To change its course, send a follow-up after it finishes: message discovery/{id}?key=<key>."
-                ),
-            })
+            let (id, asker) = cancellable(state, grant, args).await?;
+            // An admin acts on another member's ask, which this connection's own scope does
+            // not show: `cancellable` checked the admin and the ask's project, so the ask is
+            // read and stopped as its asker would.
+            let unscoped;
+            let state = if asker.actor_id == grant.actor_id {
+                state
+            } else {
+                unscoped = AppState {
+                    authz: std::sync::Arc::new(state.authz.across_projects()),
+                    ..state.clone()
+                };
+                &unscoped
+            };
+            cancel_ask(
+                state,
+                &asker,
+                grant.actor_id,
+                id,
+                args["operationId"].as_str(),
+            )
+            .await
         }
         _ => Err(AppError::Invalid("Unsupported Chief operation.".into())),
     }
@@ -2074,6 +2136,7 @@ mod tests {
             at: chrono::Utc::now(),
             eve: format!("eve:browser:eve:op:{operation}"),
             queued: false,
+            withdrawn: false,
         };
         let mut deliveries = liveness::Deliveries {
             accepted: vec![delivery("first")],
@@ -2140,6 +2203,7 @@ mod tests {
             at: chrono::Utc::now(),
             eve: eve.into(),
             queued: false,
+            withdrawn: false,
         };
         let ask = delivery("eve:browser:eve:op:first");
         let deliveries = liveness::Deliveries {

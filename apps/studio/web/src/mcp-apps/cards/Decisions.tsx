@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { BackButton } from "@/components/BackButton";
 import { STANDING_GROUPS } from "../../knowledge.mjs";
-import { CARD_WORDS, cardModel, decisionContext, isHostRefusal, refreshedRow, type Card, type DecisionCard, type DecisionRow, type DecisionsCard, type ToolResultLike } from "../../mcp-apps-cards.mjs";
+import { CARD_WORDS, cardModel, decisionContext, refreshedRow, type Card, type DecisionCard, type DecisionRow, type DecisionsCard, type ToolResultLike } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { DecisionDetail } from "./Decision";
 import { EmptyList } from "@/components/EmptyList";
@@ -19,8 +19,9 @@ function groups(decisions: DecisionRow[]) {
 }
 
 function List({ card, rows, onOpen }: { card: DecisionsCard; rows: DecisionRow[]; onOpen?: (decision: DecisionRow) => void }) {
-  if (!rows.length) return <EmptyList message="No decisions yet. Ask to capture one from this chat." />;
+  if (!rows.length) return <EmptyList message={card.mode === "find" ? `No decisions mention "${card.query}".` : "No decisions yet. Ask to capture one from this chat."} />;
   const row = (decision: DecisionRow, grouped = false) => <DecisionListRow key={decision.id || decision.title} decision={decision} canDecide={card.canDecide} grouped={grouped} onOpen={onOpen} />;
+  if (card.mode === "find") return <Rows>{rows.map(decision => row(decision))}</Rows>;
   return <>{groups(rows).map(group => <Section key={group.label} label={group.label}><Rows>{group.rows.map(decision => row(decision, true))}</Rows></Section>)}</>;
 }
 
@@ -59,22 +60,24 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
   return <CardFrame full studioUrl={card.studioUrl}>
     <List card={card} rows={card.decisions.map(row => refreshedRow(row, reread[row.id]))} onOpen={open} />
     {card.total > card.decisions.length && <p className="mcp-apps-muted">Showing {card.decisions.length} of {card.total}. Open Hamster for the rest.</p>}
-    {!isHostRefusal(threads) && <Section label="Threads">
+    <Section label="Threads">
       {!threads || threads.kind === "loading" ? <Skeleton lines={2} />
         : threads.kind === "error" ? <ErrorState card={threads} />
         : threads.kind === "threads" && threads.threads.length ? <ThreadRows card={threads} limit={THREAD_ROWS} />
         : <EmptyList message="No threads yet. Ask for a change in this chat to start one." />}
-    </Section>}
+    </Section>
   </CardFrame>;
 }
 
 export function Decisions({ card, full }: { card: DecisionsCard; full: boolean }) {
-  const { limit, action } = useRowLimit(card.decisions.length, true);
-  if (full) return <DecisionsHome card={card} />;
-  const rows = card.decisions.slice(0, limit);
-  const rest = !action && card.total > rows.length;
-  return <CardFrame full={false} studioUrl={card.studioUrl}>
+  const find = card.mode === "find";
+  const { limit, action } = useRowLimit(card.decisions.length, !find);
+  if (full && !find) return <DecisionsHome card={card} />;
+  const rows = full ? card.decisions : card.decisions.slice(0, limit);
+  const rest = !find && !action && card.total > rows.length;
+  return <CardFrame full={full} studioUrl={card.studioUrl}>
+    {find && <h2 className="mcp-apps-title" dir="auto">Decisions about "{card.query}"</h2>}
     <List card={card} rows={rows} />
-    <Actions actions={[studioAction(card.studioUrl, rest ? CARD_WORDS.openAll(card.total) : undefined), action]} />
+    {!full && <Actions actions={[studioAction(card.studioUrl, rest ? CARD_WORDS.openAll(card.total) : undefined), action]} />}
   </CardFrame>;
 }

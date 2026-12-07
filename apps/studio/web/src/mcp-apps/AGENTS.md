@@ -53,7 +53,8 @@ pins), then its configured provider, then its registered name (`registered_kind`
   (`../mcp-apps-cards.mjs` `isChatGPTHost`), never by `window.openai` alone. A write the view makes
   needs a recent click in the card, and a read is documented to run without one
   ([Grok Bot's MCP page](https://docs.grok.com/grok-bot/mcp), MCP Apps); the fullscreen decisions page's own
-  `show_thread` read was still observed refused there.
+  `show_thread` read was observed refused there while it still drew that page inline. It no longer does
+  (`isFullLayout`), and the page keeps its Threads section on every host, showing a refusal as an error.
   Grok Bot also hears MCP Events ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Qualification).
 
 ## Decisions, and why
@@ -160,8 +161,12 @@ Link to the flow files from docs and reviews; never copy their text, which goes 
 - Tool copy says what each tool returns or does, then "Use this when…", in positive words; a sibling is named as
   the route for its case ("to look something up, use search or read"). Card
   descriptions end by saying card hosts show a card, since unpinned card hosts read the same text; `find_decisions`
-  draws none (`Card::draws`), so its description says to answer from the matches and open one with `show_decision`. Listed titles are
-  short actions; a card's own `title` is its tool's noun (`Card::title` in `mcp_apps.rs`), and `open_decisions` keeps its
+  draws none (`Card::draws`), so its description says to answer from the matches and open one with `show_decision`.
+  A retired card's view code stays while hosts can hold the old tool list: ChatGPT and Claude keep a connector's
+  tools until someone refreshes them, so `find_decisions` keeps its `TOOL_KINDS` entry and still draws a list there.
+  Remove such an entry with the next bump of `web/chatgpt-view-version`: the server then serves only the new view,
+  which no cached tool list names.
+  Listed titles are short actions; a card's own `title` is its tool's noun (`Card::title` in `mcp_apps.rs`), and `open_decisions` keeps its
   organization title for the sidebar. Every card route fits in ROUTING's first 219 characters (`mcp_apps::tests`
   `PREVIEW_CHARS`). The server instructions carry only what no description can. Rerun the golden prompts
   ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Golden prompts) after each change.

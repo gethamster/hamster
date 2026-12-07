@@ -294,6 +294,10 @@ Every Discovery ask from this session names the thread (its title and link), so 
 works in its context. Chief cannot put documents on a thread itself: when the ask's result
 lists documents in `published`, put each on the thread with
 `create threads/<threadId>/knowledge?key=<key>&document=<documentId>`.
+When the developer wants an ask of theirs stopped (it is on the wrong track, or no longer
+needed), cancel it: `update discovery/<invocationId>/cancellation?key=<key>`. Chief stops at
+once; what it already saved and the threads it started stay, and the result lists them.
+Follow up in the same conversation to carry on; do not open a second ask for the same thing.
 
 - **No plans.** Do not write or publish a plan: no Plan notes, no plan documents, and
   no planning stage before coding. Every published note becomes a permanent knowledge
