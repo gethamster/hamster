@@ -153,7 +153,8 @@ Link to the flow files from docs and reviews; never copy their text, which goes 
   are gated by `decides`.
 - Tool copy says what each tool returns or does, then "Use this when…", in positive words; a sibling is named as
   the route for its case ("to look something up, use search or read"). Card
-  descriptions end by saying card hosts show a card, since unpinned card hosts read the same text. Listed titles are
+  descriptions end by saying card hosts show a card, since unpinned card hosts read the same text; `find_decisions`
+  draws none (`Card::draws`), so its description says to answer from the matches and open one with `show_decision`. Listed titles are
   short actions; a card's own `title` is its tool's noun (`Card::title` in `mcp_apps.rs`), and `open_decisions` keeps its
   organization title for the sidebar. Every card route fits in ROUTING's first 219 characters (`mcp_apps::tests`
   `PREVIEW_CHARS`). The server instructions carry only what no description can. Rerun the golden prompts

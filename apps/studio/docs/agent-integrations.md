@@ -128,7 +128,7 @@ Tool copy (titles, descriptions, the routing paragraph and the server instructio
 | then: What happened with PR #104? | `show_thread` with the id of the thread that opened it | `read threads/<threadId>` |
 | Is anyone already working on checkout retries? | `read threads?q=checkout retries` | `read threads?q=checkout retries` |
 | then: I'm on it from my laptop, branch ada/retries | `create threads/<threadId>/participants?key=<key>&branch=ada/retries` | `create threads/<threadId>/participants?key=<key>&branch=ada/retries` |
-| What did we decide about retries? | `find_decisions` | `search knowledge?q=retries` |
+| What did we decide about retries? | `find_decisions`, then an answer in words (it draws no card) | `search knowledge?q=retries` |
 | then: Open the first one | `show_decision` with its `document_id` | `read knowledge/<documentId>` |
 | then: Accept it | the card's Accept, or `update knowledge/<documentId>/decision` | `update knowledge/<documentId>/decision` |
 | What should I follow to build CSV export? | `get_guidance` | `search knowledge/context` |
