@@ -47,8 +47,12 @@ pins), then its configured provider, then its registered name (`registered_kind`
   Unpinned hosts get no routing paragraph and no card actions (`decides`). Grok Bot's desktop app has an MCP Apps
   host behind its own feature gate, and its backend decides per chat whether a connector's view is shown; when it
   is not, the model reads the tool result (JSON text, plus a plain next-step line for a thread, `server.rs`
-  `with_walkthrough`) and writes its own reply. Grok Bot also hears MCP Events
-  ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Qualification).
+  `with_walkthrough`) and writes its own reply. Its frames are inline only (`availableDisplayModes: ["inline"]`), grow
+  to the reported height, and carry a `window.openai` shim for Apps SDK views, so the view tells ChatGPT by its own
+  `setOpenInAppUrl` (`../mcp-apps-cards.mjs` `isChatGPTHost`), never by `window.openai` alone. A call the view makes
+  before a click in the card can be refused ([Grok Bot's MCP page](https://docs.grok.com/grok-bot/mcp), MCP Apps), so
+  an inline card draws nothing that needs one.
+  Grok Bot also hears MCP Events ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Qualification).
 
 ## Decisions, and why
 
