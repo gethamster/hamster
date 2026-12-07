@@ -348,7 +348,8 @@ pub(crate) fn private_conversation(conversation: &str) -> bool {
 
 /// The members of a private channel or group DM, app included, or `None` when anyone in the
 /// workspace can read it (a public channel) or it has more than `max` members. A private
-/// channel shared with another organization lists that organization's members too. Needs `channels:read`, `groups:read` and `mpim:read`.
+/// channel shared with another organization lists that organization's members too; one whose
+/// invite is still pending is refused, so it keeps links. Needs `channels:read`, `groups:read` and `mpim:read`.
 pub(crate) async fn private_members(
     token: &str,
     conversation: &str,
@@ -360,7 +361,8 @@ pub(crate) async fn private_members(
         json!({ "channel": conversation }),
     )
     .await?;
-    if !closed_audience(&info["channel"]) {
+    let channel = &info["channel"];
+    if !closed_audience(channel) || channel["is_pending_ext_shared"] == json!(true) {
         return Ok(None);
     }
     let mut members = Vec::new();
@@ -2138,6 +2140,67 @@ mod tests {
         assert!(
             !closed_audience(&json!({"is_private": false, "is_ext_shared": true})),
             "a public Slack Connect channel, like any public channel"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_private_channel_with_a_pending_connect_invite_keeps_media_as_links() {
+        use axum::{Json, Router, http::Uri};
+
+        let _env_guard = super::api::SLACK_API_URL_LOCK.lock().await;
+        let app = Router::new().fallback(move |uri: Uri, body: String| async move {
+            let fields: std::collections::HashMap<String, String> =
+                url::form_urlencoded::parse(body.as_bytes())
+                    .into_owned()
+                    .collect();
+            let channel = fields.get("channel").cloned().unwrap_or_default();
+            match uri.path().trim_start_matches('/') {
+                "conversations.info" => {
+                    let mut info = json!({"id": channel, "is_private": true});
+                    if channel == "CPENDING" {
+                        info["is_pending_ext_shared"] = json!(true);
+                    }
+                    Json(json!({"ok": true, "channel": info}))
+                }
+                "conversations.members" => {
+                    Json(json!({"ok": true, "members": ["UBOT", "U1"]}))
+                }
+                _ => Json(json!({"ok": true})),
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stub slack");
+        let base_url = format!("http://{}", listener.local_addr().expect("stub addr"));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: serialized by SLACK_API_URL_LOCK across the Slack stub tests.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+
+        let closed = super::private_members("xoxb-test", "CPRIVATE", 50).await;
+        let pending = super::private_members("xoxb-test", "CPENDING", 50).await;
+
+        // SAFETY: restore process environment after the stub calls complete.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+
+        assert_eq!(
+            closed.expect("plain private channel"),
+            Some(vec!["UBOT".to_owned(), "U1".to_owned()]),
+            "a plain private channel can still show media inline"
+        );
+        assert_eq!(
+            pending.expect("pending invite channel"),
+            None,
+            "a pending Slack Connect invite gets no inline media"
         );
     }
 
