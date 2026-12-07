@@ -18,10 +18,12 @@ mod own_app;
 pub(crate) mod repositories;
 mod source_hint;
 pub mod tokens;
+pub(crate) mod webhook;
 
 use crate::AppState;
 use axum::{
     Router,
+    extract::DefaultBodyLimit,
     routing::{delete, get, post},
 };
 
@@ -35,7 +37,9 @@ pub(crate) use flows::{LinkedAccount, also_linked_by, begin_install, begin_link,
 /// does not stop start-up: it is logged when the App is built, and settings and
 /// readiness report GitHub as unusable with the reason.
 pub fn start(public_origin: &str) -> anyhow::Result<()> {
-    app::GitHub::new(GitHubApp::source(public_origin)?, public_origin).install()
+    app::GitHub::new(GitHubApp::source(public_origin)?, public_origin)
+        .with_webhook_secret(app::GitHub::webhook_secret_from_env()?)
+        .install()
 }
 
 /// `https://github.com/<owner>/<repo>/pull/<n>` as (`owner/repo`, n).
@@ -54,6 +58,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/github/account/link", post(flows::link))
         .route("/api/v1/github/callback", get(flows::callback))
+        .route(
+            "/api/v1/github/webhook",
+            post(webhook::receive).layer(DefaultBodyLimit::max(webhook::BODY_LIMIT)),
+        )
         .route(
             "/api/v1/admin/github/app",
             get(own_app::show).put(own_app::put).delete(own_app::delete),

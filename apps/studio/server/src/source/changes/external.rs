@@ -18,12 +18,12 @@ use uuid::Uuid;
 
 /// An external Git host. One arm per adapter; Phase 1 has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Host {
+pub(crate) enum Host {
     Github,
 }
 
 impl Host {
-    pub(super) fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Github => "github",
         }
@@ -36,7 +36,7 @@ impl Host {
         }
     }
 
-    pub(super) fn change_id(self, repository_id: &str, number: &str) -> String {
+    pub(crate) fn change_id(self, repository_id: &str, number: &str) -> String {
         format!("{}:{repository_id}:{number}", self.name())
     }
 }
@@ -206,6 +206,7 @@ pub(super) async fn adopt_as(
          SET raised_by=excluded.raised_by,
              description=COALESCE(excluded.description,thread_external_changes.description),
              operation_id=excluded.operation_id,
+             closed_at=NULL,
              updated_at=now()
          WHERE thread_external_changes.thread_id=excluded.thread_id
          RETURNING description",
@@ -280,7 +281,7 @@ pub(super) async fn adopt_as(
                 "description": saved_description,
                 "headSha": adopt.head_sha,
             }),
-            operation: format!("change:raised:{change_id}:{}", adopt.head_sha),
+            operation: format!("change:raised:{project}:{change_id}:{}", adopt.head_sha),
         },
     )
     .await?;
@@ -367,7 +368,7 @@ async fn replayed(
 /// Records that the linked change is merged: once, whoever saw it first.
 /// Does not call `end_merged_in_tx`: a raised external change is not the thread's delivery branch.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn record_merged_in_tx(
+pub(crate) async fn record_merged_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     project: Uuid,
     host: Host,
@@ -380,7 +381,7 @@ pub(super) async fn record_merged_in_tx(
 ) -> AppResult<bool> {
     let updated: Option<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
         "UPDATE thread_external_changes x
-         SET merged_at=$5,updated_at=now()
+         SET merged_at=$5,closed_at=NULL,updated_at=now()
          FROM projects p
          WHERE p.id=x.project_id
            AND x.project_id=$1
@@ -418,7 +419,7 @@ pub(super) async fn record_merged_in_tx(
                 "description": description,
                 "headSha": head,
             }),
-            operation: format!("change:merged:{change_id}"),
+            operation: format!("change:merged:{project}:{change_id}"),
         },
     )
     .await?;
@@ -426,6 +427,122 @@ pub(super) async fn record_merged_in_tx(
         crate::thread_conversation::subscribe(tx, org, thread_id, &[actor], Reason::Decided)
             .await?;
     }
+    Ok(true)
+}
+
+/// Records that an adopted external change was closed without merging.
+/// Never marks the change merged or completes the thread, and never overwrites an already-merged change.
+pub(crate) async fn record_closed_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    project: Uuid,
+    host: Host,
+    repository: &str,
+    change: &str,
+    closed_at: DateTime<Utc>,
+) -> AppResult<bool> {
+    let result = sqlx::query(
+        "UPDATE thread_external_changes
+         SET closed_at=$5,updated_at=now()
+         WHERE project_id=$1
+           AND provider=$2
+           AND external_repository_id=$3
+           AND external_change_id=$4
+           AND merged_at IS NULL
+           AND closed_at IS NULL",
+    )
+    .bind(project)
+    .bind(host.name())
+    .bind(repository)
+    .bind(change)
+    .bind(closed_at)
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Clears `closed_at` when a previously closed external change is reopened, restoring it to pending.
+pub(crate) async fn record_reopened_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    project: Uuid,
+    host: Host,
+    repository: &str,
+    change: &str,
+) -> AppResult<bool> {
+    let result = sqlx::query(
+        "UPDATE thread_external_changes
+         SET closed_at=NULL,updated_at=now()
+         WHERE project_id=$1
+           AND provider=$2
+           AND external_repository_id=$3
+           AND external_change_id=$4
+           AND merged_at IS NULL
+           AND closed_at IS NOT NULL",
+    )
+    .bind(project)
+    .bind(host.name())
+    .bind(repository)
+    .bind(change)
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Records an idempotent `change`/`updated` thread entry when a new head is pushed to an open
+/// adopted external change, keyed by project + change id + head SHA.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn record_updated_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    project: Uuid,
+    host: Host,
+    repository: &str,
+    change: &str,
+    title: &str,
+    head: &str,
+    previous_head: Option<&str>,
+) -> AppResult<bool> {
+    let row: Option<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
+        "SELECT x.thread_id,p.org_id,x.description
+         FROM thread_external_changes x
+         JOIN projects p ON p.id=x.project_id
+         WHERE x.project_id=$1
+           AND x.provider=$2
+           AND x.external_repository_id=$3
+           AND x.external_change_id=$4
+           AND x.merged_at IS NULL
+           AND x.closed_at IS NULL",
+    )
+    .bind(project)
+    .bind(host.name())
+    .bind(repository)
+    .bind(change)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((thread_id, org, description)) = row else {
+        return Ok(false);
+    };
+    let change_id = host.change_id(repository, change);
+    crate::thread_conversation::record(
+        tx,
+        Entry {
+            org,
+            project: Some(project),
+            thread: Some(thread_id),
+            actor: None,
+            kind: "change",
+            subject: Some(Subject::Change(&change_id)),
+            addressed: Vec::new(),
+            body: None,
+            data: json!({
+                "state": "updated",
+                "title": title,
+                "description": description,
+                "headSha": head,
+                "previousHeadSha": previous_head,
+            }),
+            operation: format!("change:updated:{project}:{change_id}:{head}"),
+        },
+    )
+    .await?;
     Ok(true)
 }
 

@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 mod accepted;
 pub(crate) mod cache;
-mod external;
+pub(crate) mod external;
 mod github;
 pub(crate) use github::thread_merge as github_thread_merge;
 #[cfg(test)]

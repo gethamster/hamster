@@ -343,6 +343,14 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<C
             studio.env(name, value);
         }
     }
+    for name in [
+        "STUDIO_GITHUB_WEBHOOK_SECRET",
+        "STUDIO_GITHUB_WEBHOOK_SECRET_FILE",
+    ] {
+        if let Some(value) = env::var_os(name) {
+            studio.env(name, value);
+        }
+    }
     // With the App in sandbox access, Studio gets none of its settings and learns
     // it from access (`access.rs`); some of them would stop Studio's startup.
     if !access::github_access_mode() {

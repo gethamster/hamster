@@ -77,7 +77,7 @@ static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
  (SELECT COALESCE(jsonb_agg(jsonb_build_object('state',c.state,'by',c.requested_by)),'[]'::jsonb) FROM (\
      SELECT l.state,l.requested_by FROM (SELECT DISTINCT ON (repository_id,source_branch) state,requested_by,source_branch FROM source_submissions WHERE thread_id=w.thread_id ORDER BY repository_id,source_branch,created_at DESC,id DESC) l WHERE l.state IN ('pending','held','approved') OR (l.state='merged' AND l.source_branch IS NOT NULL) \
      UNION ALL \
-     SELECT CASE WHEN x.merged_at IS NULL THEN 'pending' ELSE 'merged' END AS state,x.raised_by AS requested_by FROM thread_external_changes x WHERE x.thread_id=w.thread_id\
+     SELECT CASE WHEN x.merged_at IS NULL THEN 'pending' ELSE 'merged' END AS state,x.raised_by AS requested_by FROM thread_external_changes x WHERE x.thread_id=w.thread_id AND (x.merged_at IS NOT NULL OR x.closed_at IS NULL)\
  ) c) AS changes \
  FROM team_work w \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \

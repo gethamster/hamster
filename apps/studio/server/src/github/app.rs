@@ -74,6 +74,9 @@ pub(crate) struct GitHub {
     app: RwLock<Option<Arc<GitHubApp>>>,
     lookup: Option<Lookup>,
     origin: String,
+    /// Shared secret for verifying GitHub `X-Hub-Signature-256` webhook deliveries.
+    /// Never logged or returned.
+    webhook_secret: Option<String>,
     /// The last lookup. Only one runs at a time: callers during one wait for
     /// it and share its answer.
     last: tokio::sync::Mutex<Last>,
@@ -148,6 +151,33 @@ pub(crate) fn install_test_app(app: Arc<GitHubApp>) -> TestAppGuard {
     TestAppGuard { previous }
 }
 
+#[cfg(test)]
+static TEST_WEBHOOK_SECRET: RwLock<Option<Option<String>>> = RwLock::new(None);
+
+/// Installs a fixture webhook secret (or explicit `None` for unconfigured) until dropped.
+#[cfg(test)]
+pub(crate) struct TestWebhookSecretGuard {
+    previous: Option<Option<String>>,
+}
+
+#[cfg(test)]
+impl Drop for TestWebhookSecretGuard {
+    fn drop(&mut self) {
+        *TEST_WEBHOOK_SECRET
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = self.previous.take();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn install_test_webhook_secret(secret: Option<String>) -> TestWebhookSecretGuard {
+    let mut slot = TEST_WEBHOOK_SECRET
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let previous = slot.replace(secret);
+    TestWebhookSecretGuard { previous }
+}
+
 impl GitHub {
     /// The App from `source`, for this Studio at `origin`.
     pub(crate) fn new(source: Source, origin: &str) -> Self {
@@ -167,8 +197,51 @@ impl GitHub {
             app: RwLock::new(app),
             lookup,
             origin: origin.trim_end_matches('/').to_owned(),
+            webhook_secret: None,
             last: tokio::sync::Mutex::default(),
         }
+    }
+
+    /// Attach the configured GitHub webhook secret, if any.
+    pub(crate) fn with_webhook_secret(mut self, secret: Option<String>) -> Self {
+        self.webhook_secret = secret.filter(|s| !s.is_empty());
+        self
+    }
+
+    /// Read `STUDIO_GITHUB_WEBHOOK_SECRET_FILE` or `STUDIO_GITHUB_WEBHOOK_SECRET`.
+    pub(crate) fn webhook_secret_from_env() -> anyhow::Result<Option<String>> {
+        Self::webhook_secret_from(var)
+    }
+
+    fn webhook_secret_from(lookup: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<String>> {
+        let get = |name: &str| {
+            lookup(name)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
+        if let Some(path) = get("STUDIO_GITHUB_WEBHOOK_SECRET_FILE") {
+            let value = std::fs::read_to_string(&path)
+                .map_err(|_| anyhow::anyhow!("STUDIO_GITHUB_WEBHOOK_SECRET_FILE is not readable"))?;
+            let trimmed = value.trim().to_owned();
+            return Ok((!trimmed.is_empty()).then_some(trimmed));
+        }
+        Ok(get("STUDIO_GITHUB_WEBHOOK_SECRET"))
+    }
+
+    /// The configured GitHub webhook secret for this process, if any.
+    pub(crate) fn configured_webhook_secret() -> Option<String> {
+        #[cfg(test)]
+        if let Some(secret) = TEST_WEBHOOK_SECRET
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return secret.filter(|s| !s.is_empty());
+        }
+        GITHUB
+            .get()
+            .and_then(|github| github.webhook_secret.clone())
+            .filter(|s| !s.is_empty())
     }
 
     /// Set up once for the process; an error when it already was.

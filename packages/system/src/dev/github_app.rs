@@ -89,15 +89,40 @@ impl Options {
     }
 }
 
+fn public_webhook_url(origins: &[String]) -> Option<String> {
+    origins.iter().find_map(|origin| {
+        let parsed = url::Url::parse(origin).ok()?;
+        if parsed.scheme() != "https" {
+            return None;
+        }
+        let host = parsed.host_str()?;
+        if matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") {
+            return None;
+        }
+        Some(format!("{}/api/v1/github/webhook", origin.trim_end_matches('/')))
+    })
+}
+
 /// The App System needs ([`system_github_authority::manifest`]), returning its
-/// code to this command's loopback listener.
+/// code to this command's loopback listener. When a public HTTPS origin is
+/// present, enables the `pull_request` webhook so adopted external PRs stay in
+/// sync in real time; local-only Apps omit `hook_attributes` because GitHub
+/// rejects non-public hook URLs.
 pub fn manifest(options: &Options) -> Value {
-    system_github_authority::manifest(
+    let mut manifest = system_github_authority::manifest(
         &options.name,
         &options.origins,
         &format!("http://127.0.0.1:{}/created", ports().github_callback),
         options.public,
-    )
+    );
+    if let Some(webhook_url) = public_webhook_url(&options.origins) {
+        manifest["hook_attributes"] = serde_json::json!({
+            "url": webhook_url,
+            "active": true,
+        });
+        manifest["default_events"] = serde_json::json!(["pull_request"]);
+    }
+    manifest
 }
 
 fn html_escape(value: &str) -> String {
@@ -202,13 +227,25 @@ pub fn run(layout: &Layout, local_origin: String, args: &[&str]) -> Result<()> {
     let secret = dir.join("client-secret");
     write_private(&key, &field("pem")?)?;
     write_private(&secret, &field("client_secret")?)?;
-    let settings = format!(
+    let mut settings = format!(
         "STUDIO_GITHUB_APP_ID={}\nSTUDIO_GITHUB_APP_SLUG={slug}\nSTUDIO_GITHUB_CLIENT_ID={}\nSTUDIO_GITHUB_CLIENT_SECRET_FILE={}\nSTUDIO_GITHUB_PRIVATE_KEY_FILE={}\n",
         field("id")?,
         field("client_id")?,
         secret.display(),
         key.display()
     );
+    if let Some(webhook_secret) = app["webhook_secret"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let webhook_file = dir.join("webhook-secret");
+        write_private(&webhook_file, webhook_secret)?;
+        settings.push_str(&format!(
+            "STUDIO_GITHUB_WEBHOOK_SECRET_FILE={}\n",
+            webhook_file.display()
+        ));
+    }
     write_private(&dir.join("studio.env"), &settings)?;
     let install = format!("https://github.com/apps/{slug}/installations/new");
     if options.includes(&local_origin) {
@@ -268,9 +305,19 @@ mod tests {
         );
         assert_eq!(manifest["request_oauth_on_install"], false);
         assert!(manifest.get("setup_url").is_none());
-        // GitHub refuses a hook URL it cannot reach (localhost), active or not.
-        assert!(manifest.get("hook_attributes").is_none());
+        // Hosted public HTTPS origin registers the pull_request webhook;
+        // local-only Apps omit hook_attributes because GitHub refuses localhost URLs.
+        assert_eq!(
+            manifest["hook_attributes"],
+            json!({
+                "url": "https://studio.example.test/api/v1/github/webhook",
+                "active": true
+            })
+        );
+        assert_eq!(manifest["default_events"], json!(["pull_request"]));
         let local_only = super::manifest(&Options::parse(&["--local"], local.clone()).unwrap());
+        assert!(local_only.get("hook_attributes").is_none());
+        assert_eq!(local_only["default_events"], json!([]));
         assert!(!local_only.to_string().contains("/webhook"));
         assert_eq!(
             manifest["default_permissions"],
