@@ -29,6 +29,9 @@ pub mod route {
     /// newer servers omit `levels` unless opted in, so older Studios with `deny_unknown_fields`
     /// keep deserializing `Decided` cleanly.
     pub const CHECKS_WITH_LEVELS: &str = "/v1/github/checks?levels=1";
+    /// `POST` opens a pull request on GitHub as the calling member ([`super::OpenPullRequest`],
+    /// interface level 3).
+    pub const PULLS: &str = "/v1/github/pulls";
 }
 
 /// A route with its `{name}` parameters filled in.
@@ -102,6 +105,14 @@ refusals! {
     CredentialAttached => "github_credential_attached",
     /// The member has not approved the device authorization yet: ask again later.
     DevicePending => "github_device_pending",
+    /// The member's stored GitHub credential cannot be renewed or GitHub
+    /// rejected it (401): the member links GitHub again.
+    MemberCredentialUnusable => "github_member_credential_unusable",
+    /// GitHub already has an open pull request for this head and base (422).
+    PullRequestExists => "github_pull_request_exists",
+    /// GitHub refused to open the pull request (422, for example no commits
+    /// ahead of base or branch missing).
+    PullRequestRefused => "github_pull_request_refused",
 }
 
 impl Refusal {
@@ -118,7 +129,10 @@ impl Refusal {
             Self::CodeRefused
             | Self::AppConnected
             | Self::CredentialAttached
-            | Self::DevicePending => StatusCode::CONFLICT,
+            | Self::DevicePending
+            | Self::MemberCredentialUnusable
+            | Self::PullRequestExists
+            | Self::PullRequestRefused => StatusCode::CONFLICT,
             Self::InvalidRequest | Self::AppRefused => StatusCode::BAD_REQUEST,
             Self::CredentialStoreFailed => StatusCode::BAD_GATEWAY,
         }
@@ -306,4 +320,29 @@ impl Links {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Repositories {
     pub repositories: Vec<Repository>,
+}
+
+/// `POST /v1/github/pulls`: open a pull request on GitHub as `member` (interface level 3).
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OpenPullRequest {
+    pub member: Uuid,
+    pub repository_id: u64,
+    /// Studio's GitHub API host; compared with sandbox access's own host and never dialled.
+    pub api: String,
+    pub full_name: String,
+    pub head: String,
+    pub base: String,
+    pub title: String,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+/// Answer from `POST /v1/github/pulls` (interface level 3).
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OpenedPullRequest {
+    pub number: u64,
+    pub url: String,
+    pub author_id: u64,
 }

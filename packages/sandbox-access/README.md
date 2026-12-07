@@ -813,6 +813,16 @@ as proof of a link.
   connected for the tenant; `DELETE` on it drops it from every member's reach.
   `GET /v1/github/links/{member}/installations/{id}/repositories` lists what that
   member reaches there, current names from GitHub.
+- `POST /v1/github/pulls` opens a pull request on GitHub as the named member
+  using their stored `github-user-<member>` provider token in the calling
+  tenant's gateway workspace (requested with a 60-second minimum remaining
+  lifetime so the gateway refreshes on demand). It validates all fields and
+  checks that `api` matches sandbox access's own GitHub API host before reading
+  any credential, does not require sandbox access to hold a GitHub App (so key
+  mode and access mode share one path), sends one fixed `POST /repos/{fullName}/pulls`
+  without retries or redirects, verifies both `base.repo.id` and `head.repo.id`
+  against `repositoryId`, drops the token, and never logs or returns the token
+  or GitHub's raw response body.
 
 ## Verification and limits
 

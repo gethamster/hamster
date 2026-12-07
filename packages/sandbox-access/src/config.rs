@@ -233,6 +233,10 @@ pub struct Config {
     /// The App loaded from `github_app` at startup.
     #[serde(skip)]
     pub github: Option<std::sync::Arc<system_github_authority::App>>,
+    /// Test-only GitHub API host override for key-mode tests where `github` is `None`.
+    #[cfg(test)]
+    #[serde(skip)]
+    pub github_api_override: Option<String>,
 }
 fn default_recheck() -> u64 {
     30

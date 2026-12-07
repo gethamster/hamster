@@ -310,7 +310,7 @@ pub(crate) async fn fixture() -> Fixture {
     );
     let state = ServerState {
         key: Arc::new(
-            jsonwebtoken::EncodingKey::from_ed_pem(
+            jsonwebtoken::EncodingKey::from_ec_pem(
                 &std::fs::read(&key).expect("valid test fixture"),
             )
             .expect("valid test fixture"),
@@ -370,7 +370,7 @@ pub(crate) async fn fixture() -> Fixture {
             Json(json!({"access_token":mint(&s,subject),"token_type":"Bearer"}))
         }))
         .route("/introspect", post(|State(s):State<ServerState>, axum::Form(form):axum::Form<std::collections::HashMap<String,String>>| async move {
-            let mut v=jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::EdDSA);v.set_audience(&["openshell"]);v.set_issuer(&[&s.issuer]);
+            let mut v=jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES384);v.set_audience(&["openshell"]);v.set_issuer(&[&s.issuer]);
             let token=jsonwebtoken::decode::<Value>(&form["token"],&jsonwebtoken::DecodingKey::from_jwk(&s.jwk).expect("valid test fixture"),&v).expect("valid test fixture");
             Json(json!({"active":true,"sub":token.claims["sub"]}))
         }))
@@ -517,6 +517,8 @@ pub(crate) async fn fixture() -> Fixture {
         authorization_recheck_seconds: 1,
         github_app: None,
         github: None,
+        #[cfg(test)]
+        github_api_override: None,
     };
     config.validate().expect("test fixture succeeds");
     let ca = std::fs::read(cert).expect("test fixture succeeds");
@@ -641,7 +643,7 @@ pub(crate) fn mint(state: &ServerState, subject: &str) -> String {
 
 /// Whether `token` is one of the fixture issuer's tokens and is past its expiry.
 fn expired(state: &ServerState, token: &str) -> bool {
-    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::EdDSA);
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES384);
     validation.set_audience(&["openshell"]);
     validation.validate_exp = false;
     let now = std::time::SystemTime::now()
@@ -658,7 +660,7 @@ fn expired(state: &ServerState, token: &str) -> bool {
 
 /// A token of the fixture issuer that lives `lifetime` seconds.
 pub(crate) fn mint_for(state: &ServerState, subject: &str, lifetime: u64) -> String {
-    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
+    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES384);
     header.kid = Some("test".into());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -727,7 +729,7 @@ async fn upstream(
         let header = request.headers()["authorization"]
             .to_str()
             .expect("test authorization");
-        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::EdDSA);
+        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES384);
         validation.set_audience(&["openshell"]);
         jsonwebtoken::decode::<Value>(
             header.strip_prefix("Bearer ").expect("bearer"),
@@ -1527,7 +1529,12 @@ async fn upstream(
                                 (
                                     credential.clone(),
                                     v::ProviderCredentialValue {
-                                        value: "synthetic-credential".into(),
+                                        value: provider
+                                            .credentials
+                                            .get(credential)
+                                            .filter(|value| !value.is_empty())
+                                            .cloned()
+                                            .unwrap_or_else(|| "synthetic-credential".into()),
                                         expiration_time: provider
                                             .credential_expiration_times
                                             .get(credential)

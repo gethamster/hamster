@@ -253,6 +253,12 @@ pub(super) fn from_refusal(refusal: Refusal) -> AppError {
                 .into(),
         ),
         Refusal::DevicePending => AppError::Conflict(DEVICE_PENDING.into()),
+        // Mapped on the pull-request creation path in Change 2; Studio does not
+        // call POST /v1/github/pulls yet at interface speaks = 1.
+        Refusal::MemberCredentialUnusable => AppError::ReauthenticationRequired,
+        Refusal::PullRequestExists | Refusal::PullRequestRefused => {
+            AppError::Conflict(refusal.code().into())
+        }
         Refusal::InvalidRequest => {
             AppError::Invalid("Sandbox access refused the GitHub request.".into())
         }
