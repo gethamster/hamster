@@ -76,7 +76,10 @@ async fn public_client(url: &Url) -> AppResult<reqwest::Client> {
         .map_err(|_| unavailable())
 }
 pub(super) async fn validate_hosted_server(target: &Url) -> AppResult<()> {
-    searx_client(target, false).await.map(|_| ())
+    searx_client(target, false)
+        .await
+        .map(|_| ())
+        .map_err(|_| invalid("Enter a public HTTPS SearXNG server address."))
 }
 async fn searx_client(target: &Url, private_allowed: bool) -> AppResult<reqwest::Client> {
     if !private_allowed {
@@ -436,7 +439,20 @@ mod tests {
                 .unwrap();
             let error = searx_client(&target, false).await.unwrap_err();
             assert_eq!(error.to_string(), searx_unavailable().to_string(), "{raw}");
-            validate_hosted_server(&target).await.unwrap_err();
+            use axum::response::IntoResponse;
+            let response = validate_hosted_server(&target)
+                .await
+                .unwrap_err()
+                .into_response();
+            assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                body["error"],
+                "Enter a public HTTPS SearXNG server address."
+            );
         }
         for status in [401, 402, 403, 404, 429, 500, 503] {
             let error = search_error(
