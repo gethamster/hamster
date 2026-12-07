@@ -27,7 +27,7 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
   busy: boolean;
   notes?: ReactNode;
   onSave: (chosen: PickedRepository[]) => void;
-  onCancel: () => void;
+  onCancel?: () => void;
 }) {
   const [chosen, setChosen] = useState<string[]>(() => initial.map(item => item.key));
   const [branches, setBranches] = useState<Record<string, string>>(() => Object.fromEntries(initial.map(item => [item.key, item.branch])));
@@ -107,6 +107,9 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
     </fieldset>
     {replaceNotice && <p role="status" className="m-0 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-300">{replaceNotice}</p>}
     {notes}
-    <SettingsActions><Button size="sm" type="submit" disabled={busy}>Save</Button><Button size="sm" variant="ghost" type="button" onClick={() => { setReplaceNotice(''); onCancel(); }}>Cancel</Button></SettingsActions>
+    <SettingsActions>
+      <Button size="sm" type="submit" disabled={busy}>Save</Button>
+      {onCancel && <Button size="sm" variant="ghost" type="button" onClick={() => { setReplaceNotice(''); onCancel(); }}>Cancel</Button>}
+    </SettingsActions>
   </form>;
 }

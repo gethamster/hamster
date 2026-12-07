@@ -40,12 +40,12 @@ const scenarios = [
   // The card shown at Send, then the reply's text, then Chief's Source result.
   { name: 'card at Send, then the reply', hint: true, turn: [...opening, [2500, text], [1200, source('source', 'source_readiness')], ...closing] },
 ];
-let scenario = scenarios[0], githubReads = 0, currentGithub = github, streamHandler = null, memberAccount = null, linkAccountCalls = 0;
+let scenario = scenarios[0], githubReads = 0, currentGithub = github, streamHandler = null, memberAccount = null, canManageOrg = true, linkAccountCalls = 0;
 const send = (res, body, status = 200) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); };
 const api = (req, res, next) => {
   const url = new URL(req.url, 'http://studio.test');
   const path = url.pathname;
-  if (path === '/auth/session') return send(res, { user: { id: 'card-user', name: 'Card test', email: null }, csrfToken: 'test', organizations: [{ id: 'org', name: 'Org', canManageOrganization: !memberAccount }], projects: [{ id: 'project', orgId: 'org', name: 'Project' }] });
+  if (path === '/auth/session') return send(res, { user: { id: 'card-user', name: 'Card test', email: null }, csrfToken: 'test', organizations: [{ id: 'org', name: 'Org', canManageOrganization: canManageOrg && !memberAccount }], projects: [{ id: 'project', orgId: 'org', name: 'Project' }] });
   if (!path.startsWith('/api/v1/')) return next();
   if (path.endsWith('/outbound-connections')) return send(res, { requests: [] });
   if (path === '/api/v1/intelligence/presentation') return send(res, { inputs: [], records: [] });
@@ -509,11 +509,23 @@ try {
     await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('connect github');
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     const log = page.getByRole('log', { name: 'Conversation', exact: true });
-    await log.getByRole('button', { name: 'Install on GitHub', exact: true }).click();
+    const installBtn = log.getByRole('button', { name: 'Install on GitHub', exact: true });
+    const connectBtn = log.getByRole('button', { name: 'Connect GitHub', exact: true });
+    await installBtn.waitFor();
+    await connectBtn.waitFor();
+    // Step 1 is primary initially, Step 2 is secondary initially.
+    assert.ok((await installBtn.getAttribute('class')).includes('bg-primary'), 'Step 1 (Install on GitHub) is primary initially.');
+    assert.ok((await connectBtn.getAttribute('class')).includes('bg-secondary'), 'Step 2 (Connect GitHub) is secondary initially.');
+    await installBtn.click();
     const opened = await page.evaluate(() => window.__opened);
     assert.deepEqual(opened, [{ url: github.installUrl, target: '_blank', features: 'noopener,noreferrer' }], 'installUrl opens in a new tab with noopener,noreferrer and never replaces Chief tab.');
-    // Connect installations opens popup; simulate popup broadcasting an OAuth error.
-    await log.getByRole('button', { name: 'Connect installations', exact: true }).click();
+    // After clicking Step 1, it demotes to secondary "Install again" with done styling and promotes Step 2 to primary.
+    const installAgainBtn = log.getByRole('button', { name: 'Install again', exact: true });
+    await installAgainBtn.waitFor();
+    assert.ok((await installAgainBtn.getAttribute('class')).includes('bg-secondary'), 'Step 1 demotes to secondary after click.');
+    assert.ok((await connectBtn.getAttribute('class')).includes('bg-primary'), 'Step 2 promotes to primary after Step 1 is clicked.');
+    // Connect GitHub opens popup; simulate popup broadcasting an OAuth error.
+    await connectBtn.click();
     await page.waitForTimeout(100);
     await page.evaluate(() => {
       const ch = new BroadcastChannel('studio-authorization');
@@ -828,7 +840,99 @@ try {
     await page.close();
   }
 
-  console.log('the GitHub card stays one mounted card, auto-surfaces Share more repositories when needed, supports openPicker, post-save handoff, retry on unavailable, safe installUrl, OAuth error broadcast, picker search/grouping/replace warning, offerNew scoping/share/focus-return, same-account repo growth, member relink, and repositoriesUnavailable retry with Change');
+  // Scenario 16: 0-repo picker omits Cancel; >0-repo picker renders Cancel and collapses on click; non-admin sees admin note in Step 2.
+  {
+    // 16a: 0 repos selected — picker is forced open with Save only (no dead Cancel button).
+    currentGithub = { ...github, projectRepositories: [] };
+    scenario = {
+      name: '0-repo picker hides Cancel',
+      hint: false,
+      turn: [
+        ...opening,
+        [50, { type: 'action.result', meta: { id: 'p16a-a' }, data: at({ result: { toolName: 'source_readiness', output: { projectId: 'project', provider: 'github', sourceReady: false, card: { kind: 'github', projectId: 'project' } } } }) }],
+        [50, { type: 'message.completed', meta: { id: 'p16a-m' }, data: at({ message: 'Select a repository below.' }) }],
+        [0, { type: 'turn.completed', meta: { id: 'p16a-done' }, data: at({}) }],
+      ],
+    };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('pick repo');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Conversation', exact: true });
+    await log.getByRole('button', { name: 'Save', exact: true }).waitFor();
+    assert.equal(await log.getByRole('button', { name: 'Cancel', exact: true }).count(), 0, 'Cancel button is hidden when 0 repositories are selected.');
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  {
+    // 16b: >0 repos selected — clicking Change shows Cancel and clicking Cancel collapses the picker cleanly.
+    currentGithub = {
+      ...github,
+      projectRepositories: [{ projectId: 'project', installationId: 1, id: 11, fullName: 'chowed/noodler', defaultBranch: 'main', baseBranch: 'main' }],
+    };
+    scenario = {
+      name: '>0-repo picker keeps Cancel and collapses',
+      hint: false,
+      turn: [
+        ...opening,
+        [50, { type: 'action.result', meta: { id: 'p16b-a' }, data: at({ result: { toolName: 'source_readiness', output: { projectId: 'project', provider: 'github', sourceReady: true, card: { kind: 'github', projectId: 'project' } } } }) }],
+        [50, { type: 'message.completed', meta: { id: 'p16b-m' }, data: at({ message: 'GitHub is connected.' }) }],
+        [0, { type: 'turn.completed', meta: { id: 'p16b-done' }, data: at({}) }],
+      ],
+    };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('change repos');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Conversation', exact: true });
+    await log.getByRole('button', { name: 'Change', exact: true }).click();
+    const cancelBtn = log.getByRole('button', { name: 'Cancel', exact: true });
+    await cancelBtn.waitFor();
+    await cancelBtn.click();
+    await log.getByRole('button', { name: 'Change', exact: true }).waitFor();
+    assert.equal(await log.getByRole('button', { name: 'Save', exact: true }).count(), 0, 'Picker collapses cleanly on Cancel when >0 repositories are selected.');
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  {
+    // 16c: Non-admin sees admin-only message in Step 2 instead of Connect GitHub button.
+    canManageOrg = false;
+    currentGithub = { ...github, installations: [], repositories: [], projectRepositories: [] };
+    scenario = {
+      name: 'non-admin Step 2 message',
+      hint: false,
+      turn: [
+        ...opening,
+        [50, { type: 'action.result', meta: { id: 'p16c-a' }, data: at({ result: { toolName: 'source_readiness', output: { projectId: 'project', provider: 'github', sourceReady: false, card: { kind: 'github', projectId: 'project' } } } }) }],
+        [50, { type: 'message.completed', meta: { id: 'p16c-m' }, data: at({ message: 'Install GitHub below.' }) }],
+        [0, { type: 'turn.completed', meta: { id: 'p16c-done' }, data: at({}) }],
+      ],
+    };
+    const page = await browser.newPage();
+    try {
+      page.setDefaultTimeout(10000);
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+      await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('connect github');
+      await page.getByRole('button', { name: 'Send message', exact: true }).click();
+      const log = page.getByRole('log', { name: 'Conversation', exact: true });
+      await log.getByText('An organization admin connects GitHub installations.', { exact: true }).waitFor();
+      assert.equal(await log.getByRole('button', { name: 'Connect GitHub', exact: true }).count(), 0, 'Non-admin does not see Connect GitHub button.');
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+      canManageOrg = true;
+    }
+  }
+
+  console.log('the GitHub card stays one mounted card, auto-surfaces Share more repositories when needed, supports openPicker, post-save handoff, retry on unavailable, safe installUrl, 2-step Connect GitHub flow, OAuth error broadcast, picker search/grouping/replace warning, 0-repo Cancel omission, offerNew scoping/share/focus-return, same-account repo growth, member relink, and repositoriesUnavailable retry with Change');
 } finally {
   await browser.close();
   for (const socket of sockets) socket.destroy();
