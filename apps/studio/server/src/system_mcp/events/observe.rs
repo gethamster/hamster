@@ -2199,6 +2199,25 @@ mod tests {
         );
     }
 
+    /// Edwin's review: `stopped` turning true after a cancel is not a second `cancelled`.
+    #[test]
+    fn a_cancel_reports_cancelled_once_however_its_stop_lands() {
+        let working = InvocationKey::of(&json!({"status":"working"}));
+        let stopping = InvocationKey::of(&json!({"status":"cancelled","cancellation":{
+            "cancelledAt":"2026-12-07T21:49:48.394Z","byAsker":true,"stopped":false}}));
+        let stopped = InvocationKey::of(&json!({"status":"cancelled","cancellation":{
+            "cancelledAt":"2026-12-07T21:49:48.394Z","byAsker":true,"stopped":true}}));
+        assert_eq!(
+            InvocationKey::changes(Some(&working), &stopping),
+            vec!["cancelled"]
+        );
+        assert!(InvocationKey::changes(Some(&stopping), &stopped).is_empty());
+        // A later cancel of a follow-up in the same conversation is news again.
+        let later = InvocationKey::of(&json!({"status":"cancelled","cancellation":{
+            "cancelledAt":"2026-12-07T22:10:00.000Z","byAsker":true,"stopped":false}}));
+        assert_eq!(InvocationKey::changes(Some(&stopped), &later), vec!["cancelled"]);
+    }
+
     #[test]
     fn an_invocation_reports_each_distinct_outcome_once() {
         let working = InvocationKey::of(&json!({"status":"working","pollAfterMs":2000}));
