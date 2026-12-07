@@ -207,7 +207,7 @@ export const bridge = {
   },
 
   /** Opens a Studio page. On ChatGPT a Studio URL skips the link prompt through openExternal; anything else, and every
-   * other host (whose `window.openai` shim maps openExternal onto it anyway), goes through ui/open-link. */
+   * other host, goes through ui/open-link. */
   async open(url: string): Promise<void> {
     if (!url) return;
     const openai = window.openai;

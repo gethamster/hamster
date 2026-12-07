@@ -61,9 +61,8 @@ html:has(.mcp-apps-card) {
   overflow: hidden;
 }
 /* One gap between an inline card's stacked blocks (title row, reason, chips, actions): Studio's gap between a card
-   row's stacked blocks (`.settings-row`, `.detail-row-body`: --space-3). */
-/* An inline card is at most as wide as ChatGPT's conversation column draws it (48rem), so a host whose frame runs the
-   chat's full width shows the same measure, with the host's own surface beyond it. */
+   row's stacked blocks (`.settings-row`, `.detail-row-body`: --space-3). The card is at most as wide as ChatGPT's
+   conversation column draws it (48rem), so a host whose frame runs the chat's full width shows the same measure. */
 .mcp-apps-card {
   --sb-block-gap: var(--space-3);
   grid-template-columns: minmax(0, 1fr);
