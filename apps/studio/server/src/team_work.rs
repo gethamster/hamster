@@ -57,7 +57,7 @@ mod validation;
 // SKIP LOCKED can select another thread, never a later message of the same thread.
 /// Why `team.retry` ended a thread's failed session.
 const SESSION_FAILED: &str = "session_failed";
-const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.attempts,d.retry_after_attempt,d.next_attempt_at,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state NOT IN ('delivered','withdrawn')) ORDER BY d.next_attempt_at,d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
+const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.operation_id,d.attempts,d.retry_after_attempt,d.next_attempt_at,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state NOT IN ('delivered','withdrawn')) ORDER BY d.next_attempt_at,d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
 const DELIVERY_ATTEMPTS: i32 = 5;
 /// Undelivered deliveries `team.retry` sends again as they are: they spent their retry
 /// budget, their authority or session needed the reconciliation a retry performs, or they
@@ -3253,12 +3253,18 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
     // A member's Studio message has no client grant: their own authority is checked
     // again here. One revoked since it was queued is withdrawn, never delivered, and
     // the messages after it and the thread carry on, since no retry could send it.
+    // A helper's entry needs only `comment` on the thread (it runs as the owner), as
+    // `steer_with_help` promises.
     if row.get::<Option<Uuid>, _>("origin_grant_id").is_none()
         && let Some(origin) = row.get::<Option<Uuid>, _>("origin_actor_id")
     {
+        let action = match row.get::<Option<String>, _>("operation_id").as_deref() {
+            Some(operation) if operation.starts_with("help:") => "comment",
+            _ => "execute",
+        };
         match state
             .authz
-            .check(origin, row.get("org_id"), thread, "execute")
+            .check(origin, row.get("org_id"), thread, action)
             .await
         {
             Ok(_) => {}
@@ -4465,6 +4471,8 @@ mod continuation_link_tests;
 mod delegation_tests;
 #[cfg(test)]
 mod delivery_tests;
+#[cfg(test)]
+mod help_dispatch_tests;
 pub(crate) mod knowledge_bundle;
 pub mod knowledge_fetches;
 #[cfg(test)]
