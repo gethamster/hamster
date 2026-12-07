@@ -487,3 +487,17 @@ test("a thread's list of remaining work shows who claimed what, and a claim name
   assert.deepEqual(remainingWork({ moreComing: undefined }), []);
   assert.deepEqual(remainingWork(null), []);
 });
+
+test('a change raised for an item of the remaining work names it beside its status', () => {
+  const change = { id: 'submission:f', state: 'pending', requestedBy: 'Bob', raisedAt: '2026-12-08T01:35:00Z', updatedAt: '2026-12-08T01:35:00Z', headSha: 'a', branch: 'rotate' };
+  const thread = (conversation, state = {}) => ({ id: 't', projectId: 'p', title: 'T', teamWork: { sourceChanges: [{ ...change, ...state }] }, conversation });
+  const line = (...args) => timelineEvents(thread(...args)).find(event => event.kind === 'change');
+  const raised = { kind: 'change', at: '2026-12-08T01:35:00Z', about: { kind: 'change', id: 'submission:f' }, data: { state: 'raised', item: { n: 2, text: 'Rotate the old keys' } } };
+  assert.equal(line([raised]).status, 'Awaiting review · For “Rotate the old keys”');
+  // Folded into the change's merged line, the item still shows.
+  const merged = { approvedBy: 'Max', approvedAt: '2026-12-08T02:00:00Z', state: 'merged' };
+  assert.equal(line([{ ...raised, data: { state: 'merged', item: raised.data.item, release: { state: 'published' } } }], merged).status, 'Published · For “Rotate the old keys”');
+  // A change raised for no item reads exactly as before.
+  assert.equal(line([{ ...raised, data: { state: 'raised' } }]).status, 'Awaiting review');
+  assert.equal(line([{ ...raised, data: { state: 'merged' } }], merged).status, null);
+});

@@ -1483,7 +1483,13 @@ pub fn summary(entry: &Value) -> String {
                     Some("rejected") => "rejected",
                     _ => "raised",
                 };
-                format!("{by} {verb} the change{title}")
+                // A change raised for an item of the thread's remaining work names it.
+                let item = data["item"]["text"]
+                    .as_str()
+                    .filter(|item| !item.is_empty() && verb == "raised")
+                    .map(|item| format!(" for “{item}”"))
+                    .unwrap_or_default();
+                format!("{by} {verb} the change{title}{item}")
             }
         },
         // A burst told as one entry (`runs`) counts its images and videos.

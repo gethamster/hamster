@@ -31,7 +31,7 @@ export function RemainingWork({ items }: { items: RemainingItem[] }) {
             {item.claimedBy
               ? <Badge variant="secondary" className="text-muted-foreground"><Hand aria-hidden="true" />{item.claimedBy}</Badge>
               : <Badge variant="outline" className="text-muted-foreground">Open</Badge>}
-            {item.change?.title ? <span className="min-w-0 truncate text-xs text-muted-foreground">{item.change.title}</span> : null}
+            {item.change?.title ? <span className="min-w-0 truncate text-xs text-muted-foreground">Change: {item.change.title}</span> : null}
           </li>
         ))}
       </ul>

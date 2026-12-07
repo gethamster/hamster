@@ -93,6 +93,16 @@ fn one_per_change(entries: Vec<Value>, results: &HashMap<String, Vec<Value>>) ->
             if !checks.is_empty() {
                 line["data"]["checks"] = json!(checks);
             }
+            // The item of the thread's remaining work the change was raised for (`remaining`),
+            // from its newest raise that names one. A change raised for none has no `item`.
+            if let Some(item) = group
+                .iter()
+                .rev()
+                .map(|e| &e["data"]["item"])
+                .find(|item| item["text"].is_string())
+            {
+                line["data"]["item"] = item.clone();
+            }
             line["summary"] = json!(change_summary(&line));
             if let Some(notes) = results.get(&id).filter(|notes| !notes.is_empty()) {
                 line["results"] = json!(notes);
@@ -121,6 +131,10 @@ fn change_summary(entry: &Value) -> String {
         _ => String::new(),
     };
     let shipped = format!("{shipped}{}", checked_suffix(&entry["data"]["checks"]));
+    let title = match entry["data"]["item"]["text"].as_str() {
+        Some(item) if !item.is_empty() => format!("{title} for “{item}”"),
+        _ => title,
+    };
     match entry["data"]["state"].as_str() {
         Some("merged") => format!("{who} merged the change{title}{shipped}"),
         Some("rejected") => format!("{who} dropped the change{title}"),
@@ -351,6 +365,44 @@ mod tests {
             "The change “s:a” was updated to a new head, with its branch's history rewritten: awaiting review"
         );
         assert_eq!(line[0]["entryIds"], json!(["a1", "a2"]));
+    }
+
+    #[test]
+    fn a_change_raised_for_an_item_names_it_on_its_line() {
+        let mut raised = change("a1", "2026-12-08T02:05:48Z", "raised", "s:a");
+        raised["data"]["item"] = json!({"n": 2, "text": "Rotate the old keys"});
+        let merged = change("a2", "2026-12-08T02:09:48Z", "merged", "s:a");
+        let line = quieter(vec![raised.clone()], &HashMap::new());
+        assert!(
+            line[0]["summary"]
+                .as_str()
+                .unwrap()
+                .ends_with("raised the change “s:a” for “Rotate the old keys”: awaiting review"),
+            "{line:?}"
+        );
+        // Merged, the line still names the item the change was raised for.
+        let line = quieter(vec![raised, merged.clone()], &HashMap::new());
+        assert_eq!(line.len(), 1);
+        assert_eq!(line[0]["data"]["item"]["text"], "Rotate the old keys");
+        assert!(
+            line[0]["summary"]
+                .as_str()
+                .unwrap()
+                .ends_with("merged the change “s:a” for “Rotate the old keys”"),
+            "{line:?}"
+        );
+        // A change raised for no item has no `item` and reads as before.
+        let plain = quieter(
+            vec![change("b1", "2026-12-08T02:05:48Z", "raised", "s:b"), {
+                let mut merged = merged;
+                merged["about"]["id"] = json!("s:b");
+                merged["about"]["title"] = json!("s:b");
+                merged
+            }],
+            &HashMap::new(),
+        );
+        assert!(plain[0]["data"].get("item").is_none(), "{plain:?}");
+        assert!(!plain[0]["summary"].as_str().unwrap().contains(" for “"));
     }
 
     // Foundry, 24 November 2026: Edwin's thread had a raised and a merged entry per change, a

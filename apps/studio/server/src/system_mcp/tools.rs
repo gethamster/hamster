@@ -759,7 +759,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             CHANGES_RAISE,
             object(
-                json!({"threadId":uuid(),"repositoryId":{"type":"string","minLength":1,"maxLength":200},"branch":{"type":"string","minLength":1,"maxLength":255},"operationId":key(),"headSha":sha(),"title":{"type":"string","minLength":1,"maxLength":200},"changeNumber":{"type":"string","pattern":"^[0-9]{1,18}$"},"body":{"type":"string","maxLength":8000},"mediaIds":{"type":"array","minItems":1,"maxItems":16,"items":uuid()}}),
+                json!({"threadId":uuid(),"repositoryId":{"type":"string","minLength":1,"maxLength":200},"branch":{"type":"string","minLength":1,"maxLength":255},"operationId":key(),"headSha":sha(),"title":{"type":"string","minLength":1,"maxLength":200},"changeNumber":{"type":"string","pattern":"^[0-9]{1,18}$"},"body":{"type":"string","maxLength":8000},"mediaIds":{"type":"array","minItems":1,"maxItems":16,"items":uuid()},"item":{"type":"integer","minimum":1,"maximum":crate::thread_conversation::remaining::ITEMS_MAX}}),
                 &[
                     "threadId",
                     "repositoryId",
@@ -2191,7 +2191,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.shares.add" => &["sharedWith"],
         // The raised branch's name is the member's own words.
         // `scope`: titles, progress comments and help other people wrote on the linked threads.
-        CHANGES_RAISE => &["branch", "blockers", "help", "scope"],
+        CHANGES_RAISE => &["branch", "blockers", "help", "scope", "item"],
         CHANGES_SUBMIT => &["scope"],
         "knowledge.get" => &[
             "document",
