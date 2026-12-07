@@ -384,7 +384,7 @@ async function checkSurface(token) {
   const { tools: listed } = await rpc(token, 'tools/list');
   const tools = appOnly(listed, 'ChatGPT');
   const cards = tools.filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
-  assert.deepEqual(tools.filter(tool => !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the six path tools.');
+  assert.deepEqual(tools.filter(tool => !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the five path tools and find_decisions.');
   assert.equal(cards.length, 6, 'A ChatGPT connection adds six card tools.');
   for (const tool of cards) {
     assert.deepEqual(tool._meta?.ui?.visibility, ['model', 'app'], `${tool.name} visibility`);
