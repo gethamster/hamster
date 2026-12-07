@@ -27,16 +27,19 @@ async fn siblings(conn: &mut sqlx::PgConnection, row: &PgRow) -> AppResult<Vec<P
         .fetch_all(&mut *conn).await?)
 }
 
-/// Whether an unanswered question in `row`'s batch can still be answered: the asker's own, or
-/// a teammate's on a live route. Only batches that include a private teammate route wait;
-/// any other batch keeps the runtime's usual first-answer behaviour.
+/// Whether an unanswered question in `row`'s batch can still be answered: another open question
+/// for the same respondent in this batch, or a teammate's on a live private route. Non-question
+/// batches without a private route keep the runtime's usual first-answer behaviour.
 async fn waiting_in(
     state: &AppState,
     conn: &mut sqlx::PgConnection,
     row: &PgRow,
 ) -> AppResult<bool> {
     let siblings = siblings(conn, row).await?;
-    let mut routed = outreach::names_private_route(conn, &row.get("native_request")).await?;
+    let row_request: Value = row.get("native_request");
+    let row_is_question = row_request["kind"] == "question";
+    let row_respondent: Uuid = row.get("respondent_id");
+    let mut routed = outreach::names_private_route(conn, &row_request).await?;
     let mut open = Vec::new();
     for sibling in &siblings {
         let request: Value = sibling.get("native_request");
@@ -46,6 +49,13 @@ async fn waiting_in(
             .get::<Option<String>, _>("reply_operation_id")
             .is_none()
         {
+            if row_is_question
+                && !private
+                && request["kind"] == "question"
+                && sibling.get::<Uuid, _>("respondent_id") == row_respondent
+            {
+                return Ok(true);
+            }
             open.push((sibling.get::<Uuid, _>("id"), private));
         }
     }

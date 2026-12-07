@@ -128,7 +128,7 @@ try {
   assert.equal(await page.locator(ownMark).count(), 1, 'Thinking… stays visible during reasoning');
 
   // 3. Chief asks a clarifying question (input.requested + session.waiting):
-  //    working indicator pauses, inline Your answer… is hidden, single bottom composer becomes Answer Chief….
+  //    working indicator pauses, inline Your answer… is hidden, bottom composer becomes AskQuestionsFlow.
   pendingInputs = [{
     id: 'input-row-1',
     inputRequestId: 'req-clarify-1',
@@ -149,20 +149,20 @@ try {
   await page.getByText('I got "test" with no request — what should I do?', { exact: true }).waitFor();
   await waitFor(async () => (await page.locator(ownMark).count()) === 0);
   assert.equal(await page.locator(ownMark).count(), 0, 'Working indicator clears when parked on input.requested');
-  assert.equal(await page.getByRole('button', { name: 'Run a check', exact: true }).count(), 1, 'Quick-reply pill renders on the question card');
-  assert.equal(await page.getByPlaceholder('Your answer…').count(), 0, 'Inline Your answer… box is hidden for a single freeform question');
-  assert.equal(await page.getByRole('textbox', { name: 'Message Chief', exact: true }).count(), 0, 'Bottom Message Chief box is replaced by Answer Chief');
-  const answerBox = page.getByRole('textbox', { name: 'Answer Chief', exact: true });
-  await answerBox.waitFor();
-  assert.equal(await answerBox.getAttribute('placeholder'), 'Answer Chief…');
+  assert.equal(await page.getByRole('radio', { name: /Run a check/ }).count(), 1, 'Option radio renders in AskQuestionsFlow');
+  assert.equal(await page.getByPlaceholder('Your answer…').count(), 0, 'Inline Your answer… box is hidden while AskQuestionsFlow owns the question');
+  assert.equal(await page.getByRole('textbox', { name: 'Message Chief', exact: true }).count(), 0, 'Bottom Message Chief box is replaced by AskQuestionsFlow');
+  const otherBox = page.getByRole('textbox', { name: 'Something else', exact: true });
+  await otherBox.waitFor();
+  assert.equal(await otherBox.getAttribute('placeholder'), 'Something else…');
 
-  // 4. Submitting free text via the unified bottom composer syncs retry state with option pills,
-  //    then posts to /inputs and restores working state.
+  // 4. Submitting free text via the inline Something else… row holds retry state and disables options,
+  //    then posts to /inputs on retry and restores working state.
   failNextInput = true;
-  await answerBox.fill('Check today’s threads');
-  await page.getByRole('button', { name: 'Answer', exact: true }).click();
+  await otherBox.fill('Check today’s threads');
+  await page.getByRole('button', { name: 'Submit', exact: true }).click();
   await page.getByRole('button', { name: 'Retry answer', exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Run a check', exact: true }).isDisabled(), true, 'Option pills disable immediately when unified bottom composer holds a pending text retry');
+  assert.equal(await page.getByRole('radio', { name: /Run a check/ }).isDisabled(), true, 'Option radios disable immediately when a pending text retry is held');
   await page.getByRole('button', { name: 'Retry answer', exact: true }).click();
   await waitFor(() => submittedInputs.length === 1);
   assert.equal(submittedInputs[0].inputRequestId, 'req-clarify-1');

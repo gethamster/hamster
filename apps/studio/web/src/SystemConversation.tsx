@@ -26,6 +26,8 @@ import { PageHeader } from "./components/PageHeader";
 import { useLocalDraft } from "./components/useLocalDraft";
 import { durableAction,pendingOperation,useIntelligence } from "./agent-intelligence";
 import { ChiefAnswerComposer, IntelligenceInbox, isFreeformInput, pendingInbox } from "./IntelligenceInbox";
+import { AskQuestionsFlow } from "./chief/AskQuestionsFlow";
+import { questionSets, shouldUseQuestionFlow } from "./chief/ask-questions.mjs";
 import { ConnectionRequests } from "./outbound/ConnectionRequests";
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
@@ -174,9 +176,20 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   }
   /** The window-focus and online recovery of the open conversation; the stalled line's control runs it too. */
   const resumeReads=useRef(()=>{});
+  const [dismissedQuestionSets,setDismissedQuestionSets]=useState<Record<string,boolean>>({});
+  const [selectedQuestionSetKey,setSelectedQuestionSetKey]=useState<string|null>(null);
+  useEffect(()=>{setDismissedQuestionSets({});setSelectedQuestionSetKey(null);},[conversationId]);
   const pendingInputs=pendingInbox({inputs:intelligence.inputs}).inputs;
+  const openQuestionSets=questionSets(intelligence.inputs);
+  const flowQuestionSets=openQuestionSets.filter(shouldUseQuestionFlow);
+  const activeQuestionSet=conversationId
+    ? (selectedQuestionSetKey?flowQuestionSets.find(set=>set.key===selectedQuestionSetKey&&!dismissedQuestionSets[set.key]):undefined)
+      ??flowQuestionSets.find(set=>!dismissedQuestionSets[set.key])
+      ??null
+    : null;
+  const excludedInboxIds=activeQuestionSet?new Set<string>(activeQuestionSet.allIds):undefined;
   const freeformInputs=pendingInputs.filter(isFreeformInput);
-  const unifiedAnswerInput=conversationId&&freeformInputs.length===1?freeformInputs[0]:null;
+  const unifiedAnswerInput=!activeQuestionSet&&conversationId&&freeformInputs.length===1?freeformInputs[0]:null;
   const waitingForDelivery=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
   const ownStatus=chiefResponsePresentation(ownResponse.current,ownContact.current,Date.now(),{awaitingDelivery:waitingForDelivery,waitingForInput:pendingInputs.length>0});
   function ownResponseWaiting():boolean {
@@ -618,14 +631,39 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
           {ownStatus.working&&!stalled&&!cardQuiet&&<ThreadActivityIndicator surface="chief-response" animate label={ownStatus.label}/>}
           {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label={`Reconnecting to ${PRODUCT_NAME}…`}/>}
-          <IntelligenceInbox conversationId={conversationId||undefined} inputs={intelligence.inputs} inlineFreeform={!unifiedAnswerInput} onReplied={intelligence.refresh}/>
+          <IntelligenceInbox
+            conversationId={conversationId||undefined}
+            inputs={intelligence.inputs}
+            inlineFreeform={!unifiedAnswerInput&&!activeQuestionSet}
+            excludeInputIds={excludedInboxIds}
+            onOpenQuestionFlow={flowQuestionSets.length>0?input=>{
+              const key=input.inputEventId||input.inputRequestId||input.id;
+              if(!key)return;
+              setDismissedQuestionSets(prev=>{const next={...prev};delete next[key];return next;});
+              setSelectedQuestionSetKey(key);
+            }:undefined}
+            onReplied={intelligence.refresh}
+          />
           {endedQuestions.map(question=><div key={question.requestId} role="status" className="flex flex-col gap-2 rounded-lg border border-border p-3 text-sm">
             <p className="m-0 wrap-anywhere">Chief asked: {question.question||question.prompt}</p>
             <div className="flex items-center justify-between gap-2"><p className="m-0 text-xs text-muted-foreground">{question.reason||"This conversation ended, so this question can no longer be answered."} {question.step||"Reply below to carry on, or dismiss it."}</p><Button type="button" size="sm" variant="ghost" onClick={()=>void dismiss(question.requestId)}><X/>Dismiss</Button></div>
           </div>)}
           {intelligence.error&&!(cardQuiet&&intelligence.starting)&&<p role="alert">{intelligence.error}</p>}
         </PageContent></div>
-        {!start&&<PageContent width="conversation" className="conversation-composer shrink-0">{unifiedAnswerInput
+        {!start&&<PageContent width="conversation" className="conversation-composer shrink-0">{activeQuestionSet
+          ? <AskQuestionsFlow
+              key={activeQuestionSet.key}
+              conversationId={conversationId!}
+              inputs={activeQuestionSet.questions}
+              heldCount={activeQuestionSet.heldCount}
+              liftToasts={!empty}
+              onReplied={intelligence.refresh}
+              onDismiss={()=>{
+                setDismissedQuestionSets(prev=>({...prev,[activeQuestionSet.key]:true}));
+                setSelectedQuestionSetKey(prev=>prev===activeQuestionSet.key?null:prev);
+              }}
+            />
+          : unifiedAnswerInput
           ? <ChiefAnswerComposer key={unifiedAnswerInput.inputRequestId} conversationId={conversationId!} input={unifiedAnswerInput} liftToasts={!empty} onReplied={intelligence.refresh}/>
           : modelNotice||<ChatComposer label="Message Chief" liftToasts={!empty} value={draft} error={error} disabled={pending} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
         }</PageContent>}

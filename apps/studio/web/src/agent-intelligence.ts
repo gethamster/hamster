@@ -3,11 +3,14 @@ import { ApiError, apiSession, operationId, post, request } from "./api";
 import { createVisibilityPoller } from "./visibility-poll.mjs";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 
+export type NativeInputOption = {
+  id:string;label:string;description?:string;style?:"primary"|"danger"|"default";
+};
 export type NativeInput = {
-  id:string;inputRequestId:string;title?:string;prompt:string;kind:string;display?:string;allowFreeform?:boolean;
-  /** The question's one line and the links Chief gave. */
-  question?:string;links?:{label:string;url:string}[];
-  options?:{id:string;label:string;description?:string}[];state:string;canReply:boolean;unavailableReason?:string;
+  id:string;inputEventId?:string;inputRequestId:string;title?:string;prompt:string;kind:string;display?:string;allowFreeform?:boolean;
+  /** The question's one line, optional details and the links Chief gave. */
+  question?:string;details?:string;links?:{label:string;url:string}[];
+  options?:NativeInputOption[];state:string;operationId?:string|null;canReply:boolean;unavailableReason?:string;
   action?:{toolName?:string;input?:unknown;kind?:string};targetId?:string;targetVersion?:number;respondentId?:string;
   nativeRequest?:{action?:{toolName?:string;input?:unknown;kind?:string}};
 };
