@@ -77,11 +77,11 @@ export function useCardAction(progress: string | ((key: string) => string), done
   return { run, busy, locked, exit, notice };
 }
 
-/** A list's overflow as a text action: every row, fullscreen, when the host offers it; else in place (`inPlace`), with
+/** A list's overflow as a text action: every row, fullscreen, on a host that offers it; else in place (`inPlace`), with
  * Show less to fold it back. */
-export function useShowAll(): { inPlace: boolean; action: Action } {
+export function useShowAll(): { inPlace: boolean; action: Action | false } {
   const [inPlace, setInPlace] = useState(false);
-  if (bridge.canExpand()) return { inPlace: false, action: { label: "Show all", onClick: () => void bridge.expand() } };
+  if (!bridge.expandsInPlace()) return { inPlace: false, action: bridge.canExpand() && { label: "Show all", onClick: () => void bridge.expand() } };
   return { inPlace, action: { label: inPlace ? "Show less" : "Show all", onClick: () => setInPlace(!inPlace) } };
 }
 

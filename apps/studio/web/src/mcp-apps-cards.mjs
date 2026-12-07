@@ -854,6 +854,19 @@ export function isChatGPTHost(openai) {
   return typeof host.requestModal === "function" || typeof host.setOpenInAppUrl === "function";
 }
 
+/** Whether an inline list's Show all grows the card in place: only on a host that offers no fullscreen (Grok Bot), so a
+ * host that lists fullscreen (ChatGPT, Claude) always expands there instead. */
+export function expandsInPlace(hostContext) {
+  return !list(object(hostContext).availableDisplayModes).includes("fullscreen");
+}
+
+/** Whether the inline card keeps ChatGPT's conversation measure itself: only on a host with no fullscreen that sends no
+ * container width of its own, as Grok Bot's full-width frames do. Any other host sizes the card as before. */
+export function keepsChatMeasure(hostContext) {
+  const container = object(object(hostContext).containerDimensions);
+  return expandsInPlace(hostContext) && container.width === undefined && container.maxWidth === undefined;
+}
+
 /** Whether to lay the card out as a page: fullscreen, an entrypoint open, or (in ChatGPT) an inline panel that
  * offers no way to expand: ChatGPT's thread entrypoint opens a side panel that reports itself as inline. */
 export function isFullLayout(hostContext, entrypoint, chatgpt) {

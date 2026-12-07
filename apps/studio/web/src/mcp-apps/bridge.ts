@@ -1,5 +1,5 @@
 import { App, applyDocumentTheme, applyHostFonts, applyHostStyleVariables, type McpUiDisplayMode, type McpUiHostContext, type McpUiStyleVariableKey } from "@modelcontextprotocol/ext-apps";
-import { cardMeta, cardProject, followUpResult, hostRefused, hostShowsTitle, isChatGPTHost, isEntrypoint, inProject, isStudioUrl, toolCancelled, withStructuredContent, type ToolResultLike } from "../mcp-apps-cards.mjs";
+import { cardMeta, cardProject, expandsInPlace, followUpResult, hostRefused, hostShowsTitle, isChatGPTHost, isEntrypoint, inProject, isStudioUrl, keepsChatMeasure, toolCancelled, withStructuredContent, type ToolResultLike } from "../mcp-apps-cards.mjs";
 
 /**
  * The only module that talks to the host, through the MCP Apps bridge. The view
@@ -99,6 +99,7 @@ function applyHostContext(patch: McpUiHostContext) {
   if (hostContext.locale) root.lang = hostContext.locale;
   const insets = hostContext.safeAreaInsets;
   if (insets) for (const side of ["top", "right", "bottom", "left"] as const) root.style.setProperty(`--sb-safe-${side}`, `${insets[side] ?? 0}px`);
+  root.toggleAttribute("data-chat-measure", keepsChatMeasure(hostContext));
   setState({ hostContext });
   followDisplayMode(hostContext.displayMode);
 }
@@ -178,6 +179,11 @@ export const bridge = {
   /** Shows a newer result the card fetched itself (a poll or an answer), keeping the card's kind and Studio link. */
   showFollowUp(result: ToolResultLike) {
     setState({ toolResult: followUpResult(state.toolResult, result), failure: "" });
+  },
+
+  /** Whether a list's Show all grows the card in place (`expandsInPlace`). */
+  expandsInPlace(): boolean {
+    return expandsInPlace(state.hostContext);
   },
 
   canExpand(): boolean {

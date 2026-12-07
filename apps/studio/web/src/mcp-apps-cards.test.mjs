@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   captureActivity, captureContext, cancelledCaptureContext, CAPTURE_WORDS, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
-  cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, isHostRefusal, toolCancelled, withStructuredContent,
+  cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, expandsInPlace, keepsChatMeasure, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, isHostRefusal, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
@@ -975,4 +975,19 @@ test("only a host refusal counts as one; a failure Studio reported does not", ()
   assert.equal(isHostRefusal(cardModel("threads", { isError: true, structuredContent: { error: { code: "unavailable", message: "Studio is down." } } })), false);
   assert.equal(isHostRefusal(cardModel("threads", { isError: true, content: [{ type: "text", text: "network error" }] })), false);
   assert.equal(isHostRefusal(null), false);
+});
+
+test("only a host with no fullscreen grows a list in place, and only one that also sends no width keeps the measure itself", () => {
+  // What each host sent in ui/initialize (styles and tool info left out).
+  const grokBot = { theme: "dark", displayMode: "inline", availableDisplayModes: ["inline"], locale: "en-US", timeZone: "America/New_York", platform: "desktop", userAgent: "grok-bot" };
+  const chatgpt = { displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"], containerDimensions: { maxWidth: 767 }, locale: "en-US", platform: "web", safeAreaInsets: { bottom: 0, left: 0, right: 0, top: 0 }, theme: "dark", userAgent: "chatgpt" };
+  assert.deepEqual([expandsInPlace(grokBot), keepsChatMeasure(grokBot)], [true, true]);
+  assert.deepEqual([expandsInPlace(chatgpt), keepsChatMeasure(chatgpt)], [false, false]);
+  assert.deepEqual([expandsInPlace({ ...chatgpt, displayMode: "fullscreen" }), keepsChatMeasure({ ...chatgpt, displayMode: "fullscreen" })], [false, false]);
+  // Any host that lists fullscreen, as Claude does, or sends a container width of its own is untouched.
+  for (const host of [{ availableDisplayModes: ["inline", "fullscreen"] }, { availableDisplayModes: ["fullscreen"] }, { ...grokBot, availableDisplayModes: ["inline", "fullscreen"] }]) {
+    assert.equal(expandsInPlace(host), false, JSON.stringify(host));
+    assert.equal(keepsChatMeasure(host), false, JSON.stringify(host));
+  }
+  for (const containerDimensions of [{ maxWidth: 900 }, { width: 640 }]) assert.equal(keepsChatMeasure({ ...grokBot, containerDimensions }), false);
 });
