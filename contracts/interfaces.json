@@ -64,7 +64,7 @@
       }
     },
     "agent-harness": {
-      "summary": "Studio calls the agent harness at /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers. Level 3 emits turn.failed data.failure for model failures. Level 4 accepts only ES384 session proofs bound to an explicitly tagged P384 verification key.",
+      "summary": "Studio calls the agent harness at /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers; a Discovery cancel posts /eve/v1/session/{id}/cancel with {tasks:true}, which every level serves. Level 3 emits turn.failed data.failure for model failures. Level 4 accepts only ES384 session proofs bound to an explicitly tagged P384 verification key.",
       "provider": "agent",
       "serves": {"min": 4, "max": 4},
       "consumers": {
