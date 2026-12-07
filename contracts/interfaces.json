@@ -146,9 +146,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio serves /internal/agent/ tools, docs, broker, admission, OAuth and model auth. Levels 1-28 retain the established operations; level 29 allows member-selected openai-compatible model connections. Level 30 accepts only ES384 callback proofs bound to a tagged P384 key. Level 31: team.pickup answers a help entry (outcome, note).",
+      "summary": "Studio serves native agent operations and model auth. L29: selected compatible models; L30: ES384 callback proofs; L31: team.pickup; L32: web.search and web.fetch with a signed turn_id, conversation URL provenance and finite limits.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 31},
+      "serves": {"min": 30, "max": 32},
       "consumers": {
         "agent": {"speaks": 31}
       }
@@ -162,9 +162,9 @@
       }
     },
     "studio-model-access": {
-      "summary": "The model broker claims, authorizes, completes and reports each model call to Studio (/internal/models/claim, authorize, complete, telemetry).",
+      "summary": "The model broker claims, authorizes, completes and reports each model call to Studio (/internal/models/claim, authorize, complete, telemetry). Level 2 accepts web_search_capable on a claim and returns web_search only to that broker, authorized by the instance Web search setting.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 1},
+      "serves": {"min": 1, "max": 2},
       "consumers": {
         "model-broker": {"speaks": 1}
       }
