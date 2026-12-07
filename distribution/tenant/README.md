@@ -94,7 +94,7 @@ see [identity and transport](../../docs/identity-and-transport.md).
 The native owner-route configuration must agree with the package identity and
 Studio routes. `SYSTEM_SESSION_PRINCIPAL` identifies the actual Studio signer.
 `SYSTEM_SESSION_VERIFY_KEY` and `SYSTEM_CALLBACK_SIGNING_KEY` are directional
-Ed25519 keys; the latter identifies the runtime signer when it calls System.
+P-384 keys (`p384:` values); the latter identifies the runtime signer when it calls System.
 The System signing root stays in `studio-env`. Never copy `studio-env` into
 `native-env`. A route records the tenant, project, runtime URL, application ID
 and verified application revision.
