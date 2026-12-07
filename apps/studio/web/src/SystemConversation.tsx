@@ -1,4 +1,4 @@
-import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, stoppedByAsker, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
+import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
 import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
 import { Fragment,useCallback,useEffect,useRef,useState } from "react";
@@ -197,7 +197,6 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const ownStatus=chiefResponsePresentation(ownResponse.current,ownContact.current,Date.now(),{awaitingDelivery:waitingForDelivery,waitingForInput:pendingInputs.length>0});
   // A running ask: Chief is working on it or waits for an answer. Stop is offered for it.
   const askRunning=!!conversationId&&!sessionEnded&&(ownStatus.working||pendingInputs.length>0);
-  const stoppedHere=!askRunning&&stoppedByAsker(events.current);
   const stopConfirmation=<ConfirmInline label="Stop Chief" message="Stop Chief's work on this ask? What it already saved and any threads it started stay."
     confirmLabel="Stop" busy={stopping} onConfirm={()=>void stopAsk()} onCancel={()=>setConfirmingStop(false)}/>;
   function ownResponseWaiting():boolean {
@@ -652,7 +651,6 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {accessError&&<p role="alert">{accessError}</p>}
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
           {ownStatus.working&&!stalled&&!cardQuiet&&<ThreadActivityIndicator surface="chief-response" animate label={ownStatus.label}/>}
-          {stoppedHere&&<p role="status" className="m-0 text-sm text-muted-foreground">You stopped Chief. What it saved and any threads it started stay. Send a message to carry on.</p>}
           {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label={`Reconnecting to ${PRODUCT_NAME}…`}/>}
           <IntelligenceInbox
             conversationId={conversationId||undefined}

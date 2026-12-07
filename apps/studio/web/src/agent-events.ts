@@ -343,13 +343,3 @@ export type AgentStreamCursor = { sessionId: string; nextIndex: number };
 export function agentStreamStart(cursor: AgentStreamCursor | null, sessionId?: string): number {
   return cursor && cursor.sessionId === sessionId ? cursor.nextIndex : 0;
 }
-/** Whether the conversation's latest turn ended because it was cancelled (the asker's Stop, in
- * Studio or over MCP), and no message started a turn since. */
-export function stoppedByAsker(events:readonly any[]):boolean {
-  for(let index=events.length-1;index>=0;index--){
-    const type=events[index]?.type;
-    if(type==="turn.cancelled")return true;
-    if(["turn.started","turn.completed","turn.failed","message.received","session.failed","session.completed"].includes(type))return false;
-  }
-  return false;
-}
