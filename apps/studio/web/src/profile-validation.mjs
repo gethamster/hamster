@@ -1,0 +1,16 @@
+export const MAX_DISPLAY_NAME_CHARS = 200;
+
+const FORBIDDEN_DISPLAY_NAME_CHARS = /[\u0000-\u001F\u007F-\u009F<>]/;
+
+/** Validates a profile display name, returning an actionable error sentence or null when valid. */
+export function validateDisplayName(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return "Enter a display name.";
+  if (Array.from(trimmed).length > MAX_DISPLAY_NAME_CHARS) {
+    return "Display name must be 200 characters or fewer.";
+  }
+  if (FORBIDDEN_DISPLAY_NAME_CHARS.test(raw)) {
+    return "Display name cannot include control characters or angle brackets (< or >).";
+  }
+  return null;
+}
