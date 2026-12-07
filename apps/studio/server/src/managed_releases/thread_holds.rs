@@ -409,12 +409,33 @@ async fn list(state: &AppState, thread: Uuid) -> AppResult<Value> {
     }))
 }
 
-async fn place(state: &AppState, grant: &Grant, thread: Uuid, args: &Value) -> AppResult<Value> {
+/// Placing and renewing need `execute` on the thread: no guest or member without it.
+async fn may_hold(state: &AppState, grant: &Grant, thread: Uuid) -> AppResult<()> {
     state
         .authz
         .check(grant.actor_id, grant.org_id, thread, "execute")
         .await
-        .map_err(|_| AppError::ForbiddenBecause("Placing a hold needs the execute permission on this thread's project. Nothing was held. Add a help entry on the thread instead.".into()))?;
+        .map_err(|_| AppError::ForbiddenBecause("Placing or renewing a hold needs the execute permission on this thread's project. Nothing was held. Add a help entry on the thread instead.".into()))
+}
+
+/// A closed thread could never end a hold with it, so it takes no new or renewed hold.
+async fn refuse_closed(conn: &mut sqlx::PgConnection, thread: Uuid) -> AppResult<()> {
+    let closed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM thread_closures WHERE thread_id=$1 AND state='closed')",
+    )
+    .bind(thread)
+    .fetch_one(&mut *conn)
+    .await?;
+    if closed {
+        return Err(AppError::Conflict(
+            "This thread is closed, so a hold from it could never end with it. Nothing was held. Hold from the thread that carries the work now, or reopen this one first.".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn place(state: &AppState, grant: &Grant, thread: Uuid, args: &Value) -> AppResult<Value> {
+    may_hold(state, grant, thread).await?;
     let target = target(text(args, "target").unwrap_or_default())?;
     let cause = cause(text(args, "cause"))?;
     let hours = hours(args.get("hours").and_then(Value::as_i64))?;
@@ -432,6 +453,14 @@ async fn place(state: &AppState, grant: &Grant, thread: Uuid, args: &Value) -> A
         text(args, "repository"),
     )?;
     let mut tx = state.pool.begin().await?;
+    let replay: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM release_holds WHERE operation_id=$1)")
+            .bind(&op)
+            .fetch_one(&mut *tx)
+            .await?;
+    if !replay {
+        refuse_closed(&mut tx, thread).await?;
+    }
     let inserted: Option<Uuid> = sqlx::query_scalar("INSERT INTO release_holds(org_id,project_id,thread_id,backend_tenant_id,backend_project_id,target,cause,holder_id,reason,expires_at,operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+make_interval(hours=>$10::int),$11) ON CONFLICT(operation_id) DO NOTHING RETURNING id")
         .bind(grant.org_id).bind(project).bind(thread).bind(&scope.tenant).bind(&scope.backend)
         .bind(&target).bind(&cause).bind(grant.actor_id).bind(&why).bind(hours as i32).bind(&op)
@@ -530,21 +559,31 @@ async fn renew(state: &AppState, grant: &Grant, thread: Uuid, args: &Value) -> A
     let hours = hours(args.get("hours").and_then(Value::as_i64))?;
     let why = reason(text(args, "reason"), "why the hold is still needed")?;
     let op = format!("hold:{}:{}", grant.actor_id, operation(args)?);
+    may_hold(state, grant, thread).await?;
     let mut tx = state.pool.begin().await?;
-    let (row, project, owner) = mine(state, &mut tx, grant, thread, id).await?;
-    let replay: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM thread_activity WHERE org_id=$1 AND operation_id=$2)",
+    let (_, project, owner) = mine(state, &mut tx, grant, thread, id).await?;
+    // The same key renews one hold once; used on another hold it is refused, never applied.
+    let earlier: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT data->>'holdId' FROM thread_activity WHERE org_id=$1 AND operation_id=$2",
     )
     .bind(grant.org_id)
     .bind(format!("{op}:renewed"))
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
-    if !replay {
-        if row.ended_at.is_some() || row.expires_at <= Utc::now() {
+    if let Some(renewed) = earlier {
+        if renewed != Some(id.to_string()) {
+            return Err(AppError::Conflict(
+                "This key renewed another hold. Nothing changed. Use a new key.".into(),
+            ));
+        }
+    } else {
+        refuse_closed(&mut tx, thread).await?;
+        // One clock: the database renews the hold only while it is still in force.
+        let renewed = sqlx::query("UPDATE release_holds SET renewed_at=now(),expires_at=now()+make_interval(hours=>$2::int) WHERE id=$1 AND ended_at IS NULL AND expires_at>now()")
+            .bind(id).bind(hours as i32).execute(&mut *tx).await?;
+        if renewed.rows_affected() != 1 {
             return Err(AppError::Conflict("This hold has ended. Nothing changed. Place a new hold with a reason if it is still needed.".into()));
         }
-        sqlx::query("UPDATE release_holds SET renewed_at=now(),expires_at=now()+make_interval(hours=>$2::int) WHERE id=$1")
-            .bind(id).bind(hours as i32).execute(&mut *tx).await?;
         let row = one(&mut tx, id).await?;
         let addressed = [owner, Some(row.holder_id)].into_iter().flatten().collect();
         entry(
@@ -604,12 +643,13 @@ async fn lift(state: &AppState, grant: &Grant, thread: Uuid, args: &Value) -> Ap
     Ok(view(state, &row))
 }
 
-/// Ends every hold the thread placed when it closes: their cause is resolved.
+/// Ends the holds whose cause is this thread when it closes. A hold caused by a release check
+/// keeps waiting for that check to pass, or for its backstop.
 pub(crate) async fn end_for_closed_thread(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
 ) -> AppResult<()> {
-    let ended: Vec<Uuid> = sqlx::query_scalar("UPDATE release_holds SET ended_at=now(),end_reason='resolved' WHERE thread_id=$1 AND ended_at IS NULL RETURNING id")
+    let ended: Vec<Uuid> = sqlx::query_scalar("UPDATE release_holds SET ended_at=now(),end_reason='resolved' WHERE thread_id=$1 AND ended_at IS NULL AND cause->>'kind'='thread' RETURNING id")
         .bind(thread).fetch_all(&mut **tx).await?;
     for id in ended {
         let row = one(tx, id).await?;
@@ -707,24 +747,43 @@ async fn end_where(
 /// target, as the Releases build reports it (`releases-check-results`). A build Releases does
 /// not answer for, or with no such result yet, leaves the hold to its other ends.
 async fn resolve_checks(state: &AppState) -> AppResult<()> {
-    let waiting: Vec<(Uuid, Uuid, String, String, String, String)> = sqlx::query_as("SELECT id,org_id,backend_tenant_id,backend_project_id,cause->>'build_id',cause->>'deployment_target' FROM release_holds WHERE ended_at IS NULL AND cause->>'kind'='check' LIMIT 50")
-        .fetch_all(&state.pool).await?;
+    type Waiting = (Uuid, DateTime<Utc>, Uuid, String, String, String, String);
     let mut passed = Vec::new();
-    for (id, org, tenant, backend, build, target) in waiting {
-        let Ok(Some(client)) = client::Client::configured(org, &tenant, &backend) else {
-            continue;
+    let mut after: Option<(DateTime<Utc>, Uuid)> = None;
+    // Every check-caused hold in force, oldest first, a page at a time.
+    loop {
+        let page: Vec<Waiting> = sqlx::query_as("SELECT id,placed_at,org_id,backend_tenant_id,backend_project_id,cause->>'build_id',cause->>'deployment_target' FROM release_holds WHERE ended_at IS NULL AND cause->>'kind'='check' AND ($1::timestamptz IS NULL OR (placed_at,id)>($1,$2)) ORDER BY placed_at,id LIMIT 50")
+            .bind(after.map(|a| a.0)).bind(after.map(|a| a.1)).fetch_all(&state.pool).await?;
+        let Some(last) = page.last() else {
+            break;
         };
-        let Ok(detail) = client.get_segments(&["builds", &build]).await else {
-            continue;
-        };
-        if check_passed(&detail["build"], &target) {
-            passed.push(id);
+        after = Some((last.1, last.0));
+        for (id, _, org, tenant, backend, build, target) in page {
+            if check_passed_now(org, &tenant, &backend, &build, &target).await {
+                passed.push(id);
+            }
         }
     }
     if passed.is_empty() {
         return Ok(());
     }
     end_where(state, "TRUE", "resolved", Some(&passed)).await
+}
+
+async fn check_passed_now(
+    org: Uuid,
+    tenant: &str,
+    backend: &str,
+    build: &str,
+    target: &str,
+) -> bool {
+    let Ok(Some(client)) = client::Client::configured(org, tenant, backend) else {
+        return false;
+    };
+    match client.get_segments(&["builds", build]).await {
+        Ok(detail) => check_passed(&detail["build"], target),
+        Err(_) => false,
+    }
 }
 
 /// Whether a Releases build's check results say the check passed for a deployment target.

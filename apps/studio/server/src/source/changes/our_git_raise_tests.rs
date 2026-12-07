@@ -1728,6 +1728,19 @@ async fn solo_thread(pool: sqlx::PgPool, helped: bool) -> anyhow::Result<()> {
     let (waiting, _) =
         crate::thread_conversation::help::waiting(&mut conn, org, thread, None).await?;
     assert_eq!(waiting, 0);
+    // No hold entry on the thread and no hold placed from it.
+    assert!(
+        all.as_array()
+            .into_iter()
+            .flatten()
+            .all(|entry| entry["kind"] != "hold"),
+        "{all}"
+    );
+    let holds: i64 = sqlx::query_scalar("SELECT count(*) FROM release_holds WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&mut *conn)
+        .await?;
+    assert_eq!(holds, 0, "a solo thread holds nothing");
     assert_eq!(
         crate::thread_conversation::help::for_owner(&mut conn, org, actor, thread).await?,
         None

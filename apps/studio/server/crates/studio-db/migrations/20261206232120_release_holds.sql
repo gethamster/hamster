@@ -6,6 +6,12 @@
 -- when someone lifts it, or at expires_at, a backstop bounded by Studio's settings. Trusted
 -- release controllers read the holds in force through Studio's managed-releases route.
 -- Every place, renew and lift is also a 'hold' entry on the thread, so it is audited there.
+--
+-- Locks: the new table and its indexes lock nothing that exists. The constraint swap takes an
+-- exclusive lock on thread_activity only for the swap itself: the wider check is added NOT
+-- VALID, so nothing scans the table, and studio_db::migrate runs every migration under its
+-- 10 s session lock_timeout, so a long transaction on the table makes this step fail and roll
+-- back instead of queueing writers behind it.
 CREATE TABLE release_holds (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id uuid NOT NULL,

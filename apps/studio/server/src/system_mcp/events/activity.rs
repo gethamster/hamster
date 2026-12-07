@@ -1001,6 +1001,16 @@ mod postgres {
         let check = format!("check:{}:standalone-linux-x86_64", "c".repeat(64));
         let resolving = run(&state, &bob, "threads.holds.place", json!({"threadId": thread, "operationId": "b3", "target": format!("release:{}", "c".repeat(64)), "cause": check, "reason": "Its release check failed"})).await;
         assert_eq!(resolving["cause"]["kind"], "check", "{resolving}");
+        // A renew key used on one hold is refused on another.
+        let reused = external_agents::execute(&state, &bob, "threads.holds.renew", &json!({"threadId": thread, "holdId": resolving["hold_id"], "operationId": "r", "reason": "Again"})).await;
+        assert!(reused.is_err(), "{reused:?}");
+        let with_thread = run(
+            &state,
+            &bob,
+            "threads.holds.place",
+            place("b4", "track:early-release"),
+        )
+        .await;
         run(
             &state,
             &ana,
@@ -1008,6 +1018,18 @@ mod postgres {
             json!({"threadId": thread, "operationId": "close", "reason": "finished"}),
         )
         .await;
+        // A closed thread takes no new or renewed hold: its cause could never resolve.
+        let closed = external_agents::execute(
+            &state,
+            &bob,
+            "threads.holds.place",
+            &place("b5", "track:early-release"),
+        )
+        .await;
+        assert!(closed.is_err(), "{closed:?}");
+        let closed_renew = external_agents::execute(&state, &bob, "threads.holds.renew", &json!({"threadId": thread, "holdId": resolving["hold_id"], "operationId": "r2", "reason": "Still failing"})).await;
+        assert!(closed_renew.is_err(), "{closed_renew:?}");
+        let _ = with_thread;
         let listed = run(&state, &ana, "threads.holds", json!({"threadId": thread})).await;
         let states: Vec<&str> = listed["holds"]
             .as_array()
@@ -1015,7 +1037,12 @@ mod postgres {
             .iter()
             .map(|h| h["state"].as_str().unwrap())
             .collect();
-        assert_eq!(states, ["resolved", "expired", "lifted"], "{listed}");
+        // The thread's own hold ended with it; the check's hold waits for its check or backstop.
+        assert_eq!(
+            states,
+            ["resolved", "in_force", "expired", "lifted"],
+            "{listed}"
+        );
         assert_eq!(listed["backstop"]["defaultHours"], 4);
 
         // Every action is a line on the thread with who did it.
@@ -1063,7 +1090,7 @@ mod postgres {
         );
         let to_ana = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM thread_activity WHERE kind='hold' AND data->>'action'='placed' AND $1=ANY(addressed)")
             .bind(ana.actor_id).fetch_one(&pool).await?;
-        assert_eq!(to_ana, 3, "the owner hears of each hold at once");
+        assert_eq!(to_ana, 4, "the owner hears of each hold at once");
         Ok(())
     }
 
