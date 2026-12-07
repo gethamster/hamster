@@ -13,9 +13,10 @@ Usage: install.sh [--track TRACK] [--prefix PREFIX]
        curl -fsSL https://dl.tryhamster.dev/install.sh | sh -s -- [--track TRACK] [--prefix PREFIX]
 
 Installs the signed Hamster OSS `system` CLI, makes sure Docker is running, then
-installs and starts Hamster OSS and opens it in your browser. TRACK defaults to
-general-release; SYSTEM_TRACK supplies the same default, and SYSTEM_PREFIX
-supplies the PREFIX default.
+installs and starts Hamster OSS. On a Mac it then opens Hamster OSS in your
+browser; on Linux it prints its address. TRACK defaults to general-release;
+SYSTEM_TRACK supplies the same default, and SYSTEM_PREFIX supplies the PREFIX
+default.
 
 Set SYSTEM_SKIP_INSTALL=1 to install only the CLI, SYSTEM_SKIP_DOCKER_CHECK=1 to
 skip the Docker check, and SYSTEM_NO_OPEN=1 to keep the browser from opening.
