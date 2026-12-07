@@ -2059,8 +2059,10 @@ fn evidence_turn_prompt(checks: &[Value]) -> String {
          capture what the change does on it: for a screen, a screenshot before the change (from \
          the base commit) and one after, saved as PNGs in /sandbox/.coding/{SCREENSHOT_DIR} and \
          listed in the report's `screenshots` with `side` before and after; for code that \
-         crosses a runtime boundary, run the changed path and save what it did (a log, a \
-         response, a terminal shot) as an image in `screenshots`. \"No live stack\" is not a \
+         crosses a runtime boundary, run the changed path and send what it did: a log or a \
+         response as a text page in `media` (one .html file that shows it as printed, as \
+         your guide says), or a screenshot in `screenshots` when it shows on a screen. \
+         \"No live stack\" is not a \
          reason when this sandbox can start one: only if starting it fails, put the command you \
          ran and its error in `notChecked`. Then write /sandbox/.coding/{REPORT_FILE} again and \
          end your turn."
@@ -2295,7 +2297,8 @@ async fn after<E: Effects>(
         _ => {
             let mut evidence = Vec::new();
             let mut unattached = attach(effects, input, progress, &report, &mut evidence).await;
-            unattached.extend(media::attach(effects, input, progress, &report).await);
+            unattached
+                .extend(media::attach(effects, input, progress, &report, &mut evidence).await);
             progress.evidence = evidence;
             unattached
         }
