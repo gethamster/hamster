@@ -69,6 +69,22 @@ static PHRASE: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("static regex")
 });
+/// Additional natural setup phrases on 0-repo projects that do not fit the generic
+/// `SETUP_VERBS ... SOURCE_NOUNS` template without risking false positives on normal coding prompts.
+static NATURAL_SETUP_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)",
+        // "new repo", "new repository", "new github repo"
+        r"\bnew(?:[^\w.!?\n]+(?:github|git))?[^\w.!?\n]+(?:repos?|repositor(?:y|ies))\b",
+        // "start a repo", "start a new repository", "starting a fresh repo"
+        r"|\bstart(?:s|ed|ing)?(?:[^\w.!?\n]+(?:a|an|the|my|our|new|fresh|empty|github|git)){1,2}[^\w.!?\n]+(?:repos?|repositor(?:y|ies))\b",
+        // "use github", "use my repo", "use our codebase", "use a github repo"
+        r"|\b(?:use(?:s|d)?|using)(?:[^\w.!?\n]+(?:a|an|the|my|our|this|that|existing|github|git)){0,2}[^\w.!?\n]+(?:github|repos?|repositor(?:y|ies)|codebase)\b",
+        // "let's build X in my repo", "work on our github repository"
+        r"|\b(?:build|work|develop|ship)(?:s|ed|ing)?(?:[^\w.!?\n]+\w+){0,4}?[^\w.!?\n]+(?:in|on|from)[^\w.!?\n]+(?:my|our)(?:[^\w.!?\n]+(?:github|git))?[^\w.!?\n]+(?:repos?|repositor(?:y|ies)|codebase)\b",
+    ))
+    .expect("static regex")
+});
 static MANAGE_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"(?i)\b(?:{MANAGE_VERBS})\b(?:[^\w.!?\n]+{MANAGE_MODIFIERS}){{0,3}}[^\w.!?\n]+(?:{MANAGE_NOUNS})\b"
@@ -90,7 +106,7 @@ pub(crate) enum Intent {
 pub(crate) fn intent(text: &str) -> Intent {
     if !NOUN.is_match(text) {
         Intent::None
-    } else if PHRASE.is_match(text) {
+    } else if PHRASE.is_match(text) || NATURAL_SETUP_PHRASE.is_match(text) {
         Intent::Clear
     } else {
         Intent::Unclear
@@ -271,9 +287,25 @@ mod tests {
             ("install the GitHub app", Intent::Clear),
             ("connect our code", Intent::Clear),
             ("I want to pick which repos you work on", Intent::Clear),
+            ("new repo", Intent::Clear),
+            ("new repository", Intent::Clear),
+            ("I need a new github repo", Intent::Clear),
+            ("start a repo", Intent::Clear),
+            ("start a new repository", Intent::Clear),
+            ("let's build X in my repo", Intent::Clear),
+            ("let's build a todo app in my repo", Intent::Clear),
+            ("work on our github repository", Intent::Clear),
+            ("use my repo", Intent::Clear),
+            ("use github", Intent::Clear),
+            ("using our codebase", Intent::Clear),
             ("what's the GitHub URL for X?", Intent::Unclear),
             ("can you see my repo?", Intent::Unclear),
             ("why can't you read our code", Intent::Unclear),
+            ("fix the repo picker test", Intent::Unclear),
+            ("why is git failing", Intent::Unclear),
+            ("use git blame on this file", Intent::Unclear),
+            ("start fixing the repo picker test", Intent::Unclear),
+            ("add a new button in the repo", Intent::Unclear),
             // The verb and the noun sit in different sentences.
             ("Connect me with Max. The repo is fine.", Intent::Unclear),
             // Too many words between the verb and the noun.
