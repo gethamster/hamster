@@ -934,8 +934,7 @@ fn resign_with_legacy_key(bytes: &[u8], key: &p256::ecdsa::SigningKey) -> Vec<u8
     serde_json::to_vec(&envelope).expect("signed fixture")
 }
 
-#[test]
-fn legacy_retained_install_upgrades_but_old_signer_cannot_be_selected_again() -> Result<()> {
+fn legacy_retained_install() -> Result<Fixture> {
     let fixture = Fixture::new();
     let key = p256::ecdsa::SigningKey::from_bytes((&[29u8; 32]).into())?;
     use p256::pkcs8::EncodePublicKey as _;
@@ -949,6 +948,12 @@ fn legacy_retained_install_upgrades_but_old_signer_cannot_be_selected_again() ->
     )?;
     let baked = fixture.config.release_dir.join("manifest.json");
     fs::write(&baked, resign_with_legacy_key(&fs::read(&baked)?, &key))?;
+    Ok(fixture)
+}
+
+#[test]
+fn legacy_retained_install_upgrades_but_old_signer_cannot_be_selected_again() -> Result<()> {
+    let fixture = legacy_retained_install()?;
     let engine = fixture.engine();
     assert_eq!(engine.initialise()?.current.unwrap().release_id, "r1");
     assert!(
@@ -968,6 +973,66 @@ fn legacy_retained_install_upgrades_but_old_signer_cannot_be_selected_again() ->
     );
     assert_eq!(fixture.host.installed()?, running);
     assert_eq!(engine.initialise()?.current.unwrap().release_id, "r2");
+    Ok(())
+}
+
+#[test]
+fn legacy_retained_install_restores_itself_after_a_failed_first_p384_update() -> Result<()> {
+    let fixture = legacy_retained_install()?;
+    let engine = fixture.engine();
+    assert_eq!(engine.initialise()?.current.unwrap().release_id, "r1");
+    fixture.host.fail.set(true);
+    let error = engine
+        .apply(
+            &fixture.config.update_manifest_uri,
+            &Request::default(),
+            &BTreeMap::new(),
+        )
+        .expect_err("unhealthy first P-384 release");
+    assert!(
+        error
+            .to_string()
+            .contains("prior compatible release restored"),
+        "{error:#}"
+    );
+    assert!(!engine.state.path("journal.json")?.exists());
+    assert_eq!(engine.initialise()?.current.unwrap().release_id, "r1");
+    Ok(())
+}
+
+#[test]
+fn resumed_rollback_still_refuses_a_legacy_signed_release() -> Result<()> {
+    let fixture = legacy_retained_install()?;
+    let engine = fixture.engine();
+    engine.apply(
+        &fixture.config.update_manifest_uri,
+        &Request::default(),
+        &BTreeMap::new(),
+    )?;
+    let selected = engine.state.selection()?;
+    let current = selected.current.clone().context("current")?;
+    let journal = Journal {
+        schema_version: 1,
+        operation_id: "resumed-rollback".into(),
+        phase: "rolling_back".into(),
+        services: vec!["studio".into()],
+        before: Selection {
+            current: selected.previous.clone(),
+            previous: Some(current.clone()),
+            ..selected
+        },
+        proposed: current,
+        migration: None,
+        track_observation: None,
+    };
+    engine.state.write("journal.json", &journal)?;
+    let running = fixture.host.installed()?;
+    assert!(
+        engine.rollback().is_err(),
+        "archived key authorized rollback"
+    );
+    assert_eq!(fixture.host.installed()?, running);
+    assert!(engine.state.path("journal.json")?.exists());
     Ok(())
 }
 
