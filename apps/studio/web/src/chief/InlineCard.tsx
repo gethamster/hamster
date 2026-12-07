@@ -21,7 +21,7 @@ export function LinkCard({ card }: { card: Descriptor }) {
   const summary = card.summary?.trim();
   const title = card.title?.trim();
   const trimmedUrl = card.link?.url?.trim();
-  const link = card.link && trimmedUrl && isSafeCardUrl(trimmedUrl) ? { url: trimmedUrl, label: card.link.label.trim() || "Open in Hamster" } : undefined;
+  const link = card.link && trimmedUrl && isSafeCardUrl(trimmedUrl) ? { url: trimmedUrl, label: card.link.label?.trim() || "Open in Hamster" } : undefined;
   if (!summary && !link) return null;
   const isExternal = !!link && (link.url.startsWith("https://") || link.url.startsWith("http://"));
   return <div data-chief-inline-link-card={card.kind}

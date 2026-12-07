@@ -58,12 +58,38 @@ pub fn fallback_blocks(descriptor: &Descriptor) -> Option<Vec<Value>> {
     super::slack::ask_reply_blocks(summary, &[], Some(&action), None)
 }
 
+/// Sanitizes link label text for Slack Markdown `[label](url)` fallbacks:
+/// flattens newlines/tabs to spaces, strips control characters, neutralizes Slack mrkdwn
+/// specials (`&`, `<`, `>`, `<!channel>`, `@channel`, `|`), and escapes `[` and `]`.
+pub(crate) fn sanitize_markdown_link_label(label: &str) -> String {
+    let cleaned: String = label
+        .chars()
+        .filter_map(|c| match c {
+            '\n' | '\r' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    super::thread_list::mrkdwn_escape_text(&collapsed)
+        .replace('|', "¦")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+}
+
 /// Plain-text / Markdown fallback (`summary` + Markdown link) for pre-interactivity Slack apps
 /// or refused Block Kit payloads.
 pub fn fallback_text(descriptor: &Descriptor) -> String {
     let summary = descriptor.summary.trim();
     match descriptor.safe_link() {
-        Some(link) => format!("{summary}\n\n[{}]({})", link.label.trim(), link.url.trim()),
+        Some(link) => {
+            let label = sanitize_markdown_link_label(&link.label);
+            if label.is_empty() {
+                summary.to_owned()
+            } else {
+                format!("{summary}\n\n[{label}]({})", link.url.trim())
+            }
+        }
         None => summary.to_owned(),
     }
 }
@@ -118,5 +144,41 @@ mod tests {
             text,
             "Three accepted decisions apply before building.\n\n[Read guidance in Hamster](https://foundry.tryhamster.dev/#knowledge)"
         );
+    }
+
+    #[test]
+    fn fallback_text_escapes_slack_and_markdown_delimiters_in_label() {
+        let descriptor = Descriptor::v1(
+            CardKind::Decision,
+            "Decision",
+            "Proposal waiting.",
+            CardLink {
+                url: "https://foundry.tryhamster.dev/knowledge/doc-1".into(),
+                label: "Review [now] <!channel> | A & B\nNext".into(),
+            },
+        );
+        let text = fallback_text(&descriptor);
+        assert!(!text.contains("<!channel>"), "must neutralize broadcast mention: {text}");
+        assert!(!text.contains("[now]"), "must escape markdown brackets: {text}");
+        assert!(!text.contains('|'), "must neutralize pipe: {text}");
+        assert!(text.contains("&amp;"), "must escape ampersand: {text}");
+        assert!(text.contains("&lt;\u{200b}!channel&gt;"), "{text}");
+        assert!(text.contains("\\[now\\]"), "{text}");
+        assert!(
+            !text.split("\n\n").nth(1).unwrap_or_default().contains('\n'),
+            "must flatten newlines inside link label: {text}"
+        );
+
+        // Unsafe URL with delimiter or newline omits the link entirely.
+        let unsafe_url = Descriptor::v1(
+            CardKind::Decision,
+            "Decision",
+            "Proposal waiting.",
+            CardLink {
+                url: "https://foundry.tryhamster.dev/doc\n(evil)".into(),
+                label: "Review".into(),
+            },
+        );
+        assert_eq!(fallback_text(&unsafe_url), "Proposal waiting.");
     }
 }

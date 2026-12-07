@@ -2372,14 +2372,15 @@ fn ask_reply_fallback(
     project_cue: Option<&str>,
 ) -> String {
     let mut out = text.to_owned();
-    if let Some(button) =
-        action.filter(|b| !b.label.trim().is_empty() && !b.url.trim().is_empty())
-    {
-        out.push_str(&format!(
-            "\n\n[{}]({})",
-            button.label.trim(),
-            button.url.trim()
-        ));
+    if let Some(button) = action {
+        let label = super::card_render::sanitize_markdown_link_label(&button.label);
+        let link = crate::cards::CardLink {
+            url: button.url.trim().to_owned(),
+            label,
+        };
+        if link.is_safe_http() {
+            out.push_str(&format!("\n\n[{}]({})", link.label, link.url));
+        }
     }
     if let Some(project) = project_cue.map(str::trim).filter(|s| !s.is_empty()) {
         out.push_str(&format!("\n\n_Project: {project}_"));
@@ -3936,6 +3937,33 @@ pub(in crate::chat) mod tests {
         assert_eq!(
             super::ask_reply_fallback("Plain reply.", None, None),
             "Plain reply."
+        );
+
+        // ask_reply_fallback escapes Slack/Markdown delimiters in labels and drops unsafe URLs.
+        let injected_label = crate::chat::slack::AskActionButton {
+            action_id: "open_link",
+            label: "Open [now] <!channel> | A & B\nNext".into(),
+            url: "https://foundry.tryhamster.dev/knowledge/doc-1".into(),
+        };
+        let sanitized = super::ask_reply_fallback("Summary.", Some(&injected_label), None);
+        assert!(!sanitized.contains("<!channel>"), "{sanitized}");
+        assert!(!sanitized.contains("[now]"), "{sanitized}");
+        assert!(!sanitized.contains('|'), "{sanitized}");
+        assert!(sanitized.contains("&amp;"), "{sanitized}");
+        assert!(sanitized.contains("\\[now\\]"), "{sanitized}");
+        assert!(
+            !sanitized.split("\n\n").nth(1).unwrap_or_default().contains('\n'),
+            "{sanitized}"
+        );
+
+        let unsafe_url = crate::chat::slack::AskActionButton {
+            action_id: "open_link",
+            label: "Open".into(),
+            url: "https://foundry.tryhamster.dev/doc(evil)".into(),
+        };
+        assert_eq!(
+            super::ask_reply_fallback("Summary.", Some(&unsafe_url), None),
+            "Summary."
         );
     }
 }

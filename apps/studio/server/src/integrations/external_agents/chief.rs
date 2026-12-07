@@ -745,7 +745,7 @@ fn inline_card(turn: &[Value]) -> Option<Value> {
         };
         if parsed_kind == crate::cards::CardKind::Source {
             let mut card = serde_json::Map::new();
-            card.insert("kind".into(), json!(raw_kind.unwrap_or("github")));
+            card.insert("kind".into(), json!(raw_kind.map(str::trim).unwrap_or("github")));
             if let Some(project_id) = declared["projectId"]
                 .as_str()
                 .or_else(|| output["projectId"].as_str())

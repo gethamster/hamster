@@ -172,11 +172,26 @@ pub struct CardLink {
 }
 
 impl CardLink {
-    /// Returns `true` when the link has a non-empty label and an `http://` or `https://` URL.
+    /// Returns `true` when the link has a non-empty label and a valid `http://` or `https://` URL
+    /// with a non-empty host and no control characters, whitespace, or Slack/Markdown link delimiters.
     pub fn is_safe_http(&self) -> bool {
         let label = self.label.trim();
         let url = self.url.trim();
-        !label.is_empty() && (url.starts_with("https://") || url.starts_with("http://"))
+        if label.is_empty() || url.is_empty() {
+            return false;
+        }
+        if url.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '<' | '>' | '|' | '(' | ')')
+        }) {
+            return false;
+        }
+        let Ok(parsed) = url::Url::parse(url) else {
+            return false;
+        };
+        matches!(parsed.scheme(), "http" | "https")
+            && parsed.host_str().is_some_and(|host| !host.is_empty())
     }
 }
 
@@ -638,5 +653,38 @@ mod tests {
         assert_eq!(CardKind::from_prompt_kind("approval"), Some(CardKind::Change));
         assert_eq!(CardKind::from_prompt_kind("notice"), Some(CardKind::Notice));
         assert_eq!(CardKind::from_prompt_kind("github"), Some(CardKind::Source));
+    }
+
+    #[test]
+    fn card_link_is_safe_http_rejects_malformed_control_whitespace_and_delimiter_urls() {
+        let link = |url: &str| CardLink {
+            url: url.to_owned(),
+            label: "Open in Hamster".to_owned(),
+        };
+        assert!(link("https://foundry.tryhamster.dev/threads/t-1").is_safe_http());
+        assert!(link("http://127.0.0.1:8080/#knowledge").is_safe_http());
+
+        for bad in [
+            "",
+            "https://",
+            "http://",
+            "javascript:alert(1)",
+            "ftp://example.com/file",
+            "https://foundry.tryhamster.dev/a b",
+            "https://foundry.tryhamster.dev/a\nb",
+            "https://foundry.tryhamster.dev/a\rb",
+            "https://foundry.tryhamster.dev/a\tb",
+            "https://foundry.tryhamster.dev/a\0b",
+            "https://foundry.tryhamster.dev/a\x7fb",
+            "https://foundry.tryhamster.dev/<tag>",
+            "https://foundry.tryhamster.dev/a|b",
+            "https://foundry.tryhamster.dev/a(b)",
+            "https://foundry.tryhamster.dev/a)b",
+        ] {
+            assert!(
+                !link(bad).is_safe_http(),
+                "expected CardLink::is_safe_http to reject {bad:?}"
+            );
+        }
     }
 }
