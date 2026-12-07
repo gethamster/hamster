@@ -291,14 +291,15 @@ async fn postgres_failed_browser_callback_preserves_own_waiting_device_code() ->
         .await?;
         let response = callback(
             State(fixture.state.clone()),
-            CurrentUser {
+            Ok(CurrentUser {
                 user_id: fixture.member,
                 session_id: Uuid::new_v4(),
-            },
+            }),
             Query(Callback {
                 state: Some(flow),
                 code: Some("failed-code".into()),
                 installation_id: None,
+                setup_action: None,
             }),
         )
         .await;
@@ -529,14 +530,15 @@ async fn postgres_unknown_or_foreign_callback_never_replaces_waiting_authorizati
         for flow in [foreign, "unknown-flow".to_owned()] {
             let response = callback(
                 State(fixture.state.clone()),
-                CurrentUser {
+                Ok(CurrentUser {
                     user_id: fixture.member,
                     session_id: Uuid::new_v4(),
-                },
+                }),
                 Query(Callback {
                     state: Some(flow),
                     code: Some("failed-code".into()),
                     installation_id: None,
+                    setup_action: None,
                 }),
             )
             .await;
@@ -666,14 +668,15 @@ async fn postgres_nonadmin_callback_never_prescribes_admin_authorization() -> an
             .await?;
             let response = callback(
                 State(fixture.state.clone()),
-                CurrentUser {
+                Ok(CurrentUser {
                     user_id: member,
                     session_id: Uuid::new_v4(),
-                },
+                }),
                 Query(Callback {
                     state: Some(flow),
                     code: Some("failed-code".into()),
                     installation_id: None,
+                    setup_action: None,
                 }),
             )
             .await;
@@ -879,14 +882,15 @@ async fn personal_callback_failure(pool: PgPool, two_memberships: bool) -> anyho
         .await?;
     let response = callback(
         State(fixture.state.clone()),
-        CurrentUser {
+        Ok(CurrentUser {
             user_id: fixture.member,
             session_id: Uuid::new_v4(),
-        },
+        }),
         Query(Callback {
             state: Some(flow),
             code: Some("failed-code".into()),
             installation_id: None,
+            setup_action: None,
         }),
     )
     .await;
@@ -1832,8 +1836,8 @@ async fn postgres_a_settings_link_names_the_account_to_the_agent() -> anyhow::Re
         // GitHub returns the person to Studio with a code for the account they approved with.
         let response = callback(
             State(fixture.state.clone()),
-            user(),
-            Query(Callback { state: Some(flow), code: Some("reader".into()), installation_id: None }),
+            Ok(user()),
+            Query(Callback { state: Some(flow), code: Some("reader".into()), installation_id: None, setup_action: None }),
         ).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER, "the browser returns to Settings");
         let event = fixture.event("member").await?;
@@ -1942,7 +1946,7 @@ async fn postgres_the_owner_of_a_linked_account_is_told_who_else_linked_it() -> 
         assert_eq!(redirect.as_object().map(|fields| fields.len()), Some(1), "{redirect}");
         let redirect = url::Url::parse(redirect["redirectUrl"].as_str().unwrap())?;
         let flow = redirect.query_pairs().find(|(name, _)| name == "state").unwrap().1.into_owned();
-        callback(State(state.clone()), user(), Query(Callback { state: Some(flow), code: Some("reader".into()), installation_id: None })).await;
+        callback(State(state.clone()), Ok(user()), Query(Callback { state: Some(flow), code: Some("reader".into()), installation_id: None, setup_action: None })).await;
         assert_eq!(fixture.event("kim").await?["summary"], "GitHub account reader is linked.");
         fixture.quiet().await;
         let kim_source = browser_terminal_tool(&state, &kim_token, "read", json!({"path": "source"})).await?;
@@ -2521,11 +2525,12 @@ impl MemberLink {
         };
         let response = callback(
             State(self.state.clone()),
-            user,
+            Ok(user),
             Query(Callback {
                 state: Some(flow),
                 code: Some(login.into()),
                 installation_id: None,
+                setup_action: None,
             }),
         )
         .await;
@@ -3830,4 +3835,256 @@ fn callback_error_redirects_with_code_and_scope() {
             Some(format!("/?githubConnectionError={expected_code}").as_str()),
         );
     }
+    assert!(failure_cause("finish-in-studio").contains("The GitHub App is installed."));
+    assert!(failure_cause("requested").contains("organization owner must approve"));
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, loopback GitHub and credential gateway"]
+async fn postgres_github_1click_connect_callback_matrix() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_TEST_GITHUB_1CLICK_MATRIX_CHILD";
+    const TEST: &str = "github::flows::tests::postgres_github_1click_connect_callback_matrix";
+    if std::env::var(CHILD).is_err() {
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let mut command = tokio::process::Command::new(std::env::current_exe()?);
+        command
+            .args(["--exact", TEST, "--ignored", "--nocapture"])
+            .env(CHILD, "1");
+        gateway.configure(&mut command);
+        let status = command.status().await?;
+        anyhow::ensure!(status.success(), "child test failed: {status}");
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_1click_matrix", |pool| async move {
+        let mut fixture = NotificationFixture::new(pool.clone()).await?;
+        let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+        let state = fixture.state.clone();
+        let app = GitHubApp::fixture(&api);
+        super::super::app::GitHub::new(super::super::app::Source::Key(app), "http://localhost")
+            .install()?;
+
+        let admin = CurrentUser {
+            user_id: fixture.member,
+            session_id: Uuid::new_v4(),
+        };
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Other')")
+            .bind(other)
+            .execute(&pool)
+            .await?;
+
+        // 1. HTTP install returns connectUrl with the same state as redirectUrl; MCP begin_install omits connectUrl.
+        let mcp_started = begin_install(&state, fixture.member, fixture.org, false)
+            .await
+            .map_err(|e| anyhow::anyhow!("begin_install: {e}"))?;
+        assert!(mcp_started.get("connectUrl").is_none(), "MCP result must not expose connectUrl: {mcp_started}");
+        let http_resp = install(State(state.clone()), admin, Path(fixture.org))
+            .await
+            .map_err(|e| anyhow::anyhow!("install: {e}"))?;
+        let http_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(http_resp.into_body(), 64 * 1024).await?,
+        )?;
+        let connect_url = url::Url::parse(http_body["connectUrl"].as_str().expect("connectUrl"))?;
+        let redirect_url = url::Url::parse(http_body["redirectUrl"].as_str().expect("redirectUrl"))?;
+        let connect_state = connect_url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .expect("connectUrl state")
+            .1
+            .into_owned();
+        let redirect_state = redirect_url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .expect("redirectUrl state")
+            .1
+            .into_owned();
+        assert_eq!(connect_state, redirect_state);
+
+        // 2. Stateless callback (no state, installation_id present) — signed out AND signed in:
+        //    redirects to finish-in-studio, exchanges NO code, sends NO failure notice.
+        for user_arg in [Err(AppError::Unauthorized), Ok(admin)] {
+            let resp = callback(
+                State(state.clone()),
+                user_arg,
+                Query(Callback {
+                    state: None,
+                    code: Some("writer".into()),
+                    installation_id: Some(7),
+                    setup_action: Some("install".into()),
+                }),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+                Some("/?githubConnectionError=finish-in-studio&githubScope=organization"),
+            );
+        }
+        assert!(
+            github.calls("POST", "login/oauth/access_token").is_empty(),
+            "stateless callback must never exchange code"
+        );
+        assert!(fixture.events.try_recv().is_err(), "stateless callback must not emit a failure event");
+
+        // 3. Another member's state with code + installation_id -> expired, no exchange.
+        let foreign_state = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+        record_flow(&pool, &foreign_state, other, Some(fixture.org), None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(foreign_state),
+                code: Some("writer".into()),
+                installation_id: Some(7),
+                setup_action: Some("install".into()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnectionError=expired"),
+        );
+        assert!(
+            github.calls("POST", "login/oauth/access_token").is_empty(),
+            "foreign state must never exchange code"
+        );
+
+        // 4. Unreachable installation_id (8 has read-only access) with valid state -> forbidden, 0 rows.
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(connect_state),
+                code: Some("writer".into()),
+                installation_id: Some(8),
+                setup_action: Some("install".into()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnectionError=forbidden&githubScope=organization"),
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM github_installations WHERE org_id=$1")
+            .bind(fixture.org)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 0, "unreachable installation_id must record no installation");
+
+        // 5. setup_action=request with code + valid state (user has no reachable installations) -> requested.
+        let req_state = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+        record_flow(&pool, &req_state, fixture.member, Some(fixture.org), None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(req_state),
+                code: Some("reader".into()),
+                installation_id: None,
+                setup_action: Some("request".into()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnectionError=requested&githubScope=organization"),
+        );
+
+        // 6. installation_id + state, no code -> redirects to authorize; second callback connects stored installation.
+        let no_code_state = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+        record_flow(&pool, &no_code_state, fixture.member, Some(fixture.org), None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(no_code_state),
+                code: None,
+                installation_id: Some(7),
+                setup_action: Some("install".into()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let auth_loc = resp
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .expect("authorize redirect");
+        let auth_url = url::Url::parse(auth_loc)?;
+        assert!(auth_url.path().ends_with("/login/oauth/authorize"), "{auth_loc}");
+        let second_state = auth_url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .expect("second state")
+            .1
+            .into_owned();
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(second_state),
+                code: Some("writer".into()),
+                installation_id: None,
+                setup_action: None,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnected=1&githubScope=organization"),
+        );
+        let installed: Vec<i64> = sqlx::query_scalar(
+            "SELECT installation_id FROM github_installations WHERE org_id=$1 ORDER BY installation_id",
+        )
+        .bind(fixture.org)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(installed, vec![7]);
+
+        // 7. Code + reachable installation_id + valid state -> connects ONLY that installation in one round trip.
+        sqlx::query("DELETE FROM github_installations WHERE org_id=$1")
+            .bind(fixture.org)
+            .execute(&pool)
+            .await?;
+        let one_click_state = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+        record_flow(&pool, &one_click_state, fixture.member, Some(fixture.org), None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(one_click_state),
+                code: Some("writer".into()),
+                installation_id: Some(7),
+                setup_action: Some("install".into()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnected=1&githubScope=organization"),
+        );
+        let installed: Vec<i64> = sqlx::query_scalar(
+            "SELECT installation_id FROM github_installations WHERE org_id=$1 ORDER BY installation_id",
+        )
+        .bind(fixture.org)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(installed, vec![7]);
+
+        Ok(())
+    })
+    .await
 }

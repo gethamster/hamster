@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, CheckCircle2, ExternalLink, FolderGit2 } from "lucide-react";
+import { CheckCircle2, ExternalLink, FolderGit2 } from "lucide-react";
 import { request } from "../api";
 import { useAuth } from "../auth/AuthBoundary";
 import { authorizeInPopup } from "../authorization-window.mjs";
@@ -81,7 +81,7 @@ export function ChiefGitHubCard({
   const [picking, setPicking] = useState<boolean | null>(null);
   // `null`: follow the default (open automatically when the picker has no unselected repos left on the project's account).
   const [adding, setAdding] = useState<boolean | null>(null);
-  const [installOpened, setInstallOpened] = useState(false);
+  const [unfinished, setUnfinished] = useState(false);
   const [creatingOurGit, setCreatingOurGit] = useState(false);
   const [repoName, setRepoName] = useNamedRepository(named?.name);
   const [baseBranch, setBaseBranch] = useState("main");
@@ -128,7 +128,7 @@ export function ChiefGitHubCard({
   }
 
   useEffect(() => {
-    setInstallOpened(false);
+    setUnfinished(false);
   }, [orgId]);
 
   useEffect(() => {
@@ -189,17 +189,33 @@ export function ChiefGitHubCard({
     });
     void act(async () => { await flow; }, toastId);
   }
-  /** GitHub's app install/configure page does not redirect back to Studio: always open it in a new tab so a blocked popup never replaces Chief's tab or leaks listeners. */
-  const install = (url: string) => {
+  const connectGitHub = () => {
     sendOnboardingEvent("github_setup_started", { orgId, projectId });
-    window.open(url, "_blank", "noopener,noreferrer");
-    setInstallOpened(true);
+    const connected = view?.kind === "project" ? view.data.installations.length : 0;
+    const prevReposCount = view?.kind === "project" ? view.data.repositories.length : 0;
+    // Dual-mode 1-click flow: uses install+authorize `connectUrl` when available, falling back to `redirectUrl`.
+    // When the popup closes with no error and nothing connected yet (e.g. App setting off), promote the Reconnect fallback.
+    authorize(connectGitHubInstallations(orgId).then(r => r.connectUrl ?? r.redirectUrl), "chief-github:connect", () => {
+      void refresh().then(next => {
+        if (!mounted.current || next?.kind !== "project") return;
+        const stillNeedsInstallation = next.data.installations.length === 0
+          || next.data.projectRepositories.some(r => r.projectId === projectId && (r.waiting === "installation_not_connected" || r.waiting === "installation_gone"));
+        if (next.data.installations.length > connected || next.data.repositories.length > prevReposCount) {
+          setUnfinished(false);
+          setAdding(false);
+        } else if (stillNeedsInstallation || adding) {
+          setUnfinished(true);
+        } else {
+          setUnfinished(false);
+        }
+      });
+    });
   };
   const connectInstallations = () => {
     sendOnboardingEvent("github_setup_started", { orgId, projectId });
     const connected = view?.kind === "project" ? view.data.installations.length : 0;
     const prevReposCount = view?.kind === "project" ? view.data.repositories.length : 0;
-    // A newly connected account or newly shared repositories closes "add another account", so the person lands on the picker with the updated list.
+    // Authorize-only fallback: connects every reachable installation in one round trip.
     authorize(connectGitHubInstallations(orgId).then(r => r.redirectUrl), "chief-github:connect", () => {
       void refresh().then(next => {
         if (
@@ -207,6 +223,7 @@ export function ChiefGitHubCard({
           && next?.kind === "project"
           && (next.data.installations.length > connected || next.data.repositories.length > prevReposCount)
         ) {
+          setUnfinished(false);
           setAdding(false);
         }
       });
@@ -389,7 +406,9 @@ export function ChiefGitHubCard({
     : data.linkToListRepositories ? "Connect your GitHub account"
     : ready ? "GitHub connected"
     : "Select repositories";
-  const description = needsInstallation ? `Install the ${PRODUCT_NAME} GitHub App first${canConnect ? ", then connect it to this organization" : ""}.`
+  const description = needsInstallation ? (canConnect
+    ? `Install and authorize the ${PRODUCT_NAME} GitHub App to share repositories.`
+    : `Install the ${PRODUCT_NAME} GitHub App to share repositories.`)
     : data.linkToListRepositories ? "Connect your own GitHub account to list the repositories you can push to."
     : ready ? current.map(r => `${r.fullName} · ${r.baseBranch ?? r.defaultBranch}`).join(", ")
     : noneShared ? "No repositories are shared with the GitHub app yet. Share some on GitHub, or install the app on another account."
@@ -398,49 +417,44 @@ export function ChiefGitHubCard({
     : data.linkToListRepositories ? <Button type="button" size="sm" disabled={busy} onClick={linkAccount}>Connect</Button>
     : undefined;
 
-  /** Installs the GitHub app (or shares more repositories with it) and connects installations: the same actions wherever they show. */
-  const installButton = (label: string) => data.installUrl && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => install(data.installUrl!)}>{label}<ExternalLink aria-hidden /></Button>;
-  const connectStep = (variant: "default" | "secondary") => canConnect
-    ? <Button type="button" size="sm" variant={variant} disabled={busy} onClick={connectInstallations}>Connect installations</Button>
-    : <span className="text-xs text-muted-foreground">An organization admin connects GitHub installations.</span>;
-  const installActions = <Section>
-    <ol className="m-0 grid list-none gap-2.5 p-0">
-      {data.installUrl && <li className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/40 px-3 py-2.5 ${installOpened ? "border-green-500/35" : "border-border"}`}>
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <StepNumber n={1} done={installOpened} />
-          <div className="min-w-0">
-            <p className="m-0 text-xs font-medium text-foreground">Install the GitHub App</p>
-            <p className="m-0 text-xs text-muted-foreground">Pick the GitHub account and repositories to share with {PRODUCT_NAME}.</p>
-          </div>
-        </div>
-        <Button type="button" size="sm" variant={installOpened ? "secondary" : "default"} disabled={busy} onClick={() => install(data.installUrl!)}>
-          {installOpened ? "Install again" : "Install on GitHub"}<ExternalLink aria-hidden />
-        </Button>
-      </li>}
-      <li className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-3 py-2.5">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <StepNumber n={data.installUrl ? 2 : 1} />
-          <div className="min-w-0">
-            <p className="m-0 text-xs font-medium text-foreground">Connect to {PRODUCT_NAME}</p>
-            <p className="m-0 text-xs text-muted-foreground">Sign in with GitHub so {PRODUCT_NAME} links your installed account(s).</p>
-          </div>
-        </div>
-        {canConnect
-          ? <Button type="button" size="sm" variant={installOpened || !data.installUrl ? "default" : "secondary"} disabled={busy} onClick={connectInstallations}>Connect GitHub</Button>
-          : <span className="text-xs text-muted-foreground">An organization admin connects GitHub installations.</span>}
-      </li>
-    </ol>
+  const installActions = <Section className="grid gap-2">
+    {canConnect ? <>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" size="sm" disabled={busy} onClick={connectGitHub}>Connect GitHub</Button>
+        {unfinished && <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={connectInstallations}>Installed the app? Finish connecting</Button>}
+      </div>
+      {!unfinished && <p className="m-0 text-xs text-muted-foreground">
+        Already installed?{" "}
+        <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={connectInstallations}>Reconnect</Button>
+      </p>}
+    </> : <div className="flex flex-wrap items-center gap-2">
+      {data.installUrl && <Button type="button" size="sm" variant="outline" nativeButton={false} role="link" disabled={busy}
+        onClick={() => sendOnboardingEvent("github_setup_started", { orgId, projectId })}
+        render={<a href={data.installUrl} target="_blank" rel="noopener noreferrer" />}>Install on GitHub<ExternalLink aria-hidden /></Button>}
+      <span className="text-xs text-muted-foreground">An organization admin connects GitHub installations.</span>
+    </div>}
   </Section>;
-  // Under the picker, Save stays the card's one primary action: the steps are numbered and Connect is secondary.
+  // Under the picker, Save stays the card's one primary action: Connect is secondary.
   const addAccount = <Section className="grid gap-2 bg-muted/40">
     <div className="flex items-center justify-between gap-2">
       <p className="m-0 text-xs font-medium text-foreground">Share more repositories or add another GitHub account</p>
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setAdding(false)}>Close</Button>
     </div>
-    <ol className="m-0 grid list-none gap-2 p-0">
-      {data.installUrl && <li className="flex items-center gap-2"><StepNumber n={1} />{installButton("Install or configure on GitHub")}</li>}
-      <li className="flex items-center gap-2"><StepNumber n={data.installUrl ? 2 : 1} />{connectStep("secondary")}</li>
-    </ol>
+    {canConnect ? <>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={connectGitHub}>Add account or repositories</Button>
+        {unfinished && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={connectInstallations}>Installed the app? Finish connecting</Button>}
+      </div>
+      {!unfinished && <p className="m-0 text-xs text-muted-foreground">
+        Already installed?{" "}
+        <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={connectInstallations}>Reconnect</Button>
+      </p>}
+    </> : <div className="flex flex-wrap items-center gap-2">
+      {data.installUrl && <Button type="button" size="sm" variant="outline" nativeButton={false} role="link" disabled={busy}
+        onClick={() => sendOnboardingEvent("github_setup_started", { orgId, projectId })}
+        render={<a href={data.installUrl} target="_blank" rel="noopener noreferrer" />}>Install or configure on GitHub<ExternalLink aria-hidden /></Button>}
+      <span className="text-xs text-muted-foreground">An organization admin connects GitHub installations.</span>
+    </div>}
   </Section>;
 
   return <Card busy={busy || refreshing} title={title} description={description} status={status}>
@@ -476,14 +490,6 @@ export function ChiefGitHubCard({
     {!ready && current.length === 0 && builtInGitSection}
     {feedback}
   </Card>;
-}
-
-function StepNumber({ n, done = false }: { n: number; done?: boolean }) {
-  return <span aria-hidden className={done
-    ? "inline-flex size-5 shrink-0 items-center justify-center rounded-full border border-green-500/30 bg-green-500/15 text-xs font-semibold text-green-600 dark:text-green-400"
-    : "inline-flex size-5 shrink-0 items-center justify-center rounded-full border border-border bg-background text-xs font-medium text-muted-foreground"}>
-    {done ? <Check className="size-3" /> : n}
-  </span>;
 }
 
 function Connected() {

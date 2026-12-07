@@ -100,7 +100,7 @@ export async function loadChiefSourceHint(org: string, project: string, text: st
 const installationsStartedHereKey = 'studio.githubInstallationsStartedHere';
 export async function connectGitHubInstallations(org: string) {
   clearInFlightGitHubOverviews();
-  const started = await request<{ redirectUrl: string }>(`${admin(org)}/github/installations`, { method: 'POST' });
+  const started = await request<{ redirectUrl: string; connectUrl?: string }>(`${admin(org)}/github/installations`, { method: 'POST' });
   sessionStorage.setItem(installationsStartedHereKey, '1');
   return started;
 }
@@ -128,6 +128,8 @@ export function gitHubConnectionErrorMessage(code: string, organization = false)
   }
   switch (code) {
     case 'not-installed': return 'This GitHub account has write access to no repository the App is installed on. Install the App on the account or organization that owns the repository, or add the repository to the App’s repository list. Then try again.';
+    case 'finish-in-studio': return 'The GitHub App is installed. Go back to where you started and continue there.';
+    case 'requested': return 'A GitHub organization owner must approve the install. Then select Reconnect.';
     case 'expired': return 'That GitHub connect link expired or was already used. Try again.';
     case 'forbidden': return 'This GitHub user needs write access to a repository in the installation, and you must be an organization admin.';
     case 'conflict': return 'That GitHub account or installation conflicts with an existing connection.';

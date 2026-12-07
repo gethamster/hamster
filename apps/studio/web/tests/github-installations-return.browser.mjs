@@ -31,7 +31,7 @@ await page.route('**/api/**', async route => {
     starts++;
     if (holdStart) await new Promise(resolve => { releaseStart = resolve; });
     installations = [installation];
-    return reply(route, { redirectUrl: callback });
+    return reply(route, { connectUrl: callback, redirectUrl: callback });
   }
   if (path === '/api/v1/admin/organizations/org-1/github') {
     organizationLoads++;
@@ -64,16 +64,14 @@ try {
   await connections.getByText('GitHub · Organization', { exact: true }).waitFor();
   assert.equal(await connections.getByRole('heading', { name: 'Source', exact: true }).count(), 1);
   assert.equal(await connections.getByRole('heading', { name: /^(GitHub|Installations)$/ }).count(), 0, 'Connected sources identify the provider in their row');
-  assert.equal(await connections.getByRole('link', { name: 'Install GitHub app', exact: true }).count(), 0, 'Setup actions stay inside Add source');
+  assert.equal(await connections.getByRole('button', { name: 'Connect GitHub', exact: true }).count(), 0, 'Setup actions stay inside Add source');
   await capture('organization-connected');
   await connections.getByRole('button', { name: 'Add source', exact: true }).click();
   const setup = connections.getByRole('group', { name: 'Add GitHub source', exact: true });
   await setup.getByText('GitHub', { exact: true }).waitFor();
-  const install = setup.getByRole('link', { name: 'Install GitHub app', exact: true });
-  assert.equal(await install.getAttribute('href'), 'https://github.example.test/apps/hamster-system/installations/new');
-  assert.equal(await install.getAttribute('data-slot'), 'button', 'Install uses the shared styled Button link');
-  assert.equal(await install.getAttribute('target'), '_blank');
-  assert.equal(await install.getAttribute('rel'), 'noopener noreferrer');
+  await setup.getByRole('button', { name: 'Connect GitHub', exact: true }).waitFor();
+  await setup.getByRole('button', { name: 'Reconnect', exact: true }).waitFor();
+  assert.equal(await setup.getByRole('link', { name: 'Install GitHub app', exact: true }).count(), 0, 'Admins use the 1-click Connect GitHub button');
   await connections.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.equal(await setup.count(), 0);
   assert.equal(starts, 0, 'Opening and canceling setup starts no authorization');
@@ -87,14 +85,14 @@ try {
   await capture('organization-add-source');
   const returned = page.waitForRequest(request => request.isNavigationRequest() && request.url().startsWith(callback));
   const started = page.waitForRequest(request => request.url().endsWith('/api/v1/admin/organizations/org-1/github/installations') && request.method() === 'POST');
-  await setup.getByRole('button', { name: 'Connect installed app', exact: true }).evaluate(button => {
+  await setup.getByRole('button', { name: 'Connect GitHub', exact: true }).evaluate(button => {
     button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   });
   await started;
   await page.waitForFunction(() => document.querySelector('[aria-label="GitHub connections"]')?.getAttribute('aria-busy') === 'true');
   assert.equal(starts, 1, 'A pending connection starts OAuth once');
-  assert.ok(await setup.getByRole('button', { name: 'Connect installed app', exact: true }).isDisabled());
+  assert.ok(await setup.getByRole('button', { name: 'Connect GitHub', exact: true }).isDisabled());
   assert.ok(await connections.getByRole('button', { name: 'Cancel', exact: true }).isDisabled());
   await capture('organization-connect-pending');
   holdStart = false;

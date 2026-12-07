@@ -71,7 +71,7 @@ const api = (req, res, next) => {
     });
     return;
   }
-  if (path.endsWith('/github/installations') && req.method === 'POST') return send(res, { redirectUrl: 'https://github.example.test/oauth/connect' });
+  if (path.endsWith('/github/installations') && req.method === 'POST') return send(res, { installUrl: github.installUrl, connectUrl: `${github.installUrl}?state=flow-1`, redirectUrl: 'https://github.example.test/oauth/connect?state=flow-1' });
   if (path === '/api/v1/conversations') return send(res, req.method === 'POST' ? conversation : []);
   if (path === '/api/v1/conversations/chat') return send(res, conversation);
   if (path === '/api/v1/conversations/chat/messages') {
@@ -480,16 +480,16 @@ try {
     await page.close();
   }
 
-  // Scenario 9: installUrl opens in a new tab (never replaces Chief tab) and OAuth error broadcast renders inline in ChiefGitHubCard.
+  // Scenario 9: Dual-mode 1-click Connect GitHub uses connectUrl, promotes fallback after a silent popup close, and renders new OAuth error codes inline.
   {
     currentGithub = { ...github, installations: [], repositories: [], projectRepositories: [] };
     scenario = {
-      name: 'installUrl new tab and OAuth error broadcast',
+      name: '1-click Connect GitHub, silent popup fallback, and OAuth error broadcasts',
       hint: false,
       turn: [
         ...opening,
         [50, { type: 'action.result', meta: { id: 'err-a' }, data: at({ result: { toolName: 'source_readiness', output: { projectId: 'project', provider: 'github', sourceReady: false, card: { kind: 'github', projectId: 'project' } } } }) }],
-        [50, { type: 'message.completed', meta: { id: 'err-m' }, data: at({ message: 'Install and connect GitHub below.' }) }],
+        [50, { type: 'message.completed', meta: { id: 'err-m' }, data: at({ message: 'Connect GitHub below.' }) }],
         [0, { type: 'turn.completed', meta: { id: 'err-done' }, data: at({}) }],
       ],
     };
@@ -498,41 +498,57 @@ try {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
-      window.__opened = [];
-      window.open = (url, target, features) => {
-        window.__opened.push({ url, target, features });
-        if (target === '_blank') return null; // simulate blocked popup for installUrl
-        return { location: { href: '' }, opener: window, close() {} };
+      window.__popupUrls = [];
+      window.open = () => {
+        const fake = {
+          location: {
+            set href(value) { window.__popupUrls.push(value); },
+            get href() { return window.__popupUrls.at(-1) ?? ''; },
+          },
+          opener: window,
+          close() {},
+        };
+        return fake;
       };
     });
     await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
     await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('connect github');
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     const log = page.getByRole('log', { name: 'Conversation', exact: true });
-    const installBtn = log.getByRole('button', { name: 'Install on GitHub', exact: true });
     const connectBtn = log.getByRole('button', { name: 'Connect GitHub', exact: true });
-    await installBtn.waitFor();
+    const reconnectBtn = log.getByRole('button', { name: 'Reconnect', exact: true });
     await connectBtn.waitFor();
-    // Step 1 is primary initially, Step 2 is secondary initially.
-    assert.ok((await installBtn.getAttribute('class')).includes('bg-primary'), 'Step 1 (Install on GitHub) is primary initially.');
-    assert.ok((await connectBtn.getAttribute('class')).includes('bg-secondary'), 'Step 2 (Connect GitHub) is secondary initially.');
-    await installBtn.click();
-    const opened = await page.evaluate(() => window.__opened);
-    assert.deepEqual(opened, [{ url: github.installUrl, target: '_blank', features: 'noopener,noreferrer' }], 'installUrl opens in a new tab with noopener,noreferrer and never replaces Chief tab.');
-    // After clicking Step 1, it demotes to secondary "Install again" with done styling and promotes Step 2 to primary.
-    const installAgainBtn = log.getByRole('button', { name: 'Install again', exact: true });
-    await installAgainBtn.waitFor();
-    assert.ok((await installAgainBtn.getAttribute('class')).includes('bg-secondary'), 'Step 1 demotes to secondary after click.');
-    assert.ok((await connectBtn.getAttribute('class')).includes('bg-primary'), 'Step 2 promotes to primary after Step 1 is clicked.');
-    // Connect GitHub opens popup; simulate popup broadcasting an OAuth error.
+    await reconnectBtn.waitFor();
+    assert.equal(await log.getByRole('button', { name: 'Install on GitHub', exact: true }).count(), 0, 'No separate Install on GitHub step for admins.');
+    assert.ok((await connectBtn.getAttribute('class')).includes('bg-primary'), 'Connect GitHub is primary.');
+    // Clicking Connect GitHub opens the 1-click connectUrl in the popup.
     await connectBtn.click();
-    await page.waitForTimeout(100);
-    await page.evaluate(() => {
-      const ch = new BroadcastChannel('studio-authorization');
-      ch.postMessage({ type: 'error', code: 'not-installed', scope: 'organization' });
-      ch.close();
-    });
-    await log.getByRole('alert').filter({ hasText: 'write access to no repository the App is installed on' }).waitFor();
+    await page.waitForFunction(() => window.__popupUrls.length === 1);
+    assert.equal((await page.evaluate(() => window.__popupUrls))[0], `${github.installUrl}?state=flow-1`, 'Connect GitHub uses connectUrl.');
+    // Simulate popup closing without broadcasting (e.g. App setting off): focus refresh still sees 0 installations -> promotes fallback.
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    const finishBtn = log.getByRole('button', { name: 'Installed the app? Finish connecting', exact: true });
+    await finishBtn.waitFor();
+    assert.equal(await reconnectBtn.count(), 0, 'Subtle Reconnect link is replaced by the promoted secondary button.');
+    // Clicking the promoted fallback opens the authorize-only redirectUrl.
+    await finishBtn.click();
+    await page.waitForFunction(() => window.__popupUrls.length === 2);
+    assert.equal((await page.evaluate(() => window.__popupUrls))[1], 'https://github.example.test/oauth/connect?state=flow-1', 'Fallback uses authorize-only redirectUrl.');
+    // Broadcast the two new error codes plus not-installed and verify inline alert messages.
+    for (const [code, expected] of [
+      ['finish-in-studio', 'The GitHub App is installed. Go back to where you started and continue there.'],
+      ['requested', 'A GitHub organization owner must approve the install. Then select Reconnect.'],
+      ['not-installed', 'write access to no repository the App is installed on'],
+    ]) {
+      await connectBtn.click();
+      await page.waitForTimeout(50);
+      await page.evaluate(c => {
+        const ch = new BroadcastChannel('studio-authorization');
+        ch.postMessage({ type: 'error', code: c, scope: 'organization' });
+        ch.close();
+      }, code);
+      await log.getByRole('alert').filter({ hasText: expected }).waitFor();
+    }
     assert.deepEqual(errors, []);
     await page.close();
   }
@@ -722,7 +738,7 @@ try {
     await log.getByRole('button', { name: 'share more repositories or add an account', exact: true }).click();
     const band = log.getByText('Share more repositories or add another GitHub account', { exact: true });
     await band.waitFor();
-    await log.getByRole('button', { name: 'Connect installations', exact: true }).click();
+    await log.getByRole('button', { name: 'Add account or repositories', exact: true }).click();
     await page.waitForTimeout(100);
     // Same installation count (1), but repositories.length grows from 2 to 3.
     currentGithub = {

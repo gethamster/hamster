@@ -632,7 +632,17 @@ fn the_manifest_asks_least_privilege_and_returns_the_code_to_the_redirect() {
         manifest["callback_urls"],
         serde_json::json!(["https://acme.tryhamster.dev/api/v1/github/callback"])
     );
-    assert_eq!(manifest["request_oauth_on_install"], false);
+    assert_eq!(manifest["request_oauth_on_install"], true);
+    let multi = crate::manifest(
+        "Acme System",
+        &[
+            "https://acme.tryhamster.dev".into(),
+            "http://localhost:28765".into(),
+        ],
+        "https://acme.tryhamster.dev/created",
+        false,
+    );
+    assert_eq!(multi["request_oauth_on_install"], false);
     assert_eq!(manifest["public"], false);
     assert!(manifest.get("hook_attributes").is_none());
     assert_eq!(

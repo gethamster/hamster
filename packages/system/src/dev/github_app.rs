@@ -318,6 +318,7 @@ mod tests {
         let local_only = super::manifest(&Options::parse(&["--local"], local.clone()).unwrap());
         assert!(local_only.get("hook_attributes").is_none());
         assert_eq!(local_only["default_events"], json!([]));
+        assert_eq!(local_only["request_oauth_on_install"], true);
         assert!(!local_only.to_string().contains("/webhook"));
         assert_eq!(
             manifest["default_permissions"],

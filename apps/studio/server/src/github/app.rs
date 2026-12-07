@@ -649,11 +649,18 @@ impl GitHubApp {
         GitHub::get()?.current().await
     }
 
-    /// Where an organization manager installs the App on GitHub. One App may
-    /// serve several Studios, so installing never returns to a particular one;
-    /// connecting happens afterwards through `authorize_url`.
+    /// Where an organization manager installs the App on GitHub. Without a flow
+    /// state, installing does not return to a particular Studio; connecting then
+    /// happens through `authorize_url`.
     pub fn install_url(&self) -> String {
         format!("{}/apps/{}/installations/new", self.web, self.slug)
+    }
+
+    /// GitHub's install page with a flow `state` attached, so an App configured
+    /// to request user authorization on install returns to this Studio in one
+    /// round trip.
+    pub fn install_connect_url(&self, state: &str) -> String {
+        format!("{}?state={}", self.install_url(), urlencode(state))
     }
 
     /// GitHub's new-repository page with `owner` chosen and the repository private.
@@ -1178,6 +1185,11 @@ mod callback_tests {
         app.route = route(Some(SHARED), KEY_CALLBACK, "https://acme.tryhamster.dev");
         let random = crate::github::flows::random_state().expect("random");
         let state = app.flow_state(&random).expect("tenant host");
+        let connect_url = app.install_connect_url(&state);
+        assert_eq!(
+            connect_url,
+            format!("{}?state={state}", app.install_url())
+        );
         let (label, rest) = state.split_once('.').expect("label");
         assert_eq!(label, "acme");
         assert_eq!(rest.len(), 64, "{state}");
