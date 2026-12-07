@@ -1034,6 +1034,12 @@ mod postgres {
         )
         .await;
         assert_eq!(late["state"], "expired", "{late}");
+        let ended_by: Option<uuid::Uuid> =
+            sqlx::query_scalar("SELECT ended_by FROM release_holds WHERE id=$1::uuid")
+                .bind(stale["hold_id"].as_str().unwrap())
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(ended_by, None, "an expiry has no actor");
         let with_thread = run(
             &state,
             &bob,

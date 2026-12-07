@@ -517,7 +517,7 @@ async fn lift(state: &AppState, grant: &Grant, thread: Uuid, args: &Value) -> Ap
     if row.ended_at.is_none() {
         // A hold past its backstop that the sweep has not ended yet ended there, not now.
         let ended: String = sqlx::query_scalar(
-            "UPDATE release_holds SET ended_at=now(),ended_by=$2,end_reason=CASE WHEN expires_at<=now() THEN 'expired' ELSE 'lifted' END WHERE id=$1 RETURNING end_reason",
+            "UPDATE release_holds SET ended_at=now(),ended_by=CASE WHEN expires_at<=now() THEN NULL ELSE $2::uuid END,end_reason=CASE WHEN expires_at<=now() THEN 'expired' ELSE 'lifted' END WHERE id=$1 RETURNING end_reason",
         )
         .bind(id)
         .bind(grant.actor_id)
