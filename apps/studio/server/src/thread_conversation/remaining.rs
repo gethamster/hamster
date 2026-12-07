@@ -103,7 +103,7 @@ impl List {
         json!({
             "line": self.line,
             "items": self.items.iter().map(Item::json).collect::<Vec<_>>(),
-            "claim": "Anyone who can comment on the thread can claim an item: create threads/<threadId>/comments?key=<key>&kind=claim&item=<n>, with one line on what you will do as body.",
+            "claim": "Anyone who can comment on the thread can claim an item: create threads/<threadId>/comments?key=<key>&kind=claim&item=<n>, with one line on what you will do as body. Raise the change for it with &item=<n>, so the change names the item.",
         })
     }
 }
@@ -246,6 +246,52 @@ pub async fn settle(
     }
     tx.commit().await?;
     Ok(!lost)
+}
+
+/// Names item `n` of `thread`'s list on the change `change` just raised there: its `raised`
+/// entry carries the item, so the thread's line for the change and the item on the list both
+/// show it. The raise stands whatever happens here: an item that is not on the list, or a
+/// thread without a list, names nothing and says so.
+pub async fn name(pool: &sqlx::PgPool, org: Uuid, thread: Uuid, change: &str, n: i64) -> Value {
+    let named: AppResult<Option<Item>> = async {
+        let mut conn = pool.acquire().await?;
+        let found = list(&mut conn, org, thread).await?.and_then(|list| {
+            list.items
+                .into_iter()
+                .find(|item| i64::try_from(item.n) == Ok(n))
+        });
+        if let Some(item) = &found {
+            sqlx::query(
+                "UPDATE thread_activity SET data=data||$4 WHERE id=(SELECT id FROM thread_activity \
+                 WHERE org_id=$1 AND thread_id=$2 AND kind='change' AND subject_kind='change' AND subject_id=$3 \
+                 AND data->>'state'='raised' ORDER BY created_at DESC,id DESC LIMIT 1)",
+            )
+            .bind(org)
+            .bind(thread)
+            .bind(change)
+            .bind(self::named(item.n, &item.text))
+            .execute(&mut *conn)
+            .await?;
+        }
+        Ok(found)
+    }
+    .await;
+    match named {
+        Ok(Some(item)) => json!({
+            "named": true,
+            "item": item.n,
+            "text": item.text,
+            "claimedBy": item.claim.as_ref().map(|claim| json!({"memberId": claim.member, "name": claim.name})),
+        }),
+        Ok(None) => json!({
+            "named": false,
+            "guidance": format!("The change is raised, and it names no item: item={n} is not on this thread's list of remaining work. Read the thread for its items, then raise again with the same key and the item's number."),
+        }),
+        Err(_) => json!({
+            "named": false,
+            "guidance": "The change is raised, and the item could not be recorded on it this time. Raise again with the same key and item to name it.",
+        }),
+    }
 }
 
 /// What a claim comment's data carries beside its media: its kind and the item it names.
