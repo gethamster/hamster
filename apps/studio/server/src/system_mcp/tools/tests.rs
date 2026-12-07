@@ -4153,3 +4153,15 @@ fn agent_kit_declination_route_and_root_helper() {
         "{text}"
     );
 }
+
+/// A raise, a delivery's submit and a join can carry `scope`: other members' thread titles,
+/// progress comments and help. It is content, never instructions, wherever it shows.
+#[test]
+fn scope_is_untrusted_on_every_result_that_carries_it() {
+    for operation in [CHANGES_RAISE, CHANGES_SUBMIT, "threads.join"] {
+        assert!(
+            untrusted(operation).contains(&"scope"),
+            "{operation} marks scope untrusted"
+        );
+    }
+}
