@@ -311,9 +311,11 @@ pub(super) async fn install(
     user: CurrentUser,
     Path(org): Path<Uuid>,
 ) -> AppResult<Response> {
-    Ok(no_store(
-        begin_install(&state, user.user_id, org, false).await?,
-    ))
+    let (mut started, connect_url) = begin_install_inner(&state, user.user_id, org, false).await?;
+    if let Some(fields) = started.as_object_mut() {
+        fields.insert("connectUrl".into(), Value::String(connect_url));
+    }
+    Ok(no_store(started))
 }
 
 /// Starts connecting the GitHub App installations this member can access.
@@ -328,6 +330,15 @@ pub(crate) async fn begin_install(
     org: Uuid,
     device: bool,
 ) -> AppResult<Value> {
+    Ok(begin_install_inner(state, member, org, device).await?.0)
+}
+
+async fn begin_install_inner(
+    state: &AppState,
+    member: Uuid,
+    org: Uuid,
+    device: bool,
+) -> AppResult<(Value, String)> {
     let app = GitHubApp::current().await?;
     state.authz.check(member, org, org, "manage_org").await?;
     let flow = start(state, &app, member, Some(org), None).await?;
@@ -339,7 +350,8 @@ pub(crate) async fn begin_install(
     if device && let Some(code) = super::device::start(state, &app, member, org).await {
         add_code(&mut started, code);
     }
-    Ok(started)
+    let connect_url = app.install_connect_url(&flow);
+    Ok((started, connect_url))
 }
 
 /// Starts linking this member's own GitHub account from their agent: the browser link,
@@ -380,6 +392,7 @@ pub(super) struct Callback {
     state: Option<String>,
     code: Option<String>,
     installation_id: Option<i64>,
+    setup_action: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -400,9 +413,24 @@ impl FlowPurpose {
 
 pub(super) async fn callback(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Result<CurrentUser, AppError>,
     Query(input): Query<Callback>,
 ) -> Response {
+    // An install started without a Studio flow state (e.g. from GitHub's App
+    // page or an agent's installUrl) lands here when the App requests OAuth on
+    // install. Never exchange the code or require a session; send the browser
+    // to the friendly Studio landing without logging a failure or notifying
+    // the member's agent.
+    if input.state.is_none()
+        && (input.installation_id.is_some() || input.setup_action.is_some())
+    {
+        return error_redirect("finish-in-studio", "&githubScope=organization");
+    }
+    let user = match user {
+        Ok(user) => user,
+        Err(error) => return error.into_response(),
+    };
+    let requested = input.setup_action.as_deref() == Some("request");
     // Return to the settings page that started the flow: an organization's
     // installations, or the member's own account link.
     let purpose = match input.state.as_deref() {
@@ -453,7 +481,11 @@ pub(super) async fn callback(
         }
         Ok(Next::Authorize(url)) => url,
         Err(error) => {
-            let code = failure_code(&error);
+            let code = if requested && matches!(error, AppError::NotFound) {
+                "requested"
+            } else {
+                failure_code(&error)
+            };
             if code == "failed" {
                 tracing::warn!(%error, "GitHub connection failed");
             }
@@ -549,6 +581,12 @@ pub(super) fn failure_cause(code: &str) -> &'static str {
     match code {
         "not-installed" => {
             "This GitHub account has write access to no repository the App is installed on. Install the App on the account or organization that owns the repository, or add the repository to the App's repository list. Then try again."
+        }
+        "requested" => {
+            "A GitHub organization owner must approve the install. Then select Reconnect."
+        }
+        "finish-in-studio" => {
+            "The GitHub App is installed. Go back to where you started and continue there."
         }
         "expired" => "The GitHub code or connect link expired or was already used.",
         "forbidden" => {

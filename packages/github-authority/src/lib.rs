@@ -720,9 +720,10 @@ pub fn manifest(name: &str, origins: &[String], redirect_url: &str, public: bool
         "url": origins.first(),
         "redirect_url": redirect_url,
         "callback_urls": callbacks,
-        // One App may serve several Studios, so installing never redirects to
-        // one of them; each Studio connects installations through OAuth.
-        "request_oauth_on_install": false,
+        // GitHub redirects installs to the first callback URL, so only a
+        // single-origin App can safely request user authorization on install.
+        // Multi-origin Apps keep it off and connect installations through OAuth.
+        "request_oauth_on_install": origins.len() == 1,
         "public": public,
         // No webhook: System polls nothing and receives no events. GitHub rejects a
         // manifest whose hook URL is not on the public Internet, even an inactive one,

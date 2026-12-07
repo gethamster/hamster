@@ -197,7 +197,7 @@ async fn private(state: &AppState, ctx: &ExecutionContext) -> AppResult<()> {
 fn reach(error: AppError) -> AppError {
     match error {
         AppError::SourceGitHubReach(message) => AppError::Invalid(format!(
-            "{} On the GitHub card in this chat, the person connects GitHub again. Then list the repositories again.",
+            "{} In the web app, the person reconnects GitHub on the Source card in this chat; in Slack or another chat, ask them to reconnect GitHub in a Chief conversation in the web app. Then list the repositories again.",
             message.trim_end_matches(':')
         )),
         other => other,
@@ -286,7 +286,7 @@ fn next_step(source: &Value) -> String {
         );
     }
     let step = if source["githubConnected"] == false {
-        "The person installs the GitHub app on the account that owns the code, then connects it. Only an organization admin can connect it."
+        "The person connects GitHub on the account that owns the code in one step. Only an organization admin can connect it."
     } else if source["mustConnectGitHub"] == true {
         "GitHub is already connected for this organization. Only this person's own GitHub account is not linked yet: they link it once, so that the repositories they can push to show. Do not say GitHub itself needs connecting."
     } else if source["sourceReady"] == true {
@@ -404,7 +404,7 @@ mod tests {
             "sourceMissing": ["Choose the repositories available to this project."],
         }));
         assert!(step.starts_with("GitHub is connected") && step.contains("source_repositories_new"), "{step}");
-        assert!(!step.contains("connects their own") && !step.contains("installs the GitHub app"), "{step}");
+        assert!(!step.contains("connects their own") && !step.contains("connects GitHub on the account"), "{step}");
     }
 
     #[test]
@@ -448,6 +448,24 @@ mod tests {
         }));
         assert!(no_github_app.contains("Built-in Git"), "{no_github_app}");
         assert!(no_github_app.contains("Source card"), "{no_github_app}");
+    }
+
+    #[test]
+    fn github_connect_guidance_uses_one_step_copy_and_slack_fallback() {
+        let step = next_step(&json!({
+            "provider": "github",
+            "sourceReady": false,
+            "appConfigured": true,
+            "githubConnected": false
+        }));
+        assert!(step.contains("in one step"), "{step}");
+        assert!(!step.contains("then connects it"), "{step}");
+        assert!(step.contains("In Slack or another chat no card shows"), "{step}");
+
+        let err = reach(AppError::SourceGitHubReach("Reconnect required:".into()));
+        let msg = err.to_string();
+        assert!(msg.contains("in Slack or another chat"), "{msg}");
+        assert!(msg.contains("Chief conversation in the web app"), "{msg}");
     }
 
     /// Chief reads only what its member may, and a shared conversation never shows the

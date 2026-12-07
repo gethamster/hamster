@@ -684,7 +684,9 @@ with no GitHub setting of its own learns the App from `GET /v1/github/app`:
 `slug` is the App's URL name, which Studio links to for installing it.
 `callback_url` is optional: the one `https://<host>/api/v1/github/callback`
 every Studio's GitHub authorization returns through, for an App shared by Studios
-at `<label>.<host>`; without it each Studio uses its own callback. Both files must
+at `<label>.<host>`; without it each Studio uses its own callback. When the App
+enables "Request user authorization (OAuth) during installation", the shared
+callback must be the App's first callback URL. Both files must
 be absolute, owner-only regular files; the App loads once at startup, so a
 rotation replaces the files and restarts this service. `api_url` and `web_url`
 default to GitHub's, and must equal each tenant Studio's `STUDIO_GITHUB_API_URL`
