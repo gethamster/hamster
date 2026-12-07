@@ -2130,6 +2130,17 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             )
             .await?;
         }
+        // The asker stopped it in Studio or over MCP: said once, as an ended ask.
+        Some("cancelled") if matches!(ask.state, "working" | "waiting") => {
+            ask.post_once(
+                state,
+                &install,
+                ask.state,
+                "failed",
+                "This ask was cancelled. What Chief already saved and any threads it started stay. Reply in this thread to continue it.",
+            )
+            .await?;
+        }
         // The thread gets the questions once. One open request is asked there, and the
         // starter's reply answers it (`prompts`); several are answered in Studio.
         Some("input_required") if ask.state == "working" => {
