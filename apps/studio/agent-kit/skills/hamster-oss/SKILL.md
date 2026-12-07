@@ -391,8 +391,8 @@ lists documents in `published`, put each on the thread with
    says, so each change on the thread reads as its own work, not as the thread.
    Percent-encode a space in `title` as `%20`. An isolated `+` is read as a
    space; write a plus sign as `%2B`. Do not encode a space as `+`.
-   - **An external Git host (GitHub today):** `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>[&number=<n>][&media=<mediaId>,…]`
-   with the description as the body. The pull request's own title names the change, so
+   - **An external Git host (GitHub today):** `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>`,
+   optionally with `&number=<n>` and `&media=<mediaId>,…`, with the description as the body. The pull request's own title names the change, so
    `title` is not used. The result gives `changeId`, `prUrl`, `studioUrl` and
    `evidenceCheck`. Raise again after a new push or after leaving draft. Review comments
    go on the pull request; a person with Merge Git and write access on the host approves
