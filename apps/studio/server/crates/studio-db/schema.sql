@@ -1873,6 +1873,22 @@ ALTER TABLE ONLY public.commands ALTER COLUMN state SET (pg_attver=31062776);
 ALTER TABLE ONLY public.commands ALTER COLUMN created_at SET (pg_attver=31062776);
 
 --
+-- Name: conversation_ask_cancellations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.conversation_ask_cancellations (
+    conversation_id uuid NOT NULL,
+    ask_operation text NOT NULL,
+    cancelled_by uuid NOT NULL,
+    operation_id text,
+    stop text NOT NULL,
+    cancelled_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT conversation_ask_cancellations_ask_operation_check CHECK (((char_length(ask_operation) >= 1) AND (char_length(ask_operation) <= 512))),
+    CONSTRAINT conversation_ask_cancellations_operation_id_check CHECK (((operation_id IS NULL) OR ((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 128)))),
+    CONSTRAINT conversation_ask_cancellations_stop_check CHECK ((stop = ANY (ARRAY['sent'::text, 'withdrawn'::text])))
+);
+
+--
 -- Name: conversation_events; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1918,8 +1934,7 @@ CREATE TABLE public.conversation_question_endings (
     input_request_id text NOT NULL,
     reason text NOT NULL,
     ended_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT conversation_question_endings_input_request_id_check CHECK (((char_length(input_request_id) >= 1) AND (char_length(input_request_id) <= 512))),
-    CONSTRAINT conversation_question_endings_reason_check CHECK ((reason = ANY (ARRAY['change_raised'::text, 'change_merged'::text, 'thread_done'::text, 'thread_stopped'::text, 'source_gone'::text])))
+    CONSTRAINT conversation_question_endings_input_request_id_check CHECK (((char_length(input_request_id) >= 1) AND (char_length(input_request_id) <= 512)))
 );
 ALTER TABLE ONLY public.conversation_question_endings ALTER COLUMN conversation_id SET (pg_attver=39492992);
 ALTER TABLE ONLY public.conversation_question_endings ALTER COLUMN input_request_id SET (pg_attver=39492992);
@@ -7399,6 +7414,13 @@ ALTER TABLE ONLY public.commands
     ADD CONSTRAINT commands_pkey PRIMARY KEY (org_id, actor_id, operation_id);
 
 --
+-- Name: conversation_ask_cancellations conversation_ask_cancellations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.conversation_ask_cancellations
+    ADD CONSTRAINT conversation_ask_cancellations_pkey PRIMARY KEY (conversation_id, ask_operation);
+
+--
 -- Name: conversation_events conversation_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7418,6 +7440,13 @@ ALTER TABLE ONLY public.conversation_question_dismissals
 
 ALTER TABLE ONLY public.conversation_question_endings
     ADD CONSTRAINT conversation_question_endings_pkey PRIMARY KEY (conversation_id, input_request_id);
+
+--
+-- Name: conversation_question_endings conversation_question_endings_reason_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.conversation_question_endings
+    ADD CONSTRAINT conversation_question_endings_reason_check CHECK ((reason = ANY (ARRAY['change_raised'::text, 'change_merged'::text, 'thread_done'::text, 'thread_stopped'::text, 'source_gone'::text, 'ask_cancelled'::text]))) NOT VALID;
 
 --
 -- Name: conversation_sessions conversation_sessions_host_context_bounds; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -9661,6 +9690,12 @@ CREATE INDEX chat_unfurls_dirty_idx ON public.chat_unfurls USING btree (dirty_at
 CREATE INDEX chat_unfurls_expires_idx ON public.chat_unfurls USING btree (expires_at);
 
 --
+-- Name: conversation_ask_cancellations_operation; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX conversation_ask_cancellations_operation ON public.conversation_ask_cancellations USING btree (conversation_id, operation_id) WHERE (operation_id IS NOT NULL);
+
+--
 -- Name: conversation_sessions_due; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -11144,6 +11179,13 @@ ALTER TABLE ONLY public.commands
 
 ALTER TABLE ONLY public.commands
     ADD CONSTRAINT commands_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: conversation_ask_cancellations conversation_ask_cancellations_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.conversation_ask_cancellations
+    ADD CONSTRAINT conversation_ask_cancellations_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id) ON DELETE CASCADE;
 
 --
 -- Name: conversation_events conversation_events_conversation_id_generation_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

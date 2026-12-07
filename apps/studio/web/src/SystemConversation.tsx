@@ -1,9 +1,10 @@
-import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
+import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, stoppedByAsker, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
 import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
 import { Fragment,useCallback,useEffect,useRef,useState } from "react";
 import { createPortal } from "react-dom";
-import { Plus,Search,X } from "lucide-react";
+import { Plus,Search,Square,X } from "lucide-react";
+import { ConfirmInline } from "@/components/ConfirmInline";
 import { ChiefStart } from "./chief/ChiefStart";
 import { InlineCard, InlineCardReceipt } from "./chief/InlineCard";
 import { loadChiefSourceHint } from "./github";
@@ -103,6 +104,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const [outbox,setOutbox]=useState<PendingMessage|null>(null);
   const [admissions,setAdmissions]=useState<Admission[]>([]);
   const [sessionEnded,setSessionEnded]=useState(false);
+  const [stopping,setStopping]=useState(false);
+  const [confirmingStop,setConfirmingStop]=useState(false);
   // `error` is the composer's own: a send's refusal or uncertain outcome, its size, an ended session.
   // A refused read is `accessError`, a failed turn `turnError` or `deliveryError`, and an awaited
   // reply whose reads stopped `stalled` (with the control that restarts them), all shown in the
@@ -192,6 +195,11 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const unifiedAnswerInput=!activeQuestionSet&&conversationId&&freeformInputs.length===1?freeformInputs[0]:null;
   const waitingForDelivery=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
   const ownStatus=chiefResponsePresentation(ownResponse.current,ownContact.current,Date.now(),{awaitingDelivery:waitingForDelivery,waitingForInput:pendingInputs.length>0});
+  // A running ask: Chief is working on it or waits for an answer. Stop is offered for it.
+  const askRunning=!!conversationId&&!sessionEnded&&(ownStatus.working||pendingInputs.length>0);
+  const stoppedHere=!askRunning&&stoppedByAsker(events.current);
+  const stopConfirmation=<ConfirmInline label="Stop Chief" message="Stop Chief's work on this ask? What it already saved and any threads it started stay."
+    confirmLabel="Stop" busy={stopping} onConfirm={()=>void stopAsk()} onCancel={()=>setConfirmingStop(false)}/>;
   function ownResponseWaiting():boolean {
     const waitingForDelivery=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
     if(waitingForDelivery)return true;
@@ -500,6 +508,20 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       }
     }
   }
+  /** Stop: cancels the running ask in this conversation, as a cancel over MCP does. Chief's
+   * turn stops in its workspace; its stream then shows the turn ended. */
+  async function stopAsk(){
+    const id=conversationId;
+    if(!id||stopping)return;
+    setStopping(true);setError("");
+    try{
+      await durableAction(`chief-stop:${id}`,{},operation=>post(`/api/v1/conversations/${encodeURIComponent(id)}/cancellation`,{operationId:operation.operationId}));
+      setConfirmingStop(false);
+      refreshPanels();setQuestionsRevision(value=>value+1);setCatalogRevision(value=>value+1);
+      resumeReads.current();
+    }catch(cause){setError(userMessage(cause,"Chief could not be stopped. Try again."));}
+    finally{setStopping(false);}
+  }
   function recover(){startNew(true);}
   const recoveryAction=sessionEnded?{label:"Start new conversation",onSelect:recover}:undefined;
   const actions=<div className="flex items-center gap-1">
@@ -630,6 +652,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {accessError&&<p role="alert">{accessError}</p>}
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
           {ownStatus.working&&!stalled&&!cardQuiet&&<ThreadActivityIndicator surface="chief-response" animate label={ownStatus.label}/>}
+          {stoppedHere&&<p role="status" className="m-0 text-sm text-muted-foreground">You stopped Chief. What it saved and any threads it started stay. Send a message to carry on.</p>}
           {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label={`Reconnecting to ${PRODUCT_NAME}…`}/>}
           <IntelligenceInbox
             conversationId={conversationId||undefined}
@@ -651,7 +674,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {intelligence.error&&!(cardQuiet&&intelligence.starting)&&<p role="alert">{intelligence.error}</p>}
         </PageContent></div>
         {!start&&<PageContent width="conversation" className="conversation-composer shrink-0">{activeQuestionSet
-          ? <AskQuestionsFlow
+          ? <>{confirmingStop?<div className="mb-2">{stopConfirmation}</div>:<div className="mb-2 flex justify-end"><Button type="button" variant="ghost" size="sm" disabled={stopping} onClick={()=>setConfirmingStop(true)}><Square aria-hidden="true"/>Stop Chief</Button></div>}<AskQuestionsFlow
               key={activeQuestionSet.key}
               conversationId={conversationId!}
               inputs={activeQuestionSet.questions}
@@ -662,10 +685,11 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
                 setDismissedQuestionSets(prev=>({...prev,[activeQuestionSet.key]:true}));
                 setSelectedQuestionSetKey(prev=>prev===activeQuestionSet.key?null:prev);
               }}
-            />
+            /></>
           : unifiedAnswerInput
-          ? <ChiefAnswerComposer key={unifiedAnswerInput.inputRequestId} conversationId={conversationId!} input={unifiedAnswerInput} liftToasts={!empty} onReplied={intelligence.refresh}/>
-          : modelNotice||<ChatComposer label="Message Chief" liftToasts={!empty} value={draft} error={error} disabled={pending} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
+          ? <>{confirmingStop?<div className="mb-2">{stopConfirmation}</div>:<div className="mb-2 flex justify-end"><Button type="button" variant="ghost" size="sm" disabled={stopping} onClick={()=>setConfirmingStop(true)}><Square aria-hidden="true"/>Stop Chief</Button></div>}<ChiefAnswerComposer key={unifiedAnswerInput.inputRequestId} conversationId={conversationId!} input={unifiedAnswerInput} liftToasts={!empty} onReplied={intelligence.refresh}/></>
+          : modelNotice||<ChatComposer label="Message Chief" liftToasts={!empty} value={draft} error={error} disabled={pending}
+            stopAction={askRunning&&(!draft.trim()||confirmingStop)?{disabled:stopping,confirming:confirmingStop,onConfirmingChange:setConfirmingStop,confirmation:stopConfirmation}:undefined} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
         }</PageContent>}
       </section>
     </Panel>

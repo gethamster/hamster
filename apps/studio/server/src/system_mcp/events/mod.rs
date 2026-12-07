@@ -177,8 +177,8 @@ pub fn definitions() -> Value {
                 "properties": {
                     "invocationId": {"type": "string", "format": "uuid"},
                     "project": project_payload(),
-                    "change": {"type": "string", "enum": ["completed", "input_required", "answered", "failed", "progress"]},
-                    "status": {"type": "string", "enum": ["completed", "input_required", "answered", "failed", "working"]},
+                    "change": {"type": "string", "enum": ["completed", "input_required", "answered", "failed", "cancelled", "progress"]},
+                    "status": {"type": "string", "enum": ["completed", "input_required", "answered", "failed", "cancelled", "working"]},
                     "summary": {"type": "string", "description": SUMMARY},
                     "readWith": call(READ_WITH),
                     "answerWith": call("The System MCP call that answers the open question (input_required), with the answer as body."),

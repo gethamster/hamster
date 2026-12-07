@@ -194,7 +194,7 @@ asked with that advice, and asks no question.
 | read | `discovery/<invocationId>/requests/<requestId>` | none | A routed teammate reads only their own shared question and its committed answer, with respondent attribution and delivery state, under current route/source permissions. Works after that question closes without exposing the private ask. |
 | update | `discovery/<invocationId>/requests/<requestId>[?option=<optionId>]` | your answer, unless you pass `?option` | Answers one question the agent asked; the ask then continues. For routed teammate questions, the first recorded answer wins. A competing answer returns `alreadyAnswered` with the committed `answeredRequests`, without replacing it or resuming work again. Exact retries recover the original result. |
 | update | `discovery/<invocationId>/requests/<requestId>/dismissal` | none | Dismisses a question that ended (listed in `endedQuestions`). It can no longer be answered; a question that still can is refused (`conflict`). |
-| update | `discovery/<invocationId>/cancellation` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because a running ask can't be cancelled yet. |
+| update | `discovery/<invocationId>/cancellation[?key=<key>]` | none | Cancels the ask when the person asks to stop it. An ask still working or waiting for input stops: Chief takes no further steps in that conversation, its open questions end, and the ask reads `cancelled`. What it already published and the threads it started stay, listed in the result. A finished or cancelled ask comes back unchanged. Only the person who asked, or an admin of this instance, can cancel it. A follow-up (`message discovery/<invocationId>?key=<key>`) starts a new ask in the same conversation. |
 
 An ask is a {productName} record, returned as the tool result's content:
 `{invocationId, createdAt, status, result?, published?, error?, inputRequests?, progress?, pollAfterMs?, follow?}`;
@@ -225,6 +225,10 @@ and you continue with another call. The ask's `status` is one of:
   token budget is exhausted. Present its exact `continue` or `stop` options and
   submit the person's choice through the same request update. This renews or stops
   the session budget; it does not approve product changes or broaden permissions.
+- `cancelled`: the person who asked, or an admin, stopped it. `cancellation` has `cancelledAt`,
+  `byAsker` and `stopped` (false only while Chief is still stopping). `progress` says what Chief
+  had done; `published` and `startedThreads` list what it kept, as for `completed`. Do not ask
+  again unless the person asks: follow up in the same conversation to carry on.
 - `working`: the turn outlasted the call (about 50 seconds, whether or not your client shows
   progress), or Chief's workspace is still starting and {productName} sends the ask when it is up:
   do not ask again. Tell the person `follow.progress` in plain words: what Chief is doing,

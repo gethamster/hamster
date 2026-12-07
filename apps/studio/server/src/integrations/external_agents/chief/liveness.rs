@@ -126,6 +126,8 @@ pub(super) struct Delivery {
     /// settled, so the dispatcher sends it, or sends it again, until it is delivered or
     /// refused.
     pub queued: bool,
+    /// Cancelled while queued: never sent, so the agent never received it.
+    pub withdrawn: bool,
 }
 
 /// The conversation's deliveries from its creator that Studio did not refuse, newest first.
@@ -172,10 +174,14 @@ impl Deliveries {
         {
             return None;
         }
+        if delivery.withdrawn {
+            return None;
+        }
         let oldest_first = self
             .accepted
             .iter()
             .rev()
+            .filter(|d| !d.withdrawn)
             .position(|d| d.operation == delivery.operation)?;
         received.get(oldest_first).map(|id| (*id).to_owned())
     }
@@ -189,7 +195,7 @@ impl Deliveries {
 }
 
 pub(super) async fn deliveries(state: &AppState, conversation: Uuid) -> AppResult<Deliveries> {
-    let rows = sqlx::query("SELECT c.org_id,o.actor_id,o.operation_id,o.state,COALESCE(o.request->>'browserAdmission'='true',false) AND o.state IN ('pending','dispatching','unknown') AS queued,o.updated_at FROM agent_conversations c JOIN backend_operations o ON o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id WHERE c.id=$1 AND o.action='agent_message' ORDER BY o.updated_at DESC LIMIT 500")
+    let rows = sqlx::query("SELECT c.org_id,o.actor_id,o.operation_id,o.state,o.result->>'reason' IS NOT DISTINCT FROM 'cancelled' AS withdrawn,COALESCE(o.request->>'browserAdmission'='true',false) AND o.state IN ('pending','dispatching','unknown') AS queued,o.updated_at FROM agent_conversations c JOIN backend_operations o ON o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id WHERE c.id=$1 AND o.action='agent_message' ORDER BY o.updated_at DESC LIMIT 500")
         .bind(conversation)
         .fetch_all(&state.pool)
         .await?;
@@ -198,7 +204,9 @@ pub(super) async fn deliveries(state: &AppState, conversation: Uuid) -> AppResul
     let mut found = Deliveries::default();
     for row in rows {
         let state: String = row.get("state");
-        if state == "rejected" {
+        // An ask its asker cancelled while it was queued stays the ask a read reports.
+        let withdrawn: bool = row.get("withdrawn");
+        if state == "rejected" && !withdrawn {
             found.refused = true;
             continue;
         }
@@ -220,6 +228,7 @@ pub(super) async fn deliveries(state: &AppState, conversation: Uuid) -> AppResul
             operation,
             state,
             queued: row.get("queued"),
+            withdrawn,
             at: row.get("updated_at"),
         });
     }

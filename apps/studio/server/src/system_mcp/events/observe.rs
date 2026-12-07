@@ -76,6 +76,7 @@ impl InvocationKey {
             "answered" => digest(&status["answeredRequests"]),
             "completed" => digest(&status["result"]),
             "failed" => digest(&status["error"]),
+            "cancelled" => digest(&status["cancellation"]),
             _ => String::new(),
         };
         let progress = match status["progress"]["summary"].as_str() {
@@ -89,7 +90,7 @@ impl InvocationKey {
         }
     }
 
-    /// `completed`, `input_required` or `failed`, once per distinct report, and `progress`
+    /// `completed`, `input_required`, `failed` or `cancelled`, once per distinct report, and `progress`
     /// when a tracked working ask reports something new.
     pub fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
         if previous == Some(now) {
@@ -100,6 +101,7 @@ impl InvocationKey {
             "completed" => vec!["completed"],
             "input_required" => vec!["input_required"],
             "failed" => vec!["failed"],
+            "cancelled" => vec!["cancelled"],
             _ if !now.progress.is_empty()
                 && previous.is_none_or(|before| before.progress != now.progress) =>
             {
@@ -1100,6 +1102,14 @@ fn calls(
                 read,
                 Some(("askAgainWith", call("create", "discovery?key=<key>".into()))),
             ),
+            // The person stopped it: carrying on is a follow-up in the same conversation.
+            "cancelled" => (
+                read,
+                Some((
+                    "continueWith",
+                    call("message", format!("discovery/{ask}?key=<key>")),
+                )),
+            ),
             _ => (read, None),
         };
     }
@@ -1370,6 +1380,23 @@ fn discovery_notice(change: &str, data: &Value) -> (String, bool) {
                 ),
                 None => (format!("{lead}.{check}"), false),
             }
+        }
+        "cancelled" => {
+            let saved = data["published"].as_array().map_or(0, Vec::len);
+            let threads = data["startedThreads"].as_array().map_or(0, Vec::len);
+            let kept = match (saved, threads) {
+                (0, 0) => String::new(),
+                (0, t) => format!(
+                    " The {} it started keep running.",
+                    if t == 1 { "thread" } else { "threads" }
+                ),
+                (d, 0) => format!(
+                    " The {} it saved stay.",
+                    if d == 1 { "document" } else { "documents" }
+                ),
+                _ => " What it saved and the threads it started stay.".to_owned(),
+            };
+            (format!("Your Discovery ask was cancelled.{kept}"), false)
         }
         _ => match words(&data["progress"]["summary"]) {
             Some(summary) => (
