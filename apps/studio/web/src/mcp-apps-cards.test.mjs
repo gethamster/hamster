@@ -952,6 +952,18 @@ test("Grok Bot's window.openai shim is no ChatGPT, so its inline-only frames kee
   assert.equal(hostShowsTitle(grokBot, false, isChatGPTHost(shim)), false);
 });
 
+test("ChatGPT's real card frame counts as ChatGPT without setOpenInAppUrl; the Grok Bot shim, nothing and undefined do not", () => {
+  const fn = () => {};
+  const chatgpt = Object.fromEntries(["requestClose", "requestModal", "callTool", "notifyIntrinsicWidth", "openExternal", "requestDisplayMode", "sendFollowUpMessage", "setWidgetState"].map(key => [key, fn]));
+  Object.assign(chatgpt, { displayMode: "inline", maxHeight: 0, maxWidth: 0, theme: "dark", locale: "en-US", userAgent: {}, appPackageName: "", supportsOAuthCompletion: true, supportsSourceCitationLinks: true, hostInfo: {}, isSidebarOpen: false, widget: {}, toolInput: {}, toolOutput: {}, toolResponseMetadata: {}, widgetState: null, subjectId: "", view: {}, safeArea: {}, surfaceBackgroundColor: "" });
+  const grokBot = Object.fromEntries(["callTool", "sendFollowUpMessage", "openExternal", "requestDisplayMode", "setWidgetState", "notifyIntrinsicHeight", "requestClose"].map(key => [key, fn]));
+  Object.assign(grokBot, { toolInput: {}, toolOutput: null, toolResponseMetadata: null, toolCancelled: null, widgetState: null, displayMode: "inline", userAgent: {}, safeArea: {}, theme: "dark", locale: "en-US" });
+  assert.equal(isChatGPTHost(chatgpt), true);
+  assert.equal(isChatGPTHost(grokBot), false);
+  assert.equal(isChatGPTHost({}), false);
+  assert.equal(isChatGPTHost(undefined), false);
+});
+
 test("the view titles itself unless ChatGPT's side panel already does", () => {
   const modes = ["inline", "fullscreen"];
   assert.equal(hostShowsTitle({ displayMode: "fullscreen", availableDisplayModes: modes }, false, true), true);
