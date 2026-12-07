@@ -693,7 +693,8 @@ def code_evidence_line(root, code, change="<changeId>"):
         f"This branch changes code ({shown(code)}) and is raised as a change, but no output "
         "of running it is attached. Numbers or a pass count in the description are not "
         "evidence: attach the output they came from (the test run, the benchmark, the log or "
-        f"the response). Save it to a file, run `python3 {helper} text <file> --caption "
+        f"the response). Save it to a file under {WORK_DIR}/{MEDIA_DIR}/ (never committed), run "
+        f"`python3 {helper} text <file> --caption "
         "\"<the command>\"`, and create the item it describes with "
         f"target=change:{change}. If it truly could not be run, write "
         f"'live-check-blocked: <why>' in {work_label(root)} and a 'Not checked here: <why>' "
@@ -741,7 +742,8 @@ def raise_nudge(client, root, home, payload, event, project_hook):
         return None
     found = re.search(r"submission:[0-9a-f-]{36}", event[2] or "")
     session = str(payload.get("session_id") or payload.get("conversationId") or "unknown")
-    unseen(root, session, [(code_evidence_key(code), "")])
+    if not unseen(root, session, [(code_evidence_key(code), "")]):
+        return None  # already said in this session: a second raise does not repeat it
     return f"({SKILL} skill) " + code_evidence_line(
         root, code, found.group(0) if found else "<changeId>")
 

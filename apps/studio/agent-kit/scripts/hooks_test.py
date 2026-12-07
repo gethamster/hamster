@@ -597,7 +597,8 @@ class WorkFileTest(Base):
         media = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(media)
         out = self.repo / "out.txt"
-        out.write_text("running 2 tests\n\x1b[32mtest a ... ok\x1b[0m\n<b>&x</b>\n")
+        out.write_text("running 2 tests\n\x1b]0;title\x07\x1b]8;;https://x.test\x1b\\"
+                       "\x1b[32mtest a ... ok\x1b[0m\x1b]8;;\x1b\\\n<b>&x</b>\n")
         made = media.text_page(str(out), "cargo test <store>")
         self.assertEqual(made["type"], "text/html")
         page = Path(made["file"]).read_text()
@@ -633,11 +634,11 @@ class WorkFileTest(Base):
         self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
         self.assertIsNone(self.run_hook("stop", session="s4"))
 
-    def raise_call(self, query="", reply=None):
+    def raise_call(self, query="", reply=None, session="s1"):
         thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
         change = "submission:15039ed0-58f1-8691-94fa-9a67d61b7687"
         return self.run_hook(
-            "post", tool_name="mcp__foundry__create",
+            "post", session=session, tool_name="mcp__foundry__create",
             tool_input={"path": f"threads/{thread}/changes?key=k&branch=feature{query}",
                         "body": "What changed."},
             tool_response=reply or {"changeId": change, "state": "pending"})
@@ -650,11 +651,15 @@ class WorkFileTest(Base):
         self.assertNotIn("decision", out)
         self.assertIn("changes code (server/src/lib.rs)", context)
         self.assertIn("target=change:submission:15039ed0-58f1-8691-94fa-9a67d61b7687", context)
+        self.assertIn("under .hamster-oss/media/", context)
+        # A second raise in the same session does not repeat it; a new session hears it once.
+        self.assertIsNone(self.raise_call())
         # Said at the raise, so the end of the session does not say it again.
         self.write(
             ".hamster-oss/work.md",
             "# Fix\nscale: small\nchange: https://foundry.tryhamster.dev/#releases?change=c1\n")
         self.assertIsNone(self.run_hook("stop"))
+        self.assertIsNotNone(self.raise_call(session="s2"))
 
     def test_a_raise_with_media_a_refused_raise_or_docs_only_gets_no_reminder(self):
         self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
