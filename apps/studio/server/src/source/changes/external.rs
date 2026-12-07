@@ -367,6 +367,37 @@ async fn replayed(
     }
 }
 
+/// Resolves the title recorded on a `change` activity entry: uses `provided` when non-empty,
+/// else reuses the latest non-empty title already recorded for this change on the thread,
+/// falling back to `Pull request #<number>` only when no title has been stored yet.
+async fn resolve_change_title_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    thread_id: Uuid,
+    change_id: &str,
+    change: &str,
+    provided: Option<&str>,
+) -> AppResult<String> {
+    if let Some(title) = provided.map(str::trim).filter(|title| !title.is_empty()) {
+        return Ok(title.to_owned());
+    }
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT btrim(data->>'title')
+         FROM thread_activity
+         WHERE thread_id=$1
+           AND kind='change'
+           AND subject_kind='change'
+           AND subject_id=$2
+           AND NULLIF(btrim(data->>'title'), '') IS NOT NULL
+         ORDER BY created_at DESC
+         LIMIT 1",
+    )
+    .bind(thread_id)
+    .bind(change_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(stored.unwrap_or_else(|| format!("Pull request #{change}")))
+}
+
 /// Records that the linked change is merged: once, whoever saw it first.
 /// Does not call `end_merged_in_tx`: a raised external change is not the thread's delivery branch.
 #[allow(clippy::too_many_arguments)]
@@ -378,7 +409,7 @@ pub(crate) async fn record_merged_in_tx(
     change: &str,
     merged_at: DateTime<Utc>,
     actor: Option<Uuid>,
-    title: &str,
+    title: Option<&str>,
     head: &str,
 ) -> AppResult<bool> {
     let updated: Option<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
@@ -404,6 +435,7 @@ pub(crate) async fn record_merged_in_tx(
         return Ok(false);
     };
     let change_id = host.change_id(repository, change);
+    let title = resolve_change_title_in_tx(tx, thread_id, &change_id, change, title).await?;
     crate::thread_conversation::record(
         tx,
         Entry {
@@ -498,7 +530,7 @@ pub(crate) async fn record_updated_in_tx(
     host: Host,
     repository: &str,
     change: &str,
-    title: &str,
+    title: Option<&str>,
     head: &str,
     previous_head: Option<&str>,
 ) -> AppResult<bool> {
@@ -523,6 +555,7 @@ pub(crate) async fn record_updated_in_tx(
         return Ok(false);
     };
     let change_id = host.change_id(repository, change);
+    let title = resolve_change_title_in_tx(tx, thread_id, &change_id, change, title).await?;
     crate::thread_conversation::record(
         tx,
         Entry {
@@ -563,7 +596,15 @@ pub(super) async fn reconcile_merged(
     let result: AppResult<bool> = async {
         let mut tx = state.pool.begin().await?;
         let recorded = record_merged_in_tx(
-            &mut tx, project, host, repository, change, merged_at, None, title, head,
+            &mut tx,
+            project,
+            host,
+            repository,
+            change,
+            merged_at,
+            None,
+            Some(title),
+            head,
         )
         .await?;
         tx.commit().await?;
