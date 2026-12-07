@@ -35,6 +35,11 @@ struct Build {
     /// Releases that does not keep them.
     #[serde(default)]
     check_results: Vec<CheckResult>,
+    /// Unix seconds, when Releases recorded them. They order two builds of one merge.
+    #[serde(default)]
+    queued_at: Option<i64>,
+    #[serde(default)]
+    finished_at: Option<i64>,
 }
 
 /// The fields of `contracts/v1/release-check-result.schema.json` the watcher tells a thread.

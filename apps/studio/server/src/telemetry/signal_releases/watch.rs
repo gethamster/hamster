@@ -35,6 +35,10 @@ const WATCH_FOR: &str = "24 hours";
 /// runs after the build ships, so its verdict comes after "live". Counted from when the change
 /// went live, not from its merge, so a slow deploy still gets its check.
 const CHECKS_FOR: &str = "6 hours";
+/// The oldest merge a pass looks at, live or not: [`WATCH_FOR`] and [`CHECKS_FOR`] together,
+/// with margin. It bounds the read: without it every pass would ask of every change ever
+/// merged when it went live.
+const MERGED_WITHIN: &str = "48 hours";
 /// Recent builds read per project each pass.
 const BUILDS: &str = "50";
 /// Build details read per project each pass, newest candidate first.
@@ -88,6 +92,7 @@ async fn waiting(state: &AppState) -> AppResult<Vec<Waiting>> {
          FROM {} JOIN projects p ON p.id=s.project_id
          CROSS JOIN LATERAL (SELECT max(a.created_at) AS at FROM thread_activity a WHERE a.org_id=p.org_id AND a.kind='change' AND a.subject_id='submission:'||s.id::text AND a.data->>'state'='deployed') live
          WHERE s.state='merged' AND s.approved_by IS NOT NULL AND p.archived_at IS NULL
+           AND r.merged_at>now()-interval '{MERGED_WITHIN}'
            AND ((live.at IS NULL AND r.merged_at>now()-interval '{WATCH_FOR}')
              OR live.at>now()-interval '{CHECKS_FOR}')
          ORDER BY s.project_id,r.merged_at",
@@ -182,6 +187,9 @@ struct Shipped {
 struct CheckedBuild {
     place: (String, String),
     merged: DateTime<Utc>,
+    /// When Releases finished the build, else queued it, in Unix seconds: it orders two builds
+    /// of one merge, such as a rebuild. A build id is a hash and says nothing of order.
+    built: i64,
     environment: String,
     commit: String,
     build: String,
@@ -194,9 +202,16 @@ struct Told {
     build: String,
     runs: u64,
     status: String,
-    /// When Studio recorded the merge that build was built from; unknown for an entry recorded
-    /// before entries kept it.
-    merged: Option<DateTime<Utc>>,
+    /// Where that build stands among builds ([`CheckedBuild::order`]); unknown for an entry
+    /// recorded before entries kept it.
+    order: Option<(DateTime<Utc>, i64)>,
+}
+
+impl CheckedBuild {
+    /// Older builds first: by the merge each was built from, then by when Releases built it.
+    fn order(&self) -> (DateTime<Utc>, i64) {
+        (self.merged, self.built)
+    }
 }
 
 /// What one change's thread is told next, from the builds that contain it, oldest first:
@@ -227,9 +242,10 @@ fn next_checks<'a>(
                 Some(last) if last.build == build.build => {
                     last.runs != result.runs || last.status != result.status
                 }
+                // Past: older than the last build told. The id only breaks an exact tie.
                 Some(last)
-                    if last.merged.is_some_and(|merged| {
-                        (build.merged, &build.build) < (merged, &last.build)
+                    if last.order.is_some_and(|order| {
+                        (build.order(), &build.build) < (order, &last.build)
                     }) =>
                 {
                     false
@@ -243,7 +259,7 @@ fn next_checks<'a>(
                         build: build.build.clone(),
                         runs: result.runs,
                         status: result.status.clone(),
-                        merged: Some(build.merged),
+                        order: Some(build.order()),
                     },
                 );
                 next.push((*build, result));
@@ -293,10 +309,15 @@ async fn tell_checks(
                     build: build.to_owned(),
                     runs: data["runs"].as_u64().unwrap_or(1),
                     status: status.to_owned(),
-                    merged: data["builtFrom"]
+                    order: data["builtFrom"]
                         .as_str()
                         .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-                        .map(|at| at.with_timezone(&Utc)),
+                        .map(|at| {
+                            (
+                                at.with_timezone(&Utc),
+                                data["builtAt"].as_i64().unwrap_or(0),
+                            )
+                        }),
                 },
             );
         }
@@ -310,8 +331,9 @@ async fn tell_checks(
                     && build.merged >= change.merged_at
             })
             .collect();
-        // Oldest first; builds of one merge in a fixed order, so "older" means one thing.
-        builds.sort_by(|a, b| (a.merged, &a.build).cmp(&(b.merged, &b.build)));
+        // Oldest first: by merge, then by when Releases built it. The id only keeps two builds
+        // of one merge and one second in a fixed order.
+        builds.sort_by(|a, b| (a.order(), &a.build).cmp(&(b.order(), &b.build)));
         let told = told.entry(format!("submission:{}", change.id)).or_default();
         for (build, result) in next_checks(&builds, told) {
             // One entry per build, target, run and verdict: a pass that tells it again, or
@@ -334,8 +356,10 @@ async fn tell_checks(
                     "environment": build.environment,
                     "commit": build.commit,
                     "buildId": build.build,
-                    // When the merge the build was built from was recorded: orders builds.
+                    // Where the build stands among builds: the merge it was built from, and
+                    // when Releases built it.
                     "builtFrom": build.merged.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+                    "builtAt": build.built,
                 }),
                 Some(&key[..32]),
             )
@@ -404,6 +428,11 @@ async fn reached(
             checked.push(CheckedBuild {
                 place: place.clone(),
                 merged,
+                built: detail
+                    .build
+                    .finished_at
+                    .or(detail.build.queued_at)
+                    .unwrap_or_default(),
                 environment: environment.clone(),
                 commit: build.source.commit_sha.clone(),
                 build: build.id.clone(),
@@ -433,7 +462,8 @@ pub(crate) async fn tell_for_test(
     builds: &[(&str, &str, Value)],
 ) -> AppResult<usize> {
     let mut checked = Vec::new();
-    for (build, commit, results) in builds {
+    // Releases built them in the order given, one second apart.
+    for (built, (build, commit, results)) in builds.iter().enumerate() {
         let (repository, branch, merged): (String, String, DateTime<Utc>) = sqlx::query_as(
             "SELECT repository_id,branch_ref,merged_at FROM source_merged_revisions WHERE commit_sha=$1 ORDER BY merged_at DESC LIMIT 1",
         )
@@ -443,6 +473,7 @@ pub(crate) async fn tell_for_test(
         checked.push(CheckedBuild {
             place: (repository, branch),
             merged,
+            built: 1_796_600_000 + built as i64,
             environment: "developer-preview".into(),
             commit: (*commit).to_owned(),
             build: (*build).to_owned(),
@@ -470,6 +501,7 @@ mod tests {
             merged: DateTime::parse_from_rfc3339(&format!("2026-12-07T09:{minute:02}:00Z"))
                 .unwrap()
                 .with_timezone(&Utc),
+            built: 0,
             environment: "developer-preview".into(),
             commit: "c".repeat(40),
             build: id.into(),
@@ -566,6 +598,45 @@ mod tests {
         );
     }
 
+    /// Edwin's case: a rebuild of the same merge has a smaller id than the build it replaces.
+    /// A build id is a hash, so only when Releases built each one says which is newer.
+    #[test]
+    fn a_rebuild_of_the_same_merge_is_newer_whatever_its_id() {
+        let mut told = HashMap::new();
+        let first = CheckedBuild {
+            built: 100,
+            ..build("f-first", 1, &[(TARGET, "failed", 1)])
+        };
+        let rebuild = CheckedBuild {
+            built: 200,
+            ..build("a-rebuild", 1, &[(TARGET, "passed", 1)])
+        };
+        assert!(rebuild.build < first.build, "the rebuild's id sorts first");
+        assert!(
+            first.order() < rebuild.order(),
+            "and it is still the newer build"
+        );
+        assert_eq!(
+            told_as(next_checks(&[&first, &rebuild], &mut told)),
+            [
+                ("f-first".to_owned(), "failed".to_owned(), 1),
+                ("a-rebuild".to_owned(), "passed".to_owned(), 1)
+            ]
+        );
+        assert_eq!(told[TARGET].build, "a-rebuild");
+        // The next pass chooses nothing, and the replaced build is past.
+        assert_eq!(told_as(next_checks(&[&first, &rebuild], &mut told)), []);
+        let late = CheckedBuild {
+            built: 100,
+            ..build("f-first", 1, &[(TARGET, "held", 2)])
+        };
+        assert_eq!(told_as(next_checks(&[&late, &rebuild], &mut told)), []);
+        // Told first of the rebuild alone, the older build's verdict is not told after it.
+        let mut told = HashMap::new();
+        next_checks(&[&rebuild], &mut told);
+        assert_eq!(told_as(next_checks(&[&first, &rebuild], &mut told)), []);
+    }
+
     #[test]
     fn later_builds_tell_a_fix_and_nothing_after_a_pass() {
         let mut told = HashMap::new();
@@ -587,4 +658,12 @@ mod tests {
             []
         );
     }
+}
+
+/// For tests: how many changes a pass watches, and how long reading them took.
+#[cfg(test)]
+pub(crate) async fn waiting_for_test(state: &AppState) -> AppResult<(usize, std::time::Duration)> {
+    let started = std::time::Instant::now();
+    let watched = waiting(state).await?.len();
+    Ok((watched, started.elapsed()))
 }

@@ -2066,5 +2066,39 @@ async fn checked_build(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     assert_eq!(two(result("passed", None, 4), held(3)).await?, 0);
+
+    // A pass reads only recent merges, however long the project's history is. Five thousand
+    // changes that merged and went live a month ago are not looked at: the pass watches the
+    // same changes as before, in about the same time.
+    let (watched, _) = crate::telemetry::watched_changes_for_test(&state).await?;
+    sqlx::query(
+        "WITH old AS (SELECT gen_random_uuid() AS id,md5(n::text)||md5((n+1)::text) AS sha FROM generate_series(1,5000) n), \
+         s AS (INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,approved_by,approved_at,merge_sha,created_at,updated_at) \
+           SELECT id,$1,$2,$3,'a',left(sha,40),left(sha,40),'merged',$4,$4,now()-interval '30 days',left(sha,40),now()-interval '30 days',now()-interval '30 days' FROM old RETURNING id,merge_sha,tree_sha), \
+         r AS (INSERT INTO source_merged_revisions(project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at) \
+           SELECT $1,'our_git',$3::text,'refs/heads/main',merge_sha,tree_sha,'our_git:'||id::text,now()-interval '30 days' FROM s RETURNING 1) \
+         INSERT INTO thread_activity(org_id,project_id,thread_id,kind,subject_kind,subject_id,data,operation_id,created_at) \
+           SELECT $5,$1,$2,'change','change','submission:'||id::text,'{\"state\":\"deployed\"}'::jsonb,'old-live:'||id::text,now()-interval '30 days' FROM s",
+    )
+    .bind(project)
+    .bind(keys)
+    .bind(repository)
+    .bind(actor)
+    .bind(org)
+    .execute(&pool)
+    .await?;
+    sqlx::query("ANALYZE").execute(&pool).await?;
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        let (after, took) = crate::telemetry::watched_changes_for_test(&state).await?;
+        assert_eq!(after, watched, "old merged changes are not watched");
+        times.push(took.as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    println!(
+        "a release watcher pass reads its {watched} watched changes in {:.1} ms (median of 5) beside 5,000 changes merged and live a month ago",
+        times[2]
+    );
+    assert!(times[2] < 250.0, "the read took {:.1} ms", times[2]);
     Ok(())
 }
