@@ -70,6 +70,15 @@ pub(crate) fn fit_image(
             return Ok(None);
         }
     };
+    fit_rgb_image(&shot, bounds, budget)
+}
+
+/// `shot` as a JPEG within `bounds` and `budget`, scaling down and lowering quality until it fits.
+pub(crate) fn fit_rgb_image(
+    shot: &RgbImage,
+    bounds: &Bounds,
+    budget: usize,
+) -> image::ImageResult<Option<Vec<u8>>> {
     let scale = f64::min(
         1.0,
         f64::min(
@@ -95,9 +104,9 @@ pub(crate) fn fit_image(
         );
         let smaller;
         let image = if (width, height) == shot.dimensions() {
-            &shot
+            shot
         } else {
-            smaller = imageops::resize(&shot, width, height, imageops::FilterType::Triangle);
+            smaller = imageops::resize(shot, width, height, imageops::FilterType::Triangle);
             &smaller
         };
         jpeg.clear();

@@ -99,6 +99,7 @@ mod read;
 mod session;
 mod store;
 mod sweep;
+mod text_preview;
 #[cfg(test)]
 pub(crate) mod tests;
 mod upload;
