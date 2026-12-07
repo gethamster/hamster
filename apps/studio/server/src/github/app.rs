@@ -558,6 +558,11 @@ impl GitHubApp {
         &self.web
     }
 
+    /// Scope key isolating cache entries per GitHub API endpoint and App slug.
+    pub(crate) fn cache_scope(&self) -> (String, String) {
+        (self.api.clone(), self.slug.clone())
+    }
+
     /// The App this Studio was set up with, learned again ([`GitHub::current`]).
     pub async fn current() -> AppResult<Arc<Self>> {
         #[cfg(test)]

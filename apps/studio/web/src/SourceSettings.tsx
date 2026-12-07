@@ -63,7 +63,7 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  const choice=source.ourGitAvailable||active==='our_git';
  const inUse=(value:Provider)=>value===active&&source.repositories.length>0;
  // One warning per save: the source's only when the GitHub reload did not already warn.
- const content=view==='github'?<GitHubProject orgId={orgId} projectId={projectId} canConnect={canAdminister} onSaved={github=>refresh(async failure=>{if(await github)reloadWarning('source settings','source:reload',failure)})}/>:<OurGit org={orgId} project={projectId} source={canAdminister?source:{...source,exportAvailable:false,exports:[]}} githubReady={githubReady} canAdminister={canAdminister} refresh={refresh}/>;
+ const content=view==='github'?<GitHubProject orgId={orgId} projectId={projectId} canConnect={canAdminister} initialRepositories={source.provider==='github'?source.repositories:undefined} onSaved={github=>refresh(async failure=>{if(await github)reloadWarning('source settings','source:reload',failure)})}/>:<OurGit org={orgId} project={projectId} source={canAdminister?source:{...source,exportAvailable:false,exports:[]}} githubReady={githubReady} canAdminister={canAdminister} refresh={refresh}/>;
  if(!choice)return content;
  return <Tabs value={view} onValueChange={value=>setView(value as Provider)} className="gap-5">
   <TabsList variant="option" aria-label="Source provider" className="grid-cols-1 sm:grid-cols-2">
