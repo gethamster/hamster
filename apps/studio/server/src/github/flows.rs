@@ -478,7 +478,7 @@ pub(super) async fn callback(
         } else {
             failure_cause(detail)
         };
-        let detail = super::device::browser_failed(
+        let _ = super::device::browser_failed(
             &state,
             purpose,
             user.user_id,
@@ -486,9 +486,7 @@ pub(super) async fn callback(
             cause,
         )
         .await;
-        // Browser guidance and notifications share the recovery owner; an unknown
-        // callback's event is factual while the browser retains manual guidance.
-        return (StatusCode::BAD_REQUEST, detail).into_response();
+        return error_redirect(detail, scope);
     } else if !replayed && location.contains("githubConnected=1") && !scope.is_empty() {
         // Only an organization's installations connect GitHub for setup: a member
         // linking their own account connects no installation.
@@ -515,6 +513,12 @@ pub(super) async fn callback(
         });
     }
     Redirect::to(&location).into_response()
+}
+
+/// Redirect the browser (or popup) back to Studio with the failure code so the page closes
+/// the popup and broadcasts the error to the opener instead of leaving a raw 400 page open.
+pub(super) fn error_redirect(code: &str, scope: &str) -> Response {
+    Redirect::to(&format!("/?githubConnectionError={code}{scope}")).into_response()
 }
 
 /// The callback's code for a failed connect, which [`failure_cause`] explains.

@@ -40,7 +40,14 @@ use uuid::Uuid;
 /// The words that name a project's code. The veto and the phrase share them, so a clear phrase
 /// is never vetoed.
 const SOURCE_NOUNS: &str = r"github|git|repos?|repositor(?:y|ies)|codebase|code";
-const SETUP_VERBS: &str = r"(?:connect|link|install|add|import|choose|select|pick|create|authori[sz]e)(?:s|es|ed|d|ing)?|set(?:s|ting)?[\s-]?up|hook(?:s|ed|ing)?[\s-]?up";
+const SETUP_VERBS: &str = r"(?:connect|link|install|add|import|choose|select|pick|create|change|switch|share|authori[sz]e)(?:s|es|ed|d|ing)?|set(?:s|ting)?[\s-]?up|hook(?:s|ed|ing)?[\s-]?up";
+/// Explicit repository-management phrases that still open the card (with the picker expanded)
+/// even when the project already has repositories connected. Only determiners/qualifiers of the
+/// repository or account itself may sit between the verb and noun, so coding prompts like
+/// "add tests to the repo" or "create a PR for this repo" never match.
+const MANAGE_VERBS: &str = r"(?:add|change|switch|share|create)(?:s|es|ed|d|ing)?";
+const MANAGE_MODIFIERS: &str = r"(?:to|another|more|other|new|my|our|the|a|an|different|existing|github|git|project|connected|selected|which)";
+const MANAGE_NOUNS: &str = r"repos?|repositor(?:y|ies)|github[\s-]+(?:org|organization|account)s?";
 /// How many words may stand between the setup verb and the source noun, in one sentence.
 const NEAR_WORDS: usize = 4;
 /// The time the Jev question may take, settings lookup included. Shorter than the shared
@@ -59,6 +66,12 @@ static PHRASE: LazyLock<Regex> = LazyLock::new(|| {
     // A gap between words never crosses the end of a sentence or a line.
     Regex::new(&format!(
         r"(?i)\b(?:{SETUP_VERBS})\b(?:[^\w.!?\n]+\w+){{0,{NEAR_WORDS}}}?[^\w.!?\n]+(?:{SOURCE_NOUNS})\b"
+    ))
+    .expect("static regex")
+});
+static MANAGE_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)\b(?:{MANAGE_VERBS})\b(?:[^\w.!?\n]+{MANAGE_MODIFIERS}){{0,3}}[^\w.!?\n]+(?:{MANAGE_NOUNS})\b"
     ))
     .expect("static regex")
 });
@@ -84,6 +97,19 @@ pub(crate) fn intent(text: &str) -> Intent {
     }
 }
 
+/// Whether the message explicitly asks to add, change, switch, share or create repositories
+/// (or add a GitHub account/org), which warrants an early card with the picker open even on a
+/// project that already has repositories connected.
+pub(crate) fn is_repo_management_phrase(text: &str) -> bool {
+    MANAGE_PHRASE.is_match(text)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HintDecision {
+    pub reason: &'static str,
+    pub open_picker: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Hint {
@@ -102,30 +128,36 @@ pub(super) async fn hint(
         ));
     }
     let started = Instant::now();
-    let reason = card_reason(&state, user.user_id, org, project, &text).await?;
+    let decision = card_decision(&state, user.user_id, org, project, &text).await?;
     tracing::info!(target: "studio::timing", phase = "chief_source_hint", %org, %project,
-        card = reason.unwrap_or("none"), elapsed_ms = started.elapsed().as_millis() as u64);
+        card = decision.map_or("none", |d| d.reason), elapsed_ms = started.elapsed().as_millis() as u64);
     Ok(Json(json!({
         // Whether the card also offers a Built-in Git repository: installation configuration, not
         // the project's or anyone's GitHub state.
-        "card": reason.map(|reason| json!({
-            "kind": "github",
-            "projectId": project,
-            "reason": reason,
-            "ourGitCreationAvailable": crate::source::agent::creation_available(),
-        })),
+        "card": decision.map(|decision| {
+            let mut card = json!({
+                "kind": "github",
+                "projectId": project,
+                "reason": decision.reason,
+                "ourGitCreationAvailable": crate::source::agent::creation_available(),
+            });
+            if decision.open_picker {
+                card["openPicker"] = json!(true);
+            }
+            card
+        }),
     })))
 }
 
-/// Why the card shows now (`phrase` or `decision`), or `None`. Refuses a caller who cannot read
-/// the project, as Chief's own `source_readiness` does.
-pub(crate) async fn card_reason(
+/// Why the card shows now (`phrase` or `decision`) and whether to open the picker directly,
+/// or `None`. Refuses a caller who cannot read the project, as Chief's own `source_readiness` does.
+pub(crate) async fn card_decision(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     project: Uuid,
     text: &str,
-) -> AppResult<Option<&'static str>> {
+) -> AppResult<Option<HintDecision>> {
     state.authz.check(actor, org, project, "read").await?;
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2)")
@@ -137,14 +169,23 @@ pub(crate) async fn card_reason(
         return Err(AppError::NotFound);
     }
     if crate::source::readiness::has_source(&state.pool, org, project).await? {
-        return Ok(None);
+        return Ok(is_repo_management_phrase(text).then_some(HintDecision {
+            reason: "phrase",
+            open_picker: true,
+        }));
     }
     Ok(match intent(text) {
         Intent::None => None,
-        Intent::Clear => Some("phrase"),
+        Intent::Clear => Some(HintDecision {
+            reason: "phrase",
+            open_picker: is_repo_management_phrase(text),
+        }),
         Intent::Unclear => within_limit(DECISION_LIMIT, ask_jev(state, org, project, text))
             .await
-            .then_some("decision"),
+            .then_some(HintDecision {
+                reason: "decision",
+                open_picker: false,
+            }),
     })
 }
 
@@ -249,6 +290,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn repo_management_phrases_match_explicit_actions_only() {
+        for text in [
+            "add another repo",
+            "add a github repository",
+            "change repos",
+            "switch to another repository",
+            "share more repositories",
+            "create a repo",
+            "create a new github repo",
+            "add another github account",
+        ] {
+            assert!(is_repo_management_phrase(text), "expected match: {text}");
+        }
+        for text in [
+            "connect github",
+            "can you see my repo?",
+            "what's the GitHub URL for X?",
+            "add tests to the repo",
+            "add a README to the repository",
+            "change the config in our repo",
+            "create a PR for this repo",
+            "add a button to our codebase",
+            "change the README in our code",
+            "summarize yesterday's decisions",
+        ] {
+            assert!(!is_repo_management_phrase(text), "unexpected match: {text}");
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn decision_fails_closed() {
         let limit = Duration::from_millis(800);
@@ -286,25 +357,37 @@ mod tests {
             sqlx::query("INSERT INTO users(id,name) VALUES($1,'Fixture stranger')").bind(stranger).execute(&pool).await?;
             sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(org).bind(stranger).execute(&pool).await?;
 
-            let refused = card_reason(&state, stranger, org, project, "connect github").await;
+            let refused = card_decision(&state, stranger, org, project, "connect github").await;
             assert!(matches!(refused, Err(AppError::Forbidden | AppError::NotFound)), "{refused:?}");
-            let elsewhere = card_reason(&state, owner, org, Uuid::new_v4(), "connect github").await;
+            let elsewhere = card_decision(&state, owner, org, Uuid::new_v4(), "connect github").await;
             assert!(matches!(elsewhere, Err(AppError::Forbidden | AppError::NotFound)), "{elsewhere:?}");
 
-            assert_eq!(card_reason(&state, owner, org, project, "connect github").await?, Some("phrase"));
-            assert_eq!(card_reason(&state, owner, org, project, "summarize yesterday").await?, None);
+            assert_eq!(
+                card_decision(&state, owner, org, project, "connect github").await?,
+                Some(HintDecision { reason: "phrase", open_picker: false })
+            );
+            assert_eq!(card_decision(&state, owner, org, project, "summarize yesterday").await?, None);
             // No broker in tests: the unclear band fails closed.
-            assert_eq!(card_reason(&state, owner, org, project, "can you see my repo?").await?, None);
+            assert_eq!(card_decision(&state, owner, org, project, "can you see my repo?").await?, None);
 
-            // A connected installation with a chosen repository: no early card.
+            // A connected installation with a chosen repository: generic/ambiguous phrases get no early card,
+            // while explicit repo-management phrases get an early card with open_picker = true.
             sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,42,'acme','Organization')")
                 .bind(org).execute(&pool).await?;
             sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,42,7,'acme/web','main')")
                 .bind(project).bind(org).execute(&pool).await?;
-            assert_eq!(card_reason(&state, owner, org, project, "connect github").await?, None);
+            assert_eq!(card_decision(&state, owner, org, project, "connect github").await?, None);
+            assert_eq!(card_decision(&state, owner, org, project, "can you see my repo?").await?, None);
+            assert_eq!(
+                card_decision(&state, owner, org, project, "add another repo").await?,
+                Some(HintDecision { reason: "phrase", open_picker: true })
+            );
             // Disconnecting the installation drops its repositories: the card shows again.
             sqlx::query("DELETE FROM github_installations WHERE org_id=$1").bind(org).execute(&pool).await?;
-            assert_eq!(card_reason(&state, owner, org, project, "connect github").await?, Some("phrase"));
+            assert_eq!(
+                card_decision(&state, owner, org, project, "connect github").await?,
+                Some(HintDecision { reason: "phrase", open_picker: false })
+            );
             Ok(())
         })
         .await

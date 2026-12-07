@@ -51,6 +51,21 @@ const api = (req, res, next) => {
   if (path === '/api/v1/intelligence/presentation') return send(res, { inputs: [], records: [] });
   if (path.endsWith('/chief/source-hint')) return send(res, { card: scenario.hint ? { kind: 'github', projectId: 'project' } : null });
   if (path.endsWith('/projects/project/github')) { githubReads++; return send(res, currentGithub); }
+  if (path.endsWith('/projects/project/repositories') && req.method === 'PUT') {
+    let raw = '';
+    req.on('data', chunk => { raw += chunk; });
+    req.on('end', () => {
+      const parsed = JSON.parse(raw || '{}');
+      const repos = (parsed.repositories || []).map(r => {
+        const match = currentGithub.repositories.find(x => x.id === r.repositoryId);
+        return { ...match, projectId: 'project', baseBranch: r.baseBranch || 'main' };
+      });
+      currentGithub = { ...currentGithub, projectRepositories: repos };
+      send(res, { projectId: 'project', repositories: repos.map(r => r.fullName) });
+    });
+    return;
+  }
+  if (path.endsWith('/github/installations') && req.method === 'POST') return send(res, { redirectUrl: 'https://github.example.test/oauth/connect' });
   if (path === '/api/v1/conversations') return send(res, req.method === 'POST' ? conversation : []);
   if (path === '/api/v1/conversations/chat') return send(res, conversation);
   if (path === '/api/v1/conversations/chat/messages') {
@@ -325,7 +340,205 @@ try {
     await page.close();
     streamHandler = null;
   }
-  console.log('the GitHub card stays one mounted card, auto-surfaces Share more repositories when needed, and leaves a static receipt on earlier turns');
+
+  // Scenario 6: openPicker: true auto-opens the picker (+ Share more repositories band) on a ready === true project.
+  {
+    currentGithub = {
+      ...github,
+      installations: [
+        { id: 1, account: 'chowed', accountType: 'User', organizationId: 'org', connected: true, newRepositoryUrl: 'https://github.com/new' },
+        { id: 2, account: 'gethamster', accountType: 'Organization', organizationId: 'org', connected: true, newRepositoryUrl: 'https://github.com/organizations/gethamster/repositories/new' },
+      ],
+      repositories: [
+        { installationId: 1, id: 11, fullName: 'chowed/noodler', defaultBranch: 'main' },
+        { installationId: 2, id: 12, fullName: 'gethamster/todo-app', defaultBranch: 'main' },
+      ],
+      projectRepositories: [
+        { projectId: 'project', installationId: 1, id: 11, fullName: 'chowed/noodler', defaultBranch: 'main', baseBranch: 'main' },
+      ],
+    };
+    scenario = {
+      name: 'openPicker auto-opens on ready project',
+      hint: false,
+      turn: [
+        ...opening,
+        [50, { type: 'action.result', meta: { id: 'op-list' }, data: at({ result: { toolName: 'source_repositories_list', output: { projectId: 'project', provider: 'github', sourceReady: true, card: { kind: 'github', projectId: 'project', openPicker: true } } } }) }],
+        [50, { type: 'message.completed', meta: { id: 'op-reply' }, data: at({ message: 'Use the GitHub card below to add another repository.' }) }],
+        [0, { type: 'turn.completed', meta: { id: 'op-done' }, data: at({}) }],
+      ],
+    };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('add another repo');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Conversation', exact: true });
+    // Picker and Share more repositories band open automatically without clicking Change.
+    await log.getByRole('checkbox', { name: 'chowed/noodler' }).waitFor();
+    await log.getByText('Share more repositories or add another GitHub account', { exact: true }).waitFor();
+    assert.equal(await log.getByRole('button', { name: 'Change', exact: true }).count(), 0, 'Change button is hidden while picker is auto-opened.');
+    // Clicking Cancel collapses the picker cleanly back to [Connected] [Change].
+    await log.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await log.getByRole('button', { name: 'Change', exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  // Scenario 7: Post-save handoff UI ("Continue with Chief" sends follow-up message to Chief).
+  {
+    currentGithub = { ...github, projectRepositories: [] };
+    const sentMessages = [];
+    streamHandler = {
+      onMessage(req, res) {
+        let raw = '';
+        req.on('data', chunk => { raw += chunk; });
+        req.on('end', () => {
+          const parsed = JSON.parse(raw || '{}');
+          sentMessages.push(parsed.text);
+          const op = `op-save-${sentMessages.length}`;
+          send(res, { conversationId: 'chat', operationId: op, deliveryId: `runtime:${op}`, state: 'complete', result: { agentSessionId: 'session' } });
+        });
+      },
+      onStream(url, res) {
+        res.setHeader('content-type', 'application/x-ndjson');
+        if (Number(url.searchParams.get('startIndex') || 0)) return;
+        const batch = [
+          { type: 'session.started', meta: { id: 'ps-s1' }, data: { sessionId: 'session' } },
+          { type: 'message.received', meta: { id: 'ps-u1', deliveryIds: ['runtime:op-save-1'] }, data: { turnId: 'ps_t1', message: 'connect github' } },
+          { type: 'turn.started', meta: { id: 'ps-ts1' }, data: { turnId: 'ps_t1' } },
+          { type: 'action.result', meta: { id: 'ps-a1' }, data: { turnId: 'ps_t1', result: { toolName: 'source_readiness', output: { projectId: 'project', provider: 'github', sourceReady: false, card: { kind: 'github', projectId: 'project' } } } } },
+          { type: 'message.completed', meta: { id: 'ps-m1' }, data: { turnId: 'ps_t1', message: 'Select a repository below.' } },
+          { type: 'turn.completed', meta: { id: 'ps-tc1' }, data: { turnId: 'ps_t1' } },
+        ];
+        for (const ev of batch) res.write(`${JSON.stringify(ev)}\n`);
+      },
+    };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('connect github');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Conversation', exact: true });
+    await log.getByRole('checkbox', { name: 'chowed/noodler' }).check();
+    await log.getByRole('button', { name: 'Save', exact: true }).click();
+    await log.getByText('Saved chowed/noodler.', { exact: true }).waitFor();
+    const continueBtn = log.getByRole('button', { name: 'Continue with Chief', exact: true });
+    await continueBtn.waitFor();
+    await continueBtn.click();
+    await page.waitForFunction(() => document.querySelector('[role=log]')?.textContent?.includes('Connected chowed/noodler. Please continue.'));
+    assert.equal(sentMessages.at(-1), 'Connected chowed/noodler. Please continue.');
+    assert.deepEqual(errors, []);
+    await page.close();
+    streamHandler = null;
+  }
+
+  // Scenario 8: "Try again" button on GitHub unavailable state recovers on click and keeps Built-in Git available.
+  {
+    currentGithub = {
+      configured: false, unusable: 'GitHub is unavailable. Try again.',
+      appSlug: null, installUrl: null, installations: [], repositories: [],
+      repositoriesUnavailable: false, linkToListRepositories: false, projectRepositories: [],
+      projects: [{ id: 'project', name: 'Project' }],
+    };
+    scenario = {
+      name: 'github unavailable retry',
+      hint: false,
+      turn: [
+        ...opening,
+        [50, { type: 'action.result', meta: { id: 'unavail-a' }, data: at({ result: { toolName: 'source_readiness', output: { projectId: 'project', provider: 'github', sourceReady: false, ourGitCreationAvailable: true, card: { kind: 'github', projectId: 'project' } } } }) }],
+        [50, { type: 'message.completed', meta: { id: 'unavail-m' }, data: at({ message: 'GitHub cannot be reached right now.' }) }],
+        [0, { type: 'turn.completed', meta: { id: 'unavail-done' }, data: at({}) }],
+      ],
+    };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('connect github');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Conversation', exact: true });
+    await log.getByText('GitHub is unavailable. Try again.', { exact: true }).waitFor();
+    // Built-in Git stays available alongside the Try again button.
+    assert.equal(await log.getByRole('button', { name: 'Create repository', exact: true }).count(), 1, 'Built-in Git stays available while GitHub is unavailable.');
+    const retryBtn = log.getByRole('button', { name: 'Try again', exact: true });
+    await retryBtn.waitFor();
+    currentGithub = { ...github, projectRepositories: [] };
+    await retryBtn.click();
+    await log.getByRole('checkbox', { name: 'chowed/noodler' }).waitFor();
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  // Scenario 9: installUrl opens in a new tab (never replaces Chief tab) and OAuth error broadcast renders inline in ChiefGitHubCard.
+  {
+    currentGithub = { ...github, installations: [], repositories: [], projectRepositories: [] };
+    scenario = {
+      name: 'installUrl new tab and OAuth error broadcast',
+      hint: false,
+      turn: [
+        ...opening,
+        [50, { type: 'action.result', meta: { id: 'err-a' }, data: at({ result: { toolName: 'source_readiness', output: { projectId: 'project', provider: 'github', sourceReady: false, card: { kind: 'github', projectId: 'project' } } } }) }],
+        [50, { type: 'message.completed', meta: { id: 'err-m' }, data: at({ message: 'Install and connect GitHub below.' }) }],
+        [0, { type: 'turn.completed', meta: { id: 'err-done' }, data: at({}) }],
+      ],
+    };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      window.__opened = [];
+      window.open = (url, target, features) => {
+        window.__opened.push({ url, target, features });
+        if (target === '_blank') return null; // simulate blocked popup for installUrl
+        return { location: { href: '' }, opener: window, close() {} };
+      };
+    });
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('connect github');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Conversation', exact: true });
+    await log.getByRole('button', { name: 'Install on GitHub', exact: true }).click();
+    const opened = await page.evaluate(() => window.__opened);
+    assert.deepEqual(opened, [{ url: github.installUrl, target: '_blank', features: 'noopener,noreferrer' }], 'installUrl opens in a new tab with noopener,noreferrer and never replaces Chief tab.');
+    // Connect installations opens popup; simulate popup broadcasting an OAuth error.
+    await log.getByRole('button', { name: 'Connect installations', exact: true }).click();
+    await page.waitForTimeout(100);
+    await page.evaluate(() => {
+      const ch = new BroadcastChannel('studio-authorization');
+      ch.postMessage({ type: 'error', code: 'not-installed', scope: 'organization' });
+      ch.close();
+    });
+    await log.getByRole('alert').filter({ hasText: 'write access to no repository the App is installed on' }).waitFor();
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  // Scenario 10: Blocked-popup OAuth return from #system restores the Chief conversation hash instead of forcing Settings open.
+  {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      if (window.location.search.includes('githubConnected=1')) {
+        window.sessionStorage.setItem('studio.githubReturnHash', '#system&conversation=chat');
+      }
+    });
+    await page.goto(`${server.resolvedUrls.local[0]}?githubConnected=1&githubScope=organization`);
+    await page.waitForFunction(() => window.location.hash === '#system&conversation=chat' && !window.location.search);
+    assert.equal(await page.getByRole('dialog').count(), 0, 'Settings dialog stays closed when returning to #system Chief chat.');
+    assert.equal(await page.evaluate(() => window.sessionStorage.getItem('studio.githubReturnHash')), null, 'return hash is consumed once.');
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  console.log('the GitHub card stays one mounted card, auto-surfaces Share more repositories when needed, supports openPicker, post-save handoff, retry on unavailable, safe installUrl, and OAuth error broadcast');
 } finally {
   await browser.close();
   for (const socket of sockets) socket.destroy();

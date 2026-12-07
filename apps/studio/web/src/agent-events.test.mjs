@@ -541,6 +541,12 @@ test("Chief's latest card result places the one inline card, in its reply or aft
   assert.deepEqual(projectAgentConversation([unnamed]).inlineCard?.newRepository,{owner:"acme"});
   assert.equal(projectAgentConversation([result("source_repositories_new",{card:{kind:"github",projectId:"proj-1"}})]).inlineCard?.newRepository,undefined);
   assert.deepEqual(inlineCardView({kind:"github",projectId:"proj-1",baseRevision:0},projectAgentConversation([named]).inlineCard).card.newRepository,{owner:"acme",name:"web"});
+  // openPicker propagates from both declared tool cards and early cards, and a later authoritative tool result clears an early openPicker.
+  const openList=result("source_repositories_list",{projectId:"proj-1",provider:"github",sourceReady:true,card:{kind:"github",projectId:"proj-1",openPicker:true}});
+  assert.equal(projectAgentConversation([openList]).inlineCard?.openPicker,true);
+  assert.equal(inlineCardView({kind:"github",projectId:"proj-1",openPicker:true,baseRevision:0,baseReplies:0},null).card.openPicker,true);
+  assert.equal(inlineCardView({kind:"github",projectId:"proj-1",openPicker:true,baseRevision:0,baseReplies:0},projectAgentConversation([readiness]).inlineCard).card.openPicker,undefined);
+  assert.equal(inlineCardView({kind:"github",projectId:"proj-1",openPicker:true,baseRevision:0,baseReplies:0},projectAgentConversation([openList]).inlineCard).card.openPicker,true);
 });
 
 test("an early card from the hint at Send is the one card, and Chief's own result keeps it in its slot",()=>{

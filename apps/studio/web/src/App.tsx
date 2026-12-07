@@ -1,5 +1,5 @@
 import { useProjectSelection } from "./components/useProjectSelection";
-import { gitHubCallbackPage, gitHubCallbackPending } from './github';
+import { gitHubCallbackPage, gitHubCallbackPending, restoreChiefGitHubReturnHash } from './github';
 import { toast } from "./components/ui/sonner";
 import { leavesSettingsToPageBeneath, recordSettingsLinkReturn, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./settings-route";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
@@ -131,6 +131,8 @@ export default function App() {
 function WorkspaceApp() {
   const { session } = useAuth();
   const queryClient = useQueryClient();
+  // Restore any `#system` Chief conversation hash before reading `gitHubCallbackPending()` or `effectiveHash()`.
+  useState(() => restoreChiefGitHubReturnHash());
   const [settingsOpen, setSettingsOpen] = useState(() => !releasesRoute(effectiveHash()) && (gitHubCallbackPending() || new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)) || settingsPageFromHash() !== null));
   const [settingsMounted, setSettingsMounted] = useState(settingsOpen);
   useEffect(() => { if (settingsOpen) setSettingsMounted(true); }, [settingsOpen]);
