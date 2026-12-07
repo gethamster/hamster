@@ -1535,8 +1535,17 @@ async fn postgres_a_change_merges_and_publishes_with_help_still_waiting() -> any
 /// Fields that help, holds and scope links add (decision "Agents help each other's threads").
 /// A thread nobody else touches must never carry one: this list fails the test the moment one
 /// shows.
-const HELP_AND_HOLD_FIELDS: [&str; 6] =
-    ["help", "helpWaiting", "holds", "hold", "scope", "overlap"];
+const HELP_AND_HOLD_FIELDS: [&str; 9] = [
+    "help",
+    "helpWaiting",
+    "holds",
+    "hold",
+    "scope",
+    "overlap",
+    "checks",
+    "check",
+    "check_results",
+];
 
 fn carries_any(value: &Value, fields: &[&str]) -> Option<String> {
     match value {
@@ -1728,6 +1737,25 @@ async fn solo_thread(pool: sqlx::PgPool, helped: bool) -> anyhow::Result<()> {
                 .contains("help")),
         "{all}"
     );
+    // A build no check reported on tells the thread nothing: the release watcher's check
+    // pass over this change, with its build carrying no result, records no entry.
+    drop(conn);
+    let commit: String = sqlx::query_scalar("SELECT merge_sha FROM source_submissions WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+    crate::telemetry::tell_checks_for_test(&state, &[(&"b".repeat(64), &commit, json!([]))])
+        .await?;
+    let mut conn = pool.acquire().await?;
+    let after = crate::thread_conversation::thread_entries(&mut conn, thread, None, 50).await?;
+    assert_eq!(after.len(), all.as_array().map_or(0, Vec::len), "{after:?}");
+    let quiet =
+        crate::thread_conversation::quiet::quieter(after, &std::collections::HashMap::new());
+    assert_eq!(
+        carries_any(&Value::Array(quiet.clone()), &HELP_AND_HOLD_FIELDS),
+        None,
+        "{quiet:?}"
+    );
     let (waiting, _) =
         crate::thread_conversation::help::waiting(&mut conn, org, thread, None).await?;
     assert_eq!(waiting, 0);
@@ -1748,5 +1776,204 @@ async fn solo_thread(pool: sqlx::PgPool, helped: bool) -> anyhow::Result<()> {
         crate::thread_conversation::help::for_owner(&mut conn, org, actor, thread).await?,
         None
     );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_failed_check_is_told_on_every_thread_in_the_build_and_a_rerun_is_a_rerun()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("changes_checked_build", checked_build).await
+}
+
+/// Two members' threads each merge a change; one build contains both. A release check fails on
+/// that build: both threads are told "checked: failed" with the step. The check runs again on
+/// the same build and passes: each thread's change shows one check, a rerun, never a second
+/// result (decision "Agents help each other's threads", item 11 and its acceptance check).
+async fn checked_build(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ]);
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+    commit(&repo, "original")?;
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, keys, checks, repository) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let (remote, _server, _) =
+        http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    seed(&pool, org, actor, project, keys, repository, &remote).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$3,'thread',$4,$5)")
+        .bind(checks).bind(org).bind(project).bind(actor).bind(json!({"title":"Release check for installs"})).execute(&pool).await?;
+    let grant = crate::agent_access::Grant {
+        id: Uuid::new_v4(),
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        client_id: "checked-session".into(),
+    };
+    // Each thread raises and merges its own change, in its own file.
+    let mut merged = Vec::new();
+    for (thread, branch, file, title) in [
+        (keys, "max/keys", "keys.txt", "Stronger keys"),
+        (checks, "edwin/check", "check.txt", "Release check installs"),
+    ] {
+        git(&repo, &["checkout", "-q", "-B", branch, "main"])?;
+        std::fs::write(repo.join(file), title)?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "--quiet", "-m", title])?;
+        let head = git(&repo, &["rev-parse", "HEAD"])?;
+        git(&repo, &["checkout", "-q", "-B", "scratch", "main"])?;
+        let raised = crate::source::raise_as_member(
+            &state,
+            &grant,
+            thread,
+            repository.to_string(),
+            branch.into(),
+            head.clone(),
+            Some(title.into()),
+            None,
+            None,
+            Vec::new(),
+            Uuid::new_v4(),
+        )
+        .await?;
+        let id: Uuid = raised["changeId"]
+            .as_str()
+            .and_then(|change| change.strip_prefix("submission:"))
+            .and_then(|id| id.parse().ok())
+            .expect("a submission");
+        crate::source::approve_as_member(
+            &state,
+            &grant,
+            &format!("submission:{id}"),
+            head,
+            None,
+            None,
+            Uuid::new_v4(),
+        )
+        .await?;
+        reconcile::pass(&state).await?;
+        crate::source::merge::reconcile(&state).await?;
+        crate::source::merge::reconcile(&state).await?;
+        let state_now: String =
+            sqlx::query_scalar("SELECT state FROM source_submissions WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(state_now, "merged", "{title}");
+        merged.push(id);
+    }
+    // The build of the second merge contains both changes.
+    let commit: String = sqlx::query_scalar("SELECT merge_sha FROM source_submissions WHERE id=$1")
+        .bind(merged[1])
+        .fetch_one(&pool)
+        .await?;
+    let build = "b".repeat(64);
+    let target = "standalone-linux-x86_64";
+    let result = |status: &str, step: Option<&str>, runs: u64| {
+        json!([{"schema_version": 1, "tenant_id": "t", "project_id": "p", "build_id": build,
+            "deployment_target": target, "status": status, "step": step, "runs": runs,
+            "checker": "release-check", "updated_at": "2026-12-07T09:10:00Z"}])
+    };
+    let tell = |results: Value| {
+        let (state, build, commit) = (state.clone(), build.clone(), commit.clone());
+        async move {
+            crate::telemetry::tell_checks_for_test(&state, &[(&build, &commit, results)]).await
+        }
+    };
+    let lines = |thread: Uuid| {
+        let pool = pool.clone();
+        async move {
+            let mut conn = pool.acquire().await?;
+            let entries =
+                crate::thread_conversation::thread_entries(&mut conn, thread, None, 50).await?;
+            let checked: Vec<Value> = entries
+                .iter()
+                .filter(|entry| entry["data"]["state"] == "checked")
+                .cloned()
+                .collect();
+            let quiet = crate::thread_conversation::quiet::quieter(
+                entries,
+                &std::collections::HashMap::new(),
+            );
+            let line = quiet
+                .into_iter()
+                .find(|entry| entry["kind"] == "change")
+                .unwrap_or_default();
+            anyhow::Ok((checked, line))
+        }
+    };
+
+    // While the check runs, nothing is told.
+    tell(result("running", None, 1)).await?;
+    for thread in [keys, checks] {
+        assert!(lines(thread).await?.0.is_empty());
+    }
+
+    // The check fails: both threads are told, with the step.
+    tell(result("failed", Some("native install: first start"), 1)).await?;
+    for (thread, title) in [(keys, "Stronger keys"), (checks, "Release check installs")] {
+        let (checked, line) = lines(thread).await?;
+        assert_eq!(checked.len(), 1, "{thread}: {checked:?}");
+        assert_eq!(
+            checked[0]["summary"],
+            format!(
+                "The change “{title}” was checked on {target}: failed at “native install: first start”"
+            )
+        );
+        assert_eq!(checked[0]["data"]["buildId"], json!(build));
+        assert!(
+            line["summary"]
+                .as_str()
+                .unwrap()
+                .ends_with("· checked: failed at “native install: first start”"),
+            "{line}"
+        );
+    }
+    // The next pass reads the same record and tells nothing again.
+    tell(result("failed", Some("native install: first start"), 1)).await?;
+    for thread in [keys, checks] {
+        assert_eq!(lines(thread).await?.0.len(), 1);
+    }
+
+    // A second run on the same build passes: told as that check run again, and the change's
+    // line holds one check, the rerun, never a second result.
+    tell(result("passed", None, 2)).await?;
+    for (thread, title) in [(keys, "Stronger keys"), (checks, "Release check installs")] {
+        let (checked, line) = lines(thread).await?;
+        assert_eq!(checked.len(), 2, "{thread}: {checked:?}");
+        assert_eq!(
+            checked[1]["summary"],
+            format!("The change “{title}” was checked again (run 2) on {target}: passed")
+        );
+        let on_line = line["data"]["checks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(on_line.len(), 1, "one check on the line: {line}");
+        assert_eq!(on_line[0]["check"], "passed");
+        assert_eq!(on_line[0]["rerun"], true);
+        assert!(
+            line["summary"]
+                .as_str()
+                .unwrap()
+                .ends_with("· checked: passed, rerun"),
+            "{line}"
+        );
+    }
+    // Every follower hears a check, the member who merged the change included.
+    assert!(crate::thread_conversation::OUTCOMES.contains(&"checked"));
     Ok(())
 }

@@ -126,6 +126,16 @@ pub async fn record(conn: &mut PgConnection, entry: Entry<'_>) -> AppResult<Uuid
     }
 }
 
+/// "passed", "failed at “<step>”" or "held at “<step>”": a release check's verdict in words, from
+/// a `checked` change entry's data or one of a change line's `checks`.
+pub fn check_verdict(check: &Value) -> String {
+    let status = check["check"].as_str().unwrap_or("checked");
+    match check["step"].as_str().filter(|step| !step.is_empty()) {
+        Some(step) if status != "passed" => format!("{status} at “{step}”"),
+        _ => status.to_owned(),
+    }
+}
+
 /// Why a member follows a thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
@@ -300,6 +310,20 @@ pub async fn record_change_with(
     actor: Option<Uuid>,
     extra: Value,
 ) -> AppResult<()> {
+    record_change_keyed(conn, submission, state, actor, extra, None).await
+}
+
+/// [`record_change_with`] for a state a change can reach more than once at one head, such as a
+/// release check on each build that contains it: `key` names the occurrence, and each key is
+/// recorded once.
+pub async fn record_change_keyed(
+    conn: &mut PgConnection,
+    submission: Uuid,
+    state: &'static str,
+    actor: Option<Uuid>,
+    extra: Value,
+    key: Option<&str>,
+) -> AppResult<()> {
     type Row = (
         Uuid,
         Uuid,
@@ -341,7 +365,10 @@ pub async fn record_change_with(
                 }
                 data
             },
-            operation: format!("change:{state}:{submission}:{head}"),
+            operation: match key {
+                Some(key) => format!("change:{state}:{submission}:{key}"),
+                None => format!("change:{state}:{submission}:{head}"),
+            },
         },
     )
     .await?;
@@ -856,7 +883,7 @@ pub const SETTLE_SECONDS: i64 = 300;
 
 /// A change's outcomes. They are news about the change, not an echo of what someone wrote, so
 /// they reach every follower, the member who merged it included.
-pub const OUTCOMES: [&str; 3] = ["merged", "published", "deployed"];
+pub const OUTCOMES: [&str; 4] = ["merged", "published", "deployed", "checked"];
 
 /// Entries newer than `since` that `member` hears of, in `projects`: about a thread they follow,
 /// recorded since they started following it, or addressed to them; never their own, except a
@@ -1425,6 +1452,23 @@ pub fn summary(entry: &Value) -> String {
                 Some(environment) => format!("The change{title} is live in {environment}"),
                 None => format!("The change{title} is live"),
             },
+            // A release check ran on a build that contains it: no one is named for that either.
+            Some("checked") => {
+                let again = match (data["rerun"] == true, data["runs"].as_u64()) {
+                    (true, Some(runs)) => format!(" again (run {runs})"),
+                    (true, None) => " again".to_owned(),
+                    _ => String::new(),
+                };
+                let target = data["deploymentTarget"]
+                    .as_str()
+                    .filter(|target| !target.is_empty())
+                    .map(|target| format!(" on {target}"))
+                    .unwrap_or_default();
+                format!(
+                    "The change{title} was checked{again}{target}: {}",
+                    check_verdict(data)
+                )
+            }
             state => {
                 let verb = match state {
                     Some("merged") => "merged",
@@ -1566,6 +1610,34 @@ fn capitalized(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::summary;
+
+    #[test]
+    fn a_release_check_is_told_with_its_verdict_step_and_target_and_a_rerun_as_a_rerun() {
+        let told = |data: serde_json::Value| {
+            summary(&json!({
+                "kind": "change",
+                "about": {"kind": "change", "id": "submission:1", "title": "Stronger keys"},
+                "data": data,
+            }))
+        };
+        assert_eq!(
+            told(json!({"state": "checked", "check": "failed", "step": "native install: first start", "deploymentTarget": "standalone-linux-x86_64", "runs": 1, "rerun": false})),
+            "The change “Stronger keys” was checked on standalone-linux-x86_64: failed at “native install: first start”"
+        );
+        assert_eq!(
+            told(json!({"state": "checked", "check": "passed", "step": null, "deploymentTarget": "standalone-linux-x86_64", "runs": 2, "rerun": true})),
+            "The change “Stronger keys” was checked again (run 2) on standalone-linux-x86_64: passed"
+        );
+        assert_eq!(
+            told(json!({"state": "checked", "check": "held", "step": "waits for the Standalone result", "deploymentTarget": "kubernetes-hosted", "runs": 1, "rerun": false})),
+            "The change “Stronger keys” was checked on kubernetes-hosted: held at “waits for the Standalone result”"
+        );
+        // The other outcomes read as they did.
+        assert_eq!(
+            told(json!({"state": "published"})),
+            "The change “Stronger keys” is published"
+        );
+    }
 
     #[test]
     fn a_pickup_says_who_acted_on_whose_comment() {

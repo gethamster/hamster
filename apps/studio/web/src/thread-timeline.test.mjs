@@ -337,6 +337,16 @@ test('a merged change says where Releases took it: live in an environment, or pu
   const merged = { kind: 'change', at: '2026-11-26T01:36:10Z', about: { kind: 'change', id: 'submission:f' }, data: { state: 'merged' } };
   assert.equal(line([merged, { ...merged, data: { state: 'published' } }]).status, 'Published');
   assert.equal(line([{ ...merged, data: { state: 'merged', release: { state: 'deployed', environment: 'production' } } }]).status, 'Live in production');
+  // A release check's result rides beside where the change shipped; a rerun replaces the result
+  // it reran, and a change no check reported on reads as before.
+  const failed = { state: 'checked', check: 'failed', step: 'native install: first start', deploymentTarget: 'standalone-linux-x86_64', runs: 1, rerun: false };
+  const published = { ...merged, data: { state: 'published' } };
+  assert.equal(line([merged, published, { ...merged, data: failed }]).status, 'Published · Checked: failed at “native install: first start”');
+  const rerun = { ...failed, check: 'passed', step: null, runs: 2, rerun: true };
+  assert.equal(line([merged, published, { ...merged, data: failed }, { ...merged, data: rerun }]).status, 'Published · Checked: passed, rerun');
+  assert.equal(line([{ ...merged, data: { state: 'merged', release: { state: 'published' }, checks: [rerun, { ...failed, check: 'held', deploymentTarget: 'kubernetes-hosted' }] } }]).status,
+    'Published · Checked: passed on standalone-linux-x86_64, rerun; held at “native install: first start” on kubernetes-hosted');
+  assert.equal(line([merged, { ...merged, data: failed }]).status, 'Checked: failed at “native install: first start”');
   assert.equal(line([{ kind: 'folded', entries: [merged, { ...merged, data: { state: 'deployed', environment: '' } }] }]).status, 'Live');
 });
 
