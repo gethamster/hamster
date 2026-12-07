@@ -435,6 +435,7 @@ async fn postgres_github_webhook_syncs_adopted_pr_lifecycle_and_isolates_install
         assert_eq!(after_reopen["waitingFor"]["kind"], "change_review", "{after_reopen}");
 
         // 4. closed (merged == true) into project base branch -> completes thread idempotently.
+        let merged_at = (Utc::now() + chrono::Duration::seconds(5)).to_rfc3339();
         let merge_body = serde_json::to_vec(&json!({
             "action": "closed",
             "installation": { "id": 42 },
@@ -443,7 +444,7 @@ async fn postgres_github_webhook_syncs_adopted_pr_lifecycle_and_isolates_install
                 "number": 7,
                 "title": "Add webhook sync",
                 "merged": true,
-                "merged_at": "2026-12-07T10:10:00Z",
+                "merged_at": merged_at,
                 "head": { "sha": head_v2 },
                 "base": { "ref": "main" }
             }
@@ -507,6 +508,137 @@ async fn postgres_github_webhook_syncs_adopted_pr_lifecycle_and_isolates_install
                 .fetch_one(&pool)
                 .await?;
         assert!(other_merged.is_none());
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_github_webhook_merges_stacked_pr_and_rejects_fork_or_cross_repo()
+-> anyhow::Result<()> {
+    let _serial = WEBHOOK_TEST_LOCK.lock().await;
+    studio_db::test_util::isolated("github_webhook_stacked_pr", |pool| async move {
+        let state = test_state(&pool).await?;
+        // Project default/base branch is "main", repository_id is 9.
+        let (actor, _org, _project, thread) =
+            seed_github_project_and_adopted_pr(&pool, &state, 42, 9, 17, "stacked-proj").await?;
+
+        let secret = "stacked-webhook-secret";
+        let _guard = install_test_webhook_secret(Some(secret.into()));
+        let router = crate::router(state.clone());
+        let head_sha = "3".repeat(40);
+
+        // 1. Fork PR (head.repo.id != repository.id), deleted-fork PR (head.repo == null),
+        //    and cross-repo base (base.repo.id != repository.id) are ignored as 200 no-ops.
+        for bad_payload in [
+            json!({
+                "action": "closed",
+                "installation": { "id": 42 },
+                "repository": { "id": 9 },
+                "pull_request": {
+                    "number": 17,
+                    "title": "Fork PR",
+                    "merged": true,
+                    "merged_at": "2026-12-07T10:15:00Z",
+                    "head": { "sha": head_sha, "repo": { "id": 999 } },
+                    "base": { "ref": "feat/parent", "repo": { "id": 9 } }
+                }
+            }),
+            json!({
+                "action": "closed",
+                "installation": { "id": 42 },
+                "repository": { "id": 9 },
+                "pull_request": {
+                    "number": 17,
+                    "title": "Deleted fork PR",
+                    "merged": true,
+                    "merged_at": "2026-12-07T10:15:00Z",
+                    "head": { "sha": head_sha, "repo": null },
+                    "base": { "ref": "feat/parent", "repo": { "id": 9 } }
+                }
+            }),
+            json!({
+                "action": "closed",
+                "installation": { "id": 42 },
+                "repository": { "id": 9 },
+                "pull_request": {
+                    "number": 17,
+                    "title": "Cross-repo base PR",
+                    "merged": true,
+                    "merged_at": "2026-12-07T10:15:00Z",
+                    "head": { "sha": head_sha, "repo": { "id": 9 } },
+                    "base": { "ref": "feat/parent", "repo": { "id": 888 } }
+                }
+            }),
+        ] {
+            let body = serde_json::to_vec(&bad_payload)?;
+            let sig = sign_payload(secret.as_bytes(), &body);
+            assert_eq!(
+                send_webhook(&router, "pull_request", Some(&sig), body).await,
+                StatusCode::OK
+            );
+        }
+        let (merged_before, closed_before): (Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
+            sqlx::query_as("SELECT merged_at, closed_at FROM thread_external_changes WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(&pool)
+                .await?;
+        assert!(merged_before.is_none());
+        assert!(closed_before.is_none());
+
+        // 2. Same-repository stacked PR (base.ref = "feat/parent" != project base "main")
+        //    merged on GitHub sets merged_at, records change/merged, and marks thread Done.
+        let merged_at = (Utc::now() + chrono::Duration::seconds(5)).to_rfc3339();
+        let stacked_merge = serde_json::to_vec(&json!({
+            "action": "closed",
+            "installation": { "id": 42 },
+            "repository": { "id": 9 },
+            "pull_request": {
+                "number": 17,
+                "title": "Stacked child PR",
+                "merged": true,
+                "merged_at": merged_at,
+                "head": { "sha": head_sha, "repo": { "id": 9 } },
+                "base": { "ref": "feat/parent", "repo": { "id": 9 } }
+            }
+        }))?;
+        let stacked_sig = sign_payload(secret.as_bytes(), &stacked_merge);
+        assert_eq!(
+            send_webhook(&router, "pull_request", Some(&stacked_sig), stacked_merge.clone()).await,
+            StatusCode::OK
+        );
+        // Idempotent on replay.
+        assert_eq!(
+            send_webhook(&router, "pull_request", Some(&stacked_sig), stacked_merge).await,
+            StatusCode::OK
+        );
+
+        let (merged_at, closed_at): (Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
+            sqlx::query_as("SELECT merged_at, closed_at FROM thread_external_changes WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(&pool)
+                .await?;
+        assert!(merged_at.is_some(), "stacked PR merge must set merged_at");
+        assert!(closed_at.is_none(), "stacked PR merge must not record closed_at");
+
+        let merged_activity: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND kind='change' AND data->>'state'='merged'",
+        )
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(merged_activity, 1);
+
+        let attention = thread_attention(&pool, thread, actor).await?.unwrap();
+        assert_eq!(attention["stage"], "Merged", "{attention}");
+        assert_eq!(attention["state"], "Done", "{attention}");
+        assert!(attention["waitingFor"].is_null(), "{attention}");
+        assert!(
+            crate::team_work::status::is_thread_done(&pool, thread, "discovery", None).await?,
+            "stacked PR merge must transition thread to Done"
+        );
 
         Ok(())
     })
