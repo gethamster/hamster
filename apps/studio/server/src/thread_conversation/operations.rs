@@ -209,7 +209,7 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
                     "claimed": yours,
                     "item": item.json(),
                     "guidance": match yours {
-                        true => "You already claimed this item, and the thread shows it. Nothing new was recorded.".to_owned(),
+                        true => "You already claimed this item, and the thread shows it. Nothing new was recorded. Raise the change for it with &item=<n>, so the change names the item.".to_owned(),
                         false => format!(
                             "{} already claimed this item, so nothing was recorded. Pick another item, or add a help entry on the thread if you can help with this one.",
                             held.name.as_deref().unwrap_or("Someone")
@@ -288,7 +288,7 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
         read["claimed"] = json!(true);
         read["item"] = json!({"item": item.n, "text": item.text});
         read["guidance"] = json!(
-            "Your claim is on the thread: everyone who reads it sees who is on this item, and its followers hear of it. It blocks nothing."
+            "Your claim is on the thread: everyone who reads it sees who is on this item, and its followers hear of it. It blocks nothing. When you raise the change for it, add &item=<n> to the raise, so the change names the item."
         );
     } else if help {
         let steered = steer_help(state, grant, thread, id, &input.body).await;
