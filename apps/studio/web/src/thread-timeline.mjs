@@ -479,7 +479,7 @@ export function remainingWork(thread) {
   return (Array.isArray(thread?.moreComing?.items) ? thread.moreComing.items : [])
     .filter(item => Number.isInteger(item?.item) && typeof item.text === 'string' && item.text)
     .map(item => ({
-      item: item.item, text: item.text, claimedBy: item.claimedBy?.name ?? null,
+      item: item.item, text: item.text, claimedBy: item.claimedBy ? (item.claimedBy.name || 'Someone') : null,
       change: item.change?.id ? { id: item.change.id, title: item.change.title ?? null, state: item.change.state ?? null } : null,
     }));
 }

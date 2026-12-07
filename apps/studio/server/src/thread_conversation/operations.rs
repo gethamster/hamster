@@ -209,7 +209,7 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
                     "claimed": yours,
                     "item": item.json(),
                     "guidance": match yours {
-                        true => "You already claimed this item, and the thread shows it. Nothing new was recorded. Raise the change for it with &item=<n>, so the change names the item.".to_owned(),
+                        true => "You already claimed this item, and the thread shows it. Nothing new was recorded.".to_owned(),
                         false => format!(
                             "{} already claimed this item, so nothing was recorded. Pick another item, or add a help entry on the thread if you can help with this one.",
                             held.name.as_deref().unwrap_or("Someone")
@@ -255,6 +255,26 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
             ))
             .fetch_one(&state.pool)
             .await?;
+    // Two claims on one item at the same moment both get here: one keeps the claim, and the
+    // other's entry is a plain comment.
+    if let Some(item) = &claimed
+        && !super::remaining::settle(&state.pool, grant.org_id, thread, id, &item.text).await?
+    {
+        let mut conn = state.pool.acquire().await?;
+        let item = super::remaining::item(&mut conn, grant.org_id, thread, item.n as i64).await?;
+        let holder = item
+            .claim
+            .as_ref()
+            .and_then(|held| held.name.clone())
+            .unwrap_or_else(|| "Someone".into());
+        return Ok(json!({
+            "threadId": thread,
+            "entryId": id,
+            "claimed": false,
+            "item": item.json(),
+            "guidance": format!("{holder} claimed this item at the same moment and has it. Your words are on the thread as a plain comment, not a claim. Pick another item, or add a help entry on the thread if you can help with this one."),
+        }));
+    }
     let mut read = entry(
         state,
         grant,
@@ -268,7 +288,7 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
         read["claimed"] = json!(true);
         read["item"] = json!({"item": item.n, "text": item.text});
         read["guidance"] = json!(
-            "Your claim is on the thread: everyone who reads it sees who is on this item, and its followers hear of it. It blocks nothing. When you raise the change for it, add &item=<n> to the raise, so the change names the item."
+            "Your claim is on the thread: everyone who reads it sees who is on this item, and its followers hear of it. It blocks nothing."
         );
     } else if help {
         let steered = steer_help(state, grant, thread, id, &input.body).await;

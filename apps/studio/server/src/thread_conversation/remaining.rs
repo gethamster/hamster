@@ -103,7 +103,7 @@ impl List {
         json!({
             "line": self.line,
             "items": self.items.iter().map(Item::json).collect::<Vec<_>>(),
-            "claim": "Anyone who can comment on the thread can claim an item: create threads/<threadId>/comments?key=<key>&kind=claim&item=<n>, with one line on what you will do as body. Raise the change for it with &item=<n>, so the change names the item.",
+            "claim": "Anyone who can comment on the thread can claim an item: create threads/<threadId>/comments?key=<key>&kind=claim&item=<n>, with one line on what you will do as body.",
         })
     }
 }
@@ -142,13 +142,13 @@ pub async fn list(conn: &mut PgConnection, org: Uuid, thread: Uuid) -> AppResult
     .bind(thread)
     .fetch_all(&mut *conn)
     .await?;
-    // The newest change that names each item (`named`), with its title and state.
+    // The entries of changes that name an item (`named`), newest first, with title and state.
     type ChangeRow = (String, Option<String>, Option<String>, Option<String>);
     let changes: Vec<ChangeRow> = sqlx::query_as(
-        "SELECT DISTINCT ON (a.subject_id) a.subject_id,a.data->'item'->>'text',a.data->>'title',s.state \
+        "SELECT a.subject_id,a.data->'item'->>'text',a.data->>'title',s.state \
          FROM thread_activity a LEFT JOIN source_submissions s ON 'submission:'||s.id::text=a.subject_id \
          WHERE a.org_id=$1 AND a.thread_id=$2 AND a.kind='change' AND a.subject_kind='change' AND a.data ? 'item' \
-         ORDER BY a.subject_id,a.created_at DESC,a.id DESC",
+         ORDER BY a.created_at DESC,a.id DESC",
     )
     .bind(org)
     .bind(thread)
@@ -173,9 +173,9 @@ pub async fn list(conn: &mut PgConnection, org: Uuid, thread: Uuid) -> AppResult
                         entry: *entry,
                     })
                 });
+            // Newest by time: a change raised after a rejected one replaces it on the item.
             let change = changes
                 .iter()
-                .rev()
                 .find(|(_, named, _, _)| named.as_deref().is_some_and(|named| same(named, &text)))
                 .map(|(id, _, title, state)| json!({"id": id, "title": title, "state": state}));
             Item {
@@ -207,6 +207,45 @@ pub async fn item(conn: &mut PgConnection, org: Uuid, thread: Uuid, n: i64) -> A
                 if count == 1 { "" } else { "s" }
             ))
         })
+}
+
+/// Settles the claim `entry` just written on the item with the words `text`, when two members
+/// claim one item at the same moment: both pass the read before the write, so both write.
+/// Under one lock per thread, the first to settle keeps the claim, and the other's entry
+/// becomes a plain comment. `true` when `entry` holds the item.
+pub async fn settle(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    thread: Uuid,
+    entry: Uuid,
+    text: &str,
+) -> AppResult<bool> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("thread-claim:{thread}"))
+        .execute(&mut *tx)
+        .await?;
+    let others: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT data->'item'->>'text' FROM thread_activity \
+         WHERE org_id=$1 AND thread_id=$2 AND kind='comment' AND data->>'kind'='claim' AND id<>$3",
+    )
+    .bind(org)
+    .bind(thread)
+    .bind(entry)
+    .fetch_all(&mut *tx)
+    .await?;
+    let lost = others
+        .iter()
+        .any(|other| other.as_deref().is_some_and(|other| same(other, text)));
+    if lost {
+        sqlx::query("UPDATE thread_activity SET data=data-'kind'-'item' WHERE org_id=$1 AND id=$2")
+            .bind(org)
+            .bind(entry)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(!lost)
 }
 
 /// What a claim comment's data carries beside its media: its kind and the item it names.

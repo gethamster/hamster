@@ -480,6 +480,8 @@ test("a thread's list of remaining work shows who claimed what, and a claim name
   assert.equal(claim.claim, 'Rotate the old keys');
   assert.equal(claim.text, "I'll rotate the old keys this week.");
   assert.equal(plain.claim, undefined);
+  // A claim whose member has no name is still a claim, not an open item.
+  assert.equal(remainingWork({ moreComing: { items: [{ item: 1, text: 'Remove the fallback', claimedBy: { memberId: 'cho', name: null } }] } })[0].claimedBy, 'Someone');
   // A thread without a list, or with a plain line, shows nothing.
   assert.deepEqual(remainingWork({ conversation: [] }), []);
   assert.deepEqual(remainingWork({ moreComing: undefined }), []);

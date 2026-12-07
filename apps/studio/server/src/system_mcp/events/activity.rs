@@ -783,6 +783,36 @@ mod postgres {
         assert_eq!(items.len(), 2, "{read}");
         assert_eq!(items[0]["claimedBy"]["name"], "Bob", "{read}");
         assert!(items[1]["claimedBy"].is_null(), "{read}");
+
+        // Bob and Cho claim the open item at the same moment: one has it, and the other's
+        // words stay as a plain comment.
+        let (first, second) = tokio::join!(
+            claim(&bob, &thread, "bob-race", json!(2), "I'll write it."),
+            claim(&cho, &thread, "cho-race", json!(2), "I'll write it.")
+        );
+        let (first, second) = (first?, second?);
+        let won = [&first, &second]
+            .iter()
+            .filter(|result| result["claimed"] == true)
+            .count();
+        assert_eq!(won, 1, "one claim holds: {first} {second}");
+        let (winner, loser) = match first["claimed"] == true {
+            true => ("Bob", &second),
+            false => ("Cho", &first),
+        };
+        assert_eq!(loser["item"]["claimedBy"]["name"], winner, "{loser}");
+        let read = run(&state, &ana, "team.get", json!({"threadId": thread})).await;
+        assert_eq!(
+            read["moreComing"]["items"][1]["claimedBy"]["name"], winner,
+            "{read}"
+        );
+        let claims: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND data->>'kind'='claim' AND data->'item'->>'text'='Write the runbook'",
+        )
+        .bind(thread_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(claims, 1, "one claim entry on the item");
         // Cleared, the list is gone and the read is as it was before any list.
         run(
             &state,
