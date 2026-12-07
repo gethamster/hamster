@@ -653,7 +653,8 @@ pub enum Outcome {
 /// What GitHub's permission answer says, before it becomes an outcome.
 #[derive(Debug, PartialEq, Eq)]
 enum Access {
-    Write,
+    /// GitHub answered with a collaborator permission level (`admin`, `write`, `read`, `none`).
+    Answered(String),
     Denied,
     Unknown,
 }
@@ -1187,8 +1188,8 @@ impl App {
                         return None;
                     }
                     match self.binder_access(token, &full_name, account).await {
-                        Access::Write => Some(repo_id),
-                        Access::Denied => None,
+                        Access::Answered(level) if grants_write(&level) => Some(repo_id),
+                        Access::Answered(_) | Access::Denied => None,
                         // GitHub stopped answering (rate limit or outage): ask no more.
                         Access::Unknown => {
                             stop_ref.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1464,11 +1465,7 @@ impl App {
     async fn binder_access(&self, token: &str, full_name: &str, account: &GitHubAccount) -> Access {
         let decide = |answer: Result<(String, u64)>| match answer {
             Ok((permission, id)) if id == account.github_user_id => {
-                Some(if grants_write(&permission) {
-                    Access::Write
-                } else {
-                    Access::Denied
-                })
+                Some(Access::Answered(permission))
             }
             Ok(_) | Err(Error::NotFound) => None,
             Err(_) => Some(Access::Unknown),
@@ -1491,11 +1488,15 @@ impl App {
         decide(self.permission(token, full_name, &login).await).unwrap_or(Access::Denied)
     }
 
-    /// Each binding's outcome, checked with `minted` against GitHub's own name for
-    /// its repository id. An id the token does not cover, having left the
-    /// installation, is not covered. Any unanswered check revokes the token and
-    /// answers nothing.
-    async fn outcomes(&self, minted: &Minted, bound: &[Bound<'_>]) -> Result<Vec<Outcome>> {
+    /// Each binding's outcome and raw GitHub permission level, checked with `minted`
+    /// against GitHub's own name for its repository id. An id the token does not cover,
+    /// having left the installation, is not covered. Any unanswered check revokes the
+    /// token and answers nothing.
+    async fn outcomes(
+        &self,
+        minted: &Minted,
+        bound: &[Bound<'_>],
+    ) -> Result<(Vec<Outcome>, Vec<Option<String>>)> {
         let covered = match self.covered(minted).await {
             Ok(covered) => covered,
             Err(error) => {
@@ -1504,12 +1505,14 @@ impl App {
             }
         };
         let mut outcomes = Vec::with_capacity(bound.len());
+        let mut levels = Vec::with_capacity(bound.len());
         for binding in bound {
             let Some(repository) = covered
                 .iter()
                 .find(|repository| repository.id == binding.repository_id)
             else {
                 outcomes.push(Outcome::NotCovered);
+                levels.push(None);
                 continue;
             };
             let access = if valid_full_name(&repository.full_name) {
@@ -1519,15 +1522,25 @@ impl App {
                 Access::Denied
             };
             match access {
-                Access::Write => outcomes.push(Outcome::Write),
-                Access::Denied => outcomes.push(Outcome::Denied),
+                Access::Answered(level) => {
+                    outcomes.push(if grants_write(&level) {
+                        Outcome::Write
+                    } else {
+                        Outcome::Denied
+                    });
+                    levels.push(Some(level));
+                }
+                Access::Denied => {
+                    outcomes.push(Outcome::Denied);
+                    levels.push(None);
+                }
                 Access::Unknown => {
                     self.revoke(&minted.token).await;
                     return Err(Error::Unavailable);
                 }
             }
         }
-        Ok(outcomes)
+        Ok((outcomes, levels))
     }
 
     /// The bound repository ids, sorted. A repository has one binder.
@@ -1561,9 +1574,10 @@ impl App {
             return Ok(wire::Decided {
                 outcomes: vec![Outcome::NotCovered; bound.len()],
                 token: None,
+                levels: vec![None; bound.len()],
             });
         };
-        let outcomes = self.outcomes(&minted, bound).await?;
+        let (outcomes, levels) = self.outcomes(&minted, bound).await?;
         let mut live: Vec<u64> = bound
             .iter()
             .zip(&outcomes)
@@ -1588,12 +1602,18 @@ impl App {
                 expires_at: minted.expires_at,
                 repositories: minted.repositories.unwrap_or_default(),
             }),
+            levels,
         })
     }
 
-    /// Each binding's outcome, from one metadata-only token that never leaves
-    /// here; every binding is not covered when none is still in the installation.
-    async fn check_binders(&self, installation: u64, bound: &[Bound<'_>]) -> Result<Vec<Outcome>> {
+    /// Each binding's outcome and raw permission level, from one metadata-only token
+    /// that never leaves here; every binding is not covered when none is still in the
+    /// installation.
+    async fn check_binders(
+        &self,
+        installation: u64,
+        bound: &[Bound<'_>],
+    ) -> Result<(Vec<Outcome>, Vec<Option<String>>)> {
         let repositories = Self::requested(bound)?;
         let metadata = metadata();
         let Some((minted, _)) = (if repositories.is_empty() {
@@ -1602,11 +1622,14 @@ impl App {
             self.mint_named(installation, &repositories, Some(&metadata))
                 .await?
         }) else {
-            return Ok(vec![Outcome::NotCovered; bound.len()]);
+            return Ok((
+                vec![Outcome::NotCovered; bound.len()],
+                vec![None; bound.len()],
+            ));
         };
-        let outcomes = self.outcomes(&minted, bound).await?;
+        let (outcomes, levels) = self.outcomes(&minted, bound).await?;
         self.revoke(&minted.token).await;
-        Ok(outcomes)
+        Ok((outcomes, levels))
     }
 
     /// Decide what `binders` ask of `installation`, standing only on members in
@@ -1637,18 +1660,28 @@ impl App {
         let (indices, bound): (Vec<usize>, Vec<Bound>) = linked.into_iter().unzip();
         let decided = match ask {
             Ask::Mint(permissions) => self.mint_checked(installation, &bound, permissions).await?,
-            Ask::Check => wire::Decided {
-                outcomes: self.check_binders(installation, &bound).await?,
-                token: None,
-            },
+            Ask::Check => {
+                let (outcomes, levels) = self.check_binders(installation, &bound).await?;
+                wire::Decided {
+                    outcomes,
+                    token: None,
+                    levels,
+                }
+            }
         };
         let mut outcomes = vec![Outcome::NotLinked; binders.len()];
-        for (index, outcome) in indices.into_iter().zip(decided.outcomes) {
+        let mut levels = vec![None; binders.len()];
+        for (index, (outcome, level)) in indices
+            .into_iter()
+            .zip(decided.outcomes.into_iter().zip(decided.levels))
+        {
             outcomes[index] = outcome;
+            levels[index] = level;
         }
         Ok(wire::Decided {
             outcomes,
             token: decided.token,
+            levels,
         })
     }
 }

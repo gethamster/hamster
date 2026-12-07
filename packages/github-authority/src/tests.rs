@@ -105,7 +105,7 @@ async fn the_measured_answers_decide_a_binders_outcome() {
         ("nobody", Outcome::Denied),
     ] {
         let binder = account(login);
-        let checked = app
+        let (checked, _) = app
             .check_binders(5, &[bound(2, &binder)])
             .await
             .expect("answered");
@@ -205,11 +205,12 @@ async fn a_repository_that_left_the_installation_is_not_covered_and_the_rest_sti
     assert!(decided.token.is_some());
     // Refused whole, listed with a metadata token, then minted for what remains.
     assert_eq!(github.minted(), vec![vec![2, 3], vec![], vec![2]]);
-    let outcomes = app
+    let (outcomes, levels) = app
         .check_binders(5, &[bound(3, &writer)])
         .await
         .expect("outcomes");
     assert_eq!(outcomes, vec![Outcome::NotCovered]);
+    assert_eq!(levels, vec![None]);
     let decided = app
         .mint_checked(5, &[bound(3, &writer)], None)
         .await
@@ -357,11 +358,15 @@ async fn an_unanswered_check_mints_nothing() {
 async fn checking_binders_mints_once_and_leaves_no_token_behind() {
     let (app, github) = app().await;
     let (writer, reader) = (account("writer"), account("reader"));
-    let outcomes = app
+    let (outcomes, levels) = app
         .check_binders(5, &[bound(2, &writer), bound(3, &reader)])
         .await
         .expect("outcomes");
     assert_eq!(outcomes, vec![Outcome::Write, Outcome::Denied]);
+    assert_eq!(
+        levels,
+        vec![Some("write".to_owned()), Some("read".to_owned())]
+    );
     let minted = github.calls("POST", "/access_tokens");
     assert_eq!(minted.len(), 1);
     assert_eq!(
@@ -1203,4 +1208,110 @@ fn device_poll_intervals_have_a_minimum_and_a_safety_margin() {
     for (raw, expected) in [(0, 10), (1, 10), (5, 10), (10, 15)] {
         assert_eq!(device_poll_interval(raw), expected);
     }
+}
+
+#[test]
+fn decided_wire_is_backwards_compatible_with_and_without_levels() {
+    // Legacy level-1 payload omits `levels`: deserializes cleanly with empty `levels`.
+    let legacy = r#"{"outcomes":["write","denied"],"token":null}"#;
+    let decoded: wire::Decided = serde_json::from_str(legacy).expect("legacy decided");
+    assert_eq!(decoded.outcomes, vec![Outcome::Write, Outcome::Denied]);
+    assert!(decoded.token.is_none());
+    assert!(decoded.levels.is_empty());
+
+    // Empty `levels` is omitted on serialization so level-1 callers (deny_unknown_fields) succeed.
+    let reencoded = serde_json::to_value(&decoded).expect("serialize legacy");
+    assert!(
+        reencoded.get("levels").is_none(),
+        "empty levels must be omitted on the wire: {reencoded}"
+    );
+
+    // Level-2 payload carries `levels` alongside `outcomes` and round-trips.
+    let with_levels = wire::Decided {
+        outcomes: vec![
+            Outcome::Write,
+            Outcome::Denied,
+            Outcome::Denied,
+            Outcome::NotLinked,
+        ],
+        token: None,
+        levels: vec![
+            Some("admin".into()),
+            Some("read".into()),
+            Some("none".into()),
+            None,
+        ],
+    };
+    let json = serde_json::to_string(&with_levels).expect("serialize with levels");
+    let round_tripped: wire::Decided =
+        serde_json::from_str(&json).expect("deserialize with levels");
+    assert_eq!(round_tripped.outcomes, with_levels.outcomes);
+    assert_eq!(round_tripped.levels, with_levels.levels);
+}
+
+#[tokio::test]
+async fn decide_check_carries_collaborator_levels_alongside_outcomes() {
+    let (app, github) = app().await;
+    github.answer("admin", "admin");
+    github.answer("writer", "write");
+    github.answer("reader", "read");
+    github.answer("stranger", "none");
+
+    let admin = Uuid::new_v4();
+    let writer = Uuid::new_v4();
+    let reader = Uuid::new_v4();
+    let stranger = Uuid::new_v4();
+    let unlinked = Uuid::new_v4();
+    let links: BTreeMap<Uuid, GitHubAccount> = [
+        (admin, account("admin")),
+        (writer, account("writer")),
+        (reader, account("reader")),
+        (stranger, account("stranger")),
+    ]
+    .into();
+
+    // Check each permission level individually on covered repository 2.
+    for (member, expected_outcome, expected_level) in [
+        (admin, Outcome::Write, Some("admin")),
+        (writer, Outcome::Write, Some("write")),
+        (reader, Outcome::Denied, Some("read")),
+        (stranger, Outcome::Denied, Some("none")),
+        (unlinked, Outcome::NotLinked, None),
+    ] {
+        let decided = app
+            .decide(
+                7,
+                &[wire::Standing {
+                    repository_id: 2,
+                    member,
+                }],
+                &links,
+                Ask::Check,
+            )
+            .await
+            .expect("decide check");
+        assert_eq!(decided.outcomes, vec![expected_outcome]);
+        assert_eq!(
+            decided.levels,
+            vec![expected_level.map(ToOwned::to_owned)],
+            "level mismatch for {expected_outcome:?}"
+        );
+        assert!(decided.token.is_none());
+    }
+
+    // Repository 999 is not covered by installation 7 -> NotCovered + None.
+    let not_covered = app
+        .decide(
+            7,
+            &[wire::Standing {
+                repository_id: 999,
+                member: reader,
+            }],
+            &links,
+            Ask::Check,
+        )
+        .await
+        .expect("decide not covered");
+    assert_eq!(not_covered.outcomes, vec![Outcome::NotCovered]);
+    assert_eq!(not_covered.levels, vec![None]);
 }

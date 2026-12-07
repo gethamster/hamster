@@ -6,7 +6,7 @@ use crate::github::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -49,6 +49,10 @@ struct Inner {
     unlinking: Mutex<Option<Refusal>>,
     /// Answer one outcome fewer than the binders named.
     truncate: Mutex<bool>,
+    /// Omit `levels` even when requested, simulating a level-1 `sandbox-access`.
+    omit_levels: Mutex<bool>,
+    /// Return a non-empty `levels` list whose length does not match `binders`.
+    mismatch_levels: Mutex<bool>,
     minted_for: Mutex<Vec<u64>>,
 }
 
@@ -168,11 +172,18 @@ async fn repositories(
     }
 }
 
+#[derive(serde::Deserialize, Default)]
+struct ChecksQuery {
+    #[serde(default)]
+    levels: Option<String>,
+}
+
 async fn decide(
     stand_in: Arc<Inner>,
     installation: u64,
     binders: &[wire::Standing],
     ask: Ask<'_>,
+    include_levels: bool,
 ) -> Response {
     if let Some((status, code)) = *stand_in.status.lock().expect("status") {
         return instead(status, code);
@@ -185,7 +196,7 @@ async fn decide(
         Ok(decided) => decided,
         Err(refusal) => return refused(refusal),
     };
-    let (mut all, token) = (decided.outcomes, decided.token);
+    let (mut all, token, mut levels) = (decided.outcomes, decided.token, decided.levels);
     if *stand_in.truncate.lock().expect("truncate") {
         all.pop();
     }
@@ -197,9 +208,15 @@ async fn decide(
             .map(|(standing, _)| standing.repository_id)
             .collect();
     }
+    if !include_levels || *stand_in.omit_levels.lock().expect("omit_levels") {
+        levels.clear();
+    } else if *stand_in.mismatch_levels.lock().expect("mismatch_levels") {
+        levels.push(None);
+    }
     Json(wire::Decided {
         outcomes: all,
         token,
+        levels,
     })
     .into_response()
 }
@@ -219,6 +236,8 @@ impl SandboxAccessStandIn {
             after_unlink: Mutex::default(),
             unlinking: Mutex::default(),
             truncate: Mutex::default(),
+            omit_levels: Mutex::default(),
+            mismatch_levels: Mutex::default(),
             minted_for: Mutex::default(),
         });
         let router = Router::new()
@@ -265,7 +284,7 @@ impl SandboxAccessStandIn {
                     |State(stand_in): State<Arc<Inner>>,
                      Json(request): Json<wire::TokensRequest>| async move {
                         let ask = Ask::Mint(request.permissions.as_ref());
-                        decide(stand_in, request.installation, &request.binders, ask).await
+                        decide(stand_in, request.installation, &request.binders, ask, false).await
                     },
                 ),
             )
@@ -273,8 +292,17 @@ impl SandboxAccessStandIn {
                 wire::route::CHECKS,
                 post(
                     |State(stand_in): State<Arc<Inner>>,
+                     Query(query): Query<ChecksQuery>,
                      Json(request): Json<wire::ChecksRequest>| async move {
-                        decide(stand_in, request.installation, &request.binders, Ask::Check).await
+                        let include_levels = matches!(query.levels.as_deref(), Some("1" | "true"));
+                        decide(
+                            stand_in,
+                            request.installation,
+                            &request.binders,
+                            Ask::Check,
+                            include_levels,
+                        )
+                        .await
                     },
                 ),
             )
@@ -751,4 +779,73 @@ async fn read_only_permissions_reach_the_mint_in_access_mode() {
         mints.last().expect("minted").body["permissions"],
         serde_json::json!({"contents": "read"})
     );
+}
+
+#[tokio::test]
+async fn member_reach_in_access_mode_reads_levels_and_falls_back_on_level_1_provider() {
+    use crate::github::repositories::{Reach as MemberReach, member_reach_for_account};
+
+    let (github, api) = fake::GitHub::serve().await.expect("fake GitHub");
+    let stand_in = SandboxAccessStandIn::serve(&api).await.expect("stand-in");
+    let member = Uuid::new_v4();
+    stand_in.link(member);
+    let app = stand_in.app(&api);
+    let repo = crate::github::authority::BinderRow {
+        installation_id: 7,
+        repository_id: 2,
+        full_name: "acme/two".into(),
+        added_by: None,
+        github_user_id: None,
+        login: None,
+    };
+    let gid = fake::user_id("writer") as i64;
+
+    // Level-2 sandbox-access: admin/write -> Write, read -> Read, none -> None.
+    for (perm, expected) in [
+        ("admin", MemberReach::Write),
+        ("write", MemberReach::Write),
+        ("read", MemberReach::Read),
+        ("none", MemberReach::None),
+    ] {
+        github.answer("writer", perm);
+        let got = member_reach_for_account(&app, member, gid, "writer".into(), &repo)
+            .await
+            .expect("member_reach");
+        assert_eq!(got, expected, "level-2 permission={perm}");
+    }
+
+    // Legacy level-1 sandbox-access (omits `levels`): write -> Write, read -> None (fail closed).
+    *stand_in.inner.omit_levels.lock().expect("omit_levels") = true;
+    github.answer("writer", "write");
+    assert_eq!(
+        member_reach_for_account(&app, member, gid, "writer".into(), &repo)
+            .await
+            .expect("legacy write"),
+        MemberReach::Write
+    );
+    github.answer("writer", "read");
+    assert_eq!(
+        member_reach_for_account(&app, member, gid, "writer".into(), &repo)
+            .await
+            .expect("legacy read"),
+        MemberReach::None
+    );
+}
+
+#[tokio::test]
+async fn mismatched_levels_from_sandbox_access_is_refused() {
+    let (_, api) = fake::GitHub::serve().await.expect("fake GitHub");
+    let stand_in = SandboxAccessStandIn::serve(&api).await.expect("stand-in");
+    let member = Uuid::new_v4();
+    stand_in.link(member);
+    *stand_in
+        .inner
+        .mismatch_levels
+        .lock()
+        .expect("mismatch_levels") = true;
+    let app = stand_in.app(&api);
+    assert!(matches!(
+        app.authority.check(&grant(member, "writer")).await,
+        Err(AppError::Internal(_))
+    ));
 }

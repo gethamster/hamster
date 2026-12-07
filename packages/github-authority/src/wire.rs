@@ -24,6 +24,11 @@ pub mod route {
     pub const INSTALLATION: &str = "/v1/github/installations/{id}";
     pub const TOKENS: &str = "/v1/github/tokens";
     pub const CHECKS: &str = "/v1/github/checks";
+    /// Opt-in query for [`CHECKS`] requesting the additive `levels` field on [`super::Decided`]
+    /// (interface level 2). Older `sandbox-access` servers ignore the query and omit `levels`;
+    /// newer servers omit `levels` unless opted in, so older Studios with `deny_unknown_fields`
+    /// keep deserializing `Decided` cleanly.
+    pub const CHECKS_WITH_LEVELS: &str = "/v1/github/checks?levels=1";
 }
 
 /// A route with its `{name}` parameters filled in.
@@ -265,11 +270,18 @@ pub struct ChecksRequest {
 
 /// One outcome per named binder, in order, and a token for exactly the
 /// repositories whose binder kept write (never from `checks`).
+///
+/// `levels` (interface level 2) carries the raw GitHub collaborator permission
+/// level for each binder (`"admin"`, `"write"`, `"read"`, `"none"`, or `None`
+/// when GitHub was not asked or the repository was not covered). Omitted when
+/// empty for backwards compatibility with older callers.
 #[derive(Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Decided {
     pub outcomes: Vec<Outcome>,
     pub token: Option<InstallationToken>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub levels: Vec<Option<String>>,
 }
 
 /// `GET /v1/github/links`: the members linked for the tenant, and the

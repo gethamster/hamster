@@ -22,7 +22,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -669,6 +669,13 @@ async fn decide(
         .map_err(github_refusal)
 }
 
+/// Optional query parameters on `POST /v1/github/checks`.
+#[derive(serde::Deserialize, Default)]
+pub struct ChecksQuery {
+    #[serde(default)]
+    levels: Option<String>,
+}
+
 /// `POST /v1/github/tokens`: a one-hour token standing on the named binders.
 pub async fn token(
     State(app): State<App>,
@@ -676,19 +683,26 @@ pub async fn token(
     Json(request): Json<wire::TokensRequest>,
 ) -> Result<Json<wire::Decided>, ApiError> {
     let ask = authority::Ask::Mint(request.permissions.as_ref());
-    Ok(Json(
-        decide(&app, &headers, request.installation, &request.binders, ask).await?,
-    ))
+    let mut decided = decide(&app, &headers, request.installation, &request.binders, ask).await?;
+    // Omit additive levels on /tokens so level-1 Studio callers (deny_unknown_fields) keep working.
+    decided.levels.clear();
+    Ok(Json(decided))
 }
 
 /// `POST /v1/github/checks`: the named binders' outcomes, with no token.
+///
+/// Includes additive `levels` when the caller opts in with `?levels=1` (interface level 2);
+/// omits `levels` otherwise so level-1 Studio callers with `deny_unknown_fields` keep working.
 pub async fn checks(
     State(app): State<App>,
     headers: HeaderMap,
+    Query(query): Query<ChecksQuery>,
     Json(request): Json<wire::ChecksRequest>,
 ) -> Result<Json<wire::Decided>, ApiError> {
     let ask = authority::Ask::Check;
-    Ok(Json(
-        decide(&app, &headers, request.installation, &request.binders, ask).await?,
-    ))
+    let mut decided = decide(&app, &headers, request.installation, &request.binders, ask).await?;
+    if !matches!(query.levels.as_deref(), Some("1" | "true")) {
+        decided.levels.clear();
+    }
+    Ok(Json(decided))
 }

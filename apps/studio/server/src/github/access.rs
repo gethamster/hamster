@@ -82,10 +82,14 @@ impl Client {
             .await
     }
 
-    /// Outcomes for the request's binders, with no token.
+    /// Outcomes (and additive collaborator levels when served) for the request's binders, with no token.
     pub(crate) async fn checks(&self, request: &wire::ChecksRequest) -> AppResult<wire::Decided> {
-        self.decided(wire::route::CHECKS, request, request.binders.len())
-            .await
+        self.decided(
+            wire::route::CHECKS_WITH_LEVELS,
+            request,
+            request.binders.len(),
+        )
+        .await
     }
 
     async fn decided<Req: Serialize>(
@@ -100,6 +104,12 @@ impl Client {
             return Err(AppError::Internal(anyhow::anyhow!(
                 "sandbox access answered {} outcomes for {binders} binders",
                 decided.outcomes.len(),
+            )));
+        }
+        if !decided.levels.is_empty() && decided.levels.len() != binders {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "sandbox access answered {} levels for {binders} binders",
+                decided.levels.len(),
             )));
         }
         Ok(decided)
