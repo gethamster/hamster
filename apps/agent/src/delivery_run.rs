@@ -2295,7 +2295,8 @@ async fn after<E: Effects>(
         _ => {
             let mut evidence = Vec::new();
             let mut unattached = attach(effects, input, progress, &report, &mut evidence).await;
-            unattached.extend(media::attach(effects, input, progress, &report).await);
+            unattached
+                .extend(media::attach(effects, input, progress, &report, &mut evidence).await);
             progress.evidence = evidence;
             unattached
         }

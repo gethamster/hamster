@@ -14,7 +14,8 @@ install places are tried). Upload the picture first, then the page with `poster=
 
 `media.py text <output.txt> --caption "<the command>"` turns raw text output (a test run, a
 benchmark, a log, a response) into evidence the instance accepts: one .html page that shows
-the text as it was printed, written beside the file as `<output>.html` (or to `--out`). It
+the text as it was printed, written beside the file as `<output>.html` (or to `--out`). Keep
+both under `.hamster-oss/media/`, which is never committed, not in the repository root. It
 prints the page's `file` and the `query` for `create media`. `-` reads the text from stdin
 (then `--out` is needed). Attach this instead of retyping numbers in a description.
 
@@ -123,7 +124,8 @@ TEXT_PAGE = (
     "<body><pre>{text}</pre></body></html>\n"
 )
 # Escape sequences a terminal prints for colour and cursor moves.
-ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+# An OSC sequence (a title, a hyperlink) ends in BEL or in ST (ESC \\).
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
 def text_page(source, caption, out=None):

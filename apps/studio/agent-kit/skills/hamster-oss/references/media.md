@@ -176,13 +176,15 @@ session (`media: no`, or nothing was shared yet), create the items directly with
 - **Every change to code or configuration carries its real output as an item on the
   change.** Attach what the run printed, not a screenshot of a terminal and not numbers
   retyped in the description:
-  1. Save the output to a file (`<command> 2>&1 | tee out.txt`; keep the summary and the
-     failing or measured lines when it is long).
-  2. `python3 <this skill>/scripts/media.py text out.txt --caption "<the command>"` writes
-     `out.txt.html`, a page that shows the text as printed, and prints its `file` and
-     `query`.
+  1. Save the output under the work folder, which is never committed
+     (`mkdir -p .hamster-oss/media && <command> 2>&1 | tee .hamster-oss/media/out.txt`; keep
+     the summary and the failing or measured lines when it is long). Not in the repository
+     root: the page made from it ends in `.html` and would count as a changed screen.
+  2. `python3 <this skill>/scripts/media.py text .hamster-oss/media/out.txt --caption "<the command>"`
+     writes `.hamster-oss/media/out.txt.html`, a page that shows the text as printed, and
+     prints its `file` and `query`.
   3. `create media?key=<key>&<query>&target=change:<changeId>` with a one-line caption as
-     body, then `curl --fail --upload-file out.txt.html '<uploadUrl>'`. Before the change is
+     body, then `curl --fail --upload-file .hamster-oss/media/out.txt.html '<uploadUrl>'`. Before the change is
      raised, use `target=thread:<threadId>` and pass the item's id with the raise
      (`&media=<mediaId>`).
 

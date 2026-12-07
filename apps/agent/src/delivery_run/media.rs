@@ -33,9 +33,26 @@ fn media_type(bytes: &[u8]) -> Option<&'static str> {
         Some("video/mp4")
     } else if starts(&[0x1a, 0x45, 0xdf, 0xa3]) {
         Some("video/webm")
+    } else if is_page(bytes) {
+        Some(PAGE)
     } else {
         None
     }
+}
+
+/// The type of a page: text output (a test run, a benchmark, a log) saved as one `.html`
+/// file, or a chart or table.
+const PAGE: &str = "text/html";
+
+/// One HTML page, as Studio reads it: after a byte-order mark and white space it starts
+/// with `<!doctype html` or `<html`.
+fn is_page(bytes: &[u8]) -> bool {
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let Some(start) = text.iter().position(|byte| !byte.is_ascii_whitespace()) else {
+        return false;
+    };
+    let head = text[start..text.len().min(start + 14)].to_ascii_lowercase();
+    head.starts_with(b"<!doctype html") || head.starts_with(b"<html")
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -44,16 +61,17 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 /// Sends one file: `begin` (a retry finds the same item and the parts Studio holds),
-/// the parts Studio does not have, then `finish`.
+/// the parts Studio does not have, then `finish`. Returns the id of a page it sent, which
+/// is the change's evidence as a screenshot is; None for an image or a video.
 async fn send<E: Effects>(
     effects: &E,
     operation: String,
     entry: &Value,
     bytes: Vec<u8>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<String>> {
     use base64::Engine;
     let media_type = media_type(&bytes)
-        .context("it is not a PNG, JPEG, WebP or GIF image or an MP4 or WebM video")?;
+        .context("it is not a PNG, JPEG, WebP or GIF image, an MP4 or WebM video, or text output saved as one .html page")?;
     let mut begin = json!({"action": "begin", "operationId": operation,
         "mediaType": media_type, "size": bytes.len(), "sha256": sha256(&bytes),
         "caption": entry["caption"]});
@@ -63,8 +81,9 @@ async fn send<E: Effects>(
         }
     }
     let started = effects.media(begin).await?;
+    let evidence = |media: Option<&str>| media.filter(|_| media_type == PAGE).map(str::to_owned);
     if started["state"] == "ready" {
-        return Ok(());
+        return Ok(evidence(started["mediaId"].as_str()));
     }
     let media = started["mediaId"]
         .as_str()
@@ -96,18 +115,20 @@ async fn send<E: Effects>(
         finished["state"] == "ready",
         "Studio did not finish the upload"
     );
-    Ok(())
+    Ok(evidence(Some(&media)))
 }
 
 /// Sends the report's media to the thread, in order. Returns one line for each item that
 /// was not attached, with its file and why. A file must be in the screenshots directory, as
 /// a screenshot must; Studio owns the caption, side, pair and size rules, and its refusal is
-/// the reason.
+/// the reason. The id of each page sent (text output) is added to `evidence`, so the raise
+/// shows it on the change as it shows the screenshots.
 pub(super) async fn attach<E: Effects>(
     effects: &E,
     input: &Input,
     progress: &Progress,
     report: &Report,
+    evidence: &mut Vec<String>,
 ) -> Vec<String> {
     let entries = match &report.media {
         Value::Null => &[][..],
@@ -132,6 +153,9 @@ pub(super) async fn attach<E: Effects>(
             send(effects, operation, entry, bytes).await
         }
         .await;
+        if let Ok(Some(id)) = &sent {
+            evidence.push(id.clone());
+        }
         if let Err(error) = sent {
             let name = path.map_or_else(|| format!("media item {}", index + 1), str::to_owned);
             unattached.push(single_slashes(&format!(
@@ -194,6 +218,11 @@ mod tests {
         assert_eq!(media_type(b"GIF89a.."), Some("image/gif"));
         assert_eq!(media_type(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
         assert_eq!(media_type(b"\0\0\0\x20ftypisom"), Some("video/mp4"));
+        // Text output saved as a page is evidence a sandbox can send.
+        assert_eq!(media_type(b"<!doctype html><pre>test a ... ok</pre>"), Some(PAGE));
+        assert_eq!(media_type(b"\xEF\xBB\xBF\n <HTML><pre>ok</pre>"), Some(PAGE));
+        assert_eq!(media_type(b"test a ... ok"), None);
+        assert_eq!(media_type(b"<svg xmlns='x'/>"), None);
         assert_eq!(media_type(&[0x1a, 0x45, 0xdf, 0xa3, 0]), Some("video/webm"));
         assert_eq!(media_type(b"<svg></svg>"), None);
     }
