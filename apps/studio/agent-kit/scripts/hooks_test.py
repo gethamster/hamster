@@ -750,6 +750,41 @@ class ProgressTest(Base):
         return self.post(at, tool_name="mcp__foundry__create", tool_input={"path": path},
                          tool_response=reply)
 
+    def test_start_shows_help_waiting_only_when_the_last_call_returned_some(self):
+        self.work()
+        self.assertNotIn("help entr", self.context())
+        self.assertNotIn("help teammates", self.context())
+        # A solo thread: a comment whose result carries no help writes nothing.
+        self.shared(f"threads/{THREAD}/comments?key=c0")
+        self.assertNotIn("help-waiting", self.fields())
+        # The owner's join returns help, wrapped in the text block a client gives it.
+        help_reply = json.dumps({"threadId": THREAD, "help": {
+            "answer": "Teammates added help", "entries": [{"entryId": "e1"}], "waiting": 2}})
+        self.shared(f"threads/{THREAD}/participants?key=j1",
+                    reply=[{"type": "text", "text": help_reply}])
+        self.assertEqual(self.fields()["help-waiting"], "2")
+        text = self.context(session="s2")
+        self.assertIn("2 help entries from teammates waited on this thread", text)
+        self.assertIn("answer each once (used, handed on or declined", text)
+        # Help on another thread, a refused call or a plain pickup change nothing.
+        other = "11111111-2222-3333-4444-555555555555"
+        self.shared(f"threads/{other}/comments?key=c1", reply=help_reply.replace('"waiting": 2', '"waiting": 5'))
+        self.shared(f"threads/{THREAD}/comments?key=c2",
+                    reply='{"error":{"code":"forbidden","message":"no"}}')
+        self.shared(f"threads/{THREAD}/conversation/e9/pickups?key=p0")
+        self.assertEqual(self.fields()["help-waiting"], "2")
+        # Each answer counts one down; the last brings the line to nothing.
+        self.shared(f"threads/{THREAD}/conversation/e1/pickups?key=p1&outcome=used")
+        self.assertIn("1 help entry from teammates", self.context(session="s3"))
+        self.shared(f"threads/{THREAD}/conversation/e2/pickups?key=p2&outcome=declined",
+                    reply='{"pickedUp":true}')
+        self.assertEqual(self.fields()["help-waiting"], "0")
+        self.assertNotIn("help entr", self.context(session="s4"))
+        # A later raise that returns help again sets the count from it.
+        self.shared(f"threads/{THREAD}/changes?key=r1&repository=x&branch=feature&head=abc",
+                    reply=help_reply.replace('"waiting": 2', '"waiting": 1'))
+        self.assertEqual(self.fields()["help-waiting"], "1")
+
     def test_start_says_join_first_until_joined_and_never_raise_early(self):
         text = self.context()
         self.assertIn("has not joined the work file's thread yet: join it first", text)
