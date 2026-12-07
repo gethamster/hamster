@@ -51,13 +51,6 @@ export const SURFACES = [
     ],
   },
   {
-    id: "search", name: "Find decisions", tool: "find_decisions",
-    states: [
-      { id: "results", label: "Results", result: "decisions-find.shaped", input: { query: "rollback" } },
-      { id: "empty", label: "No match", result: "decisions-find-empty.shaped", input: { query: "kubernetes autoscaling" } },
-    ],
-  },
-  {
     id: "capture", name: "Capture", tool: "capture",
     states: [
       { id: "sending", label: "Sending", input: { title: "Hold EU-Frankfurt at the 25% step" } },

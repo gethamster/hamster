@@ -1,5 +1,5 @@
 import { App, applyDocumentTheme, applyHostFonts, applyHostStyleVariables, type McpUiDisplayMode, type McpUiHostContext, type McpUiStyleVariableKey } from "@modelcontextprotocol/ext-apps";
-import { cardMeta, cardProject, followUpResult, hostRefused, hostShowsTitle, isEntrypoint, inProject, isStudioUrl, toolCancelled, withStructuredContent, type ToolResultLike } from "../mcp-apps-cards.mjs";
+import { cardMeta, cardProject, followUpResult, hostRefused, hostShowsTitle, isChatGPTHost, isEntrypoint, inProject, isStudioUrl, toolCancelled, withStructuredContent, type ToolResultLike } from "../mcp-apps-cards.mjs";
 
 /**
  * The only module that talks to the host, through the MCP Apps bridge. The view
@@ -227,9 +227,9 @@ export const bridge = {
     return state.hostContext.toolInfo?.tool.name ?? (state.entrypoint ? "open_decisions" : "");
   },
 
-  /** ChatGPT is recognised by its `window.openai` extras. */
+  /** ChatGPT is recognised by its own `window.openai` extras, not by a host's `window.openai` shim. */
   isChatGPT(): boolean {
-    return !!window.openai;
+    return isChatGPTHost(window.openai);
   },
 
   /** The card's title as the server declares it, else the opening tool's title; empty when the host already shows it. */

@@ -145,7 +145,8 @@ An interrupted update leaves its journal durable and blocks competing
 application and lifecycle mutations. On Linux it also blocks OS maintenance
 and VM replacement. `system update --rollback` performs explicit recovery. If
 rollback health checks fail, the journal remains and status reports
-`recovery_required`.
+`recovery_required`. After a failed update that converted sandbox keys,
+`system update --rollback` retries that release instead of going back.
 
 An update that replaces Studio first copies the Studio database (`pg_dump`) into the update state, and refuses before anything stops when the copy and a 512 MiB reserve would not fit on disk. If that same update fails and rolls back, the copy is restored before the previous Studio starts, so a migration the newer Studio applied cannot keep the previous one down. The newer Studio ran only inside the update's readiness window, so the restore discards at most what it wrote there. The copy is removed when the update is committed; a later explicit rollback keeps the database and relies on the previous Studio accepting a newer, additive schema.
 

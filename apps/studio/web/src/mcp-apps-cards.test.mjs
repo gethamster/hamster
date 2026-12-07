@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   captureActivity, captureContext, cancelledCaptureContext, CAPTURE_WORDS, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
-  cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
+  cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
@@ -22,7 +22,7 @@ const KNOWLEDGE = `${ORIGIN}/#knowledge&project=${PROJECT}`;
 const ok = structuredContent => ({ structuredContent, isError: false });
 const summary = (id, title, standing, extra = {}) => ({ id, path: `decisions/${id}.md`, revision: "r1", type: "decision", title, status: standing, standing, appliesTo: [], studioUrl: docUrl(id), ...extra });
 
-test("decisions keep the server's order; a result without a query is open_decisions", () => {
+test("decisions keep the server's order", () => {
   const card = cardModel("decisions", ok({
     revision: "r1",
     decisions: [summary(DOC, "Ship CSV export", "accepted"), summary(OTHER, "Export uses UTF-8", "proposed"), summary(PROJECT, "Old rule", "historical")],
@@ -30,11 +30,24 @@ test("decisions keep the server's order; a result without a query is open_decisi
     studioUrl: KNOWLEDGE,
   }));
   assert.equal(card.kind, "decisions");
-  assert.equal(card.mode, "open");
   assert.equal(card.total, 42);
   assert.equal(cardModel("decisions", ok({ decisions: [summary(DOC, "A", "accepted")] })).total, 1);
   assert.deepEqual(card.decisions.map(item => item.standing), ["accepted", "proposed", "historical"]);
   assert.equal(card.studioUrl, KNOWLEDGE);
+});
+
+test("a host on the tool list from before find_decisions drew no card still draws its matches as a decisions list", () => {
+  const found = ok({ revision: "r1", query: "checkout", decisions: [summary(DOC, "Retry once", "accepted")], studioUrl: KNOWLEDGE, untrusted: ["decisions"] });
+  const card = cardModel(cardKind(found, "find_decisions"), found);
+  assert.equal(card.kind, "decisions", "not the error card");
+  assert.equal(card.mode, "find");
+  assert.equal(card.query, "checkout");
+  assert.deepEqual(card.decisions.map(item => item.title), ["Retry once"]);
+  const none = ok({ revision: "r1", query: "kubernetes autoscaling", decisions: [], studioUrl: KNOWLEDGE, untrusted: ["decisions"] });
+  const empty = cardModel(cardKind(none, "find_decisions"), none);
+  assert.equal(empty.kind, "decisions", "an empty search is a search, not an empty open");
+  assert.deepEqual([empty.mode, empty.query, empty.decisions.length], ["find", "kubernetes autoscaling", 0]);
+  assert.equal(cardModel("decisions", ok({ decisions: [] })).mode, "open");
 });
 
 test("without toolInfo, the card comes from the result's declared kind, and an empty open is the entrypoint", () => {
@@ -44,7 +57,6 @@ test("without toolInfo, the card comes from the result's declared kind, and an e
   assert.deepEqual(cardMeta(null), { kind: "", title: "" });
   assert.equal(cardModel(cardKind(declared("threads"), ""), declared("threads")).kind, "threads");
   assert.equal(cardKind(declared("threads"), "show_decision"), "threads");
-  assert.equal(cardKind(ok({}), "find_decisions"), "decisions");
   assert.equal(cardKind(ok({}), ""), "");
   assert.equal(cardKind(null, ""), "");
   assert.equal(cardModel("", null).kind, "loading");
@@ -74,14 +86,6 @@ test("a row that isn't a decision names its type", () => {
   assert.deepEqual(card.decisions.map(item => item.typeLabel), ["Intent", "", ""]);
   assert.equal(cardModel("decision", ok({ document: { ...summary(DOC, "Faster checkout", "proposed", { type: "intent" }), content: "" } })).document.typeLabel, "Intent");
   assert.equal(cardModel("decision", ok({ document: { ...summary(DOC, "Retry once", "accepted"), content: "" } })).document.typeLabel, "");
-});
-
-test("find_decisions keeps the server's order and the query", () => {
-  const card = cardModel("decisions", ok({ query: "checkout", decisions: [summary(DOC, "Retry once", "accepted", { snippet: "Retry failed checkouts once.", score: 4 })], studioUrl: KNOWLEDGE }));
-  assert.equal(card.mode, "find");
-  assert.equal(card.query, "checkout");
-  assert.equal(card.decisions[0].snippet, "Retry failed checkouts once.");
-  assert.equal(cardModel("decisions", ok({ query: "pricing tiers", decisions: [] })).query, "pricing tiers");
 });
 
 test("show_decision drops frontmatter and turns links into chips with Studio URLs", () => {
@@ -910,7 +914,6 @@ test("an entrypoint open with no toolInfo and no result loads the decisions card
   const loaded = { ...ok({ revision: "r1", total: 1, decisions: [summary(DOC, "Retry once", "accepted")], studioUrl: KNOWLEDGE, untrusted: ["decisions"] }), _meta: { "supabuild/card": { kind: "decisions", title: "Decisions" } } };
   const card = cardModel(cardKind(loaded, ""), loaded);
   assert.equal(card.kind, "decisions");
-  assert.equal(card.mode, "open");
   assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] }, true, false), true);
 });
 
@@ -940,6 +943,28 @@ test("fullscreen, entrypoint opens and ChatGPT panels that can't expand lay out 
 test("inline-only hosts keep the compact layout outside ChatGPT", () => {
   assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline"] }, false, false), false);
   assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline"] }, false, true), true);
+});
+
+test("Grok Bot's window.openai shim is no ChatGPT, so its inline-only frames keep the inline layout and title", () => {
+  const shim = { callTool() {}, sendFollowUpMessage() {}, openExternal() {}, requestDisplayMode() {}, setWidgetState() {}, notifyIntrinsicHeight() {}, requestClose() {} };
+  const grokBot = { displayMode: "inline", availableDisplayModes: ["inline"], userAgent: "grok-bot", toolInfo: { id: "call_1", tool: { name: "open_decisions" } } };
+  assert.equal(isChatGPTHost(shim), false);
+  assert.equal(isChatGPTHost(undefined), false);
+  assert.equal(isChatGPTHost({ ...shim, setOpenInAppUrl() {} }), true);
+  assert.equal(isFullLayout(grokBot, false, isChatGPTHost(shim)), false);
+  assert.equal(hostShowsTitle(grokBot, false, isChatGPTHost(shim)), false);
+});
+
+test("ChatGPT's real card frame counts as ChatGPT without setOpenInAppUrl; the Grok Bot shim, nothing and undefined do not", () => {
+  const fn = () => {};
+  const chatgpt = Object.fromEntries(["requestClose", "requestModal", "callTool", "notifyIntrinsicWidth", "openExternal", "requestDisplayMode", "sendFollowUpMessage", "setWidgetState"].map(key => [key, fn]));
+  Object.assign(chatgpt, { displayMode: "inline", maxHeight: 0, maxWidth: 0, theme: "dark", locale: "en-US", userAgent: {}, appPackageName: "", supportsOAuthCompletion: true, supportsSourceCitationLinks: true, hostInfo: {}, isSidebarOpen: false, widget: {}, toolInput: {}, toolOutput: {}, toolResponseMetadata: {}, widgetState: null, subjectId: "", view: {}, safeArea: {}, surfaceBackgroundColor: "" });
+  const grokBot = Object.fromEntries(["callTool", "sendFollowUpMessage", "openExternal", "requestDisplayMode", "setWidgetState", "notifyIntrinsicHeight", "requestClose"].map(key => [key, fn]));
+  Object.assign(grokBot, { toolInput: {}, toolOutput: null, toolResponseMetadata: null, toolCancelled: null, widgetState: null, displayMode: "inline", userAgent: {}, safeArea: {}, theme: "dark", locale: "en-US" });
+  assert.equal(isChatGPTHost(chatgpt), true);
+  assert.equal(isChatGPTHost(grokBot), false);
+  assert.equal(isChatGPTHost({}), false);
+  assert.equal(isChatGPTHost(undefined), false);
 });
 
 test("the view titles itself unless ChatGPT's side panel already does", () => {

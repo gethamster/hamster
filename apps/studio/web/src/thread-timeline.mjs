@@ -132,13 +132,26 @@ function changes(thread) {
           : [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review'];
     if (!valid(at)) return [];
     const text = verb ? (actor ? `${actor} ${verb}` : kindLabel(verb)) : (actor ?? 'A change');
+    // The item of the thread's remaining work the change was raised for rides beside its status.
+    const item = raisedFor(thread, change.id);
+    const told = [status, item ? `For “${item}”` : null].filter(Boolean).join(' · ') || null;
     return [{
       key: `change:${change.id}`, id: change.id, kind: 'change', system: true, actor: actor ?? null, state: change.state ?? null, at,
       since: valid(change.raisedAt) && change.raisedAt !== at ? change.raisedAt : null,
-      text, status, change: changeTitle(change, work, thread.title), description: changeDescription(change), href: changeHref(thread.projectId, change.id),
+      text, status: told, change: changeTitle(change, work, thread.title), description: changeDescription(change), href: changeHref(thread.projectId, change.id),
       raisedBy, branch: change.branch ?? null, heads: [change.headSha, change.mergeSha].filter(Boolean), results: [],
     }];
   });
+}
+
+/**
+ * The item of the thread's remaining work a change was raised for (`remaining.rs`), from its
+ * thread entries, one by one or folded into the change's line. Null for a change raised for none.
+ */
+function raisedFor(thread, id) {
+  const entries = (thread.conversation ?? []).flatMap(entry => entry?.kind === 'folded' ? entry.entries ?? [] : [entry]);
+  const named = entries.filter(entry => entry?.kind === 'change' && entry.about?.id === id && typeof entry.data?.item?.text === 'string' && entry.data.item.text);
+  return named.length ? named[named.length - 1].data.item.text : null;
 }
 
 /**

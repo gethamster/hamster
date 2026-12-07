@@ -95,6 +95,7 @@ export function ChiefGitHubCard({
   const mounted = useRef(true);
   const pending = useRef(false);
   const pendingNewRepo = useRef(false);
+  const wantFresh = useRef(false);
   const loading = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -104,12 +105,13 @@ export function ChiefGitHubCard({
 
   async function refresh(): Promise<View | undefined> {
     loading.current?.abort();
+    const fresh = wantFresh.current;
     const controller = new AbortController();
     loading.current = controller;
     const { signal } = controller;
     if (mounted.current) setRefreshing(true);
     try {
-      const next: View = await loadGitHubProject(orgId, projectId, signal).then(
+      const next: View = await loadGitHubProject(orgId, projectId, signal, { refresh: fresh }).then(
         data => ({ kind: "project" as const, data }),
         async failure => {
           if (!isAccessRefusal(failure)) throw failure;
@@ -117,6 +119,7 @@ export function ChiefGitHubCard({
         },
       );
       if (!mounted.current || signal.aborted) return;
+      if (fresh) wantFresh.current = false;
       setView(next);
       setLoadError("");
       return next;
@@ -143,6 +146,7 @@ export function ChiefGitHubCard({
       if (document.visibilityState === "visible" && !pending.current) {
         if (pendingNewRepo.current) {
           pendingNewRepo.current = false;
+          wantFresh.current = true;
           setPicking(true);
         }
         void refresh();

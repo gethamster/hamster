@@ -102,6 +102,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             organization_id: org,
             conversation_id: conversation,
             actor_id: alice,
+            turn_id: None,
             session_id: "chief-1".into(),
             external_grant_id: None,
             root_session_id: None,

@@ -397,7 +397,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL and local harness, no model calls"]
-async fn postgres_discovery_completed_cancel_noop_and_active_refusals() -> anyhow::Result<()> {
+async fn postgres_discovery_completed_cancel_noop_and_foreign_refusals() -> anyhow::Result<()> {
     studio_db::test_util::isolated("discovery_permissions", ownership_boundaries).await
 }
 
@@ -545,7 +545,6 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(active["status"], "working", "{active}");
-    let active_id: Uuid = active["invocationId"].as_str().unwrap().parse()?;
     let snapshot = "SELECT jsonb_build_object('conversations',(SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM agent_conversations c),'operations',(SELECT jsonb_agg(to_jsonb(o) ORDER BY o.org_id,o.actor_id,o.operation_id) FROM backend_operations o),'inputs',(SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id) FROM intelligence_native_inputs i),'events',(SELECT jsonb_agg(to_jsonb(e) ORDER BY e.conversation_id,e.generation,e.harness_index) FROM conversation_events e),'resources',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM resources r))";
 
     for (label, grant, operation, args, expected) in [
@@ -604,20 +603,6 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
             "chief.cancel",
             json!({"invocationId":invocation}),
             Some("not_found"),
-        ),
-        (
-            "owner pending-input cancel",
-            viewer,
-            "chief.cancel",
-            json!({"invocationId":running_id}),
-            Some("conflict"),
-        ),
-        (
-            "owner running cancel",
-            viewer,
-            "chief.cancel",
-            json!({"invocationId":active_id}),
-            Some("conflict"),
         ),
     ] {
         let before: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
