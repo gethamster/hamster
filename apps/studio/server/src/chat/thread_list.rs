@@ -2355,14 +2355,20 @@ pub(crate) async fn project_with_cache(
     if name != "thread.updated" && name != "thread.activity" {
         return Ok(());
     }
-    // The Slack conversation a thread started from gets its review-worthy activity first.
-    super::origin_mirror::project(state, &event).await?;
+    // The Slack conversation a thread started from gets its review-worthy activity first. Its
+    // failure still waits for the next sweep, but it never keeps this thread out of the sync
+    // channel.
+    let mut transient_error: Option<AppError> = None;
+    if let Err(error) = super::origin_mirror::project(state, &event).await {
+        tracing::warn!(%error, "origin conversation post failed; will retry next sweep");
+        transient_error = Some(error);
+    }
     let data = &event["data"];
     let Some(thread_id) = data["threadId"]
         .as_str()
         .and_then(|id| Uuid::parse_str(id).ok())
     else {
-        return Ok(());
+        return transient_error.map_or(Ok(()), Err);
     };
     let Some(record) = sqlx::query(&format!(
         "SELECT t.title, t.phase, r.org_id, r.project_id, \
@@ -2392,7 +2398,7 @@ pub(crate) async fn project_with_cache(
     .fetch_optional(&state.pool)
     .await?
     else {
-        return Ok(());
+        return transient_error.map_or(Ok(()), Err);
     };
     let title: String = record.get("title");
     let phase: String = record.get("phase");
@@ -2466,7 +2472,6 @@ pub(crate) async fn project_with_cache(
     .bind(org)
     .fetch_all(&state.pool)
     .await?;
-    let mut transient_error: Option<AppError> = None;
     for row in installs {
         let install_id: Uuid = row.get("id");
         let default_channel: Option<String> = row.get("thread_list_channel");
@@ -2527,7 +2532,25 @@ pub(crate) fn is_permanent_list_error(error: &AppError) -> bool {
         || text.contains("account_inactive")
         || text.contains("token_revoked")
         || text.contains("missing_scope")
+        || FINAL_POST_REFUSALS.iter().any(|code| text.contains(code))
 }
+
+/// `chat.postMessage` refusals that an install cannot expect to clear by retrying: the workspace
+/// revoked what the app may do, or its token, so every sweep would fail the same way. `restricted_action`
+/// covers its channel and thread variants. `ratelimited`, `service_unavailable`, `internal_error` and
+/// `org_login_required` are absent on purpose: those clear, so they keep the sweep's retry.
+/// https://docs.slack.dev/reference/methods/chat.postMessage/
+const FINAL_POST_REFUSALS: [&str; 9] = [
+    "no_permission",
+    "restricted_action",
+    "posting_to_channel_denied",
+    "ekm_access_denied",
+    "messages_tab_disabled",
+    "token_expired",
+    "not_authed",
+    "not_allowed_token_type",
+    "team_access_not_granted",
+];
 
 #[allow(clippy::too_many_arguments)]
 #[derive(Debug, PartialEq)]
@@ -9186,6 +9209,19 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
             "Slack refused chat.postMessage (token_revoked).",
             "Slack refused chat.postMessage (missing_scope).",
             "Slack posted outside the thread.",
+            "Slack refused chat.postMessage (no_permission).",
+            "Slack refused chat.postMessage (restricted_action).",
+            "Slack refused chat.postMessage (restricted_action_read_only_channel).",
+            "Slack refused chat.postMessage (restricted_action_thread_only_channel).",
+            "Slack refused chat.postMessage (restricted_action_non_threadable_channel).",
+            "Slack refused chat.postMessage (restricted_action_thread_locked).",
+            "Slack refused chat.postMessage (posting_to_channel_denied).",
+            "Slack refused chat.postMessage (ekm_access_denied).",
+            "Slack refused chat.postMessage (messages_tab_disabled).",
+            "Slack refused chat.postMessage (token_expired).",
+            "Slack refused chat.postMessage (not_authed).",
+            "Slack refused chat.postMessage (not_allowed_token_type).",
+            "Slack refused chat.postMessage (team_access_not_granted).",
         ] {
             let err = AppError::Unavailable(permanent.into());
             assert!(
@@ -9195,7 +9231,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
         }
         for transient in [
             "Slack refused chat.postMessage (ratelimited).",
+            "Slack refused chat.postMessage (service_unavailable).",
             "Slack refused chat.postMessage (internal_error).",
+            "Slack refused chat.postMessage (org_login_required).",
             "Slack returned HTTP 502 Bad Gateway",
             "connection reset by peer",
         ] {
@@ -9205,6 +9243,256 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                 "expected transient Slack error to retry: {transient}"
             );
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_list_postgres_origin_refusal_never_holds_the_sync_channel()
+    -> anyhow::Result<()> {
+        use axum::{Json, Router, extract::Path, http::StatusCode, routing::post};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        // What the origin conversation answers, and every post that reached the sync channel.
+        let refusal = Arc::new(Mutex::new("service_unavailable".to_owned()));
+        let sync_posts: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let ts_seq = Arc::new(AtomicUsize::new(1));
+        let app = Router::new().route(
+            "/{method}",
+            post({
+                let refusal = refusal.clone();
+                let sync_posts = sync_posts.clone();
+                let ts_seq = ts_seq.clone();
+                move |Path(method): Path<String>, body: String| {
+                    let refusal = refusal.clone();
+                    let sync_posts = sync_posts.clone();
+                    let ts_seq = ts_seq.clone();
+                    async move {
+                        let fields: HashMap<String, String> =
+                            url::form_urlencoded::parse(body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        let channel = fields.get("channel").cloned().unwrap_or_default();
+                        match method.as_str() {
+                            "conversations.info" => (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "ok": true,
+                                    "channel": {
+                                        "id": channel,
+                                        "is_private": true,
+                                        "is_archived": false,
+                                        "is_mpim": false,
+                                        "is_member": true
+                                    }
+                                })),
+                            ),
+                            "chat.postMessage" => {
+                                if channel == "CORIGIN" {
+                                    let code = refusal.lock().unwrap().clone();
+                                    return (
+                                        StatusCode::OK,
+                                        Json(json!({"ok": false, "error": code})),
+                                    );
+                                }
+                                sync_posts
+                                    .lock()
+                                    .unwrap()
+                                    .push((channel.clone(), fields.clone()));
+                                let n = ts_seq.fetch_add(1, Ordering::SeqCst);
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({"ok": true, "channel": channel, "ts": format!("1700.{n}")})),
+                                )
+                            }
+                            "chat.update" => (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "ok": true,
+                                    "channel": channel,
+                                    "ts": fields.get("ts").cloned().unwrap_or_default()
+                                })),
+                            ),
+                            _ => (StatusCode::OK, Json(json!({"ok": true}))),
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = std::env::temp_dir()
+            .join(format!("studio-slack-origin-final-{}", Uuid::new_v4()))
+            .join("gcloud");
+        std::fs::create_dir_all(cli.parent().unwrap())?;
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nif [ \"$1\" = secrets ] && [ \"$2\" = versions ] && [ \"$3\" = access ]; then printf '[redacted]'; exit 0; fi\nexit 0\n",
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        let prev_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "test-harness-secret");
+        }
+
+        let calls = sync_posts.clone();
+        let answer = refusal.clone();
+        let result = studio_db::test_util::isolated("slack_origin_final_refusal", |pool| async move {
+            let state = test_state(pool.clone()).await;
+            let owner = Uuid::new_v4();
+            let project_id = Uuid::new_v4();
+            let install_id = Uuid::new_v4();
+
+            sqlx::query("INSERT INTO users(id,email,name) VALUES($1,'owner@final.test','Edwin Chow')")
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            let org = state.authz.bootstrap_org(owner).await?;
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'System','system')")
+                .bind(project_id)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$2,'project','{}',$4)")
+                .bind(project_id)
+                .bind(org)
+                .bind(project_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            sqlx::query(
+                "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel,origin_feedback) \
+                 VALUES($1,$2,'slack','TFINAL','UBOT',$3,9,$4,'CSYNC',true)",
+            )
+            .bind(install_id)
+            .bind(org)
+            .bind(format!("system-project-{install_id}-{}", Uuid::new_v4()))
+            .bind(project_id)
+            .execute(&pool)
+            .await?;
+
+            let thread = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)",
+            )
+            .bind(thread)
+            .bind(org)
+            .bind(project_id)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                "INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Fix Slack app icon','Fix it','discovery')",
+            )
+            .bind(thread)
+            .execute(&pool)
+            .await?;
+            // The thread started in a conversation that is not the sync channel, so the sync
+            // channel posts its own card for the activity.
+            sqlx::query(
+                "INSERT INTO intelligence_channel_threads \
+                 (org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,origin_channel,origin_thread) \
+                 VALUES($1,$2,'TFINAL','CORIGIN:1700.0001',$3,$4,ARRAY[$4],'CORIGIN','1700.0001')",
+            )
+            .bind(org)
+            .bind(install_id)
+            .bind(thread)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+
+            let activity = |entry: Uuid| {
+                json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": thread.to_string(),
+                        "entryId": entry.to_string(),
+                        "change": "change",
+                        "by": { "id": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow raised a change",
+                        "about": { "id": Uuid::new_v4().to_string(), "title": "Update Hamster Slack icon" }
+                    }
+                })
+                .to_string()
+            };
+
+            // A refusal that clears on its own still waits for the next sweep, and the sync
+            // channel gets its post now.
+            let refused = project(&state, &activity(Uuid::new_v4())).await;
+            let error = refused.expect_err("a transient origin refusal stays queued for a retry");
+            assert!(error.to_string().contains("service_unavailable"), "{error}");
+            assert!(
+                calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(channel, _)| channel == "CSYNC"),
+                "the sync channel post must still happen: {:?}",
+                calls.lock().unwrap()
+            );
+
+            // A refusal that cannot clear is not retried at all, and the feed stays unblocked.
+            calls.lock().unwrap().clear();
+            *answer.lock().unwrap() = "no_permission".to_owned();
+            sqlx::query("DELETE FROM slack_thread_list_rows WHERE install_id=$1 AND resource_id=$2")
+                .bind(install_id)
+                .bind(thread)
+                .execute(&pool)
+                .await?;
+            project(&state, &activity(Uuid::new_v4()))
+                .await
+                .expect("a final origin refusal must not hold the feed");
+            assert!(
+                calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(channel, _)| channel == "CSYNC"),
+                "the sync channel post must still happen: {:?}",
+                calls.lock().unwrap()
+            );
+            Ok(())
+        })
+        .await;
+
+        // SAFETY: restore process environment after the stub calls complete.
+        unsafe {
+            match prev_slack {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(value) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", value),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(value) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", value),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+            match prev_secret {
+                Some(value) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", value),
+                None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+        }
+        server.abort();
+        result
     }
 
     fn fake_secret_cli() -> std::path::PathBuf {
