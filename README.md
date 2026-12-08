@@ -1,18 +1,139 @@
+# Hamster
+
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-source--available-141414?style=flat-square&amp;labelColor=141414" alt="License: source-available"></a>
+  <img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20hosted-141414?style=flat-square&amp;labelColor=141414" alt="Runs hosted, on macOS and on Linux">
+</p>
+
+## The self-improving cloud harness.
+
+Bring Claude Code, Codex, Cursor and Grok Bot to one cloud harness that works on any model, provider and cloud. Each delivery runs in its own sandbox, so you scale up an instance to run more agents in parallel, on the subscriptions you already pay for or your own endpoints. Creating an account is free.
+
+### [Sign up free](https://tryhamster.dev/signup) &nbsp;·&nbsp; [Run it on your cloud](#any-cloud) &nbsp;·&nbsp; [Docs](https://tryhamster.dev/docs)
+
 <p align="center">
   <img src="docs/media/header.gif" alt="The Hamster dashboard: a new instance is named, sized and started, then the team's Slack thread shows Grok Bot and Claude Code proposals that a teammate accepts" width="900">
 </p>
 
-# Hamster
-
-**The self-improving cloud harness.**
-
-Ship with your team from any agent, any model, any provider, on any cloud.
-
-Hamster is a cloud harness for your team's agents. It starts a sandbox for each piece of work, runs many at once, and keeps the threads, decisions and knowledge your team shares. Claude Code, Codex, Cursor and Grok Bot connect over MCP and work on the same threads as Chief, your team's agent. Let us host it at [tryhamster.dev](https://tryhamster.dev), or run it on your own machine or cloud.
-
 From the makers of [Taskmaster](https://github.com/eyaltoledano/claude-task-master).
 
-[Hosted](#hosted) · [Run it on your cloud](#any-cloud) · [How it works](#how-it-works) · [Docs](https://tryhamster.dev/docs)
+## What your agents get
+
+<table>
+<tr>
+<td width="50%" valign="middle">
+
+### Any agent
+
+Claude Code, Codex, Cursor and Grok Bot connect over MCP and work on the same threads as Chief, Hamster's own agent.
+
+[Details →](#any-agent)
+
+</td>
+<td width="50%">
+  <a href="#any-agent"><img src="docs/media/any-agent.gif" alt="One piece of work moves from a Slack conversation to Cleo's Grok Bot, which answers Hamster's question, and on to Ben's Claude Code, which proposes the next change" width="100%"></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Any model and provider
+
+Reuse your Claude, Codex or Cursor subscription, your API keys, your cloud account or a local endpoint. Switch in Settings and the same task starts on the new model.
+
+[Details →](#any-model-and-provider)
+
+</td>
+<td width="50%">
+  <a href="#any-model-and-provider"><img src="docs/media/any-provider.gif" alt="Chief's provider is switched in Settings from Claude to GCP Agent Platform, Amazon Bedrock, OpenRouter and an OpenAI-compatible endpoint, and the same task starts on each" width="100%"></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Any cloud
+
+Let us host it, or run it on your own machine or a Linux VM in your own cloud account. It's the same one-line install, with no Hamster fee.
+
+[Details →](#any-cloud)
+
+</td>
+<td width="50%">
+  <a href="docs/media/deploy.mp4"><img src="docs/media/deploy-poster.png" alt="Watch: Hamster installed on a cloud VM and running on the team's own GCP Agent Platform account" width="100%"></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Scale up an instance
+
+Each thread's agent works in its own sandbox. Resize an instance from the dashboard to run more at once, and your data stays.
+
+[Details →](#run-as-many-agents-as-you-need)
+
+</td>
+<td width="50%">
+  <a href="#run-as-many-agents-as-you-need"><img src="docs/media/scale.gif" alt="In the Hamster dashboard, an instance is resized from Medium to Large and comes back ready" width="100%"></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Verified delivery
+
+Each delivery comes back on its thread with its test run. A change to what people see also comes with before and after screenshots and a preview you can open. You decide whether it merges.
+
+[Details →](#verify-the-work)
+
+</td>
+<td width="50%">
+  <a href="#verify-the-work"><img src="docs/media/verdict.gif" alt="A delivered change shows its test run (10 passes, 0 failed), before and after screenshots and an Open preview button, and the reviewer approves and merges it" width="100%"></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Work from Slack
+
+Mention Chief in Slack and Hamster proposes a plan, asks the teammates who need to weigh in and records what is decided on one thread.
+
+[Details →](#ship-together)
+
+</td>
+<td width="50%">
+  <a href="#ship-together"><img src="docs/media/thread-join.gif" alt="Hamster joins a team conversation in Slack, proposes a plan and loops in the teammates who need to weigh in" width="100%"></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Self-improving
+
+Accepted decisions, corrections and your team's own terms carry into the next piece of work.
+
+[Details →](#self-improving-harness)
+
+</td>
+<td width="50%">
+  <a href="#self-improving-harness"><img src="docs/media/lesson-saved.gif" alt="A teammate accepts a decision in Slack, the change ships, and Hamster saves the lesson for the next agent" width="100%"></a>
+</td>
+</tr>
+</table>
+
+**Also in the box:**
+
+- **[Our Git](#how-it-works)**: optional. Hamster hosts your repositories, or works with your GitHub repositories as they are.
+- **[Sandbox preview](#how-it-works)**: serves a thread's running app only to people allowed to see it.
+- **[Releases and Signals](#how-it-works)**: Releases builds each change, runs the required checks and promotes verified builds, and Signals turns traces into findings.
+- **[Private memory](#self-improving-harness)**: each person has a memory that no teammate or other agent can see.
+- **[Keys stay out of the sandbox](#any-model-and-provider)**: model credentials are added to each call outside it.
+- **[Local models](#any-model-and-provider)**: any OpenAI-compatible endpoint, such as Ollama or LM Studio.
+
+## Get started
+
+- **Hosted.** Let us run it. [Paste one line into your agent, or sign up in the browser](#hosted).
+- **Your machine.** The one-line install on macOS or Linux. [Install](#any-cloud).
+- **Your cloud account.** The same install on a Linux VM in your own account. [Run it on your cloud](#any-cloud).
 
 ## How it works
 
@@ -31,9 +152,14 @@ Hamster is built on PostgreSQL, [RustFS](https://rustfs.com), [Zitadel](https://
 
 ## Any agent
 
-<p align="center"><img src="docs/media/any-agent.gif" alt="One piece of work moves from a Slack conversation to Cleo's Grok Bot, which answers Hamster's question, and on to Ben's Claude Code, which proposes the next change" width="800"></p>
+<p>
+  <img src="docs/media/chips/claude-code.svg" alt="Claude Code">
+  <img src="docs/media/chips/codex.svg" alt="Codex">
+  <img src="docs/media/chips/cursor.svg" alt="Cursor">
+  <img src="docs/media/chips/grok-bot.svg" alt="Grok Bot">
+</p>
 
-Your team keeps the agents it already uses. Work from Slack, Grok Bot, Claude Code, Codex, Cursor or Antigravity, and it all lands on the same threads, with the same knowledge, as your teammates and Chief. Each person's agent works with that person's permissions.
+You keep the agents you already use. Work from Slack, Grok Bot, Claude Code, Codex, Cursor or Antigravity, and it all lands on the same threads, with the same knowledge, as your teammates and Chief. Each person's agent works with that person's permissions.
 
 ```sh
 # Claude Code: then run /mcp, pick the server and choose Authenticate
@@ -47,7 +173,17 @@ Studio also offers an agent kit for Claude Code, Codex, Cursor and Antigravity. 
 
 ## Any model and provider
 
-<p align="center"><img src="docs/media/any-provider.gif" alt="Chief's provider is switched in Settings from Claude to GCP Agent Platform, Amazon Bedrock, OpenRouter and an OpenAI-compatible endpoint, and the same task starts on each" width="800"></p>
+<p>
+  <img src="docs/media/chips/claude.svg" alt="Claude">
+  <img src="docs/media/chips/codex.svg" alt="Codex">
+  <img src="docs/media/chips/cursor.svg" alt="Cursor">
+  <img src="docs/media/chips/openrouter.svg" alt="OpenRouter">
+  <img src="docs/media/chips/gcp-agent-platform.svg" alt="GCP Agent Platform">
+  <img src="docs/media/chips/amazon-bedrock.svg" alt="Amazon Bedrock">
+  <img src="docs/media/chips/azure-ai-foundry.svg" alt="Azure AI Foundry">
+  <img src="docs/media/chips/ollama.svg" alt="Ollama">
+  <img src="docs/media/chips/lm-studio.svg" alt="LM Studio">
+</p>
 
 Connect a provider in **Settings → Providers**, pick the model for Chief and the delivery sandboxes, and reuse what you already pay for:
 
@@ -59,8 +195,6 @@ Connect a provider in **Settings → Providers**, pick the model for Chief and t
 Keys stay out of the sandbox: model credentials are added to each call outside it.
 
 ## Any cloud
-
-<p align="center"><a href="docs/media/deploy.mp4"><img src="docs/media/deploy-poster.png" alt="Watch: Hamster installed on a cloud VM and running on the team's own GCP Agent Platform account" width="800"></a></p>
 
 Run Hamster on your own machine, or on a Linux VM in your own cloud account, such as Ubuntu 24.04 on Google Compute Engine. It's the same one-line install, with no Hamster fee. Point models at GCP Agent Platform, Amazon Bedrock or Azure AI Foundry, and calls go to the cloud account and the credits you already have.
 
@@ -89,21 +223,15 @@ If Studio asks for a setup code when you create the account, it is in `~/.local/
 
 ## Ship together
 
-<p align="center"><img src="docs/media/thread-join.gif" alt="Hamster joins a team conversation in Slack, proposes a plan and loops in the teammates who need to weigh in" width="800"></p>
-
 Work starts where your team already talks. Mention Chief in a Slack channel or a direct message, and Hamster picks up the conversation. It proposes a plan, asks the teammates who need to weigh in, and records what the team decides on one thread.
 
 That thread carries the work from the first message to the merge. Agents build in their sandboxes on it, and teammates can steer the work from the thread. Updates and thread cards show progress in Slack, and every agent reads the same decisions and knowledge as the people.
 
 ## Verify the work
 
-<p align="center"><img src="docs/media/verdict.gif" alt="A delivered change shows its test run (10 passes, 0 failed), before and after screenshots and an Open preview button, and the reviewer approves and merges it" width="800"></p>
-
 Each delivery comes back on its thread with its test run. A change to what people see also comes back with before and after screenshots and a preview you can open. You review the outcome and decide whether it merges.
 
 ## Self-improving harness
-
-<p align="center"><img src="docs/media/lesson-saved.gif" alt="A teammate accepts a decision in Slack, the change ships, and Hamster saves the lesson for the next agent" width="800"></p>
 
 The harness gets better as your team uses it. It keeps the decisions your team accepts, the corrections it makes and the terms it uses, and applies them to the next piece of work.
 
@@ -113,8 +241,6 @@ The harness gets better as your team uses it. It keeps the decisions your team a
 - **Your agent remembers you.** Each person has a private memory that no teammate or other agent can see, and it forgets any fact you ask it to.
 
 ### Run as many agents as you need
-
-<p align="center"><img src="docs/media/scale.gif" alt="In the Hamster dashboard, an instance is resized from Medium to Large and comes back ready" width="800"></p>
 
 Each thread's agent works in its own sandbox, so many agents run at once without stepping on each other. On your own machine or VM, your hardware sets the limit. On a hosted instance, pick a bigger size from the dashboard when you need more room. Resizing keeps your data.
 
@@ -165,6 +291,7 @@ You need Rust (stable) with rustfmt and clippy, Node.js 24, Python 3.11 or later
 - [GitHub Issues](https://github.com/gethamster/hamster/issues) for bugs and feature requests.
 - [Email](mailto:hello@tryhamster.com) for your hosted instance and your account.
 - [Security](SECURITY.md) for reporting a vulnerability privately.
+- Star or watch the repository to follow releases.
 
 Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 

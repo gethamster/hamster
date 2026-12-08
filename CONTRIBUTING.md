@@ -50,7 +50,7 @@ sandboxes. It is described in [the CLI guide](apps/cli/README.md#local-developme
 > Zitadel identity service. `.env.example` lists them.
 >
 > Until that changes, use the component checks above, or install a released
-> Hamster with the [quickstart](README.md#quickstart) to try a change in the
+> Hamster with the [quickstart](README.md#any-cloud) to try a change in the
 > product.
 
 ## Making a change
