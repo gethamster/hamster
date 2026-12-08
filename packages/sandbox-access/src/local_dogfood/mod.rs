@@ -224,6 +224,7 @@ async fn serve_real_gateway() -> Result<()> {
         github_apps: Default::default(),
         device_flows: Default::default(),
         drain: Default::default(),
+        provider_credentials: Default::default(),
     };
     let authority = authority::Authority::new(
         binding.tenant_id.clone(),

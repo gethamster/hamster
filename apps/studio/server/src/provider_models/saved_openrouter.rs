@@ -3,7 +3,7 @@
 //! OpenRouter with it and does not check or charge credits. The key stays in the OpenShell
 //! provider registry; Studio exports it through the credential relay for each decision and
 //! never stores it.
-use system_sandbox_credential_relay::{Config, Primary, Source};
+use system_sandbox_credential_relay::Source;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -43,7 +43,7 @@ pub(crate) async fn key(
     let Some(name) = connection_name(pool, &tenant, org).await? else {
         return Ok(None);
     };
-    if studio_core::env::var("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_err() {
+    if !super::credential_source::available() {
         return Ok(None);
     }
     export_named(&tenant, &name).await.map(Some)
@@ -53,17 +53,9 @@ pub(crate) async fn key(
 /// missing relay is an error: a team that chose its own key must never be billed on the
 /// platform key instead.
 pub(crate) async fn export_named(tenant: &str, name: &str) -> anyhow::Result<Zeroizing<String>> {
-    let path = studio_core::env::var("STUDIO_PROVIDER_CREDENTIALS_CONFIG")
-        .map_err(|_| anyhow::anyhow!("this Studio has no credential relay"))?;
-    let config: Config = serde_json::from_slice(&tokio::fs::read(path).await?)?;
-    let primary = tokio::time::timeout(EXPORT_TIMEOUT, Primary::connect(&config)).await??;
-    export(
-        &primary,
-        tenant,
-        name,
-        config.minimum_remaining_lifetime_seconds,
-    )
-    .await
+    let (source, lifetime) =
+        tokio::time::timeout(EXPORT_TIMEOUT, super::credential_source::configured()).await??;
+    export(&*source, tenant, name, lifetime).await
 }
 
 /// Exports one connection's key, bounded in time and size. Errors never carry the key.

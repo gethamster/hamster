@@ -29,11 +29,31 @@ claiming an endpoint is refused before its permit is consumed. Fixed-provider
 claims and selections retain their existing shape.
 
 Compatible endpoints reuse the same credential relay as selected OpenRouter and
-Anthropic providers: Studio resolves `OPENAI_API_KEY` through the configured
-`Primary` source and passes it to the broker as `provider_credential`. There is no
-new Access export or redemption route, grant store or broker-to-Access credential.
-Existing provider credential behavior is unchanged; keys are not cached by this
-change. Rotation/deletion is checked on the next admitted call through that relay.
+Anthropic providers: Studio resolves `OPENAI_API_KEY` through the installation's
+credential source and passes it to the broker as `provider_credential`.
+Standalone keeps `STUDIO_PROVIDER_CREDENTIALS_CONFIG` and its existing `Primary`
+source unchanged.
+
+Hosted operators set `STUDIO_PROVIDER_CREDENTIALS_SOURCE=sandbox-access` only after
+publishing sandbox-access's `sandbox-access-provider-credentials` level 1 expansion.
+The source uses Studio's existing sandbox-access URL, CA and tenant service identity;
+it never receives the shared gateway's operator certificate. This opt-in expansion
+leaves default consumers unchanged. SRE owns tenant activation after provider rollout.
+
+`POST /v1/provider-credentials` accepts exactly `{"provider":"system-provider-<32 hex digits>",
+"key":"OPENROUTER_API_KEY"}`. Other supported keys are `OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY` and `TUARA_API_KEY`. Sandbox access verifies the bearer identity,
+requires the enrolled Studio role, and derives the workspace from its live enrollment;
+the request cannot select a tenant or workspace. It reads only that key through the
+primary gateway's credential export, asking for 300 seconds of remaining life.
+The response is `{"value":"<credential>"}` with `Cache-Control: no-store`.
+Credential errors carry fixed codes, never values or upstream error text.
+
+Studio retains its existing connection authorization before and after export and its
+bounded claim timeout. HTTP connections and identity tokens are reused; provider key
+values are never cached. Rotation/deletion is checked on the next admitted call.
+Saved OpenRouter Decisions keys and compatible model discovery use the same source.
+The broker's existing claim contract and credential handling remain unchanged.
 
 An operator-enrolled connection may replace `federation` or `google` with
 `endpoint: {"base_url":"https://models.example/v1","api_key_file":"/run/models/key","transport":"chat"}`.
