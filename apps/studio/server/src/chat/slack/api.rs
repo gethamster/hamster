@@ -348,30 +348,52 @@ pub(crate) async fn post(
         .map_err(|error| slack_refused("chat.postMessage", error))
 }
 
-/// `text` with each Markdown link `[label](url)` replaced by its label.
+/// `text` with each Markdown link `[label](url)` and Slack mrkdwn link `<http(s)://url|label>`
+/// replaced by its label.
 pub(crate) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(open) = rest.find('[') {
-        let tail = &rest[open + 1..];
-        let link = tail.find("](").and_then(|mid| {
-            tail[mid + 2..]
-                .find(')')
-                .map(|close| (mid, mid + 2 + close))
-        });
-        match link {
-            Some((mid, close)) if !tail[..mid].contains(['[', ']']) => {
-                out.push_str(&rest[..open]);
-                out.push_str(&tail[..mid]);
-                rest = &tail[close + 1..];
+    while !rest.is_empty() {
+        let md_pos = rest.find('[');
+        let slack_pos = rest.find('<');
+        if let Some(open) = md_pos
+            && slack_pos.is_none_or(|s| open < s)
+        {
+            let tail = &rest[open + 1..];
+            let link = tail.find("](").and_then(|mid| {
+                tail[mid + 2..]
+                    .find(')')
+                    .map(|close| (mid, mid + 2 + close))
+            });
+            match link {
+                Some((mid, close)) if !tail[..mid].contains(['[', ']']) => {
+                    out.push_str(&rest[..open]);
+                    out.push_str(&tail[..mid]);
+                    rest = &tail[close + 1..];
+                }
+                _ => {
+                    out.push_str(&rest[..=open]);
+                    rest = tail;
+                }
             }
-            _ => {
+        } else if let Some(open) = slack_pos {
+            let tail = &rest[open + 1..];
+            if let Some(close) = tail.find('>')
+                && let Some(pipe) = tail[..close].find('|')
+                && (tail[..pipe].starts_with("https://") || tail[..pipe].starts_with("http://"))
+            {
+                out.push_str(&rest[..open]);
+                out.push_str(&tail[pipe + 1..close]);
+                rest = &tail[close + 1..];
+            } else {
                 out.push_str(&rest[..=open]);
                 rest = tail;
             }
+        } else {
+            out.push_str(rest);
+            break;
         }
     }
-    out.push_str(rest);
     out
 }
 

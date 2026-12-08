@@ -1078,8 +1078,9 @@ pub(crate) fn channel_parent(
 
 fn is_valid_studio_url(url: &str) -> bool {
     let http = url.starts_with("https://") || url.starts_with("http://");
-    http && !url
-        .contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '<' | '>'))
+    http && !url.contains(|c: char| {
+        c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '|')
+    })
 }
 
 pub(crate) fn extract_studio_url(input: &str) -> Option<String> {
@@ -2036,20 +2037,42 @@ pub(crate) fn for_slack(public_origin: &str, url: &str) -> String {
     link.to_string()
 }
 
-/// Rewrites member-link targets in markdown so a person in Slack can open them.
+/// Rewrites member-link targets in Slack mrkdwn (`<url|label>`) and Markdown (`[label](url)`)
+/// so a person in Slack can open them.
 pub(crate) fn slack_member_urls(public_origin: &str, text: &str) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(start) = rest.find("](") {
-        out.push_str(&rest[..start + 2]);
-        rest = &rest[start + 2..];
-        if let Some(end) = rest.find(')') {
-            out.push_str(&for_slack(public_origin, &rest[..end]));
-            out.push(')');
-            rest = &rest[end + 1..];
+    while !rest.is_empty() {
+        let md_pos = rest.find("](");
+        let slack_pos = rest
+            .find("<https://")
+            .into_iter()
+            .chain(rest.find("<http://"))
+            .min();
+        if let Some(start) = md_pos
+            && slack_pos.is_none_or(|s| start < s)
+        {
+            out.push_str(&rest[..start + 2]);
+            rest = &rest[start + 2..];
+            if let Some(end) = rest.find(')') {
+                out.push_str(&for_slack(public_origin, &rest[..end]));
+                out.push(')');
+                rest = &rest[end + 1..];
+            }
+        } else if let Some(start) = slack_pos {
+            out.push_str(&rest[..start + 1]);
+            rest = &rest[start + 1..];
+            if let Some(end) = rest.find(['|', '>']) {
+                out.push_str(&for_slack(public_origin, &rest[..end]));
+                let delim = &rest[end..end + 1];
+                out.push_str(delim);
+                rest = &rest[end + 1..];
+            }
+        } else {
+            out.push_str(rest);
+            break;
         }
     }
-    out.push_str(rest);
     out
 }
 
@@ -2065,15 +2088,18 @@ fn is_broadcast_mention(rest: &str) -> bool {
     })
 }
 
-/// Neutralizes Slack mention, broadcast, autolink, and inline formatting tokens without
-/// HTML-entity-encoding `&`, `<`, or `>`. Used for Markdown link labels (`[label](url)`) that
-/// flow through `adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn()`, whose `format_slack_link()`
-/// already escapes `&`, `<`, and `>` once.
+/// Escapes a link label for Slack mrkdwn `<url|label>` syntax while preserving valid punctuation
+/// such as parentheses `(14/14)` and brackets `[...]`:
+/// - Collapses whitespace runs to single spaces and strips backticks.
+/// - Escapes `&`, `<`, and `>` once (neutralizing `<@U...>`, `<!channel>`, `<#C...>`).
+/// - Replaces `|` with `¦` so user text cannot terminate the `<url|label>` token.
+/// - Neutralizes broadcast mentions (`@channel`, `@here`, `@everyone`), autolinks (`://`),
+///   and Slack inline formatting delimiters (`*`, `_`, `~`, `\`).
 fn slack_safe_link_label(label: &str, fallback: &str) -> String {
     let mut out = String::with_capacity(label.len());
     let mut pending_space = false;
     for (idx, c) in label.char_indices() {
-        if matches!(c, '[' | ']' | '(' | ')' | '`') {
+        if c == '`' {
             continue;
         }
         if c.is_whitespace() {
@@ -2096,7 +2122,10 @@ fn slack_safe_link_label(label: &str, fallback: &str) -> String {
                 out.push(':');
                 out.push('\u{200b}');
             }
-            '<' | '\\' | '*' | '_' | '~' => {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;\u{200b}"),
+            '>' => out.push_str("&gt;"),
+            '\\' | '*' | '_' | '~' => {
                 out.push(c);
                 out.push('\u{200b}');
             }
@@ -2111,11 +2140,24 @@ fn slack_safe_link_label(label: &str, fallback: &str) -> String {
     }
 }
 
-/// A Studio link that still opens after a member link expires.
+/// Formats a Slack mrkdwn `<url|label>` link after validating that `url` is an `http://` or
+/// `https://` URL without Slack control characters. Falls back to the escaped label text if
+/// `url` is invalid so untrusted schemes or malformed URLs cannot inject Slack mrkdwn.
+pub(crate) fn slack_media_link(url: &str, label: &str, fallback: &str) -> String {
+    let safe_label = slack_safe_link_label(label, fallback);
+    let url = url.trim();
+    if is_valid_studio_url(url) {
+        format!("<{url}|{safe_label}>")
+    } else {
+        safe_label
+    }
+}
+
+/// A Studio link that still opens after a member link expires, formatted as Slack mrkdwn.
 pub(crate) fn studio_media_line(origin: &str, id: &str, label: &str) -> String {
     let origin = origin.trim_end_matches('/');
-    let label = slack_safe_link_label(label, "File");
-    format!("\n[{label}]({origin}/api/v1/media/{id})")
+    let url = format!("{origin}/api/v1/media/{id}");
+    format!("\n{}", slack_media_link(&url, label, "File"))
 }
 
 const STOP_NOT_IN: &str = "The app is not in this channel, so sync cannot post. In Slack, invite it with /invite, then save the channel again.";
@@ -3033,6 +3075,7 @@ async fn show_in_list_with_cache(
                 let mut post_images = reply.images;
                 let mut delivered_comment = false;
                 if !raw_mrkdwn && reply.native_images && !post_images.is_empty() {
+                    let initial_comment = native_image_initial_comment(&reply.kind, &reply.text);
                     match upload_images_to_thread(
                         state,
                         install,
@@ -3041,7 +3084,7 @@ async fn show_in_list_with_cache(
                         card,
                         &hash,
                         &mut parent_ts,
-                        &reply.text,
+                        &initial_comment,
                         &post_images,
                     )
                     .await?
@@ -4596,8 +4639,20 @@ fn media_id_from_member_url(url: &str) -> Option<&str> {
     Uuid::parse_str(id).is_ok().then_some(id)
 }
 
+/// Converts a reply's text into Slack `mrkdwn` suitable for `files.completeUploadExternal`'s
+/// `initial_comment` field (which does not parse GFM Markdown).
+fn native_image_initial_comment(kind: &ReplyKind, text: &str) -> String {
+    match kind {
+        ReplyKind::Standard => super::slack::markdown::gfm_to_slack_mrkdwn(text),
+        ReplyKind::RawMrkdwn | ReplyKind::Formatted { .. } | ReplyKind::GroupedImages { .. } => {
+            text.to_owned()
+        }
+    }
+}
+
 fn has_studio_media_link(other: &str, id: &str) -> bool {
-    other.contains(&format!("/api/v1/media/{id})"))
+    other.contains(&format!("/api/v1/media/{id}|"))
+        || other.contains(&format!("/api/v1/media/{id})"))
 }
 
 fn media_fallback_label(kind: &str) -> &'static str {
@@ -4610,9 +4665,29 @@ fn media_fallback_label(kind: &str) -> &'static str {
 }
 
 /// The reply under the parent for normal inline-image posts: the words plus links for
-/// non-inline attachments (videos, files). Inline images are shown in Slack `image` blocks,
+/// non-inline attachments (videos, pages, files). Inline images are shown in Slack `image` blocks,
 /// so they do not repeat as hyperlinks in the text.
+///
+/// When `line` is a single lead-in line without trailing punctuation/quote and `other` is a single
+/// Slack mrkdwn link line (`\n<url|label>`), joins them with `: ` (e.g.
+/// `Edwin Chow added a page to the thread: <url|caption>`) so the link reads naturally in both
+/// Slack messages and single-line thread previews.
 pub(crate) fn reply_text(line: &str, other: &str) -> String {
+    if other.is_empty() {
+        return line.to_owned();
+    }
+    if line.is_empty() {
+        return other.to_owned();
+    }
+    if !line.contains('\n')
+        && !line.ends_with([':', '”', '"', '.'])
+        && let Some(single_link) = other.strip_prefix('\n')
+        && !single_link.contains('\n')
+        && single_link.starts_with('<')
+        && single_link.ends_with('>')
+    {
+        return format!("{line}: {single_link}");
+    }
     format!("{line}{other}")
 }
 
@@ -4637,8 +4712,7 @@ pub(crate) fn fallback_reply_text(
                 text.push_str(&studio_media_line(origin, id, label));
             }
         } else {
-            let safe_label = slack_safe_link_label(label, "Image");
-            text.push_str(&format!("\n[{safe_label}]({})", image.url));
+            text.push_str(&format!("\n{}", slack_media_link(&image.url, label, "Image")));
         }
     }
     text.push_str(other);
@@ -4744,8 +4818,7 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
             continue;
         };
         let fallback = media_fallback_label(item["kind"].as_str().unwrap_or(""));
-        let label = slack_safe_link_label(caption, fallback);
-        other.push_str(&format!("\n[{label}]({url})"));
+        other.push_str(&format!("\n{}", slack_media_link(url, caption, fallback)));
     }
     (images, other)
 }
@@ -5973,7 +6046,7 @@ pub(super) mod tests {
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].url, "https://studio.example/m/preview");
         assert_eq!(images[0].caption, "The minutes field");
-        assert_eq!(other, "\n[Saving it](https://studio.example/m/video)");
+        assert_eq!(other, "\n<https://studio.example/m/video|Saving it>");
         assert!(
             timeline_media(&json!({"data": {"mediaIds": ["x"]}}))
                 .0
@@ -6003,14 +6076,14 @@ pub(super) mod tests {
                 &[image],
                 ""
             ),
-            "Edwin commented on the thread with an image\n[Image](https://studio.example/m/preview)"
+            "Edwin commented on the thread with an image\n<https://studio.example/m/preview|Image>"
         );
         assert_eq!(
             reply_text(
                 "Edwin commented",
-                "\n[Saving it](https://studio.example/m/video)"
+                "\n<https://studio.example/m/video|Saving it>"
             ),
-            "Edwin commented\n[Saving it](https://studio.example/m/video)"
+            "Edwin commented: <https://studio.example/m/video|Saving it>"
         );
     }
 
@@ -6116,13 +6189,16 @@ pub(super) mod tests {
         );
         assert_eq!(
             studio_media_line("https://studio.example/", "abc", "The minutes"),
-            "\n[The minutes](https://studio.example/api/v1/media/abc)"
+            "\n<https://studio.example/api/v1/media/abc|The minutes>"
         );
         let channel_line = studio_media_line("https://studio.example", "abc", "<!channel>");
         assert!(!channel_line.contains("<!channel>"));
-        assert!(!channel_line.contains("&lt;"));
         assert_eq!(
-            adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&channel_line),
+            channel_line,
+            "\n<https://studio.example/api/v1/media/abc|&lt;\u{200b}!channel&gt;>"
+        );
+        assert_eq!(
+            super::super::slack::markdown::gfm_to_slack_mrkdwn(&channel_line),
             "\n<https://studio.example/api/v1/media/abc|&lt;\u{200b}!channel&gt;>"
         );
         let public = "https://chat.example";
@@ -6140,6 +6216,13 @@ pub(super) mod tests {
                 "\n[Image](http://127.0.0.1:31800/m/abc/original/1/sig)"
             ),
             "\n[Image](https://chat.example/m/abc/original/1/sig)"
+        );
+        assert_eq!(
+            slack_member_urls(
+                public,
+                "\n<http://127.0.0.1:31800/m/abc/original/1/sig|Image>"
+            ),
+            "\n<https://chat.example/m/abc/original/1/sig|Image>"
         );
     }
 
@@ -6818,7 +6901,7 @@ pub(super) mod tests {
             fallback_reply_text(origin, &single_fallback_line, &single_images, &single_other);
         assert_eq!(
             single_fallback,
-            format!("{single_fallback_line}\n[{caption}]({image_perm})")
+            format!("{single_fallback_line}\n<{image_perm}|{caption}>")
         );
 
         // 2. Reply with actual message text + attached image: keep real message text in section
@@ -6890,7 +6973,7 @@ pub(super) mod tests {
         assert_eq!(mixed_text.matches(&video_perm).count(), 1);
         assert_eq!(
             mixed_text,
-            format!("Max added an image and a video to the thread\n[Walkthrough]({video_perm})")
+            format!("Max added an image and a video to the thread: <{video_perm}|Walkthrough>")
         );
         let mixed_blocks = super::super::slack::transcript_image_blocks(&mixed_text, &mixed_images)
             .expect("inline image blocks");
@@ -6912,7 +6995,7 @@ pub(super) mod tests {
         assert_eq!(
             mixed_fallback,
             format!(
-                "Max added an image and a video to the thread\n[Before: held change stays held]({image_perm})\n[Walkthrough]({video_perm})"
+                "Max added an image and a video to the thread\n<{image_perm}|Before: held change stays held>\n<{video_perm}|Walkthrough>"
             )
         );
 
@@ -6986,7 +7069,7 @@ pub(super) mod tests {
         assert!(empty_blocks[1].get("title").is_none());
         assert_eq!(
             fallback_reply_text(origin, "Max added an image to the thread", &empty_img, ""),
-            format!("Max added an image to the thread\n[Image]({image_perm})")
+            format!("Max added an image to the thread\n<{image_perm}|Image>")
         );
 
         // 7. Video-only upload (no inline images): caption stays in lead-in text untouched.
@@ -7031,7 +7114,7 @@ pub(super) mod tests {
         assert!(page_images[0].url.contains("/preview/"));
         assert_eq!(
             page_other,
-            format!("\n[Callback timings]({origin}/api/v1/media/{page_id})")
+            format!("\n<{origin}/api/v1/media/{page_id}|Callback timings>")
         );
         let (bare_images, bare_other, _) = activity_media_from_payload(origin, &page(None));
         assert!(bare_images.is_empty());
@@ -7045,7 +7128,7 @@ pub(super) mod tests {
         };
         assert_eq!(
             fallback_reply_text(origin, "Posted", &[legacy_img.clone()], ""),
-            format!("Posted\n[Legacy shot]({})", legacy_img.url)
+            format!("Posted\n<{}|Legacy shot>", legacy_img.url)
         );
     }
 
@@ -8893,23 +8976,25 @@ pub(super) mod tests {
         let id = "media-123";
         let url = format!("{origin}/api/v1/media/{id}");
 
-        // `<id>` renders once-escaped (`&lt;\u{200b}id&gt;`), never `&amp;lt;...&amp;gt;`.
+        // `<id>` renders once-escaped (`&lt;\u{200b}id&gt;`), never `&amp;lt;...&amp;gt;`, both
+        // directly (for `files.completeUploadExternal` `initial_comment`) and through
+        // `gfm_to_slack_mrkdwn`.
         let id_line = studio_media_line(origin, id, "Fix <id> rendering");
-        let id_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&id_line);
-        assert_eq!(
-            id_mrkdwn,
-            format!("\n<{url}|Fix &lt;\u{200b}id&gt; rendering>")
-        );
+        let expected_id = format!("\n<{url}|Fix &lt;\u{200b}id&gt; rendering>");
+        assert_eq!(id_line, expected_id);
+        let id_mrkdwn = super::super::slack::markdown::gfm_to_slack_mrkdwn(&id_line);
+        assert_eq!(id_mrkdwn, expected_id);
         assert!(!id_mrkdwn.contains("&amp;lt;"));
         assert!(!id_mrkdwn.contains("&amp;gt;"));
 
-        // `&`, `>`, `]`, `[`, `|`, and backticks stay single-escaped and keep link syntax intact.
-        let special_line = studio_media_line(origin, id, "A & B > C ] [x](y) | `<id>`");
-        let special_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&special_line);
-        assert_eq!(
-            special_mrkdwn,
-            format!("\n<{url}|A &amp; B &gt; C xy ¦ &lt;\u{200b}id&gt;>")
-        );
+        // `&`, `>`, `]`, `[`, `(`, `)`, `|`, and backticks stay single-escaped, preserve valid
+        // punctuation (parentheses and brackets), and keep `<url|label>` link syntax intact.
+        let special_line = studio_media_line(origin, id, "A & B > C ] [x](y) (14/14) | `<id>`");
+        let expected_special =
+            format!("\n<{url}|A &amp; B &gt; C ] [x](y) (14/14) ¦ &lt;\u{200b}id&gt;>");
+        assert_eq!(special_line, expected_special);
+        let special_mrkdwn = super::super::slack::markdown::gfm_to_slack_mrkdwn(&special_line);
+        assert_eq!(special_mrkdwn, expected_special);
         assert!(!special_mrkdwn.contains("&amp;amp;"));
         assert!(!special_mrkdwn.contains("&amp;gt;"));
         assert_eq!(special_mrkdwn.matches('|').count(), 1);
@@ -8920,13 +9005,12 @@ pub(super) mod tests {
             id,
             "Ping <@U123> <!here> <!channel> <#C123> @here @channel https://evil.test",
         );
-        let mention_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&mention_line);
-        assert_eq!(
-            mention_mrkdwn,
-            format!(
-                "\n<{url}|Ping &lt;\u{200b}@U123&gt; &lt;\u{200b}!here&gt; &lt;\u{200b}!channel&gt; &lt;\u{200b}#C123&gt; @\u{200b}here @\u{200b}channel https:\u{200b}//evil.test>"
-            )
+        let expected_mention = format!(
+            "\n<{url}|Ping &lt;\u{200b}@U123&gt; &lt;\u{200b}!here&gt; &lt;\u{200b}!channel&gt; &lt;\u{200b}#C123&gt; @\u{200b}here @\u{200b}channel https:\u{200b}//evil.test>"
         );
+        assert_eq!(mention_line, expected_mention);
+        let mention_mrkdwn = super::super::slack::markdown::gfm_to_slack_mrkdwn(&mention_line);
+        assert_eq!(mention_mrkdwn, expected_mention);
         let mention_plain = crate::chat::slack::api::plain(&mention_line);
         assert!(!mention_plain.contains("<@U123>"));
         assert!(!mention_plain.contains("<!here>"));
@@ -8936,7 +9020,7 @@ pub(super) mod tests {
         assert!(!mention_plain.contains("@channel"));
         assert!(!mention_plain.contains("https://"));
 
-        // Adjacent `slack_safe()` callers outside Markdown links do not double-escape either.
+        // Adjacent `slack_safe()` callers outside links do not double-escape either.
         let plain_reply = reply_text(
             &fit_slack(
                 &slack_safe("Show <id> & > [x](https://evil.test)"),
@@ -8948,7 +9032,7 @@ pub(super) mod tests {
         assert_eq!(
             rendered,
             format!(
-                "Show &lt;\u{200b}id&gt; &amp; &gt; [x]\u{200b}(https:\u{200b}//evil.test)\n<{url}|Fix &lt;\u{200b}id&gt; rendering>"
+                "Show &lt;\u{200b}id&gt; &amp; &gt; [x]\u{200b}(https:\u{200b}//evil.test): <{url}|Fix &lt;\u{200b}id&gt; rendering>"
             )
         );
         assert!(!rendered.contains("&amp;lt;"));
@@ -8962,10 +9046,11 @@ pub(super) mod tests {
         let id = "media-456";
         let url = format!("{origin}/api/v1/media/{id}");
 
-        // Trailing and mid-string backslashes cannot escape `]` in `[label](url)`.
+        // Trailing and mid-string backslashes remain neutralized in both mrkdwn and plain fallback.
         let trailing_bs = studio_media_line(origin, id, r"foo\");
+        assert_eq!(trailing_bs, format!("\n<{url}|foo\\\u{200b}>"));
         assert_eq!(
-            adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&trailing_bs),
+            super::super::slack::markdown::gfm_to_slack_mrkdwn(&trailing_bs),
             format!("\n<{url}|foo\\\u{200b}>")
         );
         assert_eq!(
@@ -8974,8 +9059,9 @@ pub(super) mod tests {
         );
 
         let mid_bs = studio_media_line(origin, id, r"C:\Users\edwin");
+        assert_eq!(mid_bs, format!("\n<{url}|C:\\\u{200b}Users\\\u{200b}edwin>"));
         assert_eq!(
-            adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&mid_bs),
+            super::super::slack::markdown::gfm_to_slack_mrkdwn(&mid_bs),
             format!("\n<{url}|C:\\\u{200b}Users\\\u{200b}edwin>")
         );
         assert_eq!(
@@ -8989,7 +9075,7 @@ pub(super) mod tests {
             id,
             "*bold* **dbl** _italic_ studio_media_line ~strike~ ~~dbl~~",
         );
-        let fmt_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&fmt_line);
+        let fmt_mrkdwn = super::super::slack::markdown::gfm_to_slack_mrkdwn(&fmt_line);
         assert_eq!(
             fmt_mrkdwn,
             format!(
@@ -9003,7 +9089,7 @@ pub(super) mod tests {
         // Mixed-case broadcast mentions are neutralized; word-boundary non-mentions stay intact.
         let mention_line =
             studio_media_line(origin, id, "Alert @HeRe @CHANNEL @EveryOne! @hereford");
-        let mention_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&mention_line);
+        let mention_mrkdwn = super::super::slack::markdown::gfm_to_slack_mrkdwn(&mention_line);
         assert_eq!(
             mention_mrkdwn,
             format!("\n<{url}|Alert @\u{200b}HeRe @\u{200b}CHANNEL @\u{200b}EveryOne! @hereford>")
@@ -9013,6 +9099,126 @@ pub(super) mod tests {
         assert!(!mention_plain.contains("@CHANNEL"));
         assert!(!mention_plain.contains("@EveryOne"));
         assert!(mention_plain.contains("@hereford"));
+    }
+
+    #[test]
+    fn html_page_verification_evidence_renders_slack_mrkdwn_link_with_punctuation_and_separator() {
+        let origin = "https://foundry.tryhamster.dev";
+        let page_id = "9c15c433-22f4-8e5e-8d56-26dcd47d24f5";
+        let caption = "Verification evidence at 1ebba05f: Studio provider_models (14/14), Agent model_selection (8/8), contracts/check_interfaces.py, clippy, and independent review (PASS).";
+        let event = json!({
+            "eventId": "evt-page-1",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "entry-page-1",
+                "threadId": "33333333-3333-3333-3333-333333333333",
+                "change": "media",
+                "by": {"memberId": "u-edwin", "name": "Edwin Chow"},
+                "line": format!("Edwin Chow added a page to the thread: “{caption}”"),
+                "media": [{
+                    "id": page_id,
+                    "kind": "html",
+                    "caption": caption,
+                    "access": true,
+                    "url": format!("http://localhost:31765/m/{page_id}/original/999/sig"),
+                    "previewUrl": format!("http://localhost:31765/m/{page_id}/preview/999/sig"),
+                }]
+            }
+        });
+
+        let (mut images, videos, other, _) =
+            activity_media_from_payload_with_videos(origin, &event["data"], true);
+        assert_eq!(images.len(), 1);
+        assert!(videos.is_empty());
+        for image in &mut images {
+            image.url = for_slack(origin, &image.url);
+        }
+        let other = slack_member_urls(origin, &other);
+        let reply =
+            build_activity_reply_with_videos(&event, origin, None, images, videos, &other)
+                .expect("html page reply");
+
+        let expected_url = format!("{origin}/api/v1/media/{page_id}");
+        // Native upload `initial_comment` path (when `files:write` is enabled).
+        let initial_comment = native_image_initial_comment(&reply.kind, &reply.text);
+        assert!(
+            initial_comment.starts_with(&format!(
+                "Edwin Chow added a page to the thread: <{expected_url}|"
+            )),
+            "expected clean `: <url|caption>` format: {initial_comment}"
+        );
+        assert!(
+            !initial_comment.contains("]("),
+            "must never emit raw Markdown link syntax to Slack: {initial_comment}"
+        );
+        assert!(
+            initial_comment.contains("(14/14)")
+                && initial_comment.contains("(8/8)")
+                && initial_comment.contains("(PASS)"),
+            "must preserve parenthesized counts and status in caption: {initial_comment}"
+        );
+        assert!(initial_comment.ends_with('>'), "{initial_comment}");
+
+        // Block Kit `transcript_image_blocks` path (when `files:write` is absent).
+        let blocks = super::super::slack::transcript_image_blocks(&reply.text, &reply.images)
+            .expect("html page blocks");
+        let section_text = blocks[0]["text"]["text"].as_str().unwrap();
+        assert_eq!(section_text, initial_comment);
+        assert!(!section_text.contains("]("));
+
+        // Fallback text path (when Slack refuses blocks).
+        let fallback_mrkdwn =
+            super::super::slack::markdown::gfm_to_slack_mrkdwn(&reply.fallback_text);
+        assert!(fallback_mrkdwn.contains(&format!("<{expected_url}|")));
+        assert!(!fallback_mrkdwn.contains("]("));
+        assert!(fallback_mrkdwn.contains("(14/14)"));
+    }
+
+    #[test]
+    fn slack_media_link_escapes_special_chars_preserves_brackets_and_rejects_unsafe_urls() {
+        let url = "https://foundry.tryhamster.dev/api/v1/media/11111111-1111-1111-1111-111111111111";
+        let caption = "[PASS] Suite (14/14) | A & B <tag> > 0";
+        let link = slack_media_link(url, caption, "File");
+        assert_eq!(
+            link,
+            format!("<{url}|[PASS] Suite (14/14) ¦ A &amp; B &lt;\u{200b}tag&gt; &gt; 0>")
+        );
+        assert_eq!(link.matches('|').count(), 1);
+        assert_eq!(
+            super::super::slack::markdown::gfm_to_slack_mrkdwn(&link),
+            link
+        );
+
+        // Non-http(s) schemes and URLs containing Slack control chars are never linked.
+        for bad in [
+            "javascript:alert(1)",
+            "data:text/html,<h1>hi</h1>",
+            "ftp://example.com/file",
+            "https://example.com/a|b",
+            "https://example.com/a>b",
+            "https://example.com/a b",
+        ] {
+            let safe = slack_media_link(bad, "Evidence (1/1)", "File");
+            assert_eq!(safe, "Evidence (1/1)", "unsafe URL must not link: {bad}");
+            assert!(!safe.contains('<') && !safe.contains('>'));
+        }
+
+        // `timeline_media` for items without an `id` also emits Slack mrkdwn `<url|label>`.
+        let no_id_payload = json!({
+            "media": [{
+                "kind": "video",
+                "caption": "Clip [v2] (720p)",
+                "access": true,
+                "url": "http://127.0.0.1:31800/m/abc/original/1/sig",
+            }]
+        });
+        let (images, other) = timeline_media(&no_id_payload);
+        assert!(images.is_empty());
+        let rewritten = slack_member_urls("https://foundry.tryhamster.dev", &other);
+        assert_eq!(
+            rewritten,
+            "\n<https://foundry.tryhamster.dev/m/abc/original/1/sig|Clip [v2] (720p)>"
+        );
     }
 
     #[test]
