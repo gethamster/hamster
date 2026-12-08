@@ -9,10 +9,7 @@ pub(crate) async fn available() -> bool {
     if !hosted_transport().unwrap_or(true) {
         return true;
     }
-    if !enabled() {
-        return false;
-    }
-    if !credentials::endpoint_export_available().await {
+    if !enabled() || studio_core::env::var_os("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_none() {
         return false;
     }
     let Ok(request) = crate::model_access::sessions::broker("/capabilities") else {
@@ -31,12 +28,9 @@ pub(crate) async fn available() -> bool {
     let Ok(value) = response.json::<Value>().await else {
         return false;
     };
-    value["openaiCompatible"]["credentialGrants"] == true
-        && value["openaiCompatible"]["transports"]
-            .as_array()
-            .is_some_and(|items| {
-                items.contains(&json!("chat")) && items.contains(&json!("responses"))
-            })
+    value["openaiCompatible"]["transports"]
+        .as_array()
+        .is_some_and(|items| items.contains(&json!("chat")) && items.contains(&json!("responses")))
 }
 
 pub(crate) async fn require() -> AppResult<()> {
@@ -87,7 +81,7 @@ pub(super) async fn models(state: &AppState, user: Uuid, row: &PgRow) -> AppResu
     }
     let key = credentials::for_catalog(state, user, row).await?;
     let response = crate::model_access::sessions::broker("/endpoints/models")?
-        .json(&json!({"base_url":endpoint,"credential_grant":key.as_str()}))
+        .json(&json!({"base_url":endpoint,"api_key":key.as_str()}))
         .send()
         .await
         .map_err(|_| unavailable())?;

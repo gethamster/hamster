@@ -142,7 +142,6 @@ async fn postgres_coding_class_paths() -> anyhow::Result<()> {
         // A selected provider: refused before anything reads the hosted configuration,
         // which this process does not have (that would answer 503, not 403).
         let selection = crate::provider_models::Selection {
-            transport: None,
             provider: "openrouter".into(),
             model_id: "fixture/model".into(),
             base_url: None,

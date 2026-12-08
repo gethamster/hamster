@@ -1018,13 +1018,7 @@ async fn take(
         }
     }
     if let Some(credential) = credential {
-        use crate::provider_models::credentials::CallCredential;
-        match credential {
-            CallCredential::Key(value) => projection["provider_credential"] = json!(value.as_str()),
-            CallCredential::Grant(value) => {
-                projection["provider_credential_grant"] = json!(value.as_str())
-            }
-        }
+        projection["provider_credential"] = json!(credential.as_str());
     }
     Ok((tx, projection))
 }

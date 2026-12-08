@@ -59,12 +59,6 @@ pub fn github_budget(tenant: &str) -> (String, u32) {
     (format!("{tenant}:github"), LIFECYCLE_LIMIT)
 }
 
-/// Grant issuance and redemption share a tenant window, separate from lifecycle
-/// operations so inference cannot exhaust provider management or sandbox access.
-pub fn model_credentials_budget(tenant: &str) -> (String, u32) {
-    (format!("{tenant}:model-credentials"), 600)
-}
-
 /// The name one call spends a window under: its caller role and RPC method, as in
 /// `owner:GetSandbox`. Admission runs before policy, so the method is whatever the
 /// caller sent: it is cut to its first 48 ASCII letters and digits.

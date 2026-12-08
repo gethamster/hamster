@@ -526,16 +526,6 @@ producer drops the upstream stream independently of client backpressure. Gatekee
 for the runtime and for Studio, 600/minute for the lifecycle owner, and a separate
 600/minute per role (runtime and owner) for ForwardTcp
 streams, with 128 total concurrent calls; uncompressed protobuf messages are bounded to 16 MiB.
-Compatible endpoint credential grants and redemptions share a separate 600/minute
-tenant window and the same concurrency bound. The enrolled Studio identity can
-issue a one-use grant for an exact library provider; only possession of that
-30-second grant authorizes the private broker's redemption. The service exports
-only the current `OPENAI_API_KEY`, after checking the current enrollment and
-compatible profile. It caches the gateway connection, never the exported key.
-All credential-route responses use `Cache-Control: no-store`; info audit records
-contain tenant, profile and outcome, never grants or credential values. These
-audit records remain enabled with otherwise quiet service logging. See the
-[model broker contract](../../docs/model-broker-contract.md) for publication order.
 Each role has its own window, so the owner's calls after a restart do not spend Studio's
 provider updates. The owner's limit is higher because its calls grow with the tenant's
 environments: about one a minute for each environment it tracks, and about a dozen for each

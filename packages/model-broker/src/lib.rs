@@ -4,7 +4,6 @@ mod billing;
 mod completions;
 mod config;
 mod contract;
-mod credential_export;
 mod decisions;
 mod endpoints;
 mod google;
