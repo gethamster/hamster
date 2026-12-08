@@ -74,7 +74,7 @@ export type ThreadCard = {
   changes: SourceChange[];
   /** The card's one-time approvals, from widget-only `_meta`: for the change's step, and for asking on a finished
    * thread; "" when none was given. */
-  approvals: { submit: string; approve: string; ask: string };
+  approvals: { submit: string; approve: string };
   /** The thread's media from widget-only `_meta`: images as inline data, videos as member links on Studio's origin. */
   media: ThreadMedia;
   /** How many images and videos the thread holds (its read's `media`), of which the card shows `media`. */
@@ -113,7 +113,6 @@ export type SourceChange = {
 };
 export type ThreadActionKey = "submit" | "approve" | "pullRequest" | "preview" | "change" | "studio";
 export type ThreadAction = { key: ThreadActionKey; label: string; primary: boolean };
-export type ThreadComposer = { mode: "" | "message" | "ask" | "closed"; note: string };
 export type ThreadRow = { id: string; title: string; state: string; stage: string; studioUrl: string };
 export type ThreadsCard = { kind: "threads"; threads: ThreadRow[]; total: number; studioUrl: string };
 export type GuidanceEntry = { id: string; title: string; why: string; studioUrl: string };
@@ -176,9 +175,8 @@ export const THREAD_WORDS: {
   openPreview: string; openPullRequest: string; openInStudio: string; reviewInStudio: string; openChangeInStudio: string; reviewChangeInStudio: string;
   needsWrite: (project: string) => string; needsMerge: (project: string, canReview: boolean) => string; needsAdmin: string; held: string;
   mediaSection: string; evidence: string; takenAt: (sha: string) => string; showMedia: string; changes: string; moreFiles: (count: number) => string;
-  message: string; messageHelp: string; messagePlaceholder: string; ask: string; askHelp: string; askPlaceholder: string;
-  send: string; sending: string; sent: string; asked: string;
-  closed: { blocked: string; failed: string; merged: string; stopped: string }; answerFirst: string; chatCantRun: string; refused: string; notSent: string;
+  askHelp: string;
+  closed: { blocked: string; failed: string; merged: string; stopped: string }; answerFirst: string; chatCantRun: string; refused: string;
 };
 export const DELIVERY_LABELS: Record<string, string>;
 export function changeStep(change: SourceChange | null): { act: "" | "submit" | "approve"; note: string };
@@ -188,7 +186,7 @@ export function threadMeta(card: ThreadCard): string;
 export function threadProgress(card: ThreadCard): string;
 export function changesMerged(card: ThreadCard): boolean;
 export function changesSaidMerged(card: ThreadCard): boolean;
-export function threadComposer(card: ThreadCard): ThreadComposer;
+export function threadNote(card: ThreadCard): string;
 export function threadsCard(data: unknown): ThreadsCard;
 export function whyText(item: unknown): string;
 export function inlineText(value: unknown): string;
@@ -256,7 +254,6 @@ export function decisionFacts(card: DecisionCard, locale?: string, now?: Date): 
 export function decideOutcome(result: ToolResultLike, studioUrl?: string, words?: { chatCantRun: string; refused: string }): ActionOutcome;
 export function rereadOutcome(outcome: ActionOutcome, card: Card): ActionOutcome;
 export function settleChangeOutcome(outcome: ActionOutcome, read: ThreadCard | null, action: "submit" | "approve"): ActionOutcome;
-export function commentPosted(outcome: ActionOutcome): boolean;
 export type DecideOperation = { action: "accept" | "reject"; id: string };
 export function operationFor<A extends string = DecideOperation["action"]>(pending: { action: A; id: string } | null, action: A, mint: () => string): { action: A; id: string };
 export function pendingOperation(operation: DecideOperation, outcome: ActionOutcome): DecideOperation | null;
