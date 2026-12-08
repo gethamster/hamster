@@ -122,10 +122,13 @@ try {
     await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill(ask);
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     const log = page.getByRole('log', { name: 'Conversation', exact: true });
-    const repository = log.getByRole('checkbox', { name: 'chowed/noodler' });
+    // Grouped embedded picker strips the repeated owner/ prefix under each owner heading.
+    const repository = log.getByRole('checkbox', { name: 'noodler' });
     await repository.check();
-    // The person is typing in the card when Chief's reply lands.
-    const branch = log.locator('[data-chief-github-card] input[type=text], [data-chief-github-card] input:not([type])').first();
+    // The person is typing in the inline branch pill when Chief's reply lands.
+    const branch = log.getByRole('textbox', { name: 'chowed/noodler base branch' });
+    await branch.click();
+    assert.equal(await repository.isChecked(), true, `${current.name}: clicking the inline branch pill does not toggle the checkbox.`);
     await branch.fill('develop');
     await log.getByText(reply, { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Send message', exact: true }).waitFor(); // The turn is over.
@@ -142,16 +145,17 @@ try {
     assert.equal(result.typing, true, `${current.name}: the field the person was typing in keeps focus.`);
     assert.ok(githubReads >= 2, `${current.name}: a later Source result reads GitHub again, in place.`);
     assert.deepEqual(errors, []);
-    // With no connected repos yet, the Share more repositories band stays collapsed by default.
-    assert.equal(await log.getByText('Share more repositories or add another GitHub account').count(), 0, `${current.name}: band stays collapsed when no repos are connected yet.`);
+    // Decluttered card: no duplicate Share more repositories band, no boilerplate notes paragraph.
+    assert.equal(await log.getByText('Share more repositories or add another GitHub account').count(), 0, `${current.name}: no separate add-account band.`);
+    assert.equal(await log.getByText('Repositories for one project come from one GitHub account.').count(), 0, `${current.name}: no boilerplate notes paragraph.`);
     await page.close();
   }
 
-  // Scenario 3: Auto-surface "Share more repositories or add another GitHub account" when 0 unselected
-  // repos remain on the project's connected account (even when another account has repos), and keep it
-  // collapsed when unselected repos ARE available on the same account.
-  for (const hasMoreOnSameAccount of [false, true]) {
-    scenario = { name: hasMoreOnSameAccount ? 'more repos on same account' : 'no unselected repos on connected account', hint: false, turn: scenarios[0].turn };
+  // Scenario 3: Decluttered embedded RepositoryPicker — flush form (no box-in-a-box), stripped owner/ prefix
+  // under owner headers with title tooltip, inline branch pill, single footer bar with utility links on left
+  // and Cancel + Save on right, and zero duplicate actions or Starting fresh band.
+  {
+    scenario = { name: 'decluttered single-layer embedded picker', hint: false, turn: scenarios[0].turn };
     currentGithub = {
       ...github,
       installations: [
@@ -160,7 +164,6 @@ try {
       ],
       repositories: [
         { installationId: 1, id: 11, fullName: 'chowed/noodler', defaultBranch: 'main' },
-        ...(hasMoreOnSameAccount ? [{ installationId: 1, id: 13, fullName: 'chowed/second', defaultBranch: 'main' }] : []),
         { installationId: 2, id: 12, fullName: 'gethamster/todo-app', defaultBranch: 'main' },
       ],
       projectRepositories: [
@@ -176,22 +179,22 @@ try {
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     const log = page.getByRole('log', { name: 'Conversation', exact: true });
     await log.getByRole('button', { name: 'Change', exact: true }).click();
-    await log.getByRole('checkbox', { name: 'chowed/noodler' }).waitFor();
-    const band = log.getByText('Share more repositories or add another GitHub account', { exact: true });
-    if (hasMoreOnSameAccount) {
-      assert.equal(await band.count(), 0, 'band stays collapsed when unselected repos exist on the connected account.');
-    } else {
-      await band.waitFor();
-      assert.equal(await band.count(), 1, 'band opens automatically when 0 unselected repos remain on the connected account.');
-      const newRepoLink = log.getByRole('link', { name: 'New repository on chowed' });
-      assert.equal(await newRepoLink.count(), 1, 'Starting fresh / New repository stays visible when the band opens automatically.');
-      await log.getByRole('button', { name: 'Close', exact: true }).click();
-      assert.equal(await band.count(), 0, 'auto-opened band is dismissible with Close.');
-      assert.equal(await newRepoLink.count(), 1, 'New repository remains visible after closing the band.');
-      await log.getByRole('button', { name: 'share more repositories or add an account', exact: true }).click();
-      await band.waitFor();
-      assert.equal(await newRepoLink.count(), 0, 'New repository hides when the user explicitly opens the add-account band.');
-    }
+    await log.getByRole('checkbox', { name: 'noodler' }).waitFor();
+    // Flush embedded form (no nested Settings card border/panel).
+    const formClassAttr = await log.locator('[data-chief-github-card] form').getAttribute('class');
+    assert.ok(!formClassAttr.includes('rounded-panel'), 'embedded picker omits nested Settings card box.');
+    // Owner prefix stripped with fullName preserved in title attribute.
+    assert.equal(await log.locator('[data-chief-github-card] span[title="chowed/noodler"]').textContent(), 'noodler');
+    assert.equal(await log.locator('[data-chief-github-card] span[title="gethamster/todo-app"]').textContent(), 'todo-app');
+    // Inline branch pill rendered on the selected row; no 2-column "Base branch" label.
+    assert.equal(await log.getByText('Base branch', { exact: true }).count(), 0, 'no oversized 2-column Base branch field.');
+    await log.getByRole('textbox', { name: 'chowed/noodler base branch' }).waitFor();
+    // Single footer utility strip: + Add repos, New repo, Reconnect; no duplicate band or Starting fresh band.
+    await log.getByRole('button', { name: '+ Add repos', exact: true }).waitFor();
+    await log.getByRole('link', { name: 'New repo' }).waitFor();
+    await log.getByRole('button', { name: 'Reconnect', exact: true }).waitFor();
+    assert.equal(await log.getByText('Share more repositories or add another GitHub account').count(), 0);
+    assert.equal(await log.getByText('Starting fresh?').count(), 0);
     assert.deepEqual(errors, []);
     await page.close();
   }
@@ -258,7 +261,7 @@ try {
     await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill(ask);
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     const log = page.getByRole('log', { name: 'Conversation', exact: true });
-    const repoBox = log.getByRole('checkbox', { name: 'chowed/noodler' });
+    const repoBox = log.getByRole('checkbox', { name: 'noodler' });
     await repoBox.check();
     await log.getByText(reply, { exact: true }).waitFor();
     assert.equal(await log.locator('[data-chief-inline-card-receipt]').count(), 0, 'no receipt on Turn 1 while it owns the live card.');
@@ -383,9 +386,9 @@ try {
     await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('add another repo');
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     const log = page.getByRole('log', { name: 'Conversation', exact: true });
-    // Picker and Share more repositories band open automatically without clicking Change.
-    await log.getByRole('checkbox', { name: 'chowed/noodler' }).waitFor();
-    await log.getByText('Share more repositories or add another GitHub account', { exact: true }).waitFor();
+    // Picker opens automatically without clicking Change, with single footer actions.
+    await log.getByRole('checkbox', { name: 'noodler' }).waitFor();
+    await log.getByRole('button', { name: '+ Add repos', exact: true }).waitFor();
     assert.equal(await log.getByRole('button', { name: 'Change', exact: true }).count(), 0, 'Change button is hidden while picker is auto-opened.');
     // Clicking Cancel collapses the picker cleanly back to [Connected] [Change].
     await log.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -431,7 +434,7 @@ try {
     await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('connect github');
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     const log = page.getByRole('log', { name: 'Conversation', exact: true });
-    await log.getByRole('checkbox', { name: 'chowed/noodler' }).check();
+    await log.getByRole('checkbox', { name: 'noodler' }).check();
     await log.getByRole('button', { name: 'Save', exact: true }).click();
     await log.getByText('Saved chowed/noodler.', { exact: true }).waitFor();
     const continueBtn = log.getByRole('button', { name: 'Continue with Chief', exact: true });
@@ -477,7 +480,7 @@ try {
     await retryBtn.waitFor();
     currentGithub = { ...github, projectRepositories: [] };
     await retryBtn.click();
-    await log.getByRole('checkbox', { name: 'chowed/noodler' }).waitFor();
+    await log.getByRole('checkbox', { name: 'noodler' }).waitFor();
     assert.deepEqual(errors, []);
     await page.close();
   }
@@ -621,34 +624,35 @@ try {
     // Filter input shown for >8 repos.
     const filter = log.getByRole('searchbox', { name: 'Filter repositories' });
     await filter.waitFor();
-    // Filter to alpha (hiding already-selected chowed/noodler), press Enter (must not submit), select alpha, and verify chowed/noodler remains selected on clear.
+    // Filter to alpha (hiding already-selected noodler), press Enter (must not submit), select alpha, and verify noodler remains selected on clear.
     await filter.fill('ALPHA');
     await filter.press('Enter');
     assert.equal(await filter.count(), 1, 'pressing Enter in the filter input does not submit or close the picker.');
-    assert.equal(await log.getByRole('checkbox', { name: 'chowed/noodler' }).count(), 0, 'non-matching repo is filtered out.');
-    await log.getByRole('checkbox', { name: 'chowed/alpha-service' }).check();
+    assert.equal(await log.getByRole('checkbox', { name: 'noodler' }).count(), 0, 'non-matching repo is filtered out.');
+    await log.getByRole('checkbox', { name: 'alpha-service' }).check();
     // Empty filter state.
     await filter.fill('does-not-exist-xyz');
     await log.getByText('No repositories match “does-not-exist-xyz”.').waitFor();
-    // Clear filter: both chowed/noodler and chowed/alpha-service are still checked!
+    // Clear filter: both noodler and alpha-service are still checked!
     await filter.fill('');
-    assert.equal(await log.getByRole('checkbox', { name: 'chowed/noodler' }).isChecked(), true, 'initial selection survives filtering.');
-    assert.equal(await log.getByRole('checkbox', { name: 'chowed/alpha-service' }).isChecked(), true, 'new selection survives filtering.');
+    assert.equal(await log.getByRole('checkbox', { name: 'noodler' }).isChecked(), true, 'initial selection survives filtering.');
+    assert.equal(await log.getByRole('checkbox', { name: 'alpha-service' }).isChecked(), true, 'new selection survives filtering.');
     // Toggling a repo from gethamster shows cross-org replace warning.
-    await log.getByRole('checkbox', { name: 'gethamster/oss-system' }).check();
+    await log.getByRole('checkbox', { name: 'oss-system' }).check();
     await log.getByText('Switching to gethamster replaces chowed/noodler, chowed/alpha-service.').waitFor();
-    assert.equal(await log.getByRole('checkbox', { name: 'chowed/noodler' }).isChecked(), false, 'previous org repo unchecked on cross-org switch.');
+    assert.equal(await log.getByRole('checkbox', { name: 'noodler' }).isChecked(), false, 'previous org repo unchecked on cross-org switch.');
     // Switching back clears previous notice and shows the new replace notice.
-    await log.getByRole('checkbox', { name: 'chowed/noodler' }).check();
+    await log.getByRole('checkbox', { name: 'noodler' }).check();
     await log.getByText('Switching to chowed replaces gethamster/oss-system.').waitFor();
     // Unchecking clears the notice.
-    await log.getByRole('checkbox', { name: 'chowed/noodler' }).uncheck();
+    await log.getByRole('checkbox', { name: 'noodler' }).uncheck();
     assert.equal(await log.getByText(/Switching to/).count(), 0, 'replace notice clears on uncheck.');
     assert.deepEqual(errors, []);
     await page.close();
   }
 
-  // Scenario 12: offerNew active-account scoping, share hint opening addAccount, and auto-opening picker on focus return after clicking New repository link.
+  // Scenario 12: Named new-repo flow (active-account scoping, Create <name> on <account>, direct Share with app popup,
+  // and auto-opening picker on focus return after clicking Create link).
   {
     currentGithub = {
       ...github,
@@ -665,11 +669,11 @@ try {
       ],
     };
     scenario = {
-      name: 'offerNew active-account scoping, share hint, and focus-return picker',
+      name: 'named new repo flow, active-account scoping, share popup, and focus-return picker',
       hint: false,
       turn: [
         ...opening,
-        [50, { type: 'action.result', meta: { id: 'p12-a' }, data: at({ result: { toolName: 'source_repositories_new', output: { projectId: 'project', provider: 'github', sourceReady: true, card: { kind: 'github', projectId: 'project', newRepository: {} } } } }) }],
+        [50, { type: 'action.result', meta: { id: 'p12-a' }, data: at({ result: { toolName: 'source_repositories_new', output: { projectId: 'project', provider: 'github', sourceReady: true, card: { kind: 'github', projectId: 'project', newRepository: { name: 'billing-api' } } } } }) }],
         [50, { type: 'message.completed', meta: { id: 'p12-m' }, data: at({ message: 'Create a repository below.' }) }],
         [0, { type: 'turn.completed', meta: { id: 'p12-done' }, data: at({}) }],
       ],
@@ -678,34 +682,43 @@ try {
     page.setDefaultTimeout(10000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      window.__popupUrls = [];
+      window.open = () => ({
+        location: { set href(v) { window.__popupUrls.push(v); }, get href() { return window.__popupUrls.at(-1) ?? ''; } },
+        opener: window,
+        close() {},
+      });
+    });
     await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
     await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('create a new repo');
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     const log = page.getByRole('log', { name: 'Conversation', exact: true });
     // Active-account scoping: only chowed link is offered (not gethamster).
-    const newRepoLink = log.getByRole('link', { name: 'New repository on chowed' });
+    const newRepoLink = log.getByRole('link', { name: 'Create billing-api on chowed' });
     await newRepoLink.waitFor();
     assert.equal(await log.getByRole('link', { name: /gethamster/ }).count(), 0, 'newRepositoryAccounts scoped to active installation.');
-    // Share hint opens addAccount even while picker is closed.
-    await log.getByRole('button', { name: 'Share it with the app', exact: true }).click();
-    await log.getByText('Share more repositories or add another GitHub account', { exact: true }).waitFor();
-    await log.getByRole('button', { name: 'Close', exact: true }).click();
-    // Clicking the New repository link (preventing navigation) and returning focus auto-opens the picker.
+    // Share with app triggers 1-click connectGitHub popup directly without stacking another band.
+    await log.getByRole('button', { name: 'Don’t see it? Share with app', exact: true }).click();
+    await page.waitForFunction(() => window.__popupUrls.length === 1);
+    assert.equal((await page.evaluate(() => window.__popupUrls))[0], `${github.installUrl}?state=flow-1`, 'Share with app opens 1-click connectUrl directly.');
+    // Clicking the Create link (preventing navigation) and returning focus auto-opens the picker with fresh repo selected.
     await newRepoLink.evaluate(a => { a.addEventListener('click', e => e.preventDefault(), { once: true }); });
     await newRepoLink.click();
-    assert.equal(await log.getByRole('checkbox', { name: 'chowed/noodler' }).count(), 0, 'picker is still closed before focus return.');
-    freshGithub = { ...currentGithub, repositories: [...currentGithub.repositories, { installationId: 1, id: 13, fullName: 'chowed/web', defaultBranch: 'main' }] };
+    assert.equal(await log.getByRole('checkbox', { name: 'noodler' }).count(), 0, 'picker is still closed before focus return.');
+    freshGithub = { ...currentGithub, repositories: [...currentGithub.repositories, { installationId: 1, id: 13, fullName: 'chowed/billing-api', defaultBranch: 'main' }] };
     // Coming back from the new tab fires both events; the second reload must not drop the fresh read.
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); });
-    await log.getByRole('checkbox', { name: 'chowed/noodler' }).waitFor();
+    await log.getByRole('checkbox', { name: 'noodler' }).waitFor();
     // The repository just created on GitHub is listed on return, past the server's cache.
-    await log.getByRole('checkbox', { name: 'chowed/web' }).waitFor();
+    await log.getByRole('checkbox', { name: 'billing-api' }).waitFor();
     freshGithub = null;
     assert.deepEqual(errors, []);
     await page.close();
   }
 
-  // Scenario 13: connectInstallations closes explicitly opened addAccount (adding === true) when same-account repositories.length grows.
+  // Scenario 13: + Add repos in picker footer opens 1-click connectUrl, promotes "Installed the app? Finish connecting"
+  // on silent popup close, and clears unfinished fallback once same-account repositories.length grows.
   {
     currentGithub = {
       ...github,
@@ -721,7 +734,7 @@ try {
       ],
     };
     scenario = {
-      name: 'connectInstallations closes addAccount on same-account repo growth',
+      name: '+ Add repos silent popup fallback and same-account repo growth',
       hint: false,
       turn: [
         ...opening,
@@ -735,19 +748,30 @@ try {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
-      window.open = () => ({ location: { href: '' }, opener: window, close() {} });
+      window.__popupUrls = [];
+      window.open = () => ({
+        location: { set href(v) { window.__popupUrls.push(v); }, get href() { return window.__popupUrls.at(-1) ?? ''; } },
+        opener: window,
+        close() {},
+      });
     });
     await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
     await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('add another repo');
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     const log = page.getByRole('log', { name: 'Conversation', exact: true });
-    // Explicitly open addAccount so adding === true (not auto-opened by noMoreOnAccount).
-    await log.getByRole('button', { name: 'share more repositories or add an account', exact: true }).click();
-    const band = log.getByText('Share more repositories or add another GitHub account', { exact: true });
-    await band.waitFor();
-    await log.getByRole('button', { name: 'Add account or repositories', exact: true }).click();
-    await page.waitForTimeout(100);
-    // Same installation count (1), but repositories.length grows from 2 to 3.
+    // Single-owner picker keeps fullName when not grouped.
+    await log.getByRole('checkbox', { name: 'chowed/noodler' }).waitFor();
+    await log.getByRole('button', { name: '+ Add repos', exact: true }).click();
+    await page.waitForFunction(() => window.__popupUrls.length === 1);
+    assert.equal((await page.evaluate(() => window.__popupUrls))[0], `${github.installUrl}?state=flow-1`);
+    // Popup closes silently with no repo growth -> promotes "Installed the app? Finish connecting" in footer.
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    const finishBtn = log.getByRole('button', { name: 'Installed the app? Finish connecting', exact: true });
+    await finishBtn.waitFor();
+    // Clicking the promoted fallback opens authorize-only redirectUrl; repo growth clears unfinished state.
+    await finishBtn.click();
+    await page.waitForFunction(() => window.__popupUrls.length === 2);
+    assert.equal((await page.evaluate(() => window.__popupUrls))[1], 'https://github.example.test/oauth/connect?state=flow-1');
     currentGithub = {
       ...currentGithub,
       repositories: [
@@ -761,7 +785,8 @@ try {
       ch.close();
     });
     await log.getByRole('checkbox', { name: 'chowed/brand-new' }).waitFor();
-    assert.equal(await band.count(), 0, 'addAccount closes automatically when same-account repositories.length grows.');
+    assert.equal(await finishBtn.count(), 0, 'unfinished fallback clears once repositories.length grows.');
+    await log.getByRole('button', { name: 'Reconnect', exact: true }).waitFor();
     assert.deepEqual(errors, []);
     await page.close();
   }
