@@ -775,21 +775,10 @@ fn inline_card(turn: &[Value]) -> Option<Value> {
                 card.insert("newRepository".into(), json!(true));
             }
             latest = Some(Value::Object(card));
-        } else if let Some(link) = crate::cards::Descriptor::fallback_link_from_json(declared) {
-            let mut card = serde_json::Map::new();
-            card.insert("kind".into(), json!(parsed_kind.name()));
-            if let Some(title) = declared["title"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                card.insert("title".into(), json!(title));
-            }
-            if let Some(summary) = declared["summary"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                card.insert("summary".into(), json!(summary));
-            }
-            card.insert("link".into(), json!({"url": link.url, "label": link.label}));
-            latest = Some(Value::Object(card));
+        } else if let Some(projected) =
+            crate::cards::chief::sanitize_projected_card(parsed_kind, declared)
+        {
+            latest = Some(projected);
         }
     }
     latest

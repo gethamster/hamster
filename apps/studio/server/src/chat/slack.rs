@@ -596,18 +596,32 @@ pub(crate) fn ask_reply_blocks(
     action: Option<&AskActionButton>,
     project_cue: Option<&str>,
 ) -> Option<Vec<Value>> {
+    ask_reply_blocks_with_extra(text, images, action, &[], project_cue)
+}
+
+/// Like [`ask_reply_blocks`], with optional extra Block Kit blocks (for example, an inline
+/// `CardKind::Source` repository picker) inserted before the project cue footer.
+pub(crate) fn ask_reply_blocks_with_extra(
+    text: &str,
+    images: &[super::media::Image],
+    action: Option<&AskActionButton>,
+    extra_blocks: &[Value],
+    project_cue: Option<&str>,
+) -> Option<Vec<Value>> {
     let cue = project_cue.map(str::trim).filter(|s| !s.is_empty());
     let action = action.filter(|button| {
         !button.label.trim().is_empty() && !button.url.trim().is_empty()
     });
-    if (images.is_empty() && action.is_none() && cue.is_none())
+    if (images.is_empty() && action.is_none() && extra_blocks.is_empty() && cue.is_none())
         || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX
     {
         return None;
     }
     let mut blocks = vec![json!({"type": "markdown", "text": text})];
     blocks.extend(images.iter().map(image_block));
-    if let Some(button) = action {
+    if !extra_blocks.is_empty() {
+        blocks.extend(extra_blocks.iter().cloned());
+    } else if let Some(button) = action {
         blocks.push(json!({
             "type": "actions",
             "elements": [{
@@ -856,6 +870,14 @@ pub(crate) fn inbound(body: &[u8]) -> Option<Inbound> {
 pub(crate) const PROMPT_RADIO_ACTION_ID: &str = "prompt_radio";
 /// Slack `action_id` for submitting all radio answers on a question-set card.
 pub(crate) const PROMPT_SET_SUBMIT_ACTION_ID: &str = "prompt_set_submit";
+/// Slack `block_id` hosting the inline `CardKind::Source` repository checkboxes.
+pub(crate) const SOURCE_REPOS_BLOCK_ID: &str = "source_repos_picker";
+/// Slack `action_id` for the inline `CardKind::Source` repository checkboxes.
+pub(crate) const SOURCE_REPOS_CHECKBOXES_ACTION_ID: &str = "source_repos_select";
+/// Slack `action_id` for saving selected repositories on an inline `CardKind::Source` card.
+pub(crate) const SOURCE_REPOS_SAVE_ACTION_ID: &str = "source_repos_save";
+/// Maximum byte length of a single Slack checkbox option value.
+pub(crate) const SOURCE_VALUE_MAX: usize = VALUE_MAX;
 
 /// Prompt: a button click on a prompt (a verified `block_actions` form body), as the envelope
 /// the worker reads (`prompts::Click` or `prompts::SetClick`), with its own id: Slack sends a
@@ -884,8 +906,12 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    // Toggling a radio button on a question-set card must not submit an answer on its own.
-    if action_type == "radio_buttons" || action_id == PROMPT_RADIO_ACTION_ID {
+    // Toggling a radio button or checkbox only updates Slack's client state until Submit/Save is clicked.
+    if action_type == "radio_buttons"
+        || action_id == PROMPT_RADIO_ACTION_ID
+        || action_type == "checkboxes"
+        || action_id == SOURCE_REPOS_CHECKBOXES_ACTION_ID
+    {
         return None;
     }
     let conversation = click.channel_id.as_deref()?;
@@ -935,6 +961,45 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
                 "conversation": conversation,
                 "messageTs": message_ts,
                 "answers": answers,
+                "team": click.team_id,
+            }),
+        ));
+    }
+    if action_id == SOURCE_REPOS_SAVE_ACTION_ID {
+        let project_id = action
+            .value
+            .as_deref()
+            .and_then(|v| uuid::Uuid::parse_str(v.trim()).ok())?;
+        let mut repositories = Vec::new();
+        if let Some(selected) = click
+            .raw
+            .get("state")
+            .and_then(|s| s.get("values"))
+            .and_then(|v| v.get(SOURCE_REPOS_BLOCK_ID))
+            .and_then(|b| b.get(SOURCE_REPOS_CHECKBOXES_ACTION_ID))
+            .and_then(|c| c.get("selected_options"))
+            .and_then(Value::as_array)
+        {
+            for option in selected.iter().take(super::card_render::SOURCE_INLINE_MAX_REPOS) {
+                if let Some(repo) = option
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty() && v.len() <= VALUE_MAX && v.contains('/'))
+                {
+                    repositories.push(repo.to_owned());
+                }
+            }
+        }
+        return Some((
+            id,
+            json!({
+                "kind": super::worker::SourceSelectClick::KIND,
+                "user": click.user_id,
+                "conversation": conversation,
+                "messageTs": message_ts,
+                "projectId": project_id,
+                "repositories": repositories,
                 "team": click.team_id,
             }),
         ));
@@ -3128,5 +3193,85 @@ mod tests {
         // Oversized markdown falls back to None so the caller sends plain fallback text.
         let huge = "x".repeat(api::MARKDOWN_TEXT_MAX + 1);
         assert!(ask_reply_blocks(&huge, &[], Some(&action), None).is_none());
+    }
+
+    #[test]
+    fn action_ignores_source_checkbox_toggles_and_parses_source_save_clicks() {
+        let project_id = uuid::Uuid::new_v4();
+        let form = |payload: Value| {
+            let encoded = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("payload", &payload.to_string())
+                .finish();
+            encoded.into_bytes()
+        };
+
+        // Checkbox toggle alone must not trigger a save.
+        let toggle = json!({
+            "type": "block_actions",
+            "user": {"id": "U1"},
+            "team": {"id": "T1"},
+            "channel": {"id": "D1"},
+            "message": {"ts": "1700.1"},
+            "actions": [{
+                "type": "checkboxes",
+                "action_id": SOURCE_REPOS_CHECKBOXES_ACTION_ID,
+                "action_ts": "1700.2",
+                "selected_options": [{"value": "acme/api"}]
+            }]
+        });
+        assert!(action(&form(toggle)).is_none());
+
+        // Clicking Save repositories extracts projectId + selected repos into SourceSelectClick.
+        let save = json!({
+            "type": "block_actions",
+            "user": {"id": "U1"},
+            "team": {"id": "T1"},
+            "channel": {"id": "D1"},
+            "message": {"ts": "1700.1"},
+            "actions": [{
+                "type": "button",
+                "action_id": SOURCE_REPOS_SAVE_ACTION_ID,
+                "value": project_id.to_string(),
+                "action_ts": "1700.3"
+            }],
+            "state": {
+                "values": {
+                    SOURCE_REPOS_BLOCK_ID: {
+                        SOURCE_REPOS_CHECKBOXES_ACTION_ID: {
+                            "type": "checkboxes",
+                            "selected_options": [
+                                {"value": "acme/api"},
+                                {"value": "acme/web"},
+                                {"value": "not-a-repo"}
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        let (_, envelope) = action(&form(save)).expect("save click parsed");
+        let parsed =
+            crate::chat::worker::SourceSelectClick::of(&envelope).expect("SourceSelectClick parsed");
+        assert_eq!(parsed.user, "U1");
+        assert_eq!(parsed.conversation, "D1");
+        assert_eq!(parsed.message_ts, "1700.1");
+        assert_eq!(parsed.project_id, project_id);
+        assert_eq!(parsed.repositories, vec!["acme/api", "acme/web"]);
+
+        // Non-UUID projectId is rejected.
+        let bad = json!({
+            "type": "block_actions",
+            "user": {"id": "U1"},
+            "team": {"id": "T1"},
+            "channel": {"id": "D1"},
+            "message": {"ts": "1700.1"},
+            "actions": [{
+                "type": "button",
+                "action_id": SOURCE_REPOS_SAVE_ACTION_ID,
+                "value": "not-a-uuid",
+                "action_ts": "1700.4"
+            }]
+        });
+        assert!(action(&form(bad)).is_none());
     }
 }
