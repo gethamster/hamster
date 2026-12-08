@@ -69,10 +69,10 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
   </CardFrame>;
 }
 
-/** Under every row the server sent, when the team has more: where the rest are. */
+/** Under every row the server sent, when the team has more: how many of them show. */
 function Remainder({ shown, total }: { shown: number; total: number }) {
   if (total <= shown) return null;
-  return <p className="mcp-apps-muted">Showing {shown} of {total}. Open Hamster for the rest.</p>;
+  return <p className="mcp-apps-muted">Showing {shown} of {total}.</p>;
 }
 
 export function Decisions({ card, full }: { card: DecisionsCard; full: boolean }) {
