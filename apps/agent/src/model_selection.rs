@@ -38,6 +38,12 @@ struct Response {
     /// What the packaged model advertises when no Settings choice applies.
     #[serde(default)]
     context_window_tokens: Option<u64>,
+    /// The reasoning level Studio resolved for the packaged model when no Settings choice applies.
+    #[serde(default)]
+    reasoning_effort: Option<String>,
+    /// The output one call asks for on the packaged model, sized for the reasoning level in effect.
+    #[serde(default)]
+    max_output_tokens: Option<u64>,
 }
 
 /// Resolve a search only when Automatic and the current OpenRouter selection
@@ -147,12 +153,17 @@ async fn resolve(
         client
             .execute(
                 "model.selection",
-                json!({"role":role,"model":packaged,"webSearchCapable":true}),
+                json!({
+                    "role": role,
+                    "model": packaged,
+                    "webSearchCapable": true,
+                    "packagedReasoningCapable": true,
+                }),
             )
             .await?,
     )?;
     let Some(selection) = response.selection else {
-        let mut chosen = with_advertised_window(fallback, response.context_window_tokens);
+        let mut chosen = with_packaged_selection(fallback, &response);
         crate::model_broker::select_web_search(
             &mut chosen,
             packaged["provider"].as_str().unwrap_or(""),
@@ -372,6 +383,19 @@ fn with_advertised_window(fallback: ModelSelection, advertised: Option<u64>) -> 
         },
         None => fallback,
     }
+}
+
+/// Applies Studio's advertised window, reasoning level, and output allowance for a packaged
+/// model when no Settings model choice applies.
+fn with_packaged_selection(fallback: ModelSelection, response: &Response) -> ModelSelection {
+    let mut chosen = with_advertised_window(fallback, response.context_window_tokens);
+    if let Some(reasoning) = selection_reasoning(response.reasoning_effort.as_deref()) {
+        chosen.reasoning = Some(reasoning);
+    }
+    if let Some(tokens) = selection_output_tokens(response.max_output_tokens) {
+        crate::model_broker::ask_for_output(&mut chosen, tokens);
+    }
+    chosen
 }
 
 /// Resolve only exact attached provider descriptors, never arbitrary endpoints or saved logins.
@@ -623,5 +647,31 @@ mod advertised_window_tests {
         }}))
         .unwrap();
         assert!(selected.selection.unwrap().context_window_tokens.is_none());
+    }
+
+    #[test]
+    fn packaged_selection_applies_reasoning_and_output_tokens_when_present() {
+        let with_reasoning: Response = serde_json::from_value(json!({
+            "selection": null,
+            "contextWindowTokens": 1_048_576,
+            "reasoningEffort": "low",
+            "maxOutputTokens": 12_288
+        }))
+        .unwrap();
+        let chosen = with_packaged_selection(packaged(), &with_reasoning);
+        assert_eq!(chosen.model_context_window_tokens, Some(1_048_576));
+        assert_eq!(chosen.reasoning, Some(adam::Reasoning::Low));
+        assert!(chosen.model_options.is_some());
+
+        // Older Studio omitting reasoning fields keeps the packaged fallback intact.
+        let legacy: Response = serde_json::from_value(json!({
+            "selection": null,
+            "contextWindowTokens": 1_048_576
+        }))
+        .unwrap();
+        let fallback_chosen = with_packaged_selection(packaged(), &legacy);
+        assert_eq!(fallback_chosen.model_context_window_tokens, Some(1_048_576));
+        assert_eq!(fallback_chosen.reasoning, None);
+        assert!(fallback_chosen.model_options.is_none());
     }
 }

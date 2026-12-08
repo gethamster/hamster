@@ -614,6 +614,39 @@ pub async fn browser_context(
     Ok(context)
 }
 
+/// Capabilities offered only inside thread delivery environments, never to Chief Discovery.
+pub(crate) const THREAD_ONLY_CAPABILITIES: &[&str] = &[
+    "team.workspace",
+    "team.suspend",
+    "team.preview",
+    "team.coding",
+    "team.validation",
+    "team.code_checkpoint",
+    "team.code_checkpoint.read",
+    "team.source.list",
+    "team.source.checkout",
+    "team.source.authorize_remote",
+    "team.source.submit",
+    "team.delivery_screenshot",
+    "team.media",
+    "team.comment",
+    "team.knowledge",
+    "team.knowledge.used",
+    "team.knowledge.read",
+    "team.knowledge.search",
+    "terminology.check",
+    "team.progress",
+    "team.complete",
+    "team.question",
+];
+
+/// Chief's Discovery capability catalog (the full catalog minus thread-only delivery operations).
+pub(crate) fn discovery_capabilities() -> Vec<String> {
+    let mut catalog = capability_catalog(false);
+    catalog.retain(|c| !THREAD_ONLY_CAPABILITIES.contains(&c.as_str()));
+    catalog
+}
+
 /// `previews` is whether this installation offers `team.preview` (`preview::offered`).
 fn capability_catalog(previews: bool) -> Vec<String> {
     let mut catalog: Vec<String> = [
