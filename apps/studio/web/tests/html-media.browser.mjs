@@ -89,6 +89,7 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-case="chart"] [data-html-frame]').style.height !== '240px');
   const height = await chartFrame.evaluate(element => parseInt(element.style.height, 10));
   assert.ok(height > 100 && height < 400, `chart frame is ${height}px`);
+  assert.equal(await page.locator('[data-case="chart"]').getByRole('button', { name: 'Show more' }).count(), 0, 'a short page shows in full');
 
   // 3. Heights come only from the frame, in the one shape: a message from the page itself is ignored.
   await page.evaluate(() => window.postMessage({ hamsterMediaHeight: 3333 }, '*'));
@@ -168,7 +169,19 @@ try {
   assert.equal(await page.locator('[data-case="chart"] [data-html-frame]').getAttribute('data-html-frame'), 'running', 'a theme change does not stop the item');
   assert.equal(await page.locator('[data-case="chart"] iframe').count(), 1);
 
-  console.log('html-media: hostile page contained in Studio and as a tab; CDN chart drawn; moved frames stopped; heights strict; frames run only on screen; theme followed and switched while running');
+  // 9. A page taller than a thread shows at once is clipped at 400 px at its full height, until Show more.
+  await page.goto(`${base}tests/html-media.html?frames=raw-tall`);
+  const tall = page.locator('[data-case="raw-tall"]');
+  const boxHeight = () => tall.locator('[data-html-frame]').evaluate(element => element.getBoundingClientRect().height);
+  await tall.getByRole('button', { name: 'Show more' }).waitFor();
+  assert.equal(await boxHeight(), 400);
+  assert.equal(await tall.locator('iframe').evaluate(element => element.getBoundingClientRect().height), 1200, 'the page keeps its height and never scrolls inside');
+  await tall.getByRole('button', { name: 'Show more' }).click();
+  assert.equal(await boxHeight(), 1200);
+  await tall.getByRole('button', { name: 'Show less' }).click();
+  assert.equal(await boxHeight(), 400);
+
+  console.log('html-media: hostile page contained in Studio and as a tab; CDN chart drawn; moved frames stopped; heights strict; frames run only on screen; theme followed and switched while running; a tall page folds at 400 px with Show more');
 } finally {
   await browser.close();
   await server.close();
