@@ -412,6 +412,8 @@ test("show_thread reads team status, and the threads list", () => {
   const card = cardModel("threads", ok({ threads: [item], studioUrl: KNOWLEDGE }));
   assert.equal(card.kind, "threads");
   assert.deepEqual(card.threads.map(row => [row.title, row.state, row.stage]), [["CSV export", "Working", ""]]);
+  assert.equal(card.total, 1, "an older server's list sends no total: it is every row");
+  assert.equal(cardModel("threads", ok({ threads: [item], total: 499, studioUrl: KNOWLEDGE })).total, 499);
 });
 
 test("a delivered thread links its pull request and open preview, and never draws the result's image blocks", () => {

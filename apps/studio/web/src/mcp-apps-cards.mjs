@@ -795,7 +795,8 @@ export function threadsCard(data) {
     stage: distinctStage(text(item.state) || text(object(object(item.teamWork).attention).state), text(item.stage) || text(object(object(item.teamWork).attention).stage)),
     studioUrl: text(item.studioUrl),
   }));
-  return { kind: "threads", threads, studioUrl: text(object(data).studioUrl) };
+  const total = object(data).total;
+  return { kind: "threads", threads, total: typeof total === "number" ? total : threads.length, studioUrl: text(object(data).studioUrl) };
 }
 
 const WHY = {

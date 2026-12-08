@@ -181,6 +181,12 @@ export function CardFrame({ full, studioUrl, studioLabel = "Open in Hamster", re
 
 /** Inline lists show three rows, then eight with Show more. With `showAll` they show three, then every row (`useShowAll`);
  * where that offers no action, the Studio link carries the rest. */
+/** Under every row the server sent, when the team has more: how many of them the list shows. */
+export function Remainder({ shown, total }: { shown: number; total: number }) {
+  if (total <= shown) return null;
+  return <p className="mcp-apps-muted">Showing {shown} of {total}.</p>;
+}
+
 export function useRowLimit(count: number, showAll = false) {
   const [more, setMore] = useState(false);
   const all = useShowAll();

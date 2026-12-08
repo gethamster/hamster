@@ -8,7 +8,7 @@ import { SubmitField } from "@/components/SubmitField";
 import { cardModel, changeEvidence, changeStep, commentPosted, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type MediaImage, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
-import { Actions, CardFrame, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
+import { Actions, CardFrame, ExpandButton, Heading, Remainder, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
 
 function deliveryLabel(delivery: ThreadDelivery) {
   return DELIVERY_LABELS[delivery.state] ?? "Pending";
@@ -317,9 +317,10 @@ export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
 }
 
 export function Threads({ card, full }: { card: ThreadsCard; full: boolean }) {
-  const { limit, action } = useRowLimit(card.threads.length);
+  const { limit, inPlace, action } = useRowLimit(card.threads.length);
   return <CardFrame full={full} studioUrl={card.studioUrl}>
     {card.threads.length ? <ThreadRows card={card} limit={full ? card.threads.length : limit} /> : <EmptyList message="No threads yet. Ask for a change in this chat to start one." />}
+    {(full || inPlace) && <Remainder shown={card.threads.length} total={card.total} />}
     {!full && <Actions actions={[studioAction(card.studioUrl), action]} />}
   </CardFrame>;
 }
