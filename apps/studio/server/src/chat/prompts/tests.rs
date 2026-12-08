@@ -5187,6 +5187,25 @@ fn click_choice_label_allows_in_thread_card_with_card_ts() {
 }
 
 #[test]
+fn fail_click_restores_in_thread_card_using_card_ts() {
+    let dm_detail = json!({"options": [{"id": "yes", "label": "Yes"}]});
+    assert!(has_editable_card(&dm_detail));
+    assert_eq!(card_message_ts(&dm_detail, "100.1"), "100.1");
+
+    let plain_in_thread = json!({"inThread": true, "options": [{"id": "yes", "label": "Yes"}]});
+    assert!(!has_editable_card(&plain_in_thread));
+
+    let card_in_thread = json!({
+        "inThread": true,
+        "cardTs": "100.2",
+        "buttons": true,
+        "options": [{"id": "yes", "label": "Yes"}]
+    });
+    assert!(has_editable_card(&card_in_thread));
+    assert_eq!(card_message_ts(&card_in_thread, "100.1"), "100.2");
+}
+
+#[test]
 fn question_preface_combines_and_deduplicates_preface_and_context() {
     let result = json!({
         "preface": "  Status is green on staging.  ",
@@ -5372,6 +5391,39 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
             click_choice_label(&loaded, "yes").as_deref(),
             Some("Yes, open one")
         );
+
+        // 3b. Exhausted click retry restores the in-thread card's buttons at card_ts.
+        sqlx::query(
+            "UPDATE chat_prompts SET detail=detail||jsonb_build_object('pending', jsonb_build_object('event','ev-fail','by','UBOB','choice','Yes, open one')) WHERE id=$1",
+        )
+        .bind(prompt_id)
+        .execute(&pool)
+        .await?;
+        fail_click(&state, install_id, &click, false).await?;
+        {
+            let recorded = calls.lock().await;
+            let restored = recorded
+                .iter()
+                .rev()
+                .find(|(m, _)| m == "chat.update")
+                .expect("fail_click restores buttons via chat.update");
+            let body: Value = serde_json::from_str(&restored.1)?;
+            assert_eq!(body["channel"], "CCHAN1");
+            assert_eq!(body["ts"], card_ts);
+            let blocks = body["blocks"].as_array().expect("restored blocks");
+            let actions = blocks
+                .iter()
+                .find(|b| b["type"] == "actions")
+                .expect("restored actions block");
+            assert!(
+                actions["elements"]
+                    .as_array()
+                    .expect("restored elements")
+                    .iter()
+                    .any(|e| e["value"] == format!("{prompt_id}:yes")),
+                "fail_click must restore interactive option buttons on cardTs"
+            );
+        }
 
         sqlx::query(
             "UPDATE chat_prompts SET state='answered', \

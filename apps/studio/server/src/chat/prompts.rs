@@ -3987,6 +3987,17 @@ async fn restore_prompt_card(
     }
 }
 
+/// Whether a prompt has an interactive Slack card that can be updated or restored in place.
+fn has_editable_card(detail: &Value) -> bool {
+    detail["inThread"] != true || detail["cardTs"].as_str().is_some()
+}
+
+/// The Slack message `ts` of a prompt's interactive card (`detail.cardTs` for in-thread cards,
+/// otherwise `fallback`).
+fn card_message_ts<'a>(detail: &'a Value, fallback: &'a str) -> &'a str {
+    detail["cardTs"].as_str().unwrap_or(fallback)
+}
+
 /// Called when a button click event exhausts all retries: clears the in-flight lock, restores the
 /// card's buttons so the person can try again, and sends a clear message.
 pub(crate) async fn fail_click(
@@ -4008,15 +4019,9 @@ pub(crate) async fn fail_click(
     if prompt.kind == "overflow" {
         touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
         worker::wake();
-    } else if prompt.detail["inThread"] != true {
-        restore_prompt_card(
-            state,
-            &install,
-            &prompt,
-            &click.conversation,
-            &click.message_ts,
-        )
-        .await;
+    } else if has_editable_card(&prompt.detail) {
+        let card_ts = card_message_ts(&prompt.detail, &click.message_ts);
+        restore_prompt_card(state, &install, &prompt, &click.conversation, card_ts).await;
     }
     let message = Message {
         user: click.user.clone(),
