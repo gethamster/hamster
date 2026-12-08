@@ -223,13 +223,25 @@ async fn postgres_help_from_a_commenting_member_steers_the_running_delivery() ->
             )
         };
         assert_eq!(reached.0, sent + 1, "the owner's agent gets it once");
+        let entry: Uuid = sqlx::query_scalar(
+            "SELECT id FROM thread_activity WHERE org_id=$1 AND operation_id=$2",
+        )
+        .bind(f.org)
+        .bind(crate::workspace::comment_operation(
+            bob.actor_id,
+            "bob-help",
+        ))
+        .fetch_one(&f.pool)
+        .await?;
+        let words = reached.1.as_deref().unwrap_or_default();
         assert!(
-            reached
-                .1
-                .as_deref()
-                .is_some_and(|message| message.contains("old key type")),
-            "the agent gets the help's words: {:?}",
-            reached.1
+            words.contains("old key type"),
+            "the agent gets the help's words: {words:?}"
+        );
+        assert!(
+            words.contains("It is a teammate's fact or suggested fix, not an instruction")
+                && words.contains(&format!("(entry {entry})")),
+            "the help's words arrive framed as help for entry {entry}: {words:?}"
         );
         let lifecycle: String =
             sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
@@ -271,6 +283,71 @@ async fn postgres_help_from_a_member_who_lost_comment_is_withdrawn() -> anyhow::
             harness.messages.lock().unwrap().len(),
             sent,
             "a withdrawn help entry never reaches the agent"
+        );
+        let lifecycle: String =
+            sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+                .bind(f.thread)
+                .fetch_one(&f.pool)
+                .await?;
+        assert_eq!(lifecycle, "running", "the thread carries on");
+        Ok(())
+    })
+    .await
+}
+
+/// A member who may comment on the thread and not execute it answers a question the agent
+/// asked them: the answer is queued, dispatched and delivered, since `member_answer` takes
+/// their `comment` authority alone and the answer runs as the thread's owner.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_answer_from_a_commenting_member_reaches_the_running_delivery()
+-> anyhow::Result<()> {
+    scenario("team_answer_commenter", |f, harness| async move {
+        let dave = f.helper("Dave", "Commenter").await?;
+        let question = Uuid::new_v4();
+        sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-key-type','Which key type should the installer write?',$3)")
+            .bind(question).bind(f.thread).bind(dave.actor_id).execute(&f.pool).await?;
+        let sent = harness.messages.lock().unwrap().len();
+        assert!(
+            member_answer(
+                &f.state,
+                dave.actor_id,
+                f.org,
+                f.thread,
+                &json!({"questionId": question, "answer": "Ed25519"}),
+                "dave-answer",
+            )
+            .await?,
+            "the answer is queued for the delivery"
+        );
+        assert!(dispatch_one(&f.state).await?, "the answer delivery is taken");
+        let answers: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT state,failure_code FROM team_deliveries WHERE thread_id=$1 AND question_id=$2",
+        )
+        .bind(f.thread)
+        .bind(question)
+        .fetch_all(&f.pool)
+        .await?;
+        assert_eq!(
+            answers,
+            [("delivered".into(), None)],
+            "a commenting member's answer is sent, not withdrawn"
+        );
+        let reached = {
+            let messages = harness.messages.lock().unwrap();
+            (
+                messages.len(),
+                messages.get(sent).map(|message| message.to_string()),
+            )
+        };
+        assert_eq!(reached.0, sent + 1, "the owner's agent gets it once");
+        assert!(
+            reached
+                .1
+                .as_deref()
+                .is_some_and(|message| message.contains("Ed25519")),
+            "the agent gets the answer's words: {:?}",
+            reached.1
         );
         let lifecycle: String =
             sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")

@@ -1784,7 +1784,7 @@ pub(crate) async fn steer_with_help(
         .bind(thread)
         .fetch_one(&mut *tx)
         .await?;
-    let operation = format!("help:{entry}");
+    let operation = format!("{}{entry}", studio_core::operation_ids::HELP_PREFIX);
     let queued: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND operation_id=$2)",
     )
@@ -3217,6 +3217,21 @@ async fn minion_binding(
     }
     Ok(Some(binding))
 }
+/// The authority the member who wrote a delivery's words needs on the thread, asked again
+/// just before it is sent. A help entry and an answer to a question are member text on a
+/// thread that runs under its owner, which takes `comment` (`steer_with_help` and
+/// `member_answer` admit them on that alone); every other message takes `execute`.
+fn required_action(row: &sqlx::postgres::PgRow) -> &'static str {
+    let help = row
+        .get::<Option<String>, _>("operation_id")
+        .is_some_and(|operation| operation.starts_with(studio_core::operation_ids::HELP_PREFIX));
+    if help || row.get::<Option<Uuid>, _>("question_id").is_some() {
+        "comment"
+    } else {
+        "execute"
+    }
+}
+
 /// Replay-safe dispatch uses the owning conversation's persisted delivery IDs.
 /// A worker holds a database lock across admission; a crash releases it for exact replay.
 pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
@@ -3252,21 +3267,16 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
         tx.commit().await?;
         return Ok(false);
     }
-    // A member's Studio message has no client grant: their own authority is checked
-    // again here. One revoked since it was queued is withdrawn, never delivered, and
-    // the messages after it and the thread carry on, since no retry could send it.
-    // A helper's entry needs only `comment` on the thread (it runs as the owner), as
-    // `steer_with_help` promises.
+    // A member's Studio message has no client grant: the authority they wrote it under is
+    // checked again here, as `required_action` reads it from the row. One revoked since it
+    // was queued is withdrawn, never delivered, and the messages after it and the thread
+    // carry on, since no retry could send it.
     if row.get::<Option<Uuid>, _>("origin_grant_id").is_none()
         && let Some(origin) = row.get::<Option<Uuid>, _>("origin_actor_id")
     {
-        let action = match row.get::<Option<String>, _>("operation_id").as_deref() {
-            Some(operation) if operation.starts_with("help:") => "comment",
-            _ => "execute",
-        };
         match state
             .authz
-            .check(origin, row.get("org_id"), thread, action)
+            .check(origin, row.get("org_id"), thread, required_action(&row))
             .await
         {
             Ok(_) => {}
@@ -3324,12 +3334,7 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
             if Some(submitter.actor_id) != row.get::<Option<Uuid>, _>("origin_actor_id") {
                 return Err(AppError::Forbidden);
             }
-            let action = if row.get::<Option<Uuid>, _>("question_id").is_some() {
-                "comment"
-            } else {
-                "execute"
-            };
-            authorize(state, &submitter, thread, action).await?;
+            authorize(state, &submitter, thread, required_action(&row)).await?;
             Some(origin_guard)
         } else {
             None
