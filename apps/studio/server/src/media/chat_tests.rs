@@ -144,6 +144,7 @@ async fn postgres_inline_media_in_a_shared_conversation_only_when_every_person_r
             "CPUBLIC": {"ok": true, "channel": {"is_private": false}},
             "GCONNECT": {"ok": true, "channel": {"is_private": true, "is_ext_shared": true}},
             "GCONNECTX": {"ok": true, "channel": {"is_private": true, "is_ext_shared": true}},
+            "GPENDING": {"ok": true, "channel": {"is_private": true, "is_pending_ext_shared": true}},
         },
         "conversations.members": {
             "GALL": ok(&["UAPP", "UREADER"]),
@@ -156,6 +157,7 @@ async fn postgres_inline_media_in_a_shared_conversation_only_when_every_person_r
             "CPUBLIC": ok(&["UAPP", "UREADER"]),
             "GCONNECT": ok(&["UAPP", "UREADER"]),
             "GCONNECTX": ok(&["UAPP", "UREADER", "UEXTERNAL"]),
+            "GPENDING": ok(&["UAPP", "UREADER"]),
         },
         "users.info": {
             "UOTHERBOT": {"ok": true, "user": {"id": "UOTHERBOT", "is_bot": true}},
@@ -228,6 +230,7 @@ async fn postgres_inline_media_in_a_shared_conversation_only_when_every_person_r
         // A private channel shared with another organization follows the same rule as our own.
         assert!(inline("GCONNECT").await, "shared, and everyone reads the thread");
         assert!(!inline("GCONNECTX").await, "shared, with an unlinked person from the other organization");
+        assert!(!inline("GPENDING").await, "a pending Slack Connect invite keeps links");
         Ok(())
     })
     .await
