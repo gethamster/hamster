@@ -1615,6 +1615,7 @@ impl SystemMcp {
                 thread_id,
                 text("repositoryId").ok_or(AppError::NotFound)?,
                 text("branch").ok_or(AppError::NotFound)?,
+                text("baseBranch"),
                 text("headSha").ok_or(AppError::NotFound)?,
                 text("title"),
                 text("changeNumber"),

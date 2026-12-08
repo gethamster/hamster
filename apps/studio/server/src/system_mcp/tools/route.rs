@@ -1251,6 +1251,7 @@ pub(super) static ROUTES: [Route; 151] = [
         query: &[
             Query::Text("repository", "repositoryId"),
             Query::Text("branch", "branch"),
+            Query::Text("base", "baseBranch"),
             HEAD,
             Query::Text("title", "title"),
             Query::Text("number", "changeNumber"),
