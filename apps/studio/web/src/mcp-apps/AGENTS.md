@@ -117,6 +117,9 @@ Every card follows these. `#dev/components` shows every card state and the real 
 - Sentence case, plain words, one vocabulary (`CARD_WORDS`, `THREAD_WORDS`).
 - Images live in the card as widget-only data, sharpened from their member preview link when it loads; a video plays
   from its member link.
+- The thread card's full page is Studio's thread page drawn from the `show_thread` read with Studio's own timeline
+  components and models (`thread-card-timeline.mjs`, `cards/ThreadTimeline.tsx`): no work panel, no composer, and its
+  one Open in Hamster in the heading.
 - No fake affordances, empty containers or helper text that repeats the heading.
 - Targets at least 24px for a pointer and 44px on touch.
 

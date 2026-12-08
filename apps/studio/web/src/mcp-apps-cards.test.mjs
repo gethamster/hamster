@@ -1122,4 +1122,8 @@ test("a card holds no text field: the host's own message box is the only place t
     const source = readFileSync(new URL(name, folder), "utf8");
     assert.doesNotMatch(source, /<(input|textarea|select)\b|contentEditable|SubmitField|role="(textbox|searchbox|combobox)"/, name);
   }
+  // The full page's timeline draws Studio's own lines, which answer a question in a field only when given \`answering\`.
+  const timeline = readFileSync(new URL("cards/ThreadTimeline.tsx", folder), "utf8");
+  assert.match(timeline, /<TimelineEventLine /);
+  assert.doesNotMatch(timeline, /answering/);
 });

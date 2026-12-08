@@ -319,6 +319,11 @@ html:has(.mcp-apps-card) {
   align-content: start;
   padding-bottom: var(--space-6);
 }
+/* A thread's page reads top down like Studio's: its actions follow the last timeline entry, and a thin thread
+   leaves the window's spare room under them, not between. */
+.mcp-apps-detail[data-page="thread"] > .mcp-apps-detail-body {
+  flex: none;
+}
 .mcp-apps-chips {
   display: flex;
   flex-wrap: wrap;

@@ -78,6 +78,8 @@ export type ThreadCard = {
   media: ThreadMedia;
   /** How many images and videos the thread holds (its read's `media`), of which the card shows `media`. */
   mediaCount: { images: number; videos: number };
+  /** The `show_thread` read itself, which the full page tells its timeline from (`cardTimeline`). */
+  read: Record<string, unknown>;
 };
 /** One shown item: an image (`src`, inline data) or a video (`video`, its member link, with `src` its poster or ""). */
 export type MediaImage = WalkthroughImage & { id: string; preview: string; video: string; changes: { changeId: string; headSha: string }[] };

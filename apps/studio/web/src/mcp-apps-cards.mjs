@@ -654,6 +654,8 @@ export function threadCard(data, meta) {
     changes,
     approvals: { submit: text(approval.submit_change), approve: text(approval.approve_change) },
     media: mediaFromMeta(meta, studioOrigin),
+    // The read itself, which the full page tells its timeline from (`thread-card-timeline.mjs`).
+    read: source,
     // Every item the thread holds, which the card shows only some of (Studio sends at most eight in `_meta`).
     mediaCount: {
       images: list(source.media).filter(item => object(item).kind === "image").length,
