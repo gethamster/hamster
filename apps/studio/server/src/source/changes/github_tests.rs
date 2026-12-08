@@ -1027,7 +1027,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
             thread1,
             "9".into(),
             "edwin/topic".into(),
-            head1.clone(),
+            None, head1.clone(),
             Some("Ignored title".into()),
             Some("7".into()),
             Some("Initial description.".into()),
@@ -1045,7 +1045,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
             thread1,
             "9".into(),
             "edwin/topic".into(),
-            head1.clone(),
+            None, head1.clone(),
             None,
             Some("7".into()),
             Some("Initial description.".into()),
@@ -1068,7 +1068,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
             thread1,
             "9".into(),
             "edwin/topic".into(),
-            head2.clone(),
+            None, head2.clone(),
             None,
             None, // omit number: resolved via ?head= query
             Some("Updated description.".into()),
@@ -1094,7 +1094,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
             thread1,
             "9".into(),
             "edwin/topic".into(),
-            head2.clone(),
+            None, head2.clone(),
             None,
             Some("7".into()),
             None,
@@ -1118,7 +1118,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
             thread1,
             "9".into(),
             "edwin/topic".into(),
-            head2.clone(),
+            None, head2.clone(),
             None,
             Some("8".into()),
             None,
@@ -1139,7 +1139,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
             thread2,
             "9".into(),
             "edwin/topic".into(),
-            head2.clone(),
+            None, head2.clone(),
             None,
             Some("7".into()),
             None,
@@ -1161,7 +1161,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
             private_thread,
             "9".into(),
             "edwin/topic".into(),
-            head2.clone(),
+            None, head2.clone(),
             None,
             Some("11".into()),
             None,
@@ -1175,7 +1175,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
             thread2,
             "9".into(),
             "edwin/topic".into(),
-            head2.clone(),
+            None, head2.clone(),
             None,
             Some("11".into()),
             None,
@@ -1192,36 +1192,36 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
         fixture.lock().unwrap().number = 12;
         fixture.lock().unwrap().head_repo_id = 999; // fork
         assert!(matches!(
-            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), None, head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
             Err(AppError::ConflictWithRecovery { .. })
         ));
         fixture.lock().unwrap().head_repo_id = 9;
         fixture.lock().unwrap().base_repo_id = 999; // cross-repo base
         assert!(matches!(
-            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), None, head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
             Err(AppError::ConflictWithRecovery { .. })
         ));
         fixture.lock().unwrap().base_repo_id = 9;
         fixture.lock().unwrap().base_ref = "edwin/topic".into(); // self-targeting (base.ref == head.ref)
         assert!(matches!(
-            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), None, head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
             Err(AppError::ConflictWithRecovery { .. })
         ));
         fixture.lock().unwrap().base_ref = "main".into();
         fixture.lock().unwrap().closed = true; // closed
         assert!(matches!(
-            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), None, head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
             Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("closed")
         ));
         fixture.lock().unwrap().closed = false;
         // Stale head
         assert!(matches!(
-            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), "f".repeat(40), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), None, "f".repeat(40), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
             Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("is now at")
         ));
         // Unselected repository
         assert!(matches!(
-            super::super::raise_as_member(&state, &grant, thread2, "9999".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            super::super::raise_as_member(&state, &grant, thread2, "9999".into(), "edwin/topic".into(), None, head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
             Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("no repository")
         ));
         // Another project's repository
@@ -1231,7 +1231,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
         sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,1,77,'owner/other','main',$3)")
             .bind(other_project).bind(org).bind(admin).execute(&pool).await?;
         assert!(matches!(
-            super::super::raise_as_member(&state, &grant, thread2, "77".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            super::super::raise_as_member(&state, &grant, thread2, "77".into(), "edwin/topic".into(), None, head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
             Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("no repository")
         ));
         // Another tenant's thread
@@ -1245,7 +1245,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
         other_tx.commit().await?;
         let foreign_thread = setup_adopt_thread(&state, &pool, other_org, other_org_project, admin, "Foreign", false).await?;
         assert!(matches!(
-            super::super::raise_as_member(&state, &grant, foreign_thread, "9".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            super::super::raise_as_member(&state, &grant, foreign_thread, "9".into(), "edwin/topic".into(), None, head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
             Err(AppError::NotFound | AppError::Forbidden)
         ));
 
@@ -1292,7 +1292,7 @@ async fn postgres_adopt_external_pr_confused_deputy_matrix() -> anyhow::Result<(
             thread,
             "9".into(),
             "edwin/topic".into(),
-            head.clone(),
+            None, head.clone(),
             None,
             Some("7".into()),
             None,
@@ -1319,7 +1319,7 @@ async fn postgres_adopt_external_pr_confused_deputy_matrix() -> anyhow::Result<(
                 thread,
                 "9".into(),
                 "edwin/topic".into(),
-                head.clone(),
+                None, head.clone(),
                 None,
                 Some("7".into()),
                 None,
@@ -1338,7 +1338,7 @@ async fn postgres_adopt_external_pr_confused_deputy_matrix() -> anyhow::Result<(
             thread,
             "9".into(),
             "edwin/topic".into(),
-            head.clone(),
+            None, head.clone(),
             None,
             Some("7".into()),
             None,
@@ -1357,7 +1357,7 @@ async fn postgres_adopt_external_pr_confused_deputy_matrix() -> anyhow::Result<(
             thread,
             "9".into(),
             "edwin/topic".into(),
-            head.clone(),
+            None, head.clone(),
             None,
             Some("7".into()),
             None,
@@ -1540,6 +1540,7 @@ async fn postgres_adopt_external_pr_stale_merge_reconcile_unavailable_and_commen
             local_thread,
             "9".into(),
             "edwin/feature".into(),
+            None,
             head_a.clone(),
             None,
             Some("7".into()),
@@ -1647,6 +1648,7 @@ async fn postgres_adopt_external_pr_stale_merge_reconcile_unavailable_and_commen
             working,
             "9".into(),
             "edwin/side-fix".into(),
+            None,
             head_a.clone(),
             None,
             Some("8".into()),
@@ -1777,6 +1779,7 @@ async fn postgres_adopt_external_pr_stacked_workflow() -> anyhow::Result<()> {
             thread,
             "9".into(),
             "feat/part-2".into(),
+            None,
             head1.clone(),
             None,
             None,
@@ -1809,6 +1812,7 @@ async fn postgres_adopt_external_pr_stacked_workflow() -> anyhow::Result<()> {
             thread,
             "9".into(),
             "feat/part-2".into(),
+            None,
             head1.clone(),
             None,
             None,
@@ -1828,6 +1832,7 @@ async fn postgres_adopt_external_pr_stacked_workflow() -> anyhow::Result<()> {
             thread,
             "9".into(),
             "feat/part-2".into(),
+            None,
             head1.clone(),
             None,
             Some("21".into()),

@@ -152,6 +152,7 @@ pub enum Error {
         code: Option<String>,
         device_state: Option<String>,
         interval: Option<u64>,
+        empty_body: bool,
     },
     /// An answer this client cannot read: the two sides disagree on the contract.
     #[error("sandbox access answered a body this Studio cannot read")]
@@ -322,6 +323,7 @@ impl SandboxAccess {
                 code,
                 device_state,
                 interval,
+                empty_body: bytes.is_empty(),
             });
         }
         serde_json::from_slice(if bytes.is_empty() { b"null" } else { &bytes })

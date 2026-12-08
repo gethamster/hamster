@@ -437,4 +437,20 @@ impl Authority {
             Self::Access(client) => client.links().await.map(Some),
         }
     }
+
+    /// Open a pull request on GitHub as the member via sandbox access (`POST /v1/github/pulls`).
+    /// Key mode and access mode share one path: sandbox access reads the member's stored user
+    /// token from the tenant gateway and never exposes it to Studio.
+    pub(crate) async fn open_pull_request(
+        &self,
+        request: &wire::OpenPullRequest,
+    ) -> AppResult<super::access::OpenPullOutcome> {
+        match self {
+            Self::Access(client) => client.open_pull_request(request).await,
+            Self::Key(_) => match crate::sandbox_access::SandboxAccess::from_env() {
+                Some(access) => Client::new(access).open_pull_request(request).await,
+                None => Ok(super::access::OpenPullOutcome::Unsupported),
+            },
+        }
+    }
 }
