@@ -30,6 +30,24 @@ mod reviews;
 #[path = "app_tests.rs"]
 mod tests;
 
+/// Branches of a GitHub repository, with `default_branch` sorted first.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RepositoryBranches {
+    pub branches: Vec<String>,
+    pub default_branch: String,
+    pub empty: bool,
+}
+
+fn sort_branches(branches: &mut Vec<String>, default_branch: &str) {
+    branches.sort();
+    branches.dedup();
+    if let Some(pos) = branches.iter().position(|b| b == default_branch) {
+        let default = branches.remove(pos);
+        branches.insert(0, default);
+    }
+}
+
 /// Who GitHub sees calling, for this Studio's own calls and its key's.
 const USER_AGENT: &str = "hamster-system-studio";
 
@@ -924,6 +942,63 @@ impl GitHubApp {
             bytes.extend_from_slice(&chunk);
         }
         Ok(bytes)
+    }
+
+    /// Branches of one repository (up to 100), sorted with `default_branch` first
+    /// then alphabetical. An empty repository (0 branches, 404, or 409) returns
+    /// an empty list with `empty: true`.
+    pub(crate) async fn list_branches(
+        &self,
+        grant: &Grant,
+        repository: &Repository,
+    ) -> AppResult<RepositoryBranches> {
+        if !authority::valid_full_name(&repository.full_name) {
+            return Err(AppError::Invalid("Invalid GitHub repository name.".into()));
+        }
+        let token = self.contents_token(grant).await?;
+        let response = self
+            .http
+            .get(format!(
+                "{}/repos/{}/branches?per_page=100",
+                self.api, repository.full_name
+            ))
+            .bearer_auth(&token.token)
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|error| {
+                tracing::warn!(error = %error.without_url(), "GitHub request failed");
+                unavailable()
+            })?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::CONFLICT {
+            return Ok(RepositoryBranches {
+                branches: Vec::new(),
+                default_branch: repository.default_branch.clone(),
+                empty: true,
+            });
+        }
+        if let Err(error) = authority::classify(status, response.headers()) {
+            tracing::warn!(%status, "GitHub rejected a branches request");
+            return Err(super::access::from_refusal(authority::wire::Refusal::of(
+                &error,
+            )));
+        }
+        let value: Value = response.json().await.map_err(|_| unavailable())?;
+        let mut branches: Vec<String> = value
+            .as_array()
+            .ok_or_else(unavailable)?
+            .iter()
+            .filter_map(|item| item.get("name").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        sort_branches(&mut branches, &repository.default_branch);
+        let empty = branches.is_empty();
+        Ok(RepositoryBranches {
+            branches,
+            default_branch: repository.default_branch.clone(),
+            empty,
+        })
     }
 
     /// Confirm a selected base branch using a token restricted to its repository.

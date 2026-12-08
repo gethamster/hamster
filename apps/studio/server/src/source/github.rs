@@ -7,8 +7,9 @@ use crate::{
     error::{AppError, AppResult},
     github::{
         GitHubApp,
-        app::{GitHubAccount, Repository},
+        app::{GitHubAccount, Repository, RepositoryBranches},
         authority::{BinderRow, Binding, Grant, SelectedRepository, binder_columns, binder_join},
+        cache::{BranchCacheKey, RepoCacheKey},
         tokens,
     },
 };
@@ -67,6 +68,148 @@ pub(super) async fn select(
         crate::system_mcp::setup::notify(&state, member, "repositories", true, &detail).await;
     });
     Ok(Json(saved))
+}
+
+/// `GET .../projects/{project}/repositories/{installation}/{repository}/branches`:
+/// lazy-loaded branch list for one repository the caller reaches (or that is already
+/// bound to the project), cached briefly in memory per `(app_scope, installation, repository)`.
+pub(super) async fn branches(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, installation, repository)): Path<(Uuid, Uuid, i64, i64)>,
+) -> AppResult<Json<RepositoryBranches>> {
+    state
+        .authz
+        .check(user.user_id, org, project, "git_merge")
+        .await?;
+    let app = GitHubApp::configured().await?;
+    let listed = list_branches_with(
+        &state,
+        &app,
+        user.user_id,
+        org,
+        project,
+        installation,
+        repository,
+    )
+    .await?;
+    Ok(Json(listed))
+}
+
+/// [`branches`] once `actor` passed the outer `git_merge` check, against `app`.
+pub(crate) async fn list_branches_with(
+    state: &AppState,
+    app: &GitHubApp,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    installation: i64,
+    repository: i64,
+) -> AppResult<RepositoryBranches> {
+    if installation <= 0 || repository <= 0 {
+        return Err(AppError::NotFound);
+    }
+    let connected: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM github_installations WHERE org_id=$1 AND installation_id=$2)",
+    )
+    .bind(org)
+    .bind(installation)
+    .fetch_one(&state.pool)
+    .await?;
+    if !connected {
+        return Err(AppError::NotFound);
+    }
+    let (app_api, app_slug) = app.cache_scope();
+    let repo_cache_key = RepoCacheKey {
+        app_api: app_api.clone(),
+        app_slug: app_slug.clone(),
+        org,
+        installation: installation as u64,
+        member: actor,
+    };
+    let reach_result = crate::github::cache::repositories(repo_cache_key, false, || async {
+        app.authority
+            .repositories(&state.pool, installation as u64, actor)
+            .await
+    })
+    .await;
+
+    let (target_repo, grant) = match reach_result {
+        Ok(repos) => {
+            if let Some(repo) = repos.iter().find(|r| r.id as i64 == repository).cloned() {
+                let account = linked_account(state, actor)
+                    .await?
+                    .ok_or_else(|| AppError::SourceGitHubReach(NOT_AUTHORIZED.into()))?;
+                let grant = actor_grant(
+                    actor,
+                    &account,
+                    installation,
+                    std::iter::once(repository as u64),
+                );
+                (repo, grant)
+            } else if let Some(bound) =
+                load_bound_repository(&state.pool, org, project, installation, repository).await?
+            {
+                bound
+            } else {
+                return Err(AppError::SourceGitHubReach(NOT_REACHED.into()));
+            }
+        }
+        Err(AppError::MustLinkGitHub) => {
+            if let Some(bound) =
+                load_bound_repository(&state.pool, org, project, installation, repository).await?
+            {
+                bound
+            } else {
+                return Err(AppError::SourceGitHubReach(NOT_AUTHORIZED.into()));
+            }
+        }
+        Err(error) => return Err(error),
+    };
+
+    let branch_key = BranchCacheKey {
+        app_api,
+        app_slug,
+        installation: installation as u64,
+        repository: repository as u64,
+    };
+    let cached = crate::github::cache::branches(branch_key, false, || {
+        let repo = target_repo.clone();
+        let grant = grant.clone();
+        async move { app.list_branches(&grant, &repo).await }
+    })
+    .await?;
+    Ok((*cached).clone())
+}
+
+/// A repository already selected on `(org, project)` under `installation` with a living binder.
+async fn load_bound_repository(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Uuid,
+    installation: i64,
+    repository: i64,
+) -> AppResult<Option<(Repository, Grant)>> {
+    let row: Option<Current> = sqlx::query_as(concat!(
+        "SELECT ",
+        binder_columns!(),
+        ",p.default_branch,COALESCE(p.base_branch,p.default_branch) AS branch FROM project_repositories p ",
+        binder_join!(),
+        " WHERE p.org_id=$1 AND p.project_id=$2 AND p.installation_id=$3 AND p.repository_id=$4"
+    ))
+    .bind(org)
+    .bind(project)
+    .bind(installation)
+    .bind(repository)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let Ok(grant) = row.binder.grant() else {
+        return Ok(None);
+    };
+    Ok(Some((existing(&row), grant)))
 }
 
 /// Set a project's repositories, as `actor` with `git_merge` on the project. Existing binders
@@ -183,10 +326,10 @@ pub(crate) async fn save_with(
                         ))
                     })?;
                     if !app.branch_exists(&grant, &existing(row), branch).await? {
-                        return Err(AppError::Invalid(
-                            "That source base branch does not exist in the selected repository."
-                                .into(),
-                        ));
+                        return Err(AppError::Invalid(format!(
+                            "Branch `{branch}` does not exist on `{}`.",
+                            row.binder.full_name
+                        )));
                     }
                 }
                 kept.push((row, changed));
@@ -500,13 +643,19 @@ async fn ensure_selected_branch(
                     repository.full_name, repository.default_branch
                 )));
             }
-            Err(AppError::Invalid(
-                "That source base branch does not exist in the selected repository.".into(),
-            ))
+            Err(AppError::Invalid(format!(
+                "Branch `{branch}` does not exist on `{}`.",
+                repository.full_name
+            )))
         }
         // A repository created empty on GitHub gets its first commit here.
         _ => {
-            app.ensure_first_commit(grant, repository).await?;
+            if app.ensure_first_commit(grant, repository).await? {
+                crate::github::cache::invalidate_repository_branches(
+                    grant.installation,
+                    repository.id,
+                );
+            }
             Ok(())
         }
     }
@@ -734,7 +883,7 @@ mod branch_tests {
             .await
             .expect_err("missing branch on non-empty repo should fail");
         assert!(
-            matches!(&missing, AppError::Invalid(msg) if msg == "That source base branch does not exist in the selected repository."),
+            matches!(&missing, AppError::Invalid(msg) if msg == "Branch `develop` does not exist on `acme/empty-app`."),
             "unexpected error: {missing:?}"
         );
 
@@ -744,6 +893,205 @@ mod branch_tests {
             .await
             .expect("existing custom branch should succeed");
         assert_eq!(fake.readme_puts.load(Ordering::SeqCst), 1);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn list_branches_sorts_default_first_handles_empty_and_errors_cleanly() {
+        use axum::{
+            Json, Router,
+            extract::State,
+            http::StatusCode,
+            response::{IntoResponse, Response},
+            routing::{delete, get, post},
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::sync::RwLock;
+
+        #[derive(Clone)]
+        enum Mode {
+            Branches(Vec<String>),
+            NotFound,
+            Conflict,
+            ServerError,
+        }
+
+        struct FakeGitHub {
+            mode: RwLock<Mode>,
+            branch_calls: AtomicUsize,
+        }
+
+        async fn access_token() -> Response {
+            (
+                StatusCode::CREATED,
+                Json(json!({
+                    "token": "fixture-token",
+                    "expires_at": "2099-01-01T00:00:00Z",
+                    "repositories": [{
+                        "id": 99,
+                        "full_name": "acme/demo",
+                        "default_branch": "main",
+                        "private": true
+                    }]
+                })),
+            )
+                .into_response()
+        }
+
+        async fn get_installation() -> Response {
+            Json(json!({
+                "id": 1,
+                "app_id": 1,
+                "account": { "login": "acme", "type": "Organization" },
+                "permissions": { "contents": "write", "metadata": "read" }
+            }))
+            .into_response()
+        }
+
+        async fn installation_repositories() -> Response {
+            Json(json!({
+                "total_count": 1,
+                "repositories": [{
+                    "id": 99,
+                    "full_name": "acme/demo",
+                    "default_branch": "main",
+                    "private": true
+                }]
+            }))
+            .into_response()
+        }
+
+        async fn revoke_token() -> Response {
+            StatusCode::NO_CONTENT.into_response()
+        }
+
+        async fn user_by_id() -> Response {
+            Json(json!({ "id": 7, "login": "writer" })).into_response()
+        }
+
+        async fn collaborator_permission() -> Response {
+            Json(json!({ "permission": "write", "user": { "id": 7, "login": "writer" } }))
+                .into_response()
+        }
+
+        async fn list_branches_handler(State(fake): State<Arc<FakeGitHub>>) -> Response {
+            fake.branch_calls.fetch_add(1, Ordering::SeqCst);
+            match fake.mode.read().await.clone() {
+                Mode::Branches(names) => Json(
+                    names
+                        .into_iter()
+                        .map(|name| json!({ "name": name }))
+                        .collect::<Vec<_>>(),
+                )
+                .into_response(),
+                Mode::NotFound => StatusCode::NOT_FOUND.into_response(),
+                Mode::Conflict => StatusCode::CONFLICT.into_response(),
+                Mode::ServerError => StatusCode::BAD_GATEWAY.into_response(),
+            }
+        }
+
+        async fn get_branch_502() -> Response {
+            StatusCode::BAD_GATEWAY.into_response()
+        }
+
+        let fake = Arc::new(FakeGitHub {
+            mode: RwLock::new(Mode::Branches(vec![
+                "zebra".into(),
+                "alpha".into(),
+                "main".into(),
+                "release/2026".into(),
+                "alpha".into(),
+            ])),
+            branch_calls: AtomicUsize::new(0),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new()
+            .route("/app/installations/{id}", get(get_installation))
+            .route("/app/installations/{id}/access_tokens", post(access_token))
+            .route("/installation/token", delete(revoke_token))
+            .route("/installation/repositories", get(installation_repositories))
+            .route("/user/{id}", get(user_by_id))
+            .route(
+                "/repos/{owner}/{name}/collaborators/{login}/permission",
+                get(collaborator_permission),
+            )
+            .route("/repos/{owner}/{name}/branches", get(list_branches_handler))
+            .route("/repos/{owner}/{name}/branches/{branch}", get(get_branch_502))
+            .with_state(fake.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let app = GitHubApp::fixture(&api);
+        let grant = Grant {
+            installation: 1,
+            binders: vec![Binding {
+                repository_id: 99,
+                member: Uuid::new_v4(),
+                account: GitHubAccount {
+                    github_user_id: 7,
+                    login: "writer".into(),
+                },
+            }],
+        };
+        let repository = Repository {
+            id: 99,
+            full_name: "acme/demo".into(),
+            default_branch: "main".into(),
+            private: true,
+        };
+
+        // 1. Default branch sorted first, then alphabetical and deduplicated.
+        let listed = app.list_branches(&grant, &repository).await.unwrap();
+        assert_eq!(
+            listed,
+            RepositoryBranches {
+                branches: vec![
+                    "main".into(),
+                    "alpha".into(),
+                    "release/2026".into(),
+                    "zebra".into(),
+                ],
+                default_branch: "main".into(),
+                empty: false,
+            }
+        );
+        let wire = serde_json::to_value(&listed).unwrap();
+        assert_eq!(wire["defaultBranch"], "main");
+        assert_eq!(wire["empty"], false);
+
+        // 2. Empty repo responses (0 branches, 404, 409) all return empty: true.
+        for mode in [Mode::Branches(Vec::new()), Mode::NotFound, Mode::Conflict] {
+            *fake.mode.write().await = mode;
+            let empty = app.list_branches(&grant, &repository).await.unwrap();
+            assert_eq!(
+                empty,
+                RepositoryBranches {
+                    branches: Vec::new(),
+                    default_branch: "main".into(),
+                    empty: true,
+                }
+            );
+        }
+
+        // 3. GitHub 5xx returns clean retryable Unavailable error for both list_branches and ensure_selected_branch.
+        *fake.mode.write().await = Mode::ServerError;
+        let err = app
+            .list_branches(&grant, &repository)
+            .await
+            .expect_err("502 should fail cleanly");
+        assert!(matches!(err, AppError::Unavailable(_)), "unexpected: {err:?}");
+
+        let check_err = ensure_selected_branch(&app, &grant, &repository, Some("develop"))
+            .await
+            .expect_err("502 on branch_exists should fail cleanly");
+        assert!(
+            matches!(check_err, AppError::Unavailable(_)),
+            "unexpected: {check_err:?}"
+        );
 
         server.abort();
     }

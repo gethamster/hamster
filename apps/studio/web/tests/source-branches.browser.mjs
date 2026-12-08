@@ -28,6 +28,7 @@ let failOurGitSelection=false;
 let failSourceRead=false;
 let failForceSync=false;
 const forceSyncCalls=[];
+const branchCalls=[];
 const repository={installationId:1,id:2,fullName:'example/repo',defaultBranch:'main'};
 await page.route('**/auth/session',route=>reply(route,{user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],projects:[{id:'project-1',orgId:'org-1',name:'First project'}]}));
 await page.route('**/api/v1/admin/organizations/org-1/{,projects/*/}github',async route=>{
@@ -60,9 +61,13 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source/
   ourGitSelection=route.request().postDataJSON().repositoryIds;
   return reply(route,{provider:'our_git',repositoryIds:ourGitSelection});
 });
+await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/repositories/*/*/branches',route=>{
+  branchCalls.push(route.request().url());
+  return reply(route,{branches:['main','develop','release/preview'],defaultBranch:'main',empty:false});
+});
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/repositories',route=>{
   const body=route.request().postDataJSON();
-  if(body.repositories.some(r=>r.baseBranch==='missing'))return reply(route,{error:'That source base branch does not exist.'},400);
+  if(body.repositories.some(r=>r.baseBranch==='missing'))return reply(route,{error:'Branch `missing` does not exist on `example/repo`.'},400);
   selections=body.repositories.map(r=>({...repository,projectId:'project-1',baseBranch:r.baseBranch}));
   return reply(route,{projectId:'project-1',repositories:selections.map(r=>r.fullName)});
 });
@@ -98,9 +103,24 @@ try{
   await page.getByRole('tab',{name:/^GitHub/}).click();
   await page.getByRole('button',{name:'Select repositories',exact:true}).click();
   await page.getByRole('checkbox',{name:'example/repo',exact:true}).check();
+  assert.equal(branchCalls.length,0,'opening picker and selecting a repo makes zero branch calls');
   const branch=page.getByLabel('example/repo base branch',{exact:true});
   assert.equal(await branch.inputValue(),'main');
-  await branch.fill('release/preview');
+  await branch.focus();
+  const listbox=page.getByRole('listbox',{name:'example/repo base branch options',exact:true});
+  await listbox.getByRole('option',{name:/main.*default/}).waitFor();
+  assert.equal(branchCalls.length,1,'first focus lazily fetches branches once');
+  await branch.fill('rel');
+  assert.equal(await listbox.getByRole('option').count(),1,'typing filters branch options');
+  await listbox.getByRole('option',{name:'release/preview',exact:true}).click();
+  assert.equal(await branch.inputValue(),'release/preview');
+  assert.ok(await page.getByRole('checkbox',{name:'example/repo',exact:true}).isChecked(),'selecting a branch does not toggle the repo checkbox');
+  // Re-focusing uses the per-repo cache with zero extra requests.
+  await branch.blur();
+  await branch.focus();
+  await listbox.waitFor();
+  assert.equal(branchCalls.length,1,'re-focusing uses cached branches');
+  await branch.press('Escape');
   readDelay=1500;
   const save=page.getByRole('button',{name:'Save',exact:true});
   await save.click();
