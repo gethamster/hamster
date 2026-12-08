@@ -358,8 +358,8 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
   const messages=new Map<string,AgentMessage>();
   const models=new Map<string,AgentModel>();
   const seen=new Set<string>();
-  type Turn={assistantId?:string;hasVisibleReply:boolean;hasUserMessage:boolean;hasCard:boolean;sawEmptyMessage:boolean;failed:boolean;threadIds:Set<string>;precedingId:string|null};
-  const emptyTurn=(preceding:string|null):Turn=>({hasVisibleReply:false,hasUserMessage:false,hasCard:false,sawEmptyMessage:false,failed:false,threadIds:new Set(),precedingId:preceding});
+  type Turn={assistantId?:string;hasVisibleReply:boolean;hasUserMessage:boolean;hasCard:boolean;hasInputRequest:boolean;sawEmptyMessage:boolean;failed:boolean;cancelled:boolean;threadIds:Set<string>;precedingId:string|null};
+  const emptyTurn=(preceding:string|null):Turn=>({hasVisibleReply:false,hasUserMessage:false,hasCard:false,hasInputRequest:false,sawEmptyMessage:false,failed:false,cancelled:false,threadIds:new Set(),precedingId:preceding});
   const sessions=new Map<string,Map<string,Turn>>();
   const createdTurns:Turn[]=[];
   const cardTurns:Array<{turn:Turn;precedingId:string|null;card:InlineCard}>=[];
@@ -430,17 +430,21 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
         turn.sawEmptyMessage=true;
       }
     }
+    if((event.type==="input.requested"||event.type==="authorization.required")&&turn){
+      turn.hasInputRequest=true;
+    }
     if(event.type==="turn.failed"&&turn){
       turn.failed=true;
     }
     if(event.type==="turn.cancelled"){
+      if(turn)turn.cancelled=true;
       const id=`${session}:${turnId??event.meta?.id??"cancelled"}:status:cancelled`;
       if(!messages.has(id)){
         precedingId=id;
         messages.set(id,{id,role:"status",text:CANCELLED_TURN_LABEL,at:event.meta?.at});
       }
     }
-    if(event.type==="turn.completed"&&turn&&!turn.hasVisibleReply&&!turn.failed&&turn.threadIds.size===0&&!turn.hasCard&&(turn.hasUserMessage||turn.sawEmptyMessage)){
+    if(event.type==="turn.completed"&&turn&&!turn.hasVisibleReply&&!turn.failed&&!turn.cancelled&&!turn.hasInputRequest&&turn.threadIds.size===0&&!turn.hasCard&&(turn.hasUserMessage||turn.sawEmptyMessage)){
       const id=`${session}:${turnId}:status:empty`;
       if(!messages.has(id)){
         precedingId=id;

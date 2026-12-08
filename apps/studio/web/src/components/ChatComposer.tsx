@@ -31,12 +31,11 @@ type ChatComposerProps = {
   disabled?: boolean;
   submitDisabled?: boolean;
   /**
-   * Turns the send button into a stop button whose `confirmation` opens in a popover above it.
-   * The caller offers it for an empty draft and keeps it while its confirmation is open. A person's
-   * edit (typing, paste, drop, a file added) closes the confirmation, so a field they write in sits
-   * beside Send; text the caller puts back (a refused message) leaves it open.
-   * Enter never sends or stops while it is present. With `onStop` instead of a confirmation, the
-   * stop button stops at once.
+   * Turns the send button into a stop button. With `confirmation`, it opens a popover above the
+   * composer (callers typically offer confirmation for an empty draft, and a person's edit closes
+   * the confirmation while text the caller puts back leaves it open). With `onStop`, the stop
+   * button stops at once and may remain visible even while the person types a follow-up draft.
+   * Enter never sends or stops while `stopAction` is present.
    */
   stopAction?:
     | {

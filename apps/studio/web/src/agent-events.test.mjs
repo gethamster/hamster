@@ -742,13 +742,41 @@ test("cancelled and empty completed turns surface explicit status lines without 
     {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
   ]);
   assert.deepEqual(withFailed.messages.map(message=>[message.role,message.text]),[["user","Fail"]]);
+  // A turn that requested input or authorization, or was already cancelled, never adds an empty-turn line on turn.completed.
+  const withInput=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Deploy?"}},
+    {type:"input.requested",meta:{id:"q1"},data:{turnId:"turn_1",requests:[{requestId:"req-1"}]}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(withInput.messages.map(message=>[message.role,message.text]),[["user","Deploy?"]]);
+  const withAuth=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Connect"}},
+    {type:"authorization.required",meta:{id:"a1"},data:{turnId:"turn_1"}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(withAuth.messages.map(message=>[message.role,message.text]),[["user","Connect"]]);
+  const cancelledThenCompleted=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Stop me"}},
+    {type:"turn.cancelled",meta:{id:"c1"},data:{turnId:"turn_1"}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(cancelledThenCompleted.messages.map(message=>[message.role,message.text]),[
+    ["user","Stop me"],
+    ["status",CANCELLED_TURN_LABEL],
+  ]);
 });
 
-test("same-turn follow-up source card preserves named newRepository from an earlier result",()=>{
+test("same-turn follow-up source card preserves named newRepository, while a later turn does not inherit it",()=>{
   const projected=projectAgentConversation([
     {type:"action.result",meta:{id:"a1"},data:{turnId:"turn_1",result:{toolName:"source_repositories_new",output:{projectId:"p1",provider:"github",card:{kind:"github",projectId:"p1",newRepository:{name:"chief-qa-demo"}}}}}},
     {type:"action.result",meta:{id:"a2"},data:{turnId:"turn_1",result:{toolName:"source_repositories_list",output:{projectId:"p1",provider:"github",card:{kind:"github",projectId:"p1",openPicker:true}}}}},
   ]);
   assert.deepEqual(projected.inlineCard?.newRepository,{name:"chief-qa-demo"});
   assert.equal(projected.inlineCard?.openPicker,true);
+  const nextTurn=projectAgentConversation([
+    {type:"action.result",meta:{id:"a1"},data:{turnId:"turn_1",result:{toolName:"source_repositories_new",output:{projectId:"p1",provider:"github",card:{kind:"github",projectId:"p1",newRepository:{name:"chief-qa-demo"}}}}}},
+    {type:"action.result",meta:{id:"a2"},data:{turnId:"turn_2",result:{toolName:"source_repositories_list",output:{projectId:"p1",provider:"github",card:{kind:"github",projectId:"p1",openPicker:true}}}}},
+  ]);
+  assert.equal(nextTurn.inlineCard?.newRepository,undefined);
+  assert.equal(nextTurn.inlineCard?.openPicker,true);
 });
