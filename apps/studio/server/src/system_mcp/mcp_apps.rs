@@ -47,9 +47,11 @@ pub const VIEW_MIME: &str = "text/html;profile=mcp-app";
 /// The widget-only result `_meta` key naming a card's kind and title.
 pub const CARD_META: &str = "supabuild/card";
 /// The widget-only result `_meta` key of a thread card's media (`media_reads::with_images`):
-/// each item as `{id, kind, caption, side, pair, by, source, changes, src?, video?}`, `src` a
-/// JPEG `data:` URL of its preview or poster and `video` a video's member-scoped link, which
-/// the card plays from Studio's origin (`view_meta`'s resource domains). Never model-visible.
+/// each item as `{id, kind, caption, side, pair, by, source, changes, src?, preview?, video?}`,
+/// `src` a JPEG `data:` URL of its preview or poster, sized for the model's budget, `preview`
+/// that preview's member-scoped link, which the card draws instead once it loads, and `video`
+/// a video's member-scoped link, which the card plays. Both links load from Studio's origin
+/// (`view_meta`'s resource domains). Never model-visible.
 pub const MEDIA_META: &str = "supabuild/media";
 /// Host kinds that get the card tools and the view, by name, provider or redirect pin. Listing
 /// them grants no authority: each card tool is one path call under the connection's own grant.
