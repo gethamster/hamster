@@ -179,6 +179,12 @@ export function CardFrame({ full, studioUrl, studioLabel = "Open in Hamster", re
   </div>;
 }
 
+/** Under a list the server cut short: how many of its `total` rows the list shows. */
+export function Remainder({ shown, total }: { shown: number; total: number }) {
+  if (total <= shown) return null;
+  return <p className="mcp-apps-muted">Showing {shown} of {total}.</p>;
+}
+
 /** Inline lists show three rows, then eight with Show more. With `showAll` they show three, then every row (`useShowAll`);
  * where that offers no action, the Studio link carries the rest. */
 export function useRowLimit(count: number, showAll = false) {

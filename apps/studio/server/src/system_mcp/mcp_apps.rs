@@ -889,11 +889,12 @@ impl Kind {
             ),
             Kind::Threads => object(
                 json!({
+                    "total": {"type":"integer","description":"Threads read before the card's limit"},
                     "threads": {"type":"array","items":{"type":"object"}},
                     "studioUrl": page(),
                     "untrusted": strings(),
                 }),
-                &["threads", "studioUrl", "untrusted"],
+                &["total", "threads", "studioUrl", "untrusted"],
             ),
             Kind::Guidance => object(
                 json!({
@@ -1148,7 +1149,7 @@ impl Card {
                 )
             }
             Card::ShowThread => {
-                "Returns a thread's status: what it is waiting for, its open questions, its latest deliveries and the pull request it opened; without thread_id, it lists the project's threads. Use this when the person asks about their threads, how one stands, or a pull request one opened. Card hosts show it as a card."
+                "Returns a thread's status: what it is waiting for, its open questions, its latest deliveries and the pull request it opened; without thread_id, it lists up to 30 of the project's most recently updated threads, those that need the person first, who started each, and how many it read. Use this when the person asks about their threads, how one stands, or a pull request one opened. Card hosts show it as a card."
             }
             Card::GetGuidance => {
                 "Returns the guidance a feature or change must follow: the accepted decisions and method that apply, each with why, plus open proposals and questions. Use this when the person is about to plan or build something. Card hosts show it as a card."
@@ -1436,7 +1437,22 @@ impl Translated {
                 json!({"revision": content["revision"], "query": query, "decisions": list(content["results"].take()), "studioUrl": page, "untrusted": ["decisions"]})
             }
             Shape::Threads => {
-                json!({"threads": list(content), "studioUrl": page, "untrusted": ["threads"]})
+                let mut threads = list(content);
+                threads.sort_by_key(|thread| match thread["state"].as_str() {
+                    Some("Needs you") => 0,
+                    Some("Working") => 1,
+                    Some("Open") => 2,
+                    _ => 3,
+                });
+                let total = threads.len();
+                threads.truncate(THREADS_LIMIT);
+                let threads: Vec<Value> = threads
+                    .into_iter()
+                    .map(|thread| {
+                        json!({"id": thread["id"], "title": thread["title"], "state": thread["state"], "stage": thread["stage"], "creator": thread["creator"], "studioUrl": thread["studioUrl"]})
+                    })
+                    .collect();
+                json!({"total": total, "threads": threads, "studioUrl": page, "untrusted": ["threads"]})
             }
             Shape::Capture => {
                 let saved = content["published"][0]["studioUrl"]
@@ -1476,6 +1492,10 @@ impl Translated {
 
 /// `open_decisions` shows at most this many: the card lists the top ones and links to Studio.
 const OPEN_LIMIT: usize = 30;
+/// `show_thread` without a thread lists at most this many, the ones that need the person first: each
+/// row carries what the card draws and who started it, and `total` says how many the read returned (the project's most
+/// recently updated threads, at most a page).
+const THREADS_LIMIT: usize = 30;
 /// `find_decisions` shows the best matches; Studio filters by type before ranking.
 const FIND_LIMIT: usize = 8;
 
