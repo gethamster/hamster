@@ -12,6 +12,8 @@ pub(crate) struct ClaimRequest<'a> {
     pub wire_sha256: String,
     pub input_bytes: u64,
     pub max_output_tokens: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub web_search_capable: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -36,6 +38,8 @@ pub(crate) struct Lease {
     pub max_output_tokens: u64,
     #[serde(default)]
     pub provider_credential: Option<ProviderCredential>,
+    #[serde(default)]
+    pub web_search: bool,
     /// Local marker retained after the usable key is removed from the stream lease.
     #[serde(skip)]
     pub selected_provider: bool,

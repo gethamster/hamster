@@ -72,9 +72,9 @@
       }
     },
     "model-broker-api": {
-      "summary": "The agent and thread owner relay provider calls through the model broker. Level 2 represents provider rate limits as HTTP 429 with retryAfterMs; level 1 preserves the established gateway error response.",
+      "summary": "The agent and thread owner relay provider calls through the model broker. Level 2 represents provider rate limits as HTTP 429 with retryAfterMs; level 3 admits only configured native web search with a Studio permission; level 1 preserves the established gateway error response.",
       "provider": "model-broker",
-      "serves": {"min": 1, "max": 2},
+      "serves": {"min": 1, "max": 3},
       "consumers": {
         "agent": {"speaks": 1}
       }
@@ -166,7 +166,7 @@
       "provider": "studio",
       "serves": {"min": 1, "max": 2},
       "consumers": {
-        "model-broker": {"speaks": 1}
+        "model-broker": {"speaks": 2}
       }
     },
     "studio-model-session": {

@@ -209,9 +209,9 @@ async fn admit(
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let capacity = throttle(&tenant).await?;
     let permit = bearer(&headers, "authorization")?;
-    let request = match model {
-        Some(model) => crate::google::inspect(model, &bytes),
-        None => policy::inspect(route, &bytes),
+    let (request, web_search) = match model {
+        Some(model) => crate::google::inspect(model, &bytes).map(|request| (request, false)),
+        None => policy::inspect_web(route, &bytes),
     }
     .map_err(|_| StatusCode::BAD_REQUEST)?;
     let claim = ClaimRequest {
@@ -222,6 +222,7 @@ async fn admit(
         wire_sha256: hex::encode(Sha256::digest(&bytes)),
         input_bytes: bytes.len() as u64,
         max_output_tokens: request.max_output,
+        web_search_capable: web_search,
     };
     // Nothing has reached the provider yet, so Studio being down (it restarts its single
     // replica on every rollout) is a retryable 503. A refusal denies, and so does a late
@@ -259,6 +260,9 @@ async fn admit(
     timing.bind(tenant.clone(), &lease);
     timing.stage("model.admission", admission_started);
     let admitted = async {
+        if web_search && !lease.web_search {
+            return Err(StatusCode::FORBIDDEN);
+        }
         validate_lease(&lease, &tenant, route, &request, bytes.len())
             .map_err(|_| StatusCode::FORBIDDEN)?;
         let connection = if let Some(credential) = &lease.provider_credential {
