@@ -16,6 +16,7 @@ mod listing_scale_smoke;
 mod orientation_smoke;
 #[cfg(test)]
 mod project_scope_smoke;
+pub(crate) mod setup_help;
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
@@ -195,6 +196,7 @@ pub async fn execute(
             }
             Ok(json!({"context":context,"work":work}))
         }
+        "workspace.setup_help" => setup_help::execute(state, context, args).await,
         "workspace.context" => {
             let kind = args["kind"]
                 .as_str()

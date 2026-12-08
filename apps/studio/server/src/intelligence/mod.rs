@@ -289,6 +289,7 @@ fn minion_authority_excludes_chief_operations() {
         "knowledge.publish",
         "workspace.create_thread",
         "workspace.command",
+        "workspace.setup_help",
         "outreach.prepare",
         "memory.remember",
         "source.readiness",
@@ -399,6 +400,7 @@ const RETRIED_READS: &[&str] = &[
     "vocabulary.coverage",
     "source.readiness",
     "source.repositories.list",
+    "workspace.setup_help",
 ];
 
 /// `runtime`: the call is for one of [`system_identity::RUNTIME_CAPABILITIES`]
@@ -625,6 +627,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "knowledge.publish",
         "workspace.orient",
         "workspace.context",
+        "workspace.setup_help",
         "workspace.create_thread",
         "workspace.command",
         "workspace.read_document",

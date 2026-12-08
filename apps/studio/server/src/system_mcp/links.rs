@@ -35,6 +35,37 @@ pub fn pin_origin(text: &str, origin: &str) -> String {
         .into_owned()
 }
 
+/// Validates that `origin` is a safe HTTP(S) origin with no whitespace or markdown-breaking
+/// characters, returning it trimmed of trailing slashes.
+pub(crate) fn validated_origin(origin: &str) -> Option<&str> {
+    let trimmed = origin.trim().trim_end_matches('/');
+    if trimmed.is_empty()
+        || trimmed.contains(|c: char| {
+            c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'')
+        })
+    {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    Some(trimmed)
+}
+
+/// `{origin}/#settings` or `{origin}/#settings/{page}`: a Settings page in Hamster.
+pub(crate) fn settings(origin: &str, page: Option<&str>) -> String {
+    match page {
+        Some(page) if !page.is_empty() => format!("{origin}/#settings/{page}"),
+        _ => format!("{origin}/#settings"),
+    }
+}
+
+/// `{origin}/#settings/projects/{project}/{page}`: a project-scoped Settings page in Hamster.
+pub(crate) fn project_settings(origin: &str, project: Uuid, page: &str) -> String {
+    format!("{origin}/#settings/projects/{project}/{page}")
+}
+
 /// `{origin}/projects/{project}/knowledge/{id}`: the document's current version. A link never pins
 /// a revision: the page's version history makes a link to one version on purpose.
 pub(crate) fn document(origin: &str, project: Uuid, id: &str) -> String {

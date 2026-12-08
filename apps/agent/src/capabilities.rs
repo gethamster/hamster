@@ -85,6 +85,7 @@ pub fn capability_effect(capability: &str) -> Effect {
                 | "media.read"
                 | "research.read"
                 | "workspace.orient"
+                | "workspace.setup_help"
                 | "signals.inspect"
                 | "signals.lookup_error"
                 | "workspace.context"
@@ -753,6 +754,15 @@ fn native_tool_definitions(
         Orientation,
         "Read an authorized project, thread, document, revision or event page. Do not infer completion from missing evidence."
     );
+    if !crate::minion::thread_minion() {
+        tool!(
+            SetupHelpQuery,
+            "workspace_setup_help",
+            "workspace.setup_help",
+            Orientation,
+            "Return clickable Hamster Settings links and step-by-step instructions for workspace setup topics: slack, agent_kit (or claude_code, codex, cursor, antigravity), invite (or members, access), models, webhooks, or source. Omit topic for an overview of all setup links. Use this whenever a member asks how to connect Slack or a local coding agent, invite teammates, grant access, configure models or webhooks, or find Settings."
+        );
+    }
     tool!(
         SignalsInvestigation,
         "signals_investigate",
@@ -876,6 +886,11 @@ mod schema_roots {
                 "all variants selectable"
             );
         }
+        let setup_help = object_root(
+            serde_json::to_value(schemars::schema_for!(SetupHelpQuery)).unwrap(),
+        );
+        assert_eq!(setup_help["type"], "object");
+        assert!(setup_help["properties"].get("topic").is_some());
     }
 }
 
@@ -964,6 +979,8 @@ mod chief_catalog_tests {
         assert_eq!(capability_effect("web.fetch"), Effect::Read);
         assert!(tools.contains_key("comment_thread"));
         assert!(tools.contains_key("team_status"));
+        assert!(tools.contains_key("workspace_setup_help"));
+        assert_eq!(capability_effect("workspace.setup_help"), Effect::Read);
         for source_tool in [
             "source_readiness",
             "source_repositories_list",
