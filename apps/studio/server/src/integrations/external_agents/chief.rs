@@ -504,6 +504,33 @@ pub(super) fn failed_error(failed: &TurnFailure) -> Value {
     json!({"code":-32000,"message":failed.sentence_with_id(),"failure":failed.to_json()})
 }
 
+/// Tool calls declared by one transcript event: either streaming argument deltas
+/// (`action.input.appended`) or complete tool requests (`actions.requested`, which Adam emits
+/// even for zero-argument tools and non-streaming providers).
+fn event_tools(event: &Value) -> Vec<(&str, Option<&Value>)> {
+    match event["type"].as_str() {
+        Some("action.input.appended") => event["data"]["name"]
+            .as_str()
+            .or(event["data"]["toolName"].as_str())
+            .map(|tool| vec![(tool, None)])
+            .unwrap_or_default(),
+        Some("actions.requested") => event["data"]["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|action| {
+                let tool = if action["kind"].as_str() == Some("load-skill") {
+                    "load_skill"
+                } else {
+                    action["toolName"].as_str().or(action["name"].as_str())?
+                };
+                Some((tool, action.get("input")))
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// What a working turn has done so far, so a client that gets `working` back still learns
 /// the ask was accepted and is moving: completed steps and the most recent tools run.
 /// Tool names are Studio's identifiers, not agent-written text.
@@ -512,25 +539,41 @@ pub(super) fn progress(turn: &[Value]) -> Value {
         .iter()
         .filter(|e| e["type"] == "step.completed")
         .count();
-    let mut recent: Vec<&str> = turn
+    let mut calls: Vec<(&str, Option<&Value>)> = Vec::new();
+    for event in turn {
+        for (tool, input) in event_tools(event) {
+            // Avoid duplicating a tool when both `action.input.appended` and `actions.requested`
+            // describe the same call; keep the input from `actions.requested`.
+            if let Some(last) = calls.last_mut()
+                && last.0 == tool
+                && last.1.is_none()
+                && input.is_some()
+            {
+                last.1 = input;
+                continue;
+            }
+            calls.push((tool, input));
+        }
+    }
+    let recent: Vec<&str> = calls
         .iter()
         .rev()
-        .filter(|e| e["type"] == "action.input.appended")
-        .filter_map(|e| {
-            e["data"]["name"]
-                .as_str()
-                .or(e["data"]["toolName"].as_str())
-        })
         .take(3)
+        .map(|(tool, _)| *tool)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
         .collect();
-    recent.reverse();
-    let mut summary = match (!turn.is_empty(), recent.last()) {
+    let last = calls.last().copied();
+    let mut summary = match (!turn.is_empty(), last) {
         (false, _) => "Chief has your ask and is starting on it.".to_owned(),
         (true, None) => "Chief is thinking about your ask.".to_owned(),
-        (true, Some(last)) if steps == 0 => format!("Chief is {}.", activity(last)),
-        (true, Some(last)) => format!(
+        (true, Some((tool, input))) if steps == 0 => {
+            format!("Chief is {}.", activity_for(tool, input))
+        }
+        (true, Some((tool, input))) => format!(
             "Chief is {}, {steps} {} in.",
-            activity(last),
+            activity_for(tool, input),
             if steps == 1 { "step" } else { "steps" }
         ),
     };
@@ -539,33 +582,47 @@ pub(super) fn progress(turn: &[Value]) -> Value {
 }
 
 /// What a tool the agent runs is doing, in plain words.
-fn activity(tool: &str) -> String {
-    match tool.trim_start_matches("system_") {
+fn activity_for(tool: &str, input: Option<&Value>) -> String {
+    let name = tool.trim_start_matches("system_");
+    if name == "context" {
+        return match input.and_then(|v| v["kind"].as_str()) {
+            Some("threads") => "reading open threads".into(),
+            Some("thread") => "reading thread details".into(),
+            Some("project") => "checking project details".into(),
+            Some("document" | "revision") => "reading a project document".into(),
+            Some("events") => "checking recent activity".into(),
+            _ => "checking your team's existing decisions".into(),
+        };
+    }
+    match name {
         "orient" => "reading your project to get oriented".into(),
         "load_skill" => "reading its guide for this kind of work".into(),
-        "context" | "knowledge_context" | "decisions_list" | "decision_record" => {
-            "checking your team's existing decisions".into()
-        }
+        "knowledge_context" => "searching project knowledge".into(),
+        "decisions_list" | "decision_record" => "checking your team's existing decisions".into(),
         "feature_context" | "knowledge_neighbors" => "reading related knowledge".into(),
         "knowledge_files" => "reading and publishing your project's knowledge".into(),
+        "media_files" => "inspecting attached media".into(),
         "write_file" | "edit_file" => "drafting documents".into(),
         "read_file" | "list_files" | "glob" | "grep" => "reading files".into(),
-        "memory_search" => "checking team memory".into(),
+        "memory_search" | "memory_remember" | "memory_forget" => "checking team memory".into(),
         "research_list" => "checking your project's repositories".into(),
         "research_search" => "searching your project's code".into(),
         "research_read" => "reading your project's code".into(),
-        "research_fetch" => "reading a registered source".into(),
+        "research_fetch" | "fetch_url" => "reading a registered source".into(),
+        "search_web" => "searching the web".into(),
         "source_readiness"
         | "source_repositories_list"
         | "source_repositories_select"
-        | "source_repositories_new" => {
-            "checking your project's repositories".into()
-        }
+        | "source_repositories_new" => "checking your project's repositories".into(),
         "people_list" | "teammate_prepare" => "checking who is on your team".into(),
         "terminology_check" | "vocabulary_correct" => "checking your team's terms".into(),
         "repositories_list" | "repository_checkout" => "looking at your code".into(),
         "team_question" | "ask_question" => "preparing a question for you".into(),
         "create_thread" => "starting a thread for the work".into(),
+        "message_thread" | "comment_thread" | "stop_thread" | "team_status" | "pickup_comment" => {
+            "checking thread status".into()
+        }
+        "clock" => "checking the current time".into(),
         "bash" => "working in its workspace".into(),
         "signals_inspect" | "signals_investigate" => "checking your project's telemetry".into(),
         "signals_lookup_error" => "looking up an error record".into(),
@@ -1239,13 +1296,8 @@ pub(super) fn signal(events: &[Value]) -> Signal {
     let activity = events
         .iter()
         .rev()
-        .filter(|e| e["type"] == "action.input.appended")
-        .find_map(|e| {
-            e["data"]["toolName"]
-                .as_str()
-                .or(e["data"]["name"].as_str())
-        })
-        .map(|tool| format!("Chief is running {tool}."));
+        .find_map(|e| event_tools(e).into_iter().next_back())
+        .map(|(tool, _)| format!("Chief is running {tool}."));
     Signal::Moved { decisive, activity }
 }
 
@@ -1973,6 +2025,32 @@ mod tests {
             super::progress(&drafting)["summary"],
             "Chief is reading and publishing your project's knowledge, 1 step in. So far it has published 2 documents (Water by bed, Harvest window)."
         );
+        // Zero-arg tools and non-streaming providers emit `actions.requested` without
+        // `action.input.appended`; `context` uses its `kind` to describe what it is reading.
+        let requested = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"actions.requested","data":{"actions":[{"kind":"tool-call","toolName":"orient","input":{}}]}}),
+            json!({"type":"step.completed"}),
+            json!({"type":"action.input.appended","data":{"toolName":"context"}}),
+            json!({"type":"actions.requested","data":{"actions":[{"kind":"tool-call","toolName":"context","input":{"kind":"threads"}}]}}),
+        ];
+        let requested_progress = super::progress(&requested);
+        assert_eq!(
+            requested_progress["recentTools"],
+            json!(["orient", "context"])
+        );
+        assert_eq!(
+            requested_progress["summary"],
+            "Chief is reading open threads, 1 step in."
+        );
+        let load_skill = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"actions.requested","data":{"actions":[{"kind":"load-skill","input":{"name":"triage"}}]}}),
+        ];
+        assert_eq!(
+            super::progress(&load_skill)["summary"],
+            "Chief is reading its guide for this kind of work."
+        );
     }
 
     #[test]
@@ -2511,6 +2589,16 @@ mod tests {
             Signal::Moved {
                 decisive: false,
                 activity: Some("Chief is running orient.".into())
+            }
+        );
+        assert_eq!(
+            signal(&[
+                json!({"type":"step.started"}),
+                json!({"type":"actions.requested","data":{"actions":[{"kind":"tool-call","toolName":"source_readiness","input":{}}]}}),
+            ]),
+            Signal::Moved {
+                decisive: false,
+                activity: Some("Chief is running source_readiness.".into())
             }
         );
         for decisive in ["session.waiting", "turn.failed", "input.requested"] {

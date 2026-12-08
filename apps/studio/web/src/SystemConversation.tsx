@@ -11,6 +11,7 @@ import { EmptyList } from "./components/EmptyList";
 import { useMissingChiefModel } from "./useFirstModelChoice";
 import { noModelNoticeMessage } from "./first-model.mjs";
 import { dismissQuestion, useChiefConversations, useEndedQuestions } from "./chief/chief-conversations";
+import { useChiefProgressLabel } from "./chief/chief-progress";
 import { starterLabel } from "./chief-search.mjs";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
@@ -542,6 +543,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   // The early card answers the message on its own until Chief replies: no progress line, and no
   // line saying Chief's workspace is still starting, under it. Other errors still show.
   const cardQuiet=earlyCardQuiet(earlyCard,messages);
+  const ownProgressLabel=useChiefProgressLabel(ownStatus.working&&!stalled&&!cardQuiet,ownStatus.label);
   const cardTargetIndex=cardView?.slot==="placed"
     ?(cardView.card.assistantId!==undefined
       ?messages.findIndex(message=>message.id===cardView.card.assistantId)
@@ -645,7 +647,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           <FailedTurn message={turnError||deliveryError}/>
           {accessError&&<p role="alert">{accessError}</p>}
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
-          {ownStatus.working&&!stalled&&!cardQuiet&&<ThreadActivityIndicator surface="chief-response" animate label={ownStatus.label}/>}
+          {ownStatus.working&&!stalled&&!cardQuiet&&<ThreadActivityIndicator surface="chief-response" animate label={ownProgressLabel}/>}
           {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label={`Reconnecting to ${PRODUCT_NAME}…`}/>}
           <IntelligenceInbox
             conversationId={conversationId||undefined}

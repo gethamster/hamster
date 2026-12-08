@@ -4,20 +4,32 @@ export const AGENT_WORKING_LABEL='Working on it…';
 /** What a failed turn says when its event carries no sentence of its own. */
 export const STOPPED_TURN='The agent stopped before it finished. Send your message again.';
 /** Readable per-tool progress label matching the MCP Chief progress phrases (`external_agents/chief.rs`). */
-export function toolProgressLabel(tool:unknown):string|null {
+export function toolProgressLabel(tool:unknown,input?:unknown):string|null {
   if(typeof tool!=="string")return null;
   const name=tool.trim().replace(/^system_/,"");
   if(!name)return null;
+  if(name==="context"){
+    const kind=input&&typeof input==="object"?(input as {kind?:unknown}).kind:undefined;
+    switch(kind){
+      case "threads": return "Reading open threads…";
+      case "thread": return "Reading thread details…";
+      case "project": return "Checking project details…";
+      case "document":
+      case "revision": return "Reading a project document…";
+      case "events": return "Checking recent activity…";
+      default: return "Checking your team’s existing decisions…";
+    }
+  }
   switch(name){
     case "orient": return "Reading your project to get oriented…";
     case "load_skill": return "Reading its guide for this kind of work…";
-    case "context":
-    case "knowledge_context":
+    case "knowledge_context": return "Searching project knowledge…";
     case "decisions_list":
     case "decision_record": return "Checking your team’s existing decisions…";
     case "feature_context":
     case "knowledge_neighbors": return "Reading related knowledge…";
     case "knowledge_files": return "Reading and publishing your project’s knowledge…";
+    case "media_files": return "Inspecting attached media…";
     case "write_file":
     case "edit_file": return "Drafting documents…";
     case "read_file":
@@ -34,21 +46,30 @@ export function toolProgressLabel(tool:unknown):string|null {
     case "source_repositories_new": return "Preparing your new repository…";
     case "research_search": return "Searching your project’s code…";
     case "research_read": return "Reading your project’s code…";
-    case "research_fetch": return "Reading a registered source…";
+    case "research_fetch":
+    case "fetch_url": return "Reading a registered source…";
+    case "search_web": return "Searching the web…";
     case "people_list":
     case "teammate_prepare": return "Checking who is on your team…";
     case "terminology_check":
     case "vocabulary_correct": return "Checking your team’s terms…";
     case "repositories_list":
     case "repository_checkout": return "Looking at your code…";
+    case "restore_code_checkpoint": return "Restoring code checkpoint…";
+    case "repository_submit": return "Submitting changes for review…";
     case "team_question":
     case "ask_question": return "Preparing a question for you…";
     case "create_thread": return "Starting a thread for the work…";
+    case "team_progress": return "Updating thread progress…";
+    case "delivery_run": return "Running delivery work…";
+    case "coding_session": return "Checking the coding session…";
+    case "team_complete": return "Completing thread delivery…";
     case "message_thread":
     case "comment_thread":
     case "stop_thread":
     case "team_status":
     case "pickup_comment": return "Checking thread status…";
+    case "clock": return "Checking the current time…";
     case "bash": return "Working in its workspace…";
     case "signals_inspect":
     case "signals_investigate": return "Checking your project’s telemetry…";
@@ -56,10 +77,23 @@ export function toolProgressLabel(tool:unknown):string|null {
     default: return null;
   }
 }
+const TERMINAL_FINISH_REASONS=new Set(["stop","length","content-filter"]);
+function actionsRequestedLabel(actions:unknown):string|null {
+  if(!Array.isArray(actions)||actions.length===0)return null;
+  for(let index=actions.length-1;index>=0;index--){
+    const action=actions[index];
+    if(!action||typeof action!=="object")continue;
+    const record=action as {kind?:unknown;toolName?:unknown;name?:unknown;input?:unknown};
+    const tool=record.kind==="load-skill"?"load_skill":record.toolName??record.name;
+    const label=toolProgressLabel(tool,record.input);
+    if(label)return label;
+  }
+  return null;
+}
 type ChiefSession={terminal:boolean;waiting:boolean;active:Set<string>;completed:Set<string>;streaming:Set<string>;stage:string};
 export type ChiefResponseObservation={sessionId?:string;sessions:Map<string,ChiefSession>};
 export type ChiefResponseContact={down:boolean;receivedAt:number|null;accessStatus:number|null};
-type ChiefEvent={type?:string;$eve?:unknown;data?:{sessionId?:unknown;turnId?:unknown;messageDelta?:unknown;message?:unknown;name?:unknown;toolName?:unknown}|null};
+type ChiefEvent={type?:string;$eve?:unknown;data?:{sessionId?:unknown;turnId?:unknown;messageDelta?:unknown;message?:unknown;finishReason?:unknown;name?:unknown;toolName?:unknown;actions?:unknown}|null};
 function runtimeId(value:unknown):value is string {
   return typeof value==="string"&&!!value.trim();
 }
@@ -119,9 +153,15 @@ export function observeChiefResponse(events:ChiefEvent[],previous?:ChiefResponse
     if(!value.active.has(data.turnId))continue;
     if(["reasoning.appended","reasoning.completed"].includes(event.type)){value.waiting=false;value.streaming.delete(data.turnId);value.stage="Thinking…";}
     if(event.type==="action.input.appended"||event.type==="action.started"){value.waiting=false;value.streaming.delete(data.turnId);value.stage=toolProgressLabel(data.name??data.toolName)??AGENT_WORKING_LABEL;}
+    if(event.type==="actions.requested"){value.waiting=false;value.streaming.delete(data.turnId);value.stage=actionsRequestedLabel(data.actions)??AGENT_WORKING_LABEL;}
     if(["step.started","action.result","action.completed"].includes(event.type)){value.waiting=false;value.streaming.delete(data.turnId);value.stage=AGENT_WORKING_LABEL;}
     if(event.type==="message.appended"&&hasVisibleText(data.messageDelta)){value.waiting=false;value.streaming.add(data.turnId);value.stage=AGENT_WORKING_LABEL;}
-    if(event.type==="message.completed"&&hasVisibleText(data.message)){value.waiting=false;value.streaming.add(data.turnId);value.stage=AGENT_WORKING_LABEL;}
+    if(event.type==="message.completed"){
+      if(typeof data.finishReason==="string"&&TERMINAL_FINISH_REASONS.has(data.finishReason)){
+        value.completed.add(data.turnId);value.active.delete(data.turnId);value.streaming.delete(data.turnId);value.stage=AGENT_WORKING_LABEL;continue;
+      }
+      if(hasVisibleText(data.message)){value.waiting=false;value.streaming.add(data.turnId);value.stage=AGENT_WORKING_LABEL;}
+    }
   }
   return {sessionId:sessionId===null?undefined:runtimeId(sessionId)?sessionId:session,sessions};
 }
