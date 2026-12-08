@@ -1015,3 +1015,48 @@ test("only a host that lists its display modes without fullscreen grows a list i
     assert.equal(expandsInPlace(host), false, JSON.stringify(host));
   }
 });
+
+test("source card shapes connected repositories, disconnected fallback, safe URL, and drops secrets", () => {
+  const connected = cardModel("source", {
+    structuredContent: {
+      provider: "github",
+      connected: true,
+      ready: true,
+      repositories: [
+        { fullName: "acme/api", baseBranch: "main", private: true, token: "ghs_secret", oauthUrl: "https://github.com/login/oauth?state=1" },
+        { fullName: "acme/web", defaultBranch: "trunk", private: false },
+      ],
+      studioUrl: "https://foundry.tryhamster.dev/#settings/projects/p-1/source",
+      accessToken: "secret-should-not-leak",
+    },
+  });
+  assert.deepEqual(connected, {
+    kind: "source",
+    provider: "github",
+    connected: true,
+    ready: true,
+    statusLabel: "Connected",
+    summary: "",
+    repositories: [
+      { fullName: "acme/api", baseBranch: "main", private: true },
+      { fullName: "acme/web", baseBranch: "trunk", private: false },
+    ],
+    actionLabel: "Open in Hamster",
+    studioUrl: "https://foundry.tryhamster.dev/#settings/projects/p-1/source",
+  });
+  assert.equal(JSON.stringify(connected).includes("secret"), false);
+  assert.equal(JSON.stringify(connected).includes("oauth"), false);
+
+  const disconnected = cardModel("github", {
+    structuredContent: {
+      provider: "github",
+      connected: false,
+      repositories: [],
+      studioUrl: "javascript:alert(1)",
+    },
+  });
+  assert.equal(disconnected.kind, "source");
+  assert.equal(disconnected.statusLabel, "Not connected");
+  assert.equal(disconnected.actionLabel, "Connect GitHub");
+  assert.equal(disconnected.studioUrl, "");
+});

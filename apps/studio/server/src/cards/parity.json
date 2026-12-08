@@ -4,7 +4,7 @@
     "decisions": {
       "mcpCardView": "native",
       "studioWebChief": "native",
-      "slack": "link_only",
+      "slack": "native",
       "draw": "open",
       "webSurface": "inline"
     },
@@ -32,7 +32,7 @@
     "guidance": {
       "mcpCardView": "native",
       "studioWebChief": "native",
-      "slack": "link_only",
+      "slack": "native",
       "draw": "open",
       "webSurface": "inline"
     },
@@ -58,7 +58,7 @@
       "webSurface": "inbox"
     },
     "source": {
-      "mcpCardView": "link_only",
+      "mcpCardView": "native",
       "studioWebChief": "native",
       "slack": "native",
       "draw": "act",

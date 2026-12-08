@@ -124,17 +124,30 @@ pub fn descriptor_for_capability(
     origin: &str,
     project_id: Option<Uuid>,
 ) -> Option<Descriptor> {
+    descriptor_for_capability_for_actor(capability, result, origin, project_id, None)
+}
+
+/// Like [`descriptor_for_capability`], with an explicit server-checked `can_decide` hint for the
+/// acting member (used on `knowledge.get` where the raw capability output does not carry
+/// `canDecide`). Execution always re-checks the member's grant at the exact revision.
+pub fn descriptor_for_capability_for_actor(
+    capability: &str,
+    result: &Value,
+    origin: &str,
+    project_id: Option<Uuid>,
+    can_decide: Option<bool>,
+) -> Option<Descriptor> {
     let origin = normalized_origin(origin)?;
     match capability {
         "collaboration.decisions" => build_decisions(result, origin, project_id),
-        "knowledge.decide" => build_decision(result, origin, project_id),
+        "knowledge.decide" => build_decision(result, origin, project_id, can_decide),
         "knowledge.get" => {
             let doc = result.get("document")?;
             let is_decision = doc.get("standing").and_then(Value::as_str).is_some()
                 || doc.get("kind").and_then(Value::as_str) == Some("decision")
                 || doc.get("type").and_then(Value::as_str) == Some("decision");
             if is_decision {
-                build_decision(result, origin, project_id)
+                build_decision(result, origin, project_id, can_decide)
             } else {
                 None
             }
@@ -292,11 +305,20 @@ fn build_decisions(result: &Value, origin: &str, project_id: Option<Uuid>) -> Op
     )
 }
 
-fn build_decision(result: &Value, origin: &str, project_id: Option<Uuid>) -> Option<Descriptor> {
+fn build_decision(
+    result: &Value,
+    origin: &str,
+    project_id: Option<Uuid>,
+    can_decide: Option<bool>,
+) -> Option<Descriptor> {
     let doc = result.get("document").unwrap_or(result);
     let doc_id = non_empty_str(&doc["id"])
         .or_else(|| non_empty_str(&result["documentId"]))
         .unwrap_or_default();
+    let revision = non_empty_str(&result["revision"])
+        .or_else(|| non_empty_str(&doc["revision"]))
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .map(|u| u.to_string());
     let title = non_empty_str(&doc["title"])
         .or_else(|| non_empty_str(&result["title"]))
         .unwrap_or("Decision");
@@ -333,6 +355,9 @@ fn build_decision(result: &Value, origin: &str, project_id: Option<Uuid>) -> Opt
         "title": truncate_text(title, 140),
         "standing": standing,
     });
+    if let Some(ref rev) = revision {
+        data["revision"] = json!(rev);
+    }
     if let Some(path) = non_empty_str(&doc["path"]) {
         data["path"] = json!(path);
     }
@@ -340,15 +365,24 @@ fn build_decision(result: &Value, origin: &str, project_id: Option<Uuid>) -> Opt
         data["rationale"] = json!(truncate_text(text, MAX_SUMMARY_CHARS));
     }
 
+    // Actions describe intent only: the server always re-checks member approve permission
+    // at the exact `revision` on execution. Only emit interactive actions when both
+    // `documentId` and `revision` are valid UUIDs so a stale click can never run unpinned.
     let mut actions = Vec::new();
-    if standing.eq_ignore_ascii_case("proposed") && Uuid::parse_str(doc_id).is_ok() {
-        let allowed = doc["canDecide"].as_bool().unwrap_or(false);
+    if standing.eq_ignore_ascii_case("proposed")
+        && Uuid::parse_str(doc_id).is_ok()
+        && let Some(ref rev) = revision
+    {
+        let allowed = can_decide
+            .or_else(|| doc["canDecide"].as_bool())
+            .or_else(|| result["canDecide"].as_bool())
+            .unwrap_or(false);
         actions.push(Action {
             id: "accept".into(),
             label: "Accept".into(),
             style: ActionStyle::Primary,
             operation: "knowledge.decide".into(),
-            arguments: json!({"documentId": doc_id, "action": "accept"}),
+            arguments: json!({"documentId": doc_id, "revision": rev, "action": "accept"}),
             needs: TrustNeed::Decide,
             allowed,
         });
@@ -357,7 +391,7 @@ fn build_decision(result: &Value, origin: &str, project_id: Option<Uuid>) -> Opt
             label: "Reject".into(),
             style: ActionStyle::Secondary,
             operation: "knowledge.decide".into(),
-            arguments: json!({"documentId": doc_id, "action": "reject"}),
+            arguments: json!({"documentId": doc_id, "revision": rev, "action": "reject"}),
             needs: TrustNeed::Decide,
             allowed,
         });
@@ -836,9 +870,11 @@ mod tests {
         assert_eq!(decisions.data["items"][0]["title"], "Card parity");
 
         // 2. decision
+        let rev_id = Uuid::new_v4();
         let decision = descriptor_for_capability(
             "knowledge.get",
             &json!({
+                "revision": rev_id,
                 "document": {
                     "id": doc_id,
                     "title": "Use unified descriptor",
@@ -853,9 +889,20 @@ mod tests {
         .expect("decision descriptor");
         assert_eq!(decision.kind, CardKind::Decision);
         assert_eq!(decision.draw, Some(DrawReason::Act));
+        assert_eq!(decision.data["revision"], rev_id.to_string());
         assert_eq!(decision.actions.len(), 2);
+        assert_eq!(decision.actions[0].id, "accept");
         assert_eq!(decision.actions[0].needs, TrustNeed::Decide);
         assert!(decision.actions[0].allowed);
+        assert_eq!(decision.actions[0].arguments["documentId"], doc_id.to_string());
+        assert_eq!(decision.actions[0].arguments["revision"], rev_id.to_string());
+        assert_eq!(decision.actions[0].arguments["action"], "accept");
+        assert_eq!(decision.actions[1].id, "reject");
+        assert_eq!(decision.actions[1].needs, TrustNeed::Decide);
+        assert!(decision.actions[1].allowed);
+        assert_eq!(decision.actions[1].arguments["documentId"], doc_id.to_string());
+        assert_eq!(decision.actions[1].arguments["revision"], rev_id.to_string());
+        assert_eq!(decision.actions[1].arguments["action"], "reject");
 
         // 3. thread
         let thread = descriptor_for_capability(
@@ -983,5 +1030,84 @@ mod tests {
         )
         .expect("decisions descriptor");
         assert!(decisions.data["items"][0].get("studioUrl").is_none());
+    }
+
+    #[test]
+    fn decision_actions_require_valid_revision_and_respect_actor_permission() {
+        let project = Uuid::new_v4();
+        let doc_id = Uuid::new_v4();
+        let rev_id = Uuid::new_v4();
+
+        // Missing revision omits interactive accept/reject so clicks cannot fire unpinned.
+        let no_rev = descriptor_for_capability_for_actor(
+            "knowledge.get",
+            &json!({
+                "document": {
+                    "id": doc_id,
+                    "title": "Needs revision",
+                    "standing": "proposed"
+                }
+            }),
+            ORIGIN,
+            Some(project),
+            Some(true),
+        )
+        .expect("decision descriptor without revision");
+        assert!(no_rev.actions.is_empty());
+
+        // Non-UUID revision also omits interactive accept/reject.
+        let bad_rev = descriptor_for_capability_for_actor(
+            "knowledge.get",
+            &json!({
+                "revision": "not-a-uuid",
+                "document": {
+                    "id": doc_id,
+                    "title": "Bad revision",
+                    "standing": "proposed"
+                }
+            }),
+            ORIGIN,
+            Some(project),
+            Some(true),
+        )
+        .expect("decision descriptor with invalid revision");
+        assert!(bad_rev.actions.is_empty());
+
+        // Valid revision with actor lacking approve permission sets allowed: false.
+        let denied = descriptor_for_capability_for_actor(
+            "knowledge.get",
+            &json!({
+                "revision": rev_id,
+                "document": {
+                    "id": doc_id,
+                    "title": "Viewer cannot decide",
+                    "standing": "proposed"
+                }
+            }),
+            ORIGIN,
+            Some(project),
+            Some(false),
+        )
+        .expect("denied decision descriptor");
+        assert_eq!(denied.actions.len(), 2);
+        assert!(denied.actions.iter().all(|a| !a.allowed && a.needs == TrustNeed::Decide));
+
+        // Already-accepted decision emits no accept/reject actions.
+        let accepted = descriptor_for_capability_for_actor(
+            "knowledge.get",
+            &json!({
+                "revision": rev_id,
+                "document": {
+                    "id": doc_id,
+                    "title": "Already accepted",
+                    "standing": "accepted"
+                }
+            }),
+            ORIGIN,
+            Some(project),
+            Some(true),
+        )
+        .expect("accepted decision descriptor");
+        assert!(accepted.actions.is_empty());
     }
 }

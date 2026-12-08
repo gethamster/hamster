@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
   CheckCircle2,
@@ -9,6 +9,10 @@ import {
   MessageSquare,
   Scale,
 } from "lucide-react";
+import { ApiError, operationId, post } from "../../api";
+import { userMessage } from "../../api-errors.mjs";
+import { Button } from "../../components/ui/button";
+import { Input } from "../../components/ui/input";
 import {
   isSafeCardUrl,
   type InlineCard as Descriptor,
@@ -66,7 +70,7 @@ function toneClasses(tone?: string): string {
 function StatusBadge({ label, tone }: { label: string; tone?: string }) {
   return (
     <span
-      className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 ${toneClasses(tone ?? label)}`}
+      className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-xs font-medium leading-4 ${toneClasses(tone ?? label)}`}
     >
       {label}
     </span>
@@ -97,6 +101,7 @@ function CardShell({
   icon,
   title,
   status,
+  headerActions,
   link,
   extraLink,
   children,
@@ -105,6 +110,7 @@ function CardShell({
   icon: ReactNode;
   title: string;
   status?: InlineCardStatus;
+  headerActions?: ReactNode;
   link?: InlineCardLink;
   extraLink?: InlineCardLink;
   children?: ReactNode;
@@ -122,7 +128,8 @@ function CardShell({
           <span className="truncate font-medium text-foreground">{title}</span>
           {status?.label && <StatusBadge label={status.label} tone={status.tone} />}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {headerActions}
           {extraLink && <ActionLink link={extraLink} secondary />}
           {link && <ActionLink link={link} />}
         </div>
@@ -150,7 +157,7 @@ function RowLink({
     <>
       <div className="min-w-0 flex-1">
         <div className="truncate text-xs font-medium text-foreground">{title}</div>
-        {subtitle && <div className="truncate text-[11px] text-muted-foreground">{subtitle}</div>}
+        {subtitle && <div className="truncate text-xs text-muted-foreground">{subtitle}</div>}
       </div>
       {badge && <StatusBadge label={badge} tone={badgeTone} />}
     </>
@@ -221,15 +228,171 @@ export function DecisionsCard({ card }: { card: Descriptor }) {
   );
 }
 
-export function DecisionCard({ card }: { card: Descriptor }) {
+type DecisionActionTarget = {
+  documentId: string;
+  revision: string;
+  label: string;
+};
+
+function decisionActionTarget(
+  card: Descriptor,
+  actionName: "accept" | "reject",
+): DecisionActionTarget | undefined {
+  const match = (card.actions ?? []).find(
+    (action) =>
+      action.allowed === true &&
+      action.operation === "knowledge.decide" &&
+      (action.id === actionName || action.arguments?.action === actionName),
+  );
+  if (!match) return undefined;
+  const documentId = textOf(match.arguments?.documentId);
+  const revision = textOf(match.arguments?.revision);
+  if (!documentId || !revision) return undefined;
+  return {
+    documentId,
+    revision,
+    label: match.label?.trim() || (actionName === "accept" ? "Accept" : "Reject"),
+  };
+}
+
+export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?: string }) {
   const link = safeLink(card.link);
   const standing = textOf(card.data?.standing);
   const rationale = textOf(card.data?.rationale) ?? card.summary?.trim();
   const path = textOf(card.data?.path);
+
+  const acceptTarget = decisionActionTarget(card, "accept");
+  const rejectTarget = decisionActionTarget(card, "reject");
+  const targetKey = `${acceptTarget?.documentId ?? rejectTarget?.documentId ?? ""}:${acceptTarget?.revision ?? rejectTarget?.revision ?? ""}`;
+
+  const [busyAction, setBusyAction] = useState<"accept" | "reject" | null>(null);
+  const [settled, setSettled] = useState<"accepted" | "rejected" | null>(null);
+  const [stale, setStale] = useState(false);
+  const [confirmingReject, setConfirmingReject] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
+  const [error, setError] = useState("");
+  const pendingOp = useRef<{ key: string; id: string } | null>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setBusyAction(null);
+    setSettled(null);
+    setStale(false);
+    setConfirmingReject(false);
+    setRejectReason("");
+    setError("");
+    pendingOp.current = null;
+  }, [targetKey]);
+
   if (!card.title && !rationale && !standing) return <LinkCard card={card} />;
 
-  const status = card.status ?? (standing ? { label: standing, tone: standing } : undefined);
-  const allowedActions = (card.actions ?? []).filter((a) => a.allowed);
+  const isProposed =
+    standing?.toLowerCase() === "proposed" ||
+    (!standing && card.status?.label?.toLowerCase() === "proposed");
+  const effectiveProjectId = textOf(card.projectId) ?? textOf(projectId);
+  const canAct =
+    isProposed &&
+    !settled &&
+    !stale &&
+    !!effectiveProjectId &&
+    (!!acceptTarget || !!rejectTarget);
+
+  const status: InlineCardStatus | undefined =
+    settled === "accepted"
+      ? { label: "Accepted", tone: "success" }
+      : settled === "rejected"
+        ? { label: "Rejected", tone: "danger" }
+        : card.status ?? (standing ? { label: standing, tone: standing } : undefined);
+
+  async function submitDecision(action: "accept" | "reject", rationaleText: string) {
+    const target = action === "accept" ? acceptTarget : rejectTarget;
+    if (!effectiveProjectId || !target || busyAction || settled || stale) return;
+    const opKey = `${target.documentId}:${target.revision}:${action}`;
+    if (pendingOp.current?.key !== opKey) {
+      pendingOp.current = { key: opKey, id: operationId() };
+    }
+    const opId = pendingOp.current.id;
+    setBusyAction(action);
+    setError("");
+    try {
+      const response = await post<{ revision: string | null; action?: string }>(
+        `/api/v1/projects/${encodeURIComponent(effectiveProjectId)}/knowledge/decisions`,
+        {
+          operationId: opId,
+          fileId: target.documentId,
+          revision: target.revision,
+          action,
+          rationale: rationaleText.trim(),
+        },
+      );
+      if (!mounted.current) return;
+      pendingOp.current = null;
+      setConfirmingReject(false);
+      setRejectReason("");
+      const recorded = response?.action?.toLowerCase();
+      setSettled(recorded === "reject" || action === "reject" ? "rejected" : "accepted");
+    } catch (failure) {
+      if (!mounted.current) return;
+      if (failure instanceof ApiError && failure.status === 409) {
+        pendingOp.current = null;
+        setStale(true);
+        setConfirmingReject(false);
+        setError(
+          "This proposal changed or was already decided. Open it in Hamster to review the latest version.",
+        );
+      } else {
+        if (failure instanceof ApiError && failure.status >= 400 && failure.status < 500) {
+          pendingOp.current = null;
+        }
+        setError(
+          userMessage(
+            failure,
+            "Could not record your decision. Try again or open it in Hamster.",
+          ),
+        );
+      }
+    } finally {
+      if (mounted.current) setBusyAction(null);
+    }
+  }
+
+  const headerActions = canAct ? (
+    <>
+      {acceptTarget && (
+        <Button
+          type="button"
+          size="sm"
+          className="h-7 rounded-full px-2.5 text-xs"
+          disabled={busyAction !== null}
+          onClick={() => void submitDecision("accept", "")}
+        >
+          {busyAction === "accept" ? "Accepting…" : acceptTarget.label}
+        </Button>
+      )}
+      {rejectTarget && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-7 rounded-full px-2.5 text-xs"
+          disabled={busyAction !== null}
+          onClick={() => {
+            setError("");
+            setConfirmingReject((open) => !open);
+          }}
+        >
+          {busyAction === "reject" ? "Rejecting…" : rejectTarget.label}
+        </Button>
+      )}
+    </>
+  ) : undefined;
 
   return (
     <CardShell
@@ -237,18 +400,68 @@ export function DecisionCard({ card }: { card: Descriptor }) {
       icon={<Scale className="size-3.5" aria-hidden />}
       title={card.title?.trim() || textOf(card.data?.title) || "Decision"}
       status={status}
+      headerActions={headerActions}
       link={link}
     >
-      <div className="space-y-1.5">
+      <div className="space-y-2">
         {rationale && <p className="text-xs leading-relaxed text-muted-foreground">{rationale}</p>}
-        {(path || allowedActions.length > 0) && (
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-muted-foreground">
-            {path && <span className="truncate font-mono">{path}</span>}
-            {allowedActions.length > 0 && link && (
-              <span>
-                Available in Hamster: {allowedActions.map((a) => a.label).join(" / ")}
-              </span>
-            )}
+        {confirmingReject && canAct && rejectTarget && (
+          <form
+            className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-muted/40 p-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitDecision("reject", rejectReason);
+            }}
+          >
+            <Input
+              type="text"
+              value={rejectReason}
+              onChange={(event) => setRejectReason(event.target.value)}
+              placeholder="Optional reason for rejecting…"
+              maxLength={400}
+              disabled={busyAction !== null}
+              aria-label="Reason for rejecting"
+              className="h-7 min-w-44 flex-1 text-xs"
+            />
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="submit"
+                size="sm"
+                variant="destructive"
+                className="h-7 rounded-full px-2.5 text-xs"
+                disabled={busyAction !== null}
+              >
+                {busyAction === "reject" ? "Rejecting…" : "Confirm reject"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 rounded-full px-2 text-xs"
+                disabled={busyAction !== null}
+                onClick={() => {
+                  setConfirmingReject(false);
+                  setRejectReason("");
+                }}
+              >
+                Cancel
+              </Button>
+            </div>
+          </form>
+        )}
+        {error && (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        )}
+        {settled && (
+          <p role="status" className="text-xs text-muted-foreground">
+            {settled === "accepted" ? "Decision accepted." : "Decision rejected."}
+          </p>
+        )}
+        {path && (
+          <div className="pt-0.5 text-xs text-muted-foreground">
+            <span className="truncate font-mono">{path}</span>
           </div>
         )}
       </div>
@@ -320,7 +533,7 @@ export function ThreadCard({ card }: { card: Descriptor }) {
       <div className="space-y-1">
         {progress && <p className="text-xs leading-relaxed text-muted-foreground">{progress}</p>}
         {phase && phase !== state && (
-          <div className="text-[11px] text-muted-foreground">Stage: {phase}</div>
+          <div className="text-xs text-muted-foreground">Stage: {phase}</div>
         )}
       </div>
     </CardShell>
@@ -425,7 +638,7 @@ export function MessageCard({ card }: { card: Descriptor }) {
       link={link}
     >
       <div className="space-y-1">
-        {recipient && <div className="text-[11px] font-medium text-foreground">{recipient}</div>}
+        {recipient && <div className="text-xs font-medium text-foreground">{recipient}</div>}
         {body && <p className="text-xs leading-relaxed text-muted-foreground">{body}</p>}
       </div>
     </CardShell>
