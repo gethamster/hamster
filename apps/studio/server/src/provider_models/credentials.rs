@@ -17,6 +17,51 @@ pub(crate) async fn for_call(
         .map_err(|_| unavailable())?
 }
 const EXPORT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Catalog discovery exports only a connection this member can currently use.
+pub(super) async fn for_catalog(
+    state: &AppState,
+    user: Uuid,
+    row: &PgRow,
+) -> AppResult<Zeroizing<String>> {
+    let id: Uuid = row.get("id");
+    let revision: i64 = row.get("revision");
+    let check = async || {
+        let current = connection(state, user, id).await?;
+        if current.get::<i64, _>("revision") != revision
+            || current.get::<String, _>("library_id") != "openai-compatible"
+        {
+            return Err(AppError::Forbidden);
+        }
+        Ok(())
+    };
+    check().await?;
+    let value = tokio::time::timeout(EXPORT_LIMIT, async {
+        let path = studio_core::env::var("STUDIO_PROVIDER_CREDENTIALS_CONFIG")
+            .map_err(|_| unavailable())?;
+        let raw = tokio::fs::read(path).await.map_err(|_| unavailable())?;
+        let config: Config = serde_json::from_slice(&raw).map_err(|_| unavailable())?;
+        let primary = Primary::connect(&config).await.map_err(|_| unavailable())?;
+        let mut values = primary
+            .resolve(
+                &tenant()?,
+                &row.get::<String, _>("provider_name"),
+                &["OPENAI_API_KEY".into()],
+                config.minimum_remaining_lifetime_seconds,
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        let value = values.remove("OPENAI_API_KEY").ok_or_else(unavailable)?;
+        if value.value.is_empty() || value.value.len() > 8192 {
+            return Err(unavailable());
+        }
+        Ok(Zeroizing::new(value.value))
+    })
+    .await
+    .map_err(|_| unavailable())??;
+    check().await?;
+    Ok(value)
+}
 /// The credential authority a test's claims export from, in place of the operator's.
 #[cfg(test)]
 pub(super) static TEST_SOURCE: std::sync::Mutex<Option<std::sync::Arc<dyn Source>>> =
@@ -72,7 +117,7 @@ pub(super) async fn from_source(
     let key = match row.get::<String, _>("provider").as_str() {
         "openrouter.chat" => "OPENROUTER_API_KEY",
         "tuara.chat" => "TUARA_API_KEY",
-        "openai.responses" => "OPENAI_API_KEY",
+        "openai.responses" | "openai.chat" => "OPENAI_API_KEY",
         "anthropic.messages" => "ANTHROPIC_API_KEY",
         _ => return Err(AppError::Forbidden),
     };

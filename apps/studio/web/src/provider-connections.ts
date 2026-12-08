@@ -1,6 +1,6 @@
 import { post, request } from './api';
 export type ProviderScope = 'personal' | 'instance';
-export type ProviderField = { id: string; label: string; secret: boolean; multiline: boolean; required: boolean; defaultValue: string };
+export type ProviderField = { id: string; label: string; secret: boolean; multiline: boolean; required: boolean; choices?: {value:string;label:string}[]; defaultValue: string };
 export type ProviderMethod = { id: string; name: string; instruction: string; fields: ProviderField[]; flow?: 'credentials'|'oauth' };
 export type ProviderCapability = 'inference' | 'network' | 'build' | 'source';
 export type LibraryProvider = { capability?: ProviderCapability; id: string; name: string; category: string; slot: string; methods: ProviderMethod[] };

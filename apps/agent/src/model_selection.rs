@@ -22,6 +22,7 @@ struct Selection {
     /// The base URL of a provider whose endpoint comes from its connection
     /// (`openai-compatible`), as this sandbox reaches it.
     base_url: Option<String>,
+    transport: Option<String>,
     /// What the selected model advertises; absent when nothing advertises one.
     context_window_tokens: Option<u64>,
     /// The reasoning level Settings asks of this model; absent keeps the model's own default.
@@ -65,7 +66,7 @@ pub(crate) async fn openrouter_search_model(
                 json!({
                     "role":role(crate::minion::thread_minion()),
                     "model":{"provider":packaged.provider.name(),"modelId":packaged.model_id},
-                    "webSearchCapable":true
+                    "webSearchCapable":true,"endpointCapable":true
                 }),
             )
             .await?,
@@ -158,6 +159,7 @@ async fn resolve(
                     "model": packaged,
                     "webSearchCapable": true,
                     "packagedReasoningCapable": true,
+                    "endpointCapable": true,
                 }),
             )
             .await?,
@@ -252,7 +254,7 @@ fn compatible_selection(
         model_id: selection.model_id.clone(),
         base_url: Some(base_url.into()),
         api_key_env: Some("OPENAI_API_KEY".into()),
-        api: Some(ModelApi::ChatCompletions),
+        api: Some(compatible_api(selection)?),
         provider_options: None,
     });
     let mut chosen = selected(model, window, fallback);
@@ -261,6 +263,40 @@ fn compatible_selection(
         crate::model_broker::ask_for_output(&mut chosen, tokens);
     }
     Ok(chosen)
+}
+
+fn compatible_api(selection: &Selection) -> anyhow::Result<ModelApi> {
+    match selection.transport.as_deref().unwrap_or("chat") {
+        "chat" => Ok(ModelApi::ChatCompletions),
+        "responses" => Ok(ModelApi::Responses),
+        _ => anyhow::bail!(
+            "The selected endpoint uses an unsupported API. Reconnect it in Settings."
+        ),
+    }
+}
+
+/// A host-only descriptor distinguishes customer Responses calls from fixed OpenAI.
+/// The broker still reserves the canonical wire provider, with an explicit capability.
+struct EndpointResponses(SharedModel);
+impl adam::model::LanguageModel for EndpointResponses {
+    fn provider(&self) -> &str {
+        "openai-compatible.responses"
+    }
+    fn model_id(&self) -> &str {
+        self.0.model_id()
+    }
+    fn stream(
+        &self,
+        request: adam::model::ModelRequest,
+    ) -> adam::BoxFuture<'_, ModelResult<adam::model::ModelStream>> {
+        self.0.stream(request)
+    }
+    fn verified_terminal_usage(
+        &self,
+        part: &adam::model::ModelStreamPart,
+    ) -> Option<adam::model::ModelUsage> {
+        self.0.verified_terminal_usage(part)
+    }
 }
 
 /// The model a built-in coding session calls on the Delivery route
@@ -289,7 +325,7 @@ pub(crate) fn coding_model(selection: &serde_json::Value) -> anyhow::Result<Shar
         "anthropic" => ("anthropic", ModelApi::Messages, None),
         _ => (
             "openai",
-            ModelApi::ChatCompletions,
+            compatible_api(&selection)?,
             Some(
                 selection
                     .base_url
@@ -411,13 +447,16 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
         return codex::attached_model(instance);
     }
     let compatible = instance.provider == "openai"
-        && instance.api == Some(ModelApi::ChatCompletions)
+        && matches!(
+            instance.api,
+            Some(ModelApi::ChatCompletions | ModelApi::Responses)
+        )
         && instance
             .base_url
             .as_deref()
             .is_some_and(compatible_base_url);
     let (key, api) = match instance.provider.as_str() {
-        "openai" if compatible => ("OPENAI_API_KEY", ModelApi::ChatCompletions),
+        "openai" if compatible => ("OPENAI_API_KEY", instance.api.expect("compatible API")),
         "openrouter" => ("OPENROUTER_API_KEY", ModelApi::ChatCompletions),
         "tuara" => ("TUARA_API_KEY", ModelApi::ChatCompletions),
         "openai" => ("OPENAI_API_KEY", ModelApi::Responses),
@@ -431,11 +470,6 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
     {
         return Err(ModelError::config(
             "Selected provider descriptor does not match its attached transport.",
-        ));
-    }
-    if compatible && crate::model_broker::enabled() {
-        return Err(ModelError::config(
-            "The hosted transport does not support this selected provider.",
         ));
     }
     let auth = if crate::model_broker::enabled() {
@@ -461,6 +495,17 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
                     .with_base_url(base)
                     .with_provider(format!("{}.chat", instance.provider), &instance.provider),
             )
+        }
+        "openai" if compatible && api == ModelApi::Responses => {
+            let model: SharedModel = Arc::new(
+                OpenAiResponsesModel::new(&instance.model_id, auth)
+                    .with_base_url(instance.base_url.as_deref().unwrap_or_default()),
+            );
+            if crate::model_broker::enabled() {
+                Arc::new(EndpointResponses(model))
+            } else {
+                model
+            }
         }
         "openai" if compatible => Arc::new(
             OpenAiChatModel::new(&instance.model_id, auth)
@@ -595,6 +640,26 @@ mod advertised_window_tests {
     fn chief_names_discovery_and_a_thread_names_delivery() {
         assert_eq!(role(false), "discovery");
         assert_eq!(role(true), "delivery");
+    }
+
+    #[test]
+    fn compatible_responses_keeps_the_selected_transport_and_endpoint() {
+        let mut selection: Selection = serde_json::from_value(json!({
+            "provider":"openai-compatible", "modelId":"customer-model", "transport":"responses",
+            "baseUrl":"https://models.example/v1"
+        }))
+        .unwrap();
+        let chosen = compatible_selection(&selection, &packaged()).unwrap();
+        let StaticModel::Instance(instance) = chosen.model else {
+            panic!("explicit descriptor")
+        };
+        assert_eq!(instance.api, Some(ModelApi::Responses));
+        assert_eq!(
+            instance.base_url.as_deref(),
+            Some("https://models.example/v1")
+        );
+        selection.transport = Some("unknown".into());
+        assert!(compatible_selection(&selection, &packaged()).is_err());
     }
 
     #[test]

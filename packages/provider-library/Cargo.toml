@@ -11,10 +11,8 @@ serde_json = "1"
 url = "2"
 prost = "0.14"
 prost-reflect = { version = "0.16", features = ["serde"] }
+ipnet = "2"
 
 [build-dependencies]
 prost-build = "0.14"
 protoc-bin-vendored = "3"
-
-[dev-dependencies]
-ipnet = "2"

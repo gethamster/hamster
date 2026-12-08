@@ -41,6 +41,13 @@ pub(crate) async fn settings_for(
 ) -> AppResult<Value> {
     let rows=sqlx::query("SELECT * FROM provider_connections WHERE tenant_id=$1 AND state<>'revoked' AND (scope='instance' OR (scope='personal' AND owner_user_id=$2)) ORDER BY label,id")
         .bind(tenant()?).bind(user).fetch_all(&state.pool).await?;
+    let endpoints_available = endpoints::available().await;
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|row| {
+            endpoints_available || row.get::<String, _>("library_id") != "openai-compatible"
+        })
+        .collect();
     let (usable, other): (Vec<_>, Vec<_>) = rows
         .iter()
         .partition(|row| compatible(&row.get::<String, _>("library_id")).is_some());
@@ -304,6 +311,13 @@ pub(crate) async fn save_default(
         }
         (Some(id), Some(model)) => {
             let row = connection(state, user, id).await?;
+            if row.get::<String, _>("library_id") == "openai-compatible" {
+                endpoints::require().await?;
+                let models = endpoints::configured_models(&row.get::<Value, _>("public_config"))?;
+                if !models.is_empty() && !models.iter().any(|entry| entry["id"] == model) {
+                    return Err(invalid("Choose a model configured for this endpoint."));
+                }
+            }
             if !selection::model_for_library(&row.get::<String, _>("library_id"), &model) {
                 return Err(invalid(
                     "Enter an exact model ID supported by this provider.",
@@ -348,10 +362,7 @@ pub(crate) async fn catalog_for(
     let models = match row.get::<String, _>("library_id").as_str() {
         "openrouter" => catalog::openrouter().await?,
         "codex" => crate::providers::codex_models(),
-        "openai-compatible" => {
-            let config: Value = row.get("public_config");
-            catalog::local_compatible(config["endpoint"].as_str().unwrap_or_default()).await?
-        }
+        "openai-compatible" => endpoints::models(state, user, &row).await?,
         _ => Vec::new(),
     };
     Ok(json!({"models":models}))

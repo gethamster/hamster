@@ -8,7 +8,14 @@ pub struct Field {
     pub secret: bool,
     pub multiline: bool,
     pub required: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<Choice>,
     pub default_value: &'static str,
+}
+#[derive(Clone, Serialize)]
+pub struct Choice {
+    pub value: &'static str,
+    pub label: &'static str,
 }
 #[derive(Clone, Serialize)]
 pub struct Method {
@@ -35,6 +42,7 @@ fn field(id: &'static str, label: &'static str, secret: bool) -> Field {
         multiline: false,
         required: true,
         default_value: "",
+        choices: vec![],
     }
 }
 fn json(id: &'static str, label: &'static str) -> Field {
@@ -136,7 +144,7 @@ pub fn catalog() -> Vec<Entry> {
             method("adc", "Application default credentials", "Use the application_default_credentials.json created by gcloud auth application-default login.", vec![json("credentialsJson", "Credentials JSON"), field("project", "Project", false), Field { default_value: "global", ..field("location", "Location", false) }]),
         ] },
         Entry { id: "azure", name: "Azure AI Foundry", category: "Cloud", capability: "inference", slot: "azure", methods: vec![method("api-key", "API key", "", vec![field("endpoint", "Endpoint", false), field("apiKey", "API key", true)])] },
-        Entry { id: "openai-compatible", name: "OpenAI-compatible", category: "API", capability: "inference", slot: "openai", methods: vec![method("api-key", "API key", "", vec![field("endpoint", "Base URL", false), field("apiKey", "API key", true)])] },
+        Entry { id: "openai-compatible", name: "OpenAI-compatible", category: "API", capability: "inference", slot: "openai", methods: vec![method("api-key", "API key", "Choose the API your server supports. Leave Models empty to discover them from the endpoint.", vec![field("endpoint", "Base URL", false), field("apiKey", "API key", true), Field { default_value: "chat", choices: vec![Choice { value: "chat", label: "Chat Completions" }, Choice { value: "responses", label: "Responses" }], ..field("transport", "API", false) }, Field { required: false, ..field("models", "Models (comma-separated)", false) }])] },
     ]);
     entries
 }

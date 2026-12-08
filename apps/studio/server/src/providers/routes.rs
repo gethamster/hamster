@@ -30,8 +30,21 @@ pub(super) fn response(value: Value) -> Response {
     response
 }
 async fn library(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
+    let mut providers = system_provider_library::catalog();
+    if !crate::provider_models::endpoints::available().await {
+        providers.retain(|entry| entry.id != "openai-compatible");
+    }
+    if !crate::provider_models::endpoints::enabled() {
+        for entry in &mut providers {
+            if entry.id == "openai-compatible" {
+                for method in &mut entry.methods {
+                    method.fields.retain(|field| field.id != "transport");
+                }
+            }
+        }
+    }
     Ok(response(
-        json!({"providers":system_provider_library::catalog(),"canManageInstance":instance_admin(&state,&user).await?}),
+        json!({"providers":providers,"canManageInstance":instance_admin(&state,&user).await?}),
     ))
 }
 async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
