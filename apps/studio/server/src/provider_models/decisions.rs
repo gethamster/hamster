@@ -97,7 +97,7 @@ pub(crate) async fn chosen(pool: &sqlx::PgPool) -> AppResult<Option<Chosen>> {
 /// Saved provider keys are read through the credential relay. Without one a chosen key can
 /// never be exported, so it cannot be chosen.
 fn relay_missing() -> bool {
-    studio_core::env::var_os("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_none()
+    !credential_source::available()
 }
 
 const NO_RELAY: &str =

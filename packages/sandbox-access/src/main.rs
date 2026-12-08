@@ -58,6 +58,7 @@ async fn main() -> anyhow::Result<()> {
         github_apps: Default::default(),
         device_flows: Default::default(),
         drain: Default::default(),
+        provider_credentials: Default::default(),
     };
     // A release that starts the next instance beside this one binds the same port.
     let listener = system_service_lifecycle::listener::bind_shared(app.config.listen)?;

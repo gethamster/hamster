@@ -162,7 +162,7 @@ pub(super) fn hosted_provider_unusable_reason(
             HostedProviderUnusableReason::ProviderNotSupportedOnHostedTransport,
         ));
     }
-    if studio_core::env::var_os("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_none() {
+    if !credential_source::available() {
         return Ok(Some(
             HostedProviderUnusableReason::HostedProviderTransportNotConfigured,
         ));

@@ -93,3 +93,58 @@ impl GitHubHolder {
             .cloned()
     }
 }
+
+/// Real tenant-authenticated export with a test gateway, for Studio relay checks.
+pub struct ProviderHolder {
+    fixture: Fixture,
+    identity_file: PathBuf,
+}
+impl ProviderHolder {
+    pub async fn new() -> Self {
+        let fixture = fixture().await;
+        register(&fixture, "tenant");
+        let directory = fixture._dir.path();
+        let identity_file = directory.join("provider-studio-identity.json");
+        std::fs::write(&identity_file, serde_json::json!({
+            "issuer": fixture.app.config.issuer,
+            "subject": "studio:tenant", "audience": fixture.app.config.audience,
+            "client_id":"studio", "client_secret_file":directory.join("secret"),
+            "introspection_client_id":"api", "introspection_client_secret_file":directory.join("secret"),
+            "issuer_ca_file":directory.join("server.crt"), "scopes":["openid"]
+        }).to_string()).expect("test Studio identity");
+        std::fs::set_permissions(&identity_file, std::fs::Permissions::from_mode(0o600))
+            .expect("private identity");
+        Self {
+            fixture,
+            identity_file,
+        }
+    }
+    pub fn router(&self) -> Router {
+        crate::router(self.fixture.app.clone())
+    }
+    pub fn identity_file(&self) -> &Path {
+        &self.identity_file
+    }
+    /// Existing Standalone relay configuration against this same primary gateway.
+    pub fn primary_config(&self) -> PathBuf {
+        let config = &self.fixture.app.config;
+        let dir = self.fixture._dir.path();
+        let path = dir.join("primary-relay.json");
+        std::fs::write(&path, serde_json::json!({
+            "socket":dir.join("unused.sock"), "state_dir":dir.join("relay"),
+            "primary_endpoint":config.gateway_endpoint, "ca_file":config.private_ca_file,
+            "client_cert_file":config.admin_client_cert_file, "client_key_file":config.admin_client_key_file,
+            "minimum_remaining_lifetime_seconds":300
+        }).to_string()).expect("test primary config");
+        path
+    }
+    pub async fn save(&self, name: &str, key: &str, value: &str) {
+        self.fixture.state.providers.lock().await.insert(
+            format!("docker/tenant/{name}"),
+            crate::proto::openshell::datamodel::v1::Provider {
+                credentials: [(key.into(), value.into())].into(),
+                ..Default::default()
+            },
+        );
+    }
+}
