@@ -7714,12 +7714,6 @@ CREATE INDEX chat_unfurls_dirty_idx ON public.chat_unfurls USING btree (dirty_at
 CREATE INDEX chat_unfurls_expires_idx ON public.chat_unfurls USING btree (expires_at);
 
 --
--- Name: conversation_ask_cancellations_operation; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX conversation_ask_cancellations_operation ON public.conversation_ask_cancellations USING btree (conversation_id, operation_id) WHERE (operation_id IS NOT NULL);
-
---
 -- Name: conversation_sessions_due; Type: INDEX; Schema: public; Owner: -
 --
 

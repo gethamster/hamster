@@ -94,7 +94,7 @@ pub(super) fn fields(
 }
 
 /// Cancels the latest ask of conversation `id`, which `asker` started. `by` is who cancels:
-/// the asker or an admin, already checked by the caller. `key` makes the cancel apply once.
+/// the asker or an admin, already checked by the caller. A later ask may reuse `key`.
 /// Returns the ask as `read discovery/<invocationId>` reports it afterwards; an ask that had
 /// already finished comes back unchanged.
 pub(crate) async fn cancel(
@@ -106,16 +106,9 @@ pub(crate) async fn cancel(
 ) -> AppResult<Value> {
     if let Some(key) = key {
         crate::integrations::operations::validate_operation(key)?;
-        let earlier: Option<String> = sqlx::query_scalar("SELECT ask_operation FROM conversation_ask_cancellations WHERE conversation_id=$1 AND operation_id=$2")
-            .bind(id)
-            .bind(key)
-            .fetch_optional(&state.pool)
-            .await?;
-        if earlier.is_some() {
-            // This key's cancel already applied: report the ask as it stands.
-            return invocation(state, asker, id, None).await;
-        }
     }
+    // The current ask's own cancellation is authoritative, regardless of the key.
+    // A key used for an earlier ask must not prevent cancelling this one.
     let current = invocation(state, asker, id, None).await?;
     if !matches!(
         current["status"].as_str(),
@@ -136,7 +129,7 @@ pub(crate) async fn cancel(
             )));
         }
     };
-    // A cancel of the same ask that raced this one already recorded it: either stands.
+    // The per-ask primary key makes retries and concurrent cancels apply once.
     sqlx::query("INSERT INTO conversation_ask_cancellations(conversation_id,ask_operation,cancelled_by,operation_id,stop) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
         .bind(id)
         .bind(&ask.operation)

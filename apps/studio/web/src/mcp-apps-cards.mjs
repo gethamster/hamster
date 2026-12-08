@@ -357,7 +357,7 @@ export function captureActivity(progress) {
 
 export function captureCard(data, input) {
   const source = object(data);
-  const status = ["completed", "failed", "input_required", "working"].includes(source.status) ? source.status : "pending";
+  const status = ["completed", "failed", "cancelled", "input_required", "working"].includes(source.status) ? source.status : "pending";
   const requests = Object.entries(object(source.inputRequests)).map(([key, value]) => {
     const request = object(value);
     return {
@@ -1190,6 +1190,8 @@ export function captureContext(card) {
     case "failed":
       if (!card.proposed?.length) return `${capture} failed: ${fence(card.errorMessage)}. No question is open.`;
       return `${capture} ${savedDocuments(card.proposed)}. Its turn then failed: ${fence(card.errorMessage)}. Do not capture it again; a new capture would save it a second time. No question is open.`;
+    case "cancelled":
+      return `${capture} was cancelled. No question is open.${card.proposed?.length ? ` It ${savedDocuments(card.proposed)}. Those documents are kept.` : ""}`;
     case "working": return `${capture} is working. Chief is drafting the document; no question is open.`;
     default: return `${capture} is waiting to start. No question is open.`;
   }
