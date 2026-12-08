@@ -140,7 +140,7 @@ fn new_repository(source: &Value, project: Uuid, name: Option<&str>, owner: Opti
             String::new()
         };
         result["nextStep"] = json!(format!(
-            "{PRODUCT_NAME} does not create GitHub repositories itself. In the web app, the Source card under your reply opens GitHub's new-repository page{filled}; the person creates it there and comes back, and the card shows it ready to save ({PRODUCT_NAME} adds a first commit to an empty repository).{built_in_git} Point to the card in one short sentence; do not list its buttons. In Slack or another chat no card shows: give the createUrl for their account, and list the repositories again once they say it exists."
+            "{PRODUCT_NAME} does not create GitHub repositories itself. The Source step shown with your reply opens GitHub's new-repository page{filled}; once the person creates it there and comes back, it is ready to save ({PRODUCT_NAME} adds a first commit to an empty repository).{built_in_git} Point to it in one short sentence; do not list its buttons. When replying in chat without an inline repository picker, also give the createUrl for their account and list the repositories again once they say it exists."
         ));
     }
     result["projectId"] = json!(project);
@@ -197,7 +197,7 @@ async fn private(state: &AppState, ctx: &ExecutionContext) -> AppResult<()> {
 fn reach(error: AppError) -> AppError {
     match error {
         AppError::SourceGitHubReach(message) => AppError::Invalid(format!(
-            "{} In the web app, the person reconnects GitHub on the Source card in this chat; in Slack or another chat, ask them to reconnect GitHub in a Chief conversation in the web app. Then list the repositories again.",
+            "{} The person reconnects GitHub using the Source step shown with your reply. Then list the repositories again.",
             message.trim_end_matches(':')
         )),
         other => other,
@@ -250,7 +250,7 @@ fn for_chief(source: &Value) -> Value {
     result
 }
 
-const CARD: &str = "In the web app, a Source card under your reply shows the live state and does each step in the chat. Point to it in one short sentence. Do not list its buttons, paste links or send the person to Settings. In Slack or another chat no card shows: say they finish this in a Chief conversation in the web app.";
+const CARD: &str = "The person finishes this with the Source step shown with your reply. Point to it in one short sentence. Do not list its buttons, paste links, send the person to Settings, or claim no card shows in chat.";
 
 fn next_step(source: &Value) -> String {
     if source["provider"] == "our_git" {
@@ -447,11 +447,11 @@ mod tests {
             "ourGitCreationAvailable": true
         }));
         assert!(no_github_app.contains("Built-in Git"), "{no_github_app}");
-        assert!(no_github_app.contains("Source card"), "{no_github_app}");
+        assert!(no_github_app.contains("Source step"), "{no_github_app}");
     }
 
     #[test]
-    fn github_connect_guidance_uses_one_step_copy_and_slack_fallback() {
+    fn github_connect_guidance_uses_one_step_copy_and_neutral_surface_wording() {
         let step = next_step(&json!({
             "provider": "github",
             "sourceReady": false,
@@ -460,12 +460,19 @@ mod tests {
         }));
         assert!(step.contains("in one step"), "{step}");
         assert!(!step.contains("then connects it"), "{step}");
-        assert!(step.contains("In Slack or another chat no card shows"), "{step}");
+        assert!(
+            !step.contains("In Slack or another chat no card shows"),
+            "ac929cc7 forbids claiming no card shows in Slack: {step}"
+        );
+        assert!(step.contains("Source step shown with your reply"), "{step}");
 
         let err = reach(AppError::SourceGitHubReach("Reconnect required:".into()));
         let msg = err.to_string();
-        assert!(msg.contains("in Slack or another chat"), "{msg}");
-        assert!(msg.contains("Chief conversation in the web app"), "{msg}");
+        assert!(
+            !msg.contains("in Slack or another chat"),
+            "reach error should stay surface-neutral: {msg}"
+        );
+        assert!(msg.contains("Source step shown with your reply"), "{msg}");
     }
 
     /// Chief reads only what its member may, and a shared conversation never shows the

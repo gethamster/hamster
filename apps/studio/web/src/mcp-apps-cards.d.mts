@@ -31,7 +31,7 @@ export type CaptureCard = {
   title: string;
   invocationId: string;
   createdAt: string;
-  status: "pending" | "completed" | "failed" | "input_required" | "working";
+  status: "pending" | "completed" | "failed" | "cancelled" | "input_required" | "working";
   resultText: string;
   errorMessage: string;
   errorTyped: boolean;
@@ -175,6 +175,8 @@ export function inlineText(value: unknown): string;
 export function guidanceCard(data: unknown): GuidanceCard;
 export function cardKind(result: ToolResultLike | null | undefined, tool: string): string;
 export function isChatGPTHost(openai: unknown): boolean;
+export function expandsInPlace(hostContext: unknown): boolean;
+export function keepsChatMeasure(hostContext: unknown): boolean;
 export function isFullLayout(hostContext: unknown, entrypoint: boolean, chatgpt: boolean): boolean;
 export function hostShowsTitle(hostContext: unknown, entrypoint: boolean, chatgpt: boolean): boolean;
 export function isEntrypoint(tool: string, input: unknown, result: ToolResultLike | null | undefined): boolean;

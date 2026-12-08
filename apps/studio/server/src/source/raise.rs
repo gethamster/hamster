@@ -473,7 +473,7 @@ async fn record(
             ));
         }
         Some((id, _, _, _)) => {
-            sqlx::query("UPDATE source_submissions SET base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,file_stats=$6,merge_sha=NULL,approved_by=NULL,approved_at=NULL,requested_by=$7,description=COALESCE($8,description),updated_at=now() WHERE id=$1")
+            sqlx::query("UPDATE source_submissions SET head_pushed_at=CASE WHEN head_sha<>$3 THEN now() ELSE head_pushed_at END,base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,file_stats=$6,merge_sha=NULL,approved_by=NULL,approved_at=NULL,requested_by=$7,description=COALESCE($8,description),updated_at=now() WHERE id=$1")
                 .bind(id).bind(&frozen.base).bind(&frozen.head).bind(&frozen.tree)
                 .bind(frozen.state).bind(&frozen.file_stats).bind(actor).bind(description)
                 .execute(&mut *tx).await?;

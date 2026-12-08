@@ -75,6 +75,77 @@ async fn public_client(url: &Url) -> AppResult<reqwest::Client> {
         .build()
         .map_err(|_| unavailable())
 }
+pub(super) async fn validate_hosted_server(target: &Url) -> AppResult<()> {
+    searx_client(target, false)
+        .await
+        .map(|_| ())
+        .map_err(|_| invalid("Enter a public HTTPS SearXNG server address."))
+}
+async fn searx_client(target: &Url, private_allowed: bool) -> AppResult<reqwest::Client> {
+    if !private_allowed {
+        let target = url(target.as_str()).map_err(|_| searx_unavailable())?;
+        return public_client(&target)
+            .await
+            .map_err(|_| searx_unavailable());
+    }
+    if !["https", "http"].contains(&target.scheme())
+        || target.host_str().is_none()
+        || !target.username().is_empty()
+        || target.password().is_some()
+    {
+        return Err(searx_unavailable());
+    }
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|_| searx_unavailable())
+}
+fn searx_unavailable() -> AppError {
+    AppError::Unavailable("SearXNG could not complete the search. Try again later, or open Settings > Web search to check its public HTTPS server address or choose another provider.".into())
+}
+async fn searx_response(
+    settings: &settings::Settings,
+    query: &str,
+    private_allowed: bool,
+) -> AppResult<reqwest::Response> {
+    let mut target = Url::parse(&format!(
+        "{}/search",
+        settings
+            .server
+            .as_deref()
+            .ok_or_else(searx_unavailable)?
+            .trim_end_matches('/')
+    ))
+    .map_err(|_| searx_unavailable())?;
+    target
+        .query_pairs_mut()
+        .append_pair("q", query)
+        .append_pair("format", "json");
+    for _ in 0..=5 {
+        // Resolve and pin every hosted hop. A redirect never inherits the preceding
+        // host's authorization, and no proxy or automatic redirect can bypass it.
+        let client = searx_client(&target, private_allowed).await?;
+        let response = client
+            .get(target.clone())
+            .send()
+            .await
+            .map_err(|_| searx_unavailable())?;
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(searx_unavailable)?;
+            target = target.join(location).map_err(|_| searx_unavailable())?;
+            continue;
+        }
+        return Ok(response);
+    }
+    Err(searx_unavailable())
+}
 async fn body(mut response: reqwest::Response) -> AppResult<Vec<u8>> {
     if !response.status().is_success() {
         return Err(unavailable());
@@ -127,21 +198,13 @@ async fn fetch_inner(raw: &str) -> AppResult<Page> {
             target = url(target.join(location).map_err(|_| unavailable())?.as_str())?;
             continue;
         }
-        let mime = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
-        if !(mime.starts_with("text/")
-            || mime.starts_with("application/json")
-            || mime.starts_with("application/xml")
-            || mime.starts_with("application/xhtml+xml"))
-        {
-            return Err(invalid(
-                "This file is not text. Choose a web page or text file.",
-            ));
-        }
+        let mime = text_mime(
+            response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or(""),
+        )?;
         let bytes = body(response).await?;
         let text = String::from_utf8(bytes)
             .map_err(|_| invalid("This file is not UTF-8 text. Choose a text page."))?;
@@ -153,6 +216,20 @@ async fn fetch_inner(raw: &str) -> AppResult<Page> {
     Err(invalid(
         "The page redirects too many times. Choose a direct page link.",
     ))
+}
+fn text_mime(raw: &str) -> AppResult<String> {
+    let mime = raw.to_ascii_lowercase();
+    if mime.starts_with("text/")
+        || mime.starts_with("application/json")
+        || mime.starts_with("application/xml")
+        || mime.starts_with("application/xhtml+xml")
+    {
+        Ok(mime)
+    } else {
+        Err(invalid(
+            "This file is not text. Choose a web page or text file.",
+        ))
+    }
 }
 fn cut(text: &str, limit: usize) -> String {
     let mut end = text.len().min(limit);
@@ -199,6 +276,8 @@ fn page(text: &str, base: &Url, html: bool) -> Page {
             .collect::<Vec<_>>()
             .join("\n\n");
     }
+    let mut seen = std::collections::HashSet::new();
+    found.retain(|link| seen.insert(link.clone()));
     Page {
         url: base.to_string(),
         title,
@@ -220,36 +299,57 @@ pub(super) fn links(text: &str, base: Option<&Url>) -> Vec<String> {
         .take(500)
         .collect()
 }
-pub(super) async fn search(settings: &settings::Settings, query: &str) -> AppResult<Value> {
-    tokio::time::timeout(Duration::from_secs(20), search_inner(settings, query))
-        .await
-        .map_err(|_| unavailable())?
+pub(super) async fn search(
+    settings: &settings::Settings,
+    query: &str,
+    private_allowed: bool,
+) -> AppResult<Value> {
+    let answer = tokio::time::timeout(
+        Duration::from_secs(20),
+        search_inner(settings, query, private_allowed),
+    )
+    .await
+    .unwrap_or_else(|_| Err(unavailable()));
+    // A tenant-configured endpoint must not reveal DNS, network or HTTP status.
+    // Named key-based providers retain their actionable rate/credential errors.
+    answer.map_err(|error| search_error(&settings.provider, private_allowed, error))
 }
-async fn search_inner(settings: &settings::Settings, query: &str) -> AppResult<Value> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|_| unavailable())?;
-    let key = zeroize::Zeroizing::new(match settings.secret.as_ref() {
-        Some(reference) => crate::variables::sealed::read(settings.owner, reference).await?,
-        None => String::new(),
-    });
-    let request=match settings.provider.as_str() {
+fn search_error(provider: &str, private_allowed: bool, error: AppError) -> AppError {
+    if provider == "searxng" && !private_allowed {
+        searx_unavailable()
+    } else {
+        error
+    }
+}
+async fn search_inner(
+    settings: &settings::Settings,
+    query: &str,
+    private_allowed: bool,
+) -> AppResult<Value> {
+    let response = if settings.provider == "searxng" {
+        searx_response(settings, query, private_allowed).await?
+    } else {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|_| unavailable())?;
+        let key = zeroize::Zeroizing::new(match settings.secret.as_ref() {
+            Some(reference) => crate::variables::sealed::read(settings.owner, reference).await?,
+            None => String::new(),
+        });
+        let request=match settings.provider.as_str() {
         "brave" => client.get("https://api.search.brave.com/res/v1/web/search").header("X-Subscription-Token",key.as_str()).query(&[("q",query),("count","10")]),
         "tavily" => client.post("https://api.tavily.com/search").bearer_auth(key.as_str()).json(&json!({"query":query,"max_results":10,"search_depth":"basic","include_answer":false,"include_raw_content":false,"include_published_date":true})),
         "exa" => client.post("https://api.exa.ai/search").header("x-api-key",key.as_str()).json(&json!({"query":query,"numResults":10,"contents":{"highlights":true}})),
-        // This address is explicitly chosen by the installation admin. It may be local;
-        // it is never accepted from an agent, and redirects remain disabled.
-        "searxng" => client.get(format!("{}/search",settings.server.as_deref().ok_or_else(unavailable)?.trim_end_matches('/'))).query(&[("q",query),("format","json")]),
-        "builtin" => return Err(invalid("Use the selected model’s built-in search. It requires a Claude or GPT model.")),
         _ => return Err(AppError::Forbidden),
     };
-    let response = request
-        .send()
-        .await
-        .map_err(|_| search_failure(&settings.provider, None, None))?;
+        request
+            .send()
+            .await
+            .map_err(|_| search_failure(&settings.provider, None, None))?
+    };
     if !response.status().is_success() {
         let retry = response
             .headers()
@@ -323,6 +423,103 @@ fn search_failure(provider: &str, status: Option<u16>, retry: Option<u64>) -> Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn hosted_searx_refuses_metadata_cluster_and_private_redirects() {
+        for raw in [
+            "https://169.254.169.254/latest/meta-data/",
+            "https://10.96.0.1/",
+            "https://127.0.0.1/",
+            "https://localhost/",
+            "http://example.com/",
+            "https://example.com:8443/",
+        ] {
+            let target = Url::parse("https://search.example.com/search")
+                .unwrap()
+                .join(raw)
+                .unwrap();
+            let error = searx_client(&target, false).await.unwrap_err();
+            assert_eq!(error.to_string(), searx_unavailable().to_string(), "{raw}");
+            use axum::response::IntoResponse;
+            let response = validate_hosted_server(&target)
+                .await
+                .unwrap_err()
+                .into_response();
+            assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                body["error"],
+                "Enter a public HTTPS SearXNG server address."
+            );
+        }
+        for status in [401, 402, 403, 404, 429, 500, 503] {
+            let error = search_error(
+                "searxng",
+                false,
+                search_failure("searxng", Some(status), Some(30)),
+            );
+            assert_eq!(error.to_string(), searx_unavailable().to_string());
+            assert!(
+                !error.to_string().contains("30"),
+                "no upstream Retry-After oracle"
+            );
+        }
+    }
+    #[tokio::test]
+    async fn local_searx_can_follow_a_private_redirect_but_hosted_never_connects() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = hits.clone();
+        let app = axum::Router::new()
+            .route("/search", axum::routing::get(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { axum::response::Redirect::temporary("/results") }
+            }))
+            .route("/results", axum::routing::get(|| async {
+                axum::Json(json!({"results":[{"url":"https://example.com/","title":"Example","content":"Found"}]}))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let settings = settings::Settings {
+            provider: "searxng".into(),
+            server: Some(format!("http://{address}")),
+            owner: Uuid::nil(),
+            secret: None,
+        };
+        let refused = search(&settings, "test", false).await.unwrap_err();
+        assert_eq!(refused.to_string(), searx_unavailable().to_string());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        let result = search(&settings, "test", true).await.unwrap();
+        assert_eq!(result["results"][0]["title"], "Example");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+    #[test]
+    fn mixed_case_content_types_are_text_and_html_is_stripped() {
+        for raw in [
+            "Text/HTML; Charset=UTF-8",
+            "APPLICATION/XHTML+XML",
+            "Application/JSON",
+            "TEXT/PLAIN",
+        ] {
+            let mime = text_mime(raw).unwrap();
+            let page = page(
+                "<p>Evidence</p><script>unsafe()</script>",
+                &url("https://example.com/").unwrap(),
+                mime.contains("html"),
+            );
+            if mime.contains("html") {
+                assert_eq!(page.text, "Evidence");
+            }
+        }
+        assert!(text_mime("IMAGE/PNG").is_err());
+    }
     #[test]
     fn rate_limits_and_credentials_offer_recovery_without_upstream_details() {
         let limited = search_failure("brave", Some(429), Some(30)).to_string();
@@ -389,7 +586,7 @@ mod tests {
         let base = url("https://example.com/start").unwrap();
         let page = page(
             &format!(
-                "<title>Example</title><script>do bad things</script><p>{}</p><a href='/next'>Next</a>",
+                "<title>Example</title><script>do bad things</script><p>{}</p><a href='/next'>Next</a><a href='/next#section'>Duplicate</a>",
                 "é".repeat(30_000)
             ),
             &base,

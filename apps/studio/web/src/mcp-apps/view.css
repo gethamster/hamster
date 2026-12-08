@@ -70,6 +70,11 @@ html:has(.mcp-apps-card) {
   padding: var(--space-4);
   min-width: 0;
 }
+/* A host with no fullscreen and no container width of its own runs the frame the chat's full width (Grok's desktop app), so the
+   card keeps the measure ChatGPT's conversation column draws (48rem; `keepsChatMeasure`). */
+:root[data-chat-measure] .mcp-apps-card {
+  max-width: 48rem;
+}
 .mcp-apps-full {
   grid-template-columns: minmax(0, 1fr);
   display: grid;

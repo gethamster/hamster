@@ -57,9 +57,9 @@ const VIEW_VERSION = (await readFile(new URL('../chatgpt-view-version', import.m
 const VIEW_URI = `ui://supabuild/view-${VIEW_VERSION}.html`;
 const ASSETS = `${origin}/chatgpt/${VIEW_VERSION}`;
 const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message'];
-/** Model tools beside the cards: the path tools, and find_decisions, which draws no card. Tool problems are
- * `create feedback/hamster` with `about=tool`. */
-const MODEL_TOOLS = [...PATH_TOOLS, 'find_decisions'];
+/** Model tools beside the cards: the path tools, and find_decisions and show_message, which draw no card. Tool
+ * problems are `create feedback/hamster` with `about=tool`. */
+const MODEL_TOOLS = [...PATH_TOOLS, 'find_decisions', 'show_message'];
 /** Each card tool's own title, the noun a result's `_meta` heads the card with (`Card::title`); `tools/list` titles
  * the tool itself as an action instead. */
 const CARD_TITLES = {
@@ -384,8 +384,8 @@ async function checkSurface(token) {
   const { tools: listed } = await rpc(token, 'tools/list');
   const tools = appOnly(listed, 'ChatGPT');
   const cards = tools.filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
-  assert.deepEqual(tools.filter(tool => !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the five path tools and find_decisions.');
-  assert.equal(cards.length, 6, 'A ChatGPT connection adds six card tools.');
+  assert.deepEqual(tools.filter(tool => !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the path tools and the two tools that draw no card.');
+  assert.equal(cards.length, 5, 'A ChatGPT connection adds five card tools.');
   for (const tool of cards) {
     assert.deepEqual(tool._meta?.ui?.visibility, ['model', 'app'], `${tool.name} visibility`);
     assert.ok(tool._meta['openai/toolInvocation/invoking'] && tool._meta['openai/toolInvocation/invoked'], `${tool.name} invocation text`);
@@ -442,12 +442,12 @@ async function recordCapture(token) {
   return { args, haveWorking: existsSync(workingFile) };
 }
 
-/** A Claude connection is pinned by its callback: it gets the six card tools and the app-only card actions, and the
+/** A Claude connection is pinned by its callback: it gets the five card tools and the app-only card actions, and the
  * view without ChatGPT's ui.domain, whose format Claude doesn't share. */
 async function checkClaudeSurface(token) {
   const { tools } = await rpc(token, 'tools/list');
   const cards = appOnly(tools, 'Claude').filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
-  assert.equal(cards.length, 6, 'A Claude connection adds six card tools.');
+  assert.equal(cards.length, 5, 'A Claude connection adds five card tools.');
   const { contents } = await rpc(token, 'resources/read', { uri: VIEW_URI });
   // Studio names its origin as ui.domain only for ChatGPT, and only over https; Claude keeps its default sandbox.
   if (origin.startsWith('https://')) assert.equal(contents[0]._meta.ui.domain, undefined, 'Claude gets its default sandbox domain.');

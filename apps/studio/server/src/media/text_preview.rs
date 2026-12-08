@@ -1,9 +1,13 @@
-//! Pure-Rust synchronous preview rasterizer for text-output HTML media.
+//! Pure-Rust synchronous preview rasterizer for poster-less HTML media.
 //!
-//! When an HTML media item has no explicit `poster` and matches a text-output page (such as
-//! `media.py text` or a delivery sandbox `<pre>` dump with no interactive `<canvas>`, `<svg>`,
-//! or `<script>` elements), Studio renders a bounded light-theme monospace JPEG card directly
-//! at upload time so Slack and Studio show an inline preview immediately.
+//! When an HTML media item has no explicit `poster`:
+//! - Plain `<pre>` text-output pages (`media.py text` or delivery sandbox dumps with no
+//!   interactive/rich tags) use the fast `<pre>` path and render verbatim wrapped monospace lines.
+//! - Styled HTML pages (validation reports with headings, cards, tables, lists, paragraphs, or
+//!   pages containing `<style>`, `<script>`, `<svg>`, `<canvas>`, etc.) strip non-visible blocks
+//!   and extract readable structured text into the same bounded light-theme JPEG summary card.
+//! - Pure graphic pages with no visible body text still render a minimal card when a `<title>`
+//!   or caption is present, returning `None` only when completely empty.
 
 use super::kind;
 use crate::team_work::screenshot::jpeg;
@@ -62,9 +66,8 @@ struct ExtractedText {
     omitted_lines: usize,
 }
 
-/// Renders a JPEG preview for a text-output HTML page, or returns `None` if the HTML is not a
-/// plain `<pre>` text page (for example, an interactive chart with `<canvas>`/`<svg>`/`<script>`)
-/// or has no visible text.
+/// Renders a JPEG preview for a poster-less HTML page, or returns `None` only when the HTML is
+/// not valid UTF-8 or has neither visible text nor a title/caption.
 pub(crate) fn render(html_bytes: &[u8], caption: &str) -> Option<Vec<u8>> {
     let extracted = extract(html_bytes, caption)?;
     let card = rasterize_card(&extracted);
@@ -78,30 +81,50 @@ pub(crate) fn render(html_bytes: &[u8], caption: &str) -> Option<Vec<u8>> {
     match jpeg::fit_rgb_image(&card, &bounds, kind::PREVIEW_BYTES) {
         Ok(fitted) => fitted,
         Err(error) => {
-            tracing::warn!(%error, "Failed to encode text-HTML preview JPEG");
+            tracing::warn!(%error, "Failed to encode HTML preview JPEG");
             None
         }
     }
 }
 
-/// Detects a `<pre>` text-output HTML page and extracts a bounded set of wrapped lines plus an
-/// optional header title.
+/// Extracts a bounded set of wrapped lines plus an optional header title from an HTML page.
+///
+/// Plain `<pre>` text-output pages without [`NON_TEXT_TAGS`] use the verbatim `<pre>` fast-path.
+/// All other HTML pages fall back to structured text extraction (stripping `<script>`, `<style>`,
+/// `<noscript>`, `<template>`, `<svg>`, `<canvas>`, and comments).
 fn extract(html_bytes: &[u8], caption: &str) -> Option<ExtractedText> {
     let raw = std::str::from_utf8(html_bytes).ok()?;
     let html = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
-    if has_non_text_tag(html) {
-        return None;
-    }
-    let pre_body = extract_tag_inner(html, "pre")?;
     let title = extract_title(html, caption);
-    let (lines, omitted_lines) = extract_bounded_lines(pre_body);
-    if lines.is_empty() || lines.iter().all(|line| line.trim().is_empty()) {
-        return None;
+
+    if !has_non_text_tag(html)
+        && let Some(pre_body) = extract_tag_inner(html, "pre")
+    {
+        let (lines, omitted_lines) = extract_bounded_lines(pre_body);
+        if !lines.is_empty() && !lines.iter().all(|line| line.trim().is_empty()) {
+            return Some(ExtractedText {
+                title,
+                lines,
+                omitted_lines,
+            });
+        }
     }
-    Some(ExtractedText {
-        title,
-        lines,
-        omitted_lines,
+
+    let (lines, omitted_lines) = extract_structured_lines(html);
+    if !lines.is_empty() && !lines.iter().all(|line| line.trim().is_empty()) {
+        return Some(ExtractedText {
+            title,
+            lines,
+            omitted_lines,
+        });
+    }
+
+    // Pure graphic page (for example `<canvas>` or `<svg>` with no body text): render a minimal
+    // card if we have a title or caption, and return `None` only when completely empty.
+    title.map(|title| ExtractedText {
+        title: Some(title),
+        lines: vec!["Open in Hamster to view this HTML page.".to_owned()],
+        omitted_lines: 0,
     })
 }
 
@@ -341,6 +364,488 @@ fn extract_bounded_lines(pre_inner: &str) -> (Vec<String>, usize) {
     (lines, omitted_lines)
 }
 
+/// Tags whose inner text is never visible body copy in a structured HTML summary.
+const SKIP_CONTAINER_TAGS: &[&str] = &[
+    "script", "style", "noscript", "template", "head", "svg", "canvas", "iframe", "object", "embed",
+];
+
+/// Maximum bytes scanned when looking for the closing `>` of a single opening tag.
+const MAX_TAG_BYTES: usize = 4096;
+
+/// Extracts readable structured lines from general/styled HTML (headings, cards, paragraphs,
+/// list items, table rows joined by ` | `, and `<pre>`/`<code>` blocks), stripping `<script>`,
+/// `<style>`, `<noscript>`, `<template>`, `<svg>`, `<canvas>`, and HTML comments.
+///
+/// Strict single-pass O(N) over `html` with bounded output memory (`MAX_LINES` lines).
+fn extract_structured_lines(html: &str) -> (Vec<String>, usize) {
+    let source = extract_tag_inner(html, "body").unwrap_or(html);
+    let bytes = source.as_bytes();
+    let mut collector = LineCollector::new();
+    let mut i = 0usize;
+    let mut pre_depth = 0usize;
+    let mut no_more_gt = false;
+    let mut next_gt: Option<usize> = None;
+    let mut tag_scan_budget = bytes.len().saturating_mul(2).saturating_add(MAX_TAG_BYTES);
+
+    while i < bytes.len() {
+        let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else {
+            collector.push_raw_slice(&source[i..], pre_depth > 0);
+            break;
+        };
+        if rel > 0 {
+            collector.push_raw_slice(&source[i..i + rel], pre_depth > 0);
+        }
+        let start = i + rel;
+        let after_lt = start + 1;
+        if after_lt >= bytes.len() {
+            break;
+        }
+
+        // HTML comment: `<!-- ... -->`
+        if bytes[after_lt..].starts_with(b"!--") {
+            if let Some(end) = find_ascii_subslice(&bytes[after_lt + 3..], b"-->") {
+                i = after_lt + 3 + end + 3;
+                continue;
+            }
+            // Unclosed comment: stop scanning so comment text never leaks.
+            break;
+        }
+
+        let next = bytes[after_lt];
+        let looks_like_tag = next.is_ascii_alphabetic() || matches!(next, b'/' | b'!' | b'?');
+        if !looks_like_tag || no_more_gt {
+            collector.push_raw_slice("<", pre_depth > 0);
+            i = after_lt;
+            continue;
+        }
+
+        // Advance cached `next_gt` monotonically so finding the next `>` is O(N) across the file.
+        if next_gt.is_none_or(|gt| gt < after_lt) {
+            match bytes[after_lt..].iter().position(|&b| b == b'>') {
+                Some(gt_rel) => next_gt = Some(after_lt + gt_rel),
+                None => {
+                    no_more_gt = true;
+                    collector.push_raw_slice("<", pre_depth > 0);
+                    i = after_lt;
+                    continue;
+                }
+            }
+        }
+        let first_gt = next_gt.expect("next_gt populated above");
+        if first_gt >= after_lt + MAX_TAG_BYTES {
+            collector.push_raw_slice("<", pre_depth > 0);
+            i = after_lt;
+            continue;
+        }
+
+        let Some(tag_end) = find_tag_end(bytes, after_lt, first_gt, &mut tag_scan_budget) else {
+            collector.push_raw_slice("<", pre_depth > 0);
+            i = after_lt;
+            continue;
+        };
+
+        // Parse tag name (ASCII lowercase comparison without allocating).
+        let is_closing = next == b'/';
+        let name_start = if is_closing { after_lt + 1 } else { after_lt };
+        let mut name_end = name_start;
+        while name_end < tag_end
+            && (bytes[name_end].is_ascii_alphanumeric() || bytes[name_end] == b'-')
+        {
+            name_end += 1;
+        }
+        let tag_name = &source[name_start..name_end];
+        let self_closing = !is_closing && tag_end > after_lt && bytes[tag_end - 1] == b'/';
+        i = tag_end + 1;
+
+        if tag_name.is_empty() {
+            continue;
+        }
+
+        // Skip non-visible containers (`<script>`, `<style>`, `<svg>`, `<canvas>`, etc.).
+        if !is_closing
+            && !self_closing
+            && SKIP_CONTAINER_TAGS
+                .iter()
+                .any(|skip| tag_name.eq_ignore_ascii_case(skip))
+        {
+            match find_closing_tag_end(bytes, i, tag_name.as_bytes()) {
+                Some(after_close) => {
+                    i = after_close;
+                    continue;
+                }
+                None => break,
+            }
+        }
+
+        if tag_name.eq_ignore_ascii_case("pre") {
+            if is_closing {
+                pre_depth = pre_depth.saturating_sub(1);
+                collector.flush_line();
+            } else {
+                collector.request_blank_line();
+                if !self_closing {
+                    pre_depth += 1;
+                }
+            }
+            continue;
+        }
+
+        if pre_depth > 0 {
+            if tag_name.eq_ignore_ascii_case("br") {
+                collector.flush_line();
+            }
+            continue;
+        }
+
+        if tag_name.eq_ignore_ascii_case("td") || tag_name.eq_ignore_ascii_case("th") {
+            if !is_closing {
+                collector.start_table_cell();
+            }
+        } else if tag_name.eq_ignore_ascii_case("tr") {
+            collector.flush_line();
+        } else if tag_name.eq_ignore_ascii_case("li") {
+            if is_closing {
+                collector.flush_line();
+            } else {
+                collector.start_list_item();
+            }
+        } else if is_major_block_tag(tag_name) {
+            if is_closing {
+                collector.flush_line();
+            } else {
+                collector.request_blank_line();
+            }
+        } else if is_block_tag(tag_name) {
+            collector.flush_line();
+        }
+    }
+
+    collector.finish()
+}
+
+/// Finds the byte offset of the closing `>` of a tag starting at `after_lt`, respecting quoted
+/// attribute values within [`MAX_TAG_BYTES`]. Stops immediately on an unquoted `<` and enforces
+/// the caller's global `scan_budget` so adversarial inputs stay strictly O(N).
+fn find_tag_end(
+    bytes: &[u8],
+    after_lt: usize,
+    first_gt: usize,
+    scan_budget: &mut usize,
+) -> Option<usize> {
+    let limit = (after_lt + MAX_TAG_BYTES).min(bytes.len());
+    if *scan_budget == 0 {
+        return None;
+    }
+    let mut quote: Option<u8> = None;
+    for (idx, &b) in bytes[after_lt..limit].iter().enumerate() {
+        if *scan_budget == 0 {
+            return None;
+        }
+        *scan_budget -= 1;
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(after_lt + idx),
+            None if b == b'<' => return None,
+            None => {}
+        }
+    }
+    // Malformed unclosed quote within the bounded window: fall back to the cached `first_gt`.
+    (first_gt < limit).then_some(first_gt)
+}
+
+/// Scans linearly from `start` for a matching `</tag>` (ASCII case-insensitive) and returns the
+/// byte index immediately after its `>`.
+fn find_closing_tag_end(bytes: &[u8], start: usize, tag_bytes: &[u8]) -> Option<usize> {
+    let mut j = start;
+    while j < bytes.len() {
+        let rel = bytes[j..].iter().position(|&b| b == b'<')?;
+        let after_lt = j + rel + 1;
+        if bytes.get(after_lt) == Some(&b'/') {
+            let name_start = after_lt + 1;
+            if bytes.len() >= name_start + tag_bytes.len()
+                && bytes[name_start..name_start + tag_bytes.len()].eq_ignore_ascii_case(tag_bytes)
+            {
+                let mut k = name_start + tag_bytes.len();
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if bytes.get(k) == Some(&b'>') {
+                    return Some(k + 1);
+                }
+            }
+        }
+        j = after_lt;
+    }
+    None
+}
+
+fn is_major_block_tag(tag: &str) -> bool {
+    [
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "table",
+        "hr",
+        "blockquote",
+    ]
+    .iter()
+    .any(|name| tag.eq_ignore_ascii_case(name))
+}
+
+fn is_block_tag(tag: &str) -> bool {
+    [
+        "p",
+        "div",
+        "section",
+        "article",
+        "header",
+        "footer",
+        "main",
+        "aside",
+        "nav",
+        "ul",
+        "ol",
+        "dl",
+        "dt",
+        "dd",
+        "thead",
+        "tbody",
+        "tfoot",
+        "caption",
+        "figcaption",
+        "summary",
+        "details",
+        "br",
+    ]
+    .iter()
+    .any(|name| tag.eq_ignore_ascii_case(name))
+}
+
+/// Bounded accumulator for structured HTML lines.
+struct LineCollector {
+    lines: Vec<String>,
+    omitted_lines: usize,
+    current: String,
+    current_has_text: bool,
+    pending_space: bool,
+    pending_cell_sep: bool,
+    pending_bullet: bool,
+    pending_blank: bool,
+}
+
+impl LineCollector {
+    /// Caps per-line accumulation so a single huge paragraph never allocates megabytes.
+    const MAX_ACCUM_BYTES: usize = (MAX_LINES + 1) * MAX_COLS * 4;
+
+    fn new() -> Self {
+        Self {
+            lines: Vec::with_capacity(MAX_LINES),
+            omitted_lines: 0,
+            current: String::new(),
+            current_has_text: false,
+            pending_space: false,
+            pending_cell_sep: false,
+            pending_bullet: false,
+            pending_blank: false,
+        }
+    }
+
+    fn start_table_cell(&mut self) {
+        if !self.current.is_empty() || self.current_has_text {
+            self.pending_cell_sep = true;
+            self.pending_space = false;
+        }
+    }
+
+    fn start_list_item(&mut self) {
+        self.flush_line();
+        self.pending_bullet = true;
+    }
+
+    fn request_blank_line(&mut self) {
+        self.flush_line();
+        if !self.lines.is_empty() && self.lines.len() < MAX_LINES {
+            self.pending_blank = true;
+        }
+    }
+
+    fn push_raw_slice(&mut self, raw: &str, preserve_whitespace: bool) {
+        if raw.is_empty() {
+            return;
+        }
+        if preserve_whitespace {
+            self.push_pre_raw(raw);
+            return;
+        }
+        if self.lines.len() >= MAX_LINES {
+            if raw.bytes().any(|b| !b.is_ascii_whitespace()) {
+                self.current_has_text = true;
+            }
+            return;
+        }
+        // Bound entity decoding on huge single text nodes.
+        let budget = Self::MAX_ACCUM_BYTES.saturating_sub(self.current.len());
+        if budget == 0 {
+            if raw.bytes().any(|b| !b.is_ascii_whitespace()) {
+                self.current_has_text = true;
+            }
+            return;
+        }
+        let (head, overflow) = split_utf8_prefix(raw, budget.saturating_mul(3).max(MAX_COLS * 12));
+        let decoded = decode_entities(head);
+        for ch in decoded.chars() {
+            if ch.is_whitespace() || ch.is_control() {
+                if !self.current.is_empty() {
+                    self.pending_space = true;
+                }
+                continue;
+            }
+            if self.current.is_empty() {
+                if self.pending_blank && !self.lines.is_empty() {
+                    if self.lines.len() < MAX_LINES {
+                        self.lines.push(String::new());
+                    }
+                    self.pending_blank = false;
+                    if self.lines.len() >= MAX_LINES {
+                        self.current_has_text = true;
+                        return;
+                    }
+                }
+                if self.pending_bullet {
+                    self.current.push_str("- ");
+                    self.pending_bullet = false;
+                }
+                self.pending_space = false;
+                self.pending_cell_sep = false;
+            } else if self.pending_cell_sep {
+                self.current.push_str(" | ");
+                self.pending_cell_sep = false;
+                self.pending_space = false;
+            } else if self.pending_space {
+                self.current.push(' ');
+                self.pending_space = false;
+            }
+            if self.current.len() < Self::MAX_ACCUM_BYTES {
+                self.current.push(ch);
+            }
+            self.current_has_text = true;
+        }
+        if overflow > 0 {
+            self.omitted_lines += overflow.div_ceil(MAX_COLS);
+        }
+    }
+
+    fn push_pre_raw(&mut self, raw: &str) {
+        let mut iter = raw.split('\n').peekable();
+        while let Some(part) = iter.next() {
+            let part = part.strip_suffix('\r').unwrap_or(part);
+            let is_last = iter.peek().is_none();
+            if self.lines.len() >= MAX_LINES {
+                if !part.trim().is_empty() || !is_last {
+                    self.omitted_lines += 1;
+                }
+                continue;
+            }
+            let budget = Self::MAX_ACCUM_BYTES.saturating_sub(self.current.len());
+            let (head, overflow) = split_utf8_prefix(part, budget.saturating_mul(3).max(MAX_COLS * 12));
+            let decoded = decode_entities(head);
+            let cleaned = expand_tabs_and_clean(&decoded);
+            if !cleaned.is_empty() {
+                if self.current.is_empty() && self.pending_blank && !self.lines.is_empty() {
+                    if self.lines.len() < MAX_LINES {
+                        self.lines.push(String::new());
+                    }
+                    self.pending_blank = false;
+                    if self.lines.len() >= MAX_LINES {
+                        self.omitted_lines += 1;
+                        continue;
+                    }
+                }
+                if self.current.len() < Self::MAX_ACCUM_BYTES {
+                    self.current.push_str(&cleaned);
+                }
+                self.current_has_text = true;
+            }
+            if overflow > 0 {
+                self.omitted_lines += overflow.div_ceil(MAX_COLS);
+            }
+            if !is_last {
+                self.flush_line();
+            }
+        }
+    }
+
+    fn flush_line(&mut self) {
+        self.pending_space = false;
+        self.pending_cell_sep = false;
+        self.pending_bullet = false;
+        if self.lines.len() >= MAX_LINES {
+            if self.current_has_text {
+                self.omitted_lines += 1;
+                self.current_has_text = false;
+            }
+            self.current.clear();
+            return;
+        }
+        let trimmed = self.current.trim_end();
+        if trimmed.is_empty() {
+            self.current.clear();
+            self.current_has_text = false;
+            return;
+        }
+        let line = trimmed.to_owned();
+        self.current.clear();
+        self.current_has_text = false;
+        self.push_wrapped_line(&line);
+    }
+
+    fn push_wrapped_line(&mut self, line: &str) {
+        let mut rest = line;
+        while !rest.is_empty() {
+            if self.lines.len() >= MAX_LINES {
+                let remaining_chars = rest.chars().count();
+                self.omitted_lines += remaining_chars.div_ceil(MAX_COLS).max(1);
+                break;
+            }
+            let (chunk, next) = split_wrapped_chunk(rest, MAX_COLS);
+            self.lines.push(chunk.trim_end().to_owned());
+            rest = next.trim_start();
+        }
+    }
+
+    fn finish(mut self) -> (Vec<String>, usize) {
+        self.flush_line();
+        if self.omitted_lines == 0 {
+            while self.lines.last().is_some_and(|line| line.trim().is_empty()) {
+                self.lines.pop();
+            }
+        }
+        (self.lines, self.omitted_lines)
+    }
+}
+
+/// Splits `s` into a prefix of at most `max_cols` characters (preferring a word boundary in the
+/// second half of the line when available) and the remaining suffix.
+fn split_wrapped_chunk(s: &str, max_cols: usize) -> (&str, &str) {
+    let mut last_space: Option<usize> = None;
+    let half = max_cols / 2;
+    for (count, (byte_idx, ch)) in s.char_indices().enumerate() {
+        if count == max_cols {
+            let split_at = last_space.unwrap_or(byte_idx);
+            return (&s[..split_at], &s[split_at..]);
+        }
+        if ch == ' ' && count >= half {
+            last_space = Some(byte_idx);
+        }
+    }
+    (s, "")
+}
+
 /// Splits `s` at a UTF-8 char boundary at or before `max_bytes`, returning `(prefix, overflow_len)`.
 fn split_utf8_prefix(s: &str, max_bytes: usize) -> (&str, usize) {
     if s.len() <= max_bytes {
@@ -437,6 +942,20 @@ fn decode_single_entity(entity: &str) -> Option<char> {
         "quot" => Some('"'),
         "apos" => Some('\''),
         "nbsp" => Some(' '),
+        "mdash" => Some('—'),
+        "ndash" => Some('–'),
+        "hellip" => Some('…'),
+        "bull" => Some('•'),
+        "middot" => Some('·'),
+        "rarr" => Some('→'),
+        "larr" => Some('←'),
+        "times" => Some('×'),
+        "check" => Some('✓'),
+        "copy" => Some('©'),
+        "lsquo" => Some('‘'),
+        "rsquo" => Some('’'),
+        "ldquo" => Some('“'),
+        "rdquo" => Some('”'),
         _ => {
             let num = entity.strip_prefix('#')?;
             let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
@@ -701,26 +1220,137 @@ mod tests {
     }
 
     #[test]
-    fn non_text_interactive_html_returns_none() {
-        let canvas_chart =
-            b"<!doctype html><html><body><canvas id=\"c\"></canvas><pre>legend</pre></body></html>";
-        assert_eq!(extract(canvas_chart, "chart"), None);
-        assert_eq!(render(canvas_chart, "chart"), None);
+    fn styled_html_report_extracts_headings_cards_tables_lists_and_renders_jpeg() {
+        let report = br#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Validation Report &mdash; Slack 2-Way Sync</title>
+  <style>
+    body { font-family: system-ui; background: #0d1117; color: #e6edf3; }
+    .card { border: 1px solid #30363d; padding: 12px; }
+  </style>
+</head>
+<body>
+  <!-- internal comment that must not appear -->
+  <h1>Slack 2-Way Sync Validation</h1>
+  <div class="cards">
+    <div class="card"><strong>Passed:</strong> 42 / 42</div>
+    <div class="card"><strong>Duration:</strong> 1.4s</div>
+  </div>
+  <h2>Checks</h2>
+  <table>
+    <thead><tr><th>Suite</th><th>Result</th><th>Time</th></tr></thead>
+    <tbody>
+      <tr><td>media::text_preview</td><td>PASS &check;</td><td>120ms</td></tr>
+      <tr><td>chat::thread_list</td><td>PASS &check;</td><td>340ms</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li>Inline JPEG preview served for poster-less HTML</li>
+    <li>Entities decoded: &amp; &lt;tag&gt; &quot;quoted&quot; &#39;ok&#39;</li>
+  </ul>
+  <script>console.log("SECRET_SCRIPT_SHOULD_NOT_LEAK");</script>
+  <noscript>NOSCRIPT_SHOULD_NOT_LEAK</noscript>
+  <template><p>TEMPLATE_SHOULD_NOT_LEAK</p></template>
+</body>
+</html>"#;
 
-        let svg_chart = b"<!doctype html><html><body><svg width=\"200\" height=\"20\"><rect width=\"100\" height=\"20\"/></svg></body></html>";
-        assert_eq!(extract(svg_chart, "svg"), None);
+        let extracted = extract(report, "fallback caption").expect("should extract report");
+        assert_eq!(
+            extracted.title.as_deref(),
+            Some("Validation Report — Slack 2-Way Sync")
+        );
+        assert_eq!(extracted.omitted_lines, 0);
+        let joined = extracted.lines.join("\n");
+        assert!(joined.contains("Slack 2-Way Sync Validation"), "{joined}");
+        assert!(joined.contains("Passed: 42 / 42"), "{joined}");
+        assert!(joined.contains("Duration: 1.4s"), "{joined}");
+        assert!(joined.contains("Suite | Result | Time"), "{joined}");
+        assert!(
+            joined.contains("media::text_preview | PASS ✓ | 120ms"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("chat::thread_list | PASS ✓ | 340ms"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("- Inline JPEG preview served for poster-less HTML"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("- Entities decoded: & <tag> \"quoted\" 'ok'"),
+            "{joined}"
+        );
+        assert!(!joined.contains("font-family"), "CSS leaked: {joined}");
+        assert!(!joined.contains("SECRET_SCRIPT"), "script leaked: {joined}");
+        assert!(!joined.contains("NOSCRIPT_SHOULD"), "noscript leaked: {joined}");
+        assert!(!joined.contains("TEMPLATE_SHOULD"), "template leaked: {joined}");
+        assert!(!joined.contains("internal comment"), "comment leaked: {joined}");
 
-        let script_page =
-            b"<!doctype html><html><body><pre>data</pre><script>render()</script></body></html>";
-        assert_eq!(extract(script_page, "script"), None);
+        let jpeg = render(report, "fallback caption").expect("should render jpeg");
+        assert!(jpeg.starts_with(&[0xFF, 0xD8]), "valid JPEG magic");
+        assert!(jpeg.len() <= kind::PREVIEW_BYTES);
+        let decoded = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
+            .expect("valid decodable JPEG");
+        assert_eq!(decoded.width(), CARD_WIDTH);
+        assert!(decoded.height() <= kind::PREVIEW_SIDE);
+        assert!(decoded.height() >= MIN_CARD_HEIGHT);
+    }
 
-        // Escaped <script> inside <pre> is plain text output and SHOULD render!
+    #[test]
+    fn graphic_only_html_falls_back_to_title_card_and_completely_empty_returns_none() {
+        let canvas_with_caption =
+            b"<!doctype html><html><body><canvas id=\"c\"></canvas><script>draw()</script></body></html>";
+        let extracted = extract(canvas_with_caption, "Latency chart").expect("caption fallback");
+        assert_eq!(extracted.title.as_deref(), Some("Latency chart"));
+        assert!(!extracted.lines.is_empty());
+        assert!(render(canvas_with_caption, "Latency chart").is_some());
+
+        let svg_with_title = b"<!doctype html><html><head><title>Sparkline</title></head><body><svg width=\"200\" height=\"20\"><rect width=\"100\" height=\"20\"/></svg></body></html>";
+        let extracted = extract(svg_with_title, "").expect("title fallback");
+        assert_eq!(extracted.title.as_deref(), Some("Sparkline"));
+        assert!(!extracted.lines.is_empty());
+
+        let completely_empty =
+            b"<!doctype html><html><body><canvas id=\"c\"></canvas><script>x()</script></body></html>";
+        assert_eq!(extract(completely_empty, "   "), None);
+        assert_eq!(render(completely_empty, ""), None);
+
+        // Escaped <script> inside <pre> is plain text output and still uses the <pre> fast-path.
         let escaped_script = media_py_text_html(
             "grep output",
             "match: &lt;script&gt;alert(1)&lt;/script&gt;",
         );
         let extracted = extract(&escaped_script, "grep").expect("escaped script is text");
         assert_eq!(extracted.lines, vec!["match: <script>alert(1)</script>"]);
+    }
+
+    #[test]
+    fn styled_html_with_unclosed_script_and_huge_table_stays_bounded_and_fast() {
+        let unclosed_script =
+            b"<!doctype html><html><body><h1>Summary</h1><p>Visible line</p><script>const secret = 1;";
+        let extracted = extract(unclosed_script, "cap").expect("visible prefix extracted");
+        let joined = extracted.lines.join("\n");
+        assert!(joined.contains("Summary"));
+        assert!(joined.contains("Visible line"));
+        assert!(!joined.contains("secret"));
+
+        let mut huge_table = String::from("<!doctype html><html><body><table>");
+        for i in 0..5_000 {
+            huge_table.push_str(&format!("<tr><td>row-{i:04}</td><td>ok</td></tr>"));
+        }
+        huge_table.push_str("</table></body></html>");
+        let start = Instant::now();
+        let extracted = extract(huge_table.as_bytes(), "Big table").expect("should extract");
+        assert_eq!(extracted.lines.len(), MAX_LINES);
+        assert!(extracted.omitted_lines > 0);
+        assert!(
+            start.elapsed().as_millis() < 200,
+            "extracting huge HTML table took {}ms",
+            start.elapsed().as_millis()
+        );
     }
 
     #[test]
@@ -798,5 +1428,68 @@ mod tests {
             "adversarial unclosed tags took {}ms",
             start.elapsed().as_millis()
         );
+    }
+
+    #[test]
+    fn structured_html_adversarial_unclosed_tags_and_quotes_stay_linear_time() {
+        // 1. No closing `>` anywhere after `<!doctype html>`: cached `next_gt` flips `no_more_gt`
+        //    on the first `<a` instead of rescanning MAX_TAG_BYTES per tag.
+        let no_gt = format!("<!doctype html>{}", "<a".repeat(200_000));
+        let start = Instant::now();
+        let (lines, _) = extract_structured_lines(&no_gt);
+        assert!(lines.len() <= MAX_LINES);
+        assert!(
+            start.elapsed().as_millis() < 100,
+            "no-gt structured HTML took {}ms",
+            start.elapsed().as_millis()
+        );
+
+        // 2. Repeated `<a<a...>` windows: stopping on unquoted `<` keeps each `<a` O(1).
+        let window = format!("{}>", "<a".repeat(2_000));
+        let repeated_windows = format!("<!doctype html><div>{}</div>", window.repeat(50));
+        let start = Instant::now();
+        let (lines, _) = extract_structured_lines(&repeated_windows);
+        assert!(lines.len() <= MAX_LINES);
+        assert!(
+            start.elapsed().as_millis() < 100,
+            "repeated <a windows took {}ms",
+            start.elapsed().as_millis()
+        );
+
+        // 3. Repeated unclosed attribute quotes: global `tag_scan_budget` keeps total work O(N).
+        let quoted_window = format!("{}>", "<a x=\"".repeat(2_000));
+        let repeated_quotes = format!("<!doctype html><div>{}</div>", quoted_window.repeat(50));
+        let start = Instant::now();
+        let (lines, _) = extract_structured_lines(&repeated_quotes);
+        assert!(lines.len() <= MAX_LINES);
+        assert!(
+            start.elapsed().as_millis() < 200,
+            "repeated unclosed quotes took {}ms",
+            start.elapsed().as_millis()
+        );
+    }
+
+    #[test]
+    fn structured_html_handles_multibyte_utf8_adjacent_to_tags_comments_and_entities() {
+        let html = "<!doctype html><html><body>\
+            <h1>🚀中文“Report”</h1>\
+            <p>日本語<span>🔥</span>“smart”&amp;&amp;ok&#x&#x2713;结束</p>\
+            <p>Emoji🎉<!--隐藏注释-->中文</p>\
+            <p>Before🚀<script>const x = '🧪秘密';</script>After“✓”</p>\
+            <p>Truncated🎉<script>unclosed_secret_日本語</p>\
+            </body></html>";
+        let extracted = extract(html.as_bytes(), "UTF-8 report").expect("should extract UTF-8");
+        let joined = extracted.lines.join("\n");
+        assert!(joined.contains("🚀中文“Report”"), "{joined}");
+        assert!(joined.contains("日本語🔥“smart”&&ok&#x✓结束"), "{joined}");
+        assert!(joined.contains("Emoji🎉中文"), "{joined}");
+        assert!(joined.contains("Before🚀After“✓”"), "{joined}");
+        assert!(joined.contains("Truncated🎉"), "{joined}");
+        assert!(!joined.contains("隐藏注释"), "comment leaked: {joined}");
+        assert!(!joined.contains("秘密"), "script leaked: {joined}");
+        assert!(!joined.contains("unclosed_secret"), "unclosed script leaked: {joined}");
+
+        let jpeg = render(html.as_bytes(), "UTF-8 report").expect("should render UTF-8 JPEG");
+        assert!(jpeg.starts_with(&[0xFF, 0xD8]));
     }
 }

@@ -176,20 +176,63 @@ function modelReference(value:unknown):AgentModel|undefined {
   return {provider:labels[provider]??provider,modelId:value.slice(split+1)};
 }
 /** A card a tool result asks the web app to draw inline, as the person viewing it. `kind` picks
- * the component (`chief/InlineCard.tsx`); a new kind plugs into the same slot. */
-export type InlineCardKind="github";
+ * the component (`chief/InlineCard.tsx`); any kind without a dedicated widget falls back to a
+ * generic link card (`summary` + `link`). */
+export type InlineCardKind=
+  |"github"
+  |"source"
+  |"decisions"
+  |"decision"
+  |"thread"
+  |"threads"
+  |"guidance"
+  |"capture"
+  |"message"
+  |"question"
+  |"change"
+  |"notice";
+/** Safe direct link carried by a unified card descriptor for link-only fallback rendering. */
+export type InlineCardLink={url:string;label:string};
 /** A new GitHub repository the person asked Chief for (`source_repositories_new`): the card offers GitHub's new-repository page, with the name filled in when they gave one. */
 export type NewGitHubRepository={name?:string;owner?:string};
-export type InlineCard={kind:InlineCardKind;projectId?:string;provider?:string;sourceReady?:boolean;ourGitCreationAvailable?:boolean;openPicker?:boolean;newRepository?:NewGitHubRepository};
+export type InlineCard={
+  kind:InlineCardKind;
+  projectId?:string;
+  provider?:string;
+  sourceReady?:boolean;
+  ourGitCreationAvailable?:boolean;
+  openPicker?:boolean;
+  newRepository?:NewGitHubRepository;
+  title?:string;
+  summary?:string;
+  link?:InlineCardLink;
+};
 /** Where the latest card goes: in the reply `assistantId`, else after the message `precedingId`
  * (null: first). `revision` counts card results, so a new one reads again. */
 export type PlacedCard=InlineCard&{assistantId?:string;precedingId:string|null;revision:number};
-const INLINE_CARD_KINDS=new Set<string>(["github"]);
+const INLINE_CARD_KINDS=new Set<string>([
+  "github","source","decisions","decision","thread","threads","guidance","capture","message","question","change","notice",
+]);
 /** Chief's Source tools (`intelligence::source`) drew the GitHub card before results carried
  * `card`; stored conversations from then still show it. */
 const LEGACY_CARD_TOOLS=new Map<string,InlineCardKind>([["source_readiness","github"],["source_repositories_list","github"],["source_repositories_select","github"],["source_repositories_new","github"]]);
 const nonEmpty=(value:unknown)=>typeof value==="string"&&value.trim()?value:undefined;
 const optionalBool=(value:unknown)=>typeof value==="boolean"?value:undefined;
+export const isSafeCardUrl=(url:unknown):url is string=>{
+  if(typeof url!=="string")return false;
+  const trimmed=url.trim();
+  if(!trimmed||/[\u0000-\u001f\u007f]/.test(trimmed))return false;
+  if(trimmed.startsWith("https://")||trimmed.startsWith("http://")||trimmed.startsWith("#"))return true;
+  if(trimmed.startsWith("/")&&!trimmed.startsWith("//")&&!trimmed.startsWith("/\\"))return true;
+  return false;
+};
+const safeCardLinkOf=(value:any):InlineCardLink|undefined=>{
+  if(!value||typeof value!=="object")return undefined;
+  const url=nonEmpty(value.url)?.trim();
+  if(!isSafeCardUrl(url))return undefined;
+  const label=nonEmpty(value.label)?.trim()??"Open in Hamster";
+  return {url,label};
+};
 const newRepositoryOf=(value:any):NewGitHubRepository|undefined=>{
   if(!value||typeof value!=="object")return undefined;
   const name=nonEmpty(value.name),owner=nonEmpty(value.owner);
@@ -201,9 +244,16 @@ export function inlineCardOf(result:any):InlineCard|null {
   const declared=output?.card;
   const kind:InlineCardKind|undefined=INLINE_CARD_KINDS.has(declared?.kind)?declared.kind:LEGACY_CARD_TOOLS.get(result?.toolName);
   if(!kind)return null;
-  const newRepository=newRepositoryOf(declared?.newRepository);
-  const openPicker=optionalBool(declared?.openPicker);
-  return {kind,projectId:nonEmpty(declared?.projectId)??nonEmpty(output?.projectId),provider:nonEmpty(output?.provider),sourceReady:optionalBool(output?.sourceReady),ourGitCreationAvailable:optionalBool(output?.ourGitCreationAvailable),...(openPicker!==undefined?{openPicker}:{}),...(newRepository?{newRepository}:{})};
+  if(kind==="github"||kind==="source"){
+    const newRepository=newRepositoryOf(declared?.newRepository);
+    const openPicker=optionalBool(declared?.openPicker);
+    return {kind,projectId:nonEmpty(declared?.projectId)??nonEmpty(output?.projectId),provider:nonEmpty(output?.provider),sourceReady:optionalBool(output?.sourceReady),ourGitCreationAvailable:optionalBool(output?.ourGitCreationAvailable),...(openPicker!==undefined?{openPicker}:{}),...(newRepository?{newRepository}:{})};
+  }
+  const title=nonEmpty(declared?.title);
+  const summary=nonEmpty(declared?.summary);
+  const link=safeCardLinkOf(declared?.link);
+  if(!link&&!summary)return null;
+  return {kind,...(title?{title}:{}),...(summary?{summary}:{}),...(link?{link}:{})};
 }
 /** A card the hint at Send showed before Chief's turn; `baseRevision` is the placed card's
  * revision and `baseReplies` the count of Chief's replies with text at that Send. */
@@ -224,9 +274,9 @@ export type InlineCardView={slot:"early";card:InlineCard;revision:number}|{slot:
 export function inlineCardView(early:EarlyCard|null,placed:PlacedCard|null):InlineCardView|null {
   if(!early)return placed?{slot:"placed",card:placed,revision:placed.revision}:null;
   if(placed&&placed.revision>early.baseRevision){
-    return {slot:"early",card:{kind:placed.kind,projectId:placed.projectId??early.projectId,provider:placed.provider,sourceReady:placed.sourceReady,ourGitCreationAvailable:placed.ourGitCreationAvailable,...(placed.openPicker!==undefined?{openPicker:placed.openPicker}:{}),...(placed.newRepository?{newRepository:placed.newRepository}:{})},revision:placed.revision};
+    return {slot:"early",card:{kind:placed.kind,projectId:placed.projectId??early.projectId,provider:placed.provider,sourceReady:placed.sourceReady,ourGitCreationAvailable:placed.ourGitCreationAvailable,...(placed.openPicker!==undefined?{openPicker:placed.openPicker}:{}),...(placed.newRepository?{newRepository:placed.newRepository}:{}),...(placed.title?{title:placed.title}:{}),...(placed.summary?{summary:placed.summary}:{}),...(placed.link?{link:placed.link}:{})},revision:placed.revision};
   }
-  return {slot:"early",card:{kind:early.kind,projectId:early.projectId,ourGitCreationAvailable:early.ourGitCreationAvailable,...(early.openPicker!==undefined?{openPicker:early.openPicker}:{})},revision:early.baseRevision};
+  return {slot:"early",card:{kind:early.kind,projectId:early.projectId,ourGitCreationAvailable:early.ourGitCreationAvailable,...(early.openPicker!==undefined?{openPicker:early.openPicker}:{}),...(early.title?{title:early.title}:{}),...(early.summary?{summary:early.summary}:{}),...(early.link?{link:early.link}:{})},revision:early.baseRevision};
 }
 /** An earlier turn whose inline card has moved to a later turn or the early slot. */
 export type CardReceipt={kind:InlineCardKind;provider?:string;assistantId?:string;precedingId:string|null};
@@ -342,14 +392,4 @@ export type AgentStreamCursor = { sessionId: string; nextIndex: number };
 // A stream index only has meaning within the session that produced the snapshot.
 export function agentStreamStart(cursor: AgentStreamCursor | null, sessionId?: string): number {
   return cursor && cursor.sessionId === sessionId ? cursor.nextIndex : 0;
-}
-/** Whether the conversation's latest turn ended because it was cancelled (the asker's Stop, in
- * Studio or over MCP), and no message started a turn since. */
-export function stoppedByAsker(events:readonly any[]):boolean {
-  for(let index=events.length-1;index>=0;index--){
-    const type=events[index]?.type;
-    if(type==="turn.cancelled")return true;
-    if(["turn.started","turn.completed","turn.failed","message.received","session.failed","session.completed"].includes(type))return false;
-  }
-  return false;
 }
