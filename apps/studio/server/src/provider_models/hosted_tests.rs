@@ -69,7 +69,7 @@ async fn endpoint_claim(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let origin = format!("http://{}", listener.local_addr()?);
     let broker = tokio::spawn(async move {
         axum::serve(listener, axum::Router::new().route("/capabilities", axum::routing::post(|| async {
-            axum::Json(json!({"openaiCompatible":{"transports":["chat","responses"],"publicAddressesOnly":true}}))
+            axum::Json(json!({"openaiCompatible":{"transports":["chat","responses"],"credentialGrants":true,"publicAddressesOnly":true}}))
         }))).await.unwrap();
     });
     unsafe {
@@ -129,7 +129,8 @@ async fn endpoint_claim(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert_eq!(accepted.status(), StatusCode::OK);
         let lease = body(accepted).await;
         assert_eq!(lease["provider_endpoint"], "https://models.example/v1");
-        assert_eq!(lease["provider_credential"], "endpoint-fixture-key");
+        assert!(lease.get("provider_credential").is_none());
+        assert_eq!(lease["provider_credential_grant"], "endpoint-fixture-grant");
         assert_eq!(
             http(
                 &claims.app,

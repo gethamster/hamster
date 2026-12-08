@@ -58,6 +58,7 @@ async fn main() -> anyhow::Result<()> {
         github_apps: Default::default(),
         device_flows: Default::default(),
         drain: Default::default(),
+        model_credentials: Default::default(),
     };
     // A release that starts the next instance beside this one binds the same port.
     let listener = system_service_lifecycle::listener::bind_shared(app.config.listen)?;
@@ -79,6 +80,11 @@ fn log_filter(configured: Option<&str>) -> tracing_subscriber::EnvFilter {
         .filter(|directives| !directives.trim().is_empty())
         .and_then(|directives| tracing_subscriber::EnvFilter::try_new(directives).ok())
         .unwrap_or_else(|| tracing_subscriber::EnvFilter::new("warn"))
+        .add_directive(
+            "system_sandbox_access::model_credentials=info"
+                .parse()
+                .expect("fixed audit directive"),
+        )
 }
 
 #[cfg(test)]
@@ -93,10 +99,10 @@ mod tests {
     }
 
     #[test]
-    fn the_service_log_shows_warnings_unless_rust_log_says_otherwise() {
-        assert_eq!(most_verbose(None), Some(Level::WARN));
-        assert_eq!(most_verbose(Some("")), Some(Level::WARN));
-        assert_eq!(most_verbose(Some("error")), Some(Level::ERROR));
+    fn credential_audits_stay_visible_with_quiet_service_logs() {
+        assert_eq!(most_verbose(None), Some(Level::INFO));
+        assert_eq!(most_verbose(Some("")), Some(Level::INFO));
+        assert_eq!(most_verbose(Some("error")), Some(Level::INFO));
         assert_eq!(
             most_verbose(Some("system_sandbox_access::limits=debug")),
             Some(Level::DEBUG)

@@ -32,6 +32,7 @@ pub struct Broker {
     pub(crate) runtime: Arc<crate::reload::Runtime>,
     pub(crate) client: reqwest::Client,
     pub(crate) telemetry: crate::telemetry::Telemetry,
+    pub(crate) credential_export: Option<crate::credential_export::Client>,
 }
 impl Broker {
     /// Fixed inference routes; unsupported provider capabilities have no handler.
@@ -66,7 +67,7 @@ async fn capabilities(
 ) -> Result<axum::Json<Value>, StatusCode> {
     let tenant = crate::sessions::tenant(&broker, &headers)?;
     Ok(axum::Json(
-        serde_json::json!({"openaiCompatible": {"transports": ["chat", "responses"], "publicAddressesOnly": !tenant.binding.allow_loopback_endpoints}}),
+        serde_json::json!({"openaiCompatible": {"transports": ["chat", "responses"], "credentialGrants": broker.credential_export.is_some(), "publicAddressesOnly": !tenant.binding.allow_loopback_endpoints}}),
     ))
 }
 async fn openai_chat(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
@@ -275,10 +276,29 @@ async fn admit(
                 }
             },
         )?;
-    lease.selected_provider = lease.provider_credential.is_some();
+    lease.selected_provider =
+        lease.provider_credential.is_some() || lease.provider_credential_grant.is_some();
     timing.bind(tenant.clone(), &lease);
     timing.stage("model.admission", admission_started);
     let admitted = async {
+        if let Some(grant) = lease.provider_credential_grant.take() {
+            if lease.provider_endpoint.is_none()
+                || lease.provider_credential.is_some()
+                || !claim.endpoint_capable
+            {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            lease.provider_credential = Some(
+                broker
+                    .credential_export
+                    .as_ref()
+                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+                    .redeem(&grant.0)
+                    .await
+                    .map_err(|_| StatusCode::BAD_GATEWAY)?,
+            );
+            lease.selected_provider = true;
+        }
         if lease.provider_endpoint.is_some()
             && (!claim.endpoint_capable || lease.provider_credential.is_none())
         {

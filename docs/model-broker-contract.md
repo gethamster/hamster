@@ -11,11 +11,11 @@ optional comma-separated `models` allowlist on the existing provider connection.
 The key remains in its OpenShell provider profile. Selection metadata is not added
 to the profile recipe, so existing sandbox-access versions accept the same profile.
 Settings filters hosted compatible connections and the connection offer unless
-`STUDIO_OPENAI_COMPATIBLE_ENDPOINTS=1`, credential export is configured and the
+`STUDIO_OPENAI_COMPATIBLE_ENDPOINTS=1`, tenant-scoped credential export is advertised and the
 broker advertises both transports. The operator switch is a complete-runtime
 rollout assertion; it must stay off until Studio, the agent and broker expansions
 are published. Its prerequisites are `agent-harness` 5, `studio-agent-api` 33,
-`studio-model-access` 3 and `model-broker-api` 4. The later oss-sre change owns
+`studio-model-access` 3, `model-broker-api` 4 and `sandbox-access-model-credentials` 1. The later oss-sre change owns
 that assertion and outbound policy. Consumer level moves and activation follow
 provider publication; this expansion leaves current consumer levels unchanged.
 Direct installations retain existing Chat Completions connections; the new
@@ -24,9 +24,23 @@ Responses choice is hidden until the same operator switch is enabled.
 Studio's model-selection expansion accepts `endpointCapable` and returns optional
 `transport`. An agent without that capability cannot receive hosted endpoints or
 Responses selections. The broker's claim expansion accepts `endpoint_capable`;
-only that broker receives `provider_endpoint` with the exported key. An old broker
+only that broker receives `provider_endpoint` with a one-use `provider_credential_grant`. An old broker
 claiming an endpoint is refused before its permit is consumed. Fixed-provider
 claims and selections retain their existing shape.
+
+For compatible profiles, Studio obtains a tenant/profile-bound one-use grant from
+sandbox-access using its enrolled Studio identity. The broker redeems that grant
+at the operator-pinned `MODEL_BROKER_CREDENTIAL_EXPORT_URL` (private origin), using
+`MODEL_BROKER_CREDENTIAL_EXPORT_CA_FILE` for TLS trust. No export URL comes from a
+claim. Grants expire after 30 seconds, are consumed before export, and are bounded
+in memory (64 per tenant, 4096 total); a restart invalidates them. Keys are never
+cached, so rotation/deletion takes effect on the next redemption. Grant/export
+responses use `Cache-Control: no-store`, a shared 600-operation/minute tenant
+window separate from lifecycle calls, and the existing bounded concurrency;
+audit records contain only tenant, profile and outcome. The service verifies the
+current enrollment and exact library profile before exporting only `OPENAI_API_KEY`.
+Model discovery uses the same grant. Studio receives no exported key. The broker
+advertises `credentialGrants` only when that operator-pinned export route is configured.
 
 An operator-enrolled connection may replace `federation` or `google` with
 `endpoint: {"base_url":"https://models.example/v1","api_key_file":"/run/models/key","transport":"chat"}`.

@@ -23,7 +23,8 @@ pub(crate) enum Transport {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModelsRequest {
     base_url: String,
-    api_key: crate::contract::ProviderCredential,
+    api_key: Option<crate::contract::ProviderCredential>,
+    credential_grant: Option<crate::contract::ProviderCredential>,
 }
 
 /// Only the enrolled Studio can list models with a host-owned credential.
@@ -35,7 +36,18 @@ pub(crate) async fn models(
     use axum::http::StatusCode;
     let tenant = crate::sessions::tenant(&broker, &headers)?;
     let _permit = crate::proxy::throttle(&tenant).await?;
-    if request.api_key.0.is_empty() || request.api_key.0.len() > 8192 {
+    let key = match (request.api_key, request.credential_grant) {
+        (Some(key), None) => key,
+        (None, Some(grant)) => broker
+            .credential_export
+            .as_ref()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+            .redeem(&grant.0)
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?,
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
+    if key.0.is_empty() || key.0.len() > 8192 {
         return Err(StatusCode::BAD_REQUEST);
     }
     let result = async {
@@ -43,7 +55,7 @@ pub(crate) async fn models(
         let client = client(base.as_str(), tenant.binding.allow_loopback_endpoints).await?;
         let mut response = client
             .get(format!("{}/models", base.as_str().trim_end_matches('/')))
-            .bearer_auth(&request.api_key.0)
+            .bearer_auth(&key.0)
             .send()
             .await?
             .error_for_status()?;

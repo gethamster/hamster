@@ -239,6 +239,7 @@ impl Fixture {
             .push(Arc::new(super::config::CredentialSource::Fixed));
         Self {
             broker: Broker {
+                credential_export: None,
                 telemetry: Default::default(),
                 state: Arc::new(std::sync::RwLock::new(Arc::new(super::reload::State {
                     table: Arc::new(super::config::Table {
@@ -335,8 +336,22 @@ async fn compatible_endpoint_streams_chat_and_responses_and_settles_customer_usa
     for chat in [true, false] {
         let mut f = Fixture::new().await;
         only_tenant(&mut f.broker).binding.allow_loopback_endpoints = true;
+        let export = MockServer::start().await;
+        f.broker.credential_export =
+            Some(super::credential_export::Client::new(export.uri(), None).unwrap());
         let mut lease = f.lease();
-        lease["provider_credential"] = json!("endpoint-only-key");
+        lease["provider_credential_grant"] = json!("one-use-fixture-grant");
+        Mock::given(method("POST"))
+            .and(path("/v1/model-credentials/redeem"))
+            .and(wiremock::matchers::body_json(
+                json!({"grant":"one-use-fixture-grant"}),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"apiKey":"endpoint-only-key"})),
+            )
+            .expect(1)
+            .mount(&export)
+            .await;
         lease["provider_endpoint"] = json!(format!("{}/v1", f.upstream.uri()));
         let mut request = f.request();
         request

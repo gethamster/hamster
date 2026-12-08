@@ -11,6 +11,7 @@ pub mod identity;
 pub mod image_registry;
 pub mod limits;
 pub mod local_image;
+mod model_credentials;
 pub mod network_profile;
 mod own_origin;
 mod owner_workloads;
@@ -96,6 +97,7 @@ pub struct App {
     pub device_flows: Arc<system_github_authority::DeviceFlows>,
     /// Hosted model calls in progress, which a stop waits for.
     pub drain: drain::Drain,
+    pub model_credentials: Arc<model_credentials::Grants>,
 }
 
 impl App {
@@ -219,6 +221,7 @@ pub fn router(app: App) -> Router {
         .route("/v1/owner/thread-image", get(thread_image::download))
         .route("/v1/owner/workloads", post(owner_workloads::refresh))
         .route("/v1/owner/model-calls", post(drain::hold))
+        .merge(model_credentials::router())
         .route(
             route::APP,
             get(github::identity)

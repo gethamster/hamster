@@ -269,8 +269,44 @@ impl SandboxAccess {
         path: &str,
         body: Option<&Req>,
     ) -> Result<Res, Error> {
+        self.json_request(method, path, body).await
+    }
+
+    /// Host-only credential operations; the service derives the workspace from this identity.
+    pub async fn model_credentials(
+        &self,
+        provider: Option<&str>,
+    ) -> Result<serde_json::Value, Error> {
+        match provider {
+            Some(provider) => {
+                self.json_request(
+                    reqwest::Method::POST,
+                    "/v1/model-credentials",
+                    Some(&serde_json::json!({"provider":provider})),
+                )
+                .await
+            }
+            None => {
+                self.json_request::<(), _>(
+                    reqwest::Method::GET,
+                    "/v1/model-credentials/capabilities",
+                    None,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn json_request<Req: serde::Serialize, Res: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Req>,
+    ) -> Result<Res, Error> {
         let identity = service_identity(&self.identity_file)?;
         let bearer = identity.bearer().await.map_err(|_| Error::Unavailable)?;
+        let model_export = path.starts_with("/v1/model-credentials");
+        let mut trust = Vec::new();
         let mut client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none());
@@ -280,11 +316,36 @@ impl SandboxAccess {
             let pem = tokio::fs::read(path)
                 .await
                 .map_err(|_| Error::NotConfigured)?;
+            if model_export {
+                trust.clone_from(&pem);
+            }
             client = client.add_root_certificate(
                 reqwest::Certificate::from_pem(&pem).map_err(|_| Error::NotConfigured)?,
             );
         }
-        let client = client.build().map_err(|_| Error::NotConfigured)?;
+        let client = if model_export {
+            type Cached = (String, Vec<u8>, reqwest::Client);
+            static CLIENTS: std::sync::Mutex<Vec<Cached>> = std::sync::Mutex::new(Vec::new());
+            let mut cache = CLIENTS.lock().map_err(|_| Error::Unavailable)?;
+            if let Some((_, _, client)) = cache
+                .iter()
+                .find(|(endpoint, ca, _)| endpoint == &self.endpoint && ca == &trust)
+            {
+                client.clone()
+            } else {
+                let client = client
+                    .no_proxy()
+                    .build()
+                    .map_err(|_| Error::NotConfigured)?;
+                if cache.len() >= 8 {
+                    cache.remove(0);
+                }
+                cache.push((self.endpoint.clone(), trust, client.clone()));
+                client
+            }
+        } else {
+            client.build().map_err(|_| Error::NotConfigured)?
+        };
         let mut request = client
             .request(
                 method,

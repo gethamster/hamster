@@ -215,6 +215,7 @@ impl Broker {
             runtime,
             client: config::client()?,
             telemetry: crate::telemetry::Telemetry::from_env(),
+            credential_export: crate::credential_export::Client::from_env()?,
         })
     }
     /// Every 5 seconds for the life of the process: loads the configuration file at

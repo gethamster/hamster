@@ -44,6 +44,8 @@ pub(crate) struct Lease {
     #[serde(default)]
     pub provider_endpoint: Option<String>,
     #[serde(default)]
+    pub provider_credential_grant: Option<ProviderCredential>,
+    #[serde(default)]
     pub web_search: bool,
     /// Local marker retained after the usable key is removed from the stream lease.
     #[serde(skip)]
