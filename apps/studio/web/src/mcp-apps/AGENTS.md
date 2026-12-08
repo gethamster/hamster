@@ -162,12 +162,13 @@ Link to the flow files from docs and reviews; never copy their text, which goes 
   are gated by `decides`.
 - Tool copy says what each tool returns or does, then "Use this when…", in positive words; a sibling is named as
   the route for its case ("to look something up, use search or read"). Card
-  descriptions end by saying card hosts show a card, since unpinned card hosts read the same text; `find_decisions`
-  and `show_message` draw none (`Card::draws`), so their descriptions say to answer in words: open a match with
-  `show_decision`, and answer a message with `update messages/<messageId>` (no body acknowledges it).
+  descriptions end by saying card hosts show a card, since unpinned card hosts read the same text; `find_decisions`,
+  `show_message` and `capture` draw none (`Card::draws`), so their descriptions say to answer in words: open a match
+  with `show_decision`, answer a message with `update messages/<messageId>` (no body acknowledges it), and report a
+  capture as saved, still saving, or Chief's question, answered with `update discovery/<invocationId>/requests/<requestId>`.
   A retired card's view code stays while hosts can hold the old tool list: ChatGPT and Claude keep a connector's
-  tools until someone refreshes them, so `find_decisions` and `show_message` keep their `TOOL_KINDS` entries and still
-  draw a list and a message card there. Remove such an entry with the next bump of `web/chatgpt-view-version`: the
+  tools until someone refreshes them, so `find_decisions`, `show_message` and `capture` keep their `TOOL_KINDS` entries
+  and still draw a list, a message card and a capture card there. Remove such an entry with the next bump of `web/chatgpt-view-version`: the
   server then serves only the new view, which no cached tool list names.
   Listed titles are short actions; a card's own `title` is its tool's noun (`Card::title` in `mcp_apps.rs`), and `open_decisions` keeps its
   organization title for the sidebar. Every card route fits in ROUTING's first 219 characters (`mcp_apps::tests`
