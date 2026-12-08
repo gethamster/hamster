@@ -296,6 +296,15 @@ impl Backoff {
         }
     }
 
+    /// A loss report already stopped restarts. Settling that same poll or failed
+    /// readiness wait must not reopen it or advertise another immediate attempt.
+    pub(super) fn stopped_after_losses(&self, subject: &str) -> bool {
+        self.losses
+            .get(subject)
+            .is_some_and(|losses| *losses >= MAX_LOSSES)
+            && self.parked.contains_key(subject)
+    }
+
     /// The subject's failed attempts in a row.
     pub(super) fn attempts(&self, subject: &str) -> u32 {
         self.subjects
@@ -343,6 +352,13 @@ impl Backoff {
             .saturating_mul(1u32 << (failures - 1).min(16))
             .min(self.cap);
         let delay = full.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0));
+        // A failed readiness wait also reports a counted loss. Its attempt
+        // failure must not shorten the longer recovery delay recorded by lose.
+        let delay = if self.losses.contains_key(subject) {
+            delay.max(self.retry_in(subject, now))
+        } else {
+            delay
+        };
         self.subjects
             .insert(subject.to_owned(), (failures, now + delay));
         delay
@@ -365,6 +381,11 @@ impl Backoff {
     }
 
     pub(super) fn succeeded(&mut self, subject: &str) {
+        // Reporting a loss is itself a successful convergence. Only a healthy
+        // agent answer (recovered) ends its recovery delay and loss park.
+        if self.losses.contains_key(subject) {
+            return;
+        }
         self.subjects.remove(subject);
         self.parked.remove(subject);
     }
@@ -538,6 +559,30 @@ mod tests {
         // A healthy answer ends the streak.
         backoff.recovered("t");
         assert_eq!(backoff.lost_with("t", now, 1.0).0, 1);
+    }
+
+    #[test]
+    fn loss_pacing_survives_success_and_readiness_failure() {
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        backoff.lost_with("w", now, 1.0);
+        backoff.lost_with("w", now, 1.0);
+        backoff.succeeded("w");
+        assert_eq!(backoff.retry_in("w", now), Duration::from_secs(10));
+        assert_eq!(backoff.failed_with("w", now, 1.0), Duration::from_secs(10));
+        assert!(!backoff.ready("w", now + Duration::from_secs(9)));
+        assert!(backoff.ready("w", now + Duration::from_secs(10)));
+        for _ in 2..MAX_LOSSES {
+            backoff.lost_with("w", now, 1.0);
+        }
+        backoff.park_after_loss("w", "lost:3");
+        backoff.succeeded("w");
+        assert!(backoff.stopped_after_losses("w"));
+        assert!(backoff.parked("w", "lost:3"));
+        backoff.recovered("w");
+        backoff.succeeded("w");
+        assert!(!backoff.parked("w", "lost:3"));
+        assert_eq!(backoff.retry_in("w", now), Duration::ZERO);
     }
 
     /// A person's retry or message reaches the owner as a new `resumeRequestedAt`.

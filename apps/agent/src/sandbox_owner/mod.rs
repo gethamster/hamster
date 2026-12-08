@@ -876,6 +876,9 @@ impl Owner {
         generation: &Value,
         result: Result<()>,
     ) -> Option<(&'static str, Option<String>)> {
+        if self.backoff.stopped_after_losses(subject) {
+            return Some(("startup_failed", None));
+        }
         let Err(error) = result else {
             self.backoff.succeeded(subject);
             return None;

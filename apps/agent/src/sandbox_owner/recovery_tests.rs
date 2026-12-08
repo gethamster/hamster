@@ -2913,6 +2913,176 @@ fn active_workspace() -> Value {
 }
 
 #[tokio::test]
+async fn an_idle_workspace_attaches_its_clock_after_owner_restart_and_upgrades_in_place() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+    let key = serving_workspace(&mut h);
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            binding_id: Some(uuid::Uuid::new_v4().to_string()),
+            agent_digest: Some("a".repeat(64)),
+            ..record
+        })
+        .unwrap();
+    // Reload the durable record with empty owner-local relay/activity maps.
+    drop(h.owner);
+    h.owner = Owner::with_placement(
+        config(h._root.path(), &h.system.uri(), &h._identity.path),
+        h.placement.clone(),
+        route::Routes::default(),
+    )
+    .unwrap();
+    h.owner.config.sandbox_agent =
+        Some(super::agent_bundle::SandboxAgent::fixture(&"b".repeat(64)));
+    assert_eq!(h.owner.quiet(&key), None);
+    let mut env = active_workspace();
+    h.owner.converge(&env).await.unwrap();
+    assert!(h.owner.relays.contains_key(&key));
+    assert!(h.owner.quiet(&key).is_some_and(|seconds| seconds < 300));
+    assert!(h.sent("workspace_lost").await.is_empty());
+    // No ask or callback was needed to start the clock.
+    h.owner.activity[&key].idle_for(300);
+    h.owner.converge(&env).await.unwrap();
+    assert_eq!(h.sent("workspace_lost").await.len(), 1);
+    env["phase"] = json!("lost");
+    provision_workspace_complete(&mut h, &env).await.unwrap();
+    assert!(
+        complete_workspace_steps(&mut h, &env).await.is_err(),
+        "fixture stops at activation"
+    );
+    assert_eq!(
+        h.placement.calls(),
+        ["stop tw-project1", "start tw-project1"]
+    );
+    assert_eq!(
+        h.owner.store.get(&key).unwrap().sandbox_id.as_deref(),
+        Some(SANDBOX)
+    );
+    assert!(h.placement.create_requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_workspace_auth_loop_keeps_its_backoff_park_and_operator_status() {
+    let mut h = Harness::thread(
+        Some(Phase::Ready),
+        vec![
+            lifecycle("workspace_lost", 200),
+            lifecycle("workspace_start_status", 200),
+        ],
+    )
+    .await;
+    let key = standard_workspace(&mut h);
+    let env = active_workspace();
+    for loss in 1..=backoff::MAX_LOSSES {
+        h.owner.backoff.elapse("project-1");
+        h.owner.exec_failing_since.insert(
+            key.clone(),
+            Instant::now() - STARTUP_WINDOW - Duration::from_secs(1),
+        );
+        h.owner.next_check.remove(&key);
+        let result = h.owner.converge(&env).await;
+        // Include the poll's settlement: the previous regression stopped at lose,
+        // missing that this successful return erased its delay and park.
+        h.owner
+            .settle_converged(
+                "project-1",
+                &env,
+                (&env["phase"], &env["generation"]),
+                result,
+            )
+            .await;
+        assert_eq!(h.owner.losses(&key), loss);
+        if loss < backoff::MAX_LOSSES {
+            assert!(
+                !h.owner.backoff.ready("project-1", Instant::now()),
+                "loss {loss} must pace recovery"
+            );
+            assert!(!h.owner.backoff.parked("project-1", "\"lost\":3"));
+        }
+    }
+    assert!(h.owner.backoff.parked("project-1", "\"lost\":3"));
+    // A readiness failure settled after the same loss must not advertise a retry.
+    assert_eq!(
+        h.owner.settled(
+            "project-1",
+            &json!("run"),
+            &json!("starting"),
+            &json!(3),
+            Err(anyhow::anyhow!("agent did not answer"))
+        ),
+        Some(("startup_failed", None))
+    );
+    assert!(h.owner.backoff.parked("project-1", "\"lost\":3"));
+    let last = h.sent("workspace_lost").await.pop().unwrap();
+    assert!(
+        last["reason"].as_str().unwrap().starts_with(
+            "restarts stopped after 8 failed tries; last cause: sandbox commands failed"
+        )
+    );
+    let mut lost = env.clone();
+    lost["phase"] = json!("lost");
+    h.owner.publish_workspace_start_status(&lost).await;
+    let status = h.sent("workspace_start_status").await.pop().unwrap();
+    assert_eq!(status["status"], "failed");
+    assert_eq!(status["failureClass"], "startup_failed");
+    assert!(status["nextAttemptAt"].is_null());
+    let journal = std::fs::read_to_string(h._root.path().join("owner-journal.jsonl")).unwrap();
+    assert!(
+        journal
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|event| event["event"] == "loss_backoff" && event["parked"] == true)
+    );
+    h.system
+        .register(
+            Mock::given(method("POST"))
+                .and(path(LIFECYCLE))
+                .and(body_partial_json(json!({"action":"desired"})))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({"environments":[lost]})),
+                ),
+        )
+        .await;
+    h.owner.config.interval_ms = 1;
+    let observed_polls = async {
+        loop {
+            let count = h
+                .system
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter_map(|r| serde_json::from_slice::<Value>(&r.body).ok())
+                .filter(|body| body["action"] == "desired")
+                .count();
+            if count >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    tokio::select! {
+        result = h.owner.converge_forever() => panic!("owner stopped: {result:?}"),
+        result = tokio::time::timeout(Duration::from_secs(5), observed_polls) => result.unwrap(),
+    }
+    assert!(h.owner.backoff.parked("project-1", "\"lost\":3"));
+    assert!(
+        h.placement.calls().is_empty(),
+        "polling during a park makes no stop/start calls"
+    );
+    assert!(!h.owner.backoff.lapse(
+        "project-1",
+        Instant::now(),
+        super::workspace::ready_watch::PARK_LAPSE
+    ));
+    assert!(h.owner.backoff.lapse(
+        "project-1",
+        Instant::now() + super::workspace::ready_watch::PARK_LAPSE,
+        super::workspace::ready_watch::PARK_LAPSE
+    ));
+}
+
+#[tokio::test]
 async fn a_running_workspace_moves_to_the_installed_agent_only_once_quiet() {
     const QUIET: &str = "installed agent changed while the workspace was quiet";
     let installed = "b".repeat(64);
