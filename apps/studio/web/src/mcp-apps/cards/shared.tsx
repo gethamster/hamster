@@ -162,6 +162,11 @@ export function ErrorState({ card }: { card: ErrorCard }) {
   return <EmptyList role="alert" message={card.hint ? `${card.message} ${card.hint}` : card.message} />;
 }
 
+/** The one link from a card to its page in Studio. */
+export function StudioButton({ url, label = "Open in Hamster" }: { url: string; label?: string }) {
+  return <Button variant="outline" className="mcp-apps-secondary" onClick={() => void bridge.open(url)}>{label}</Button>;
+}
+
 /** Every card's frame. Inline: a padded card, `ref` its root. Fullscreen: the title and the Studio link on top, the
  * page scrolling under it; without `topbar`, a page that heads itself. A host request that failed shows on top of
  * either. */
@@ -173,7 +178,7 @@ export function CardFrame({ full, studioUrl, studioLabel = "Open in Hamster", to
   return <div className="mcp-apps-full">
     {topbar && <header className="mcp-apps-topbar">
       {title && <h1 className="mcp-apps-topbar-title" dir="auto">{title}</h1>}
-      {studioUrl && <Button variant="outline" className="mcp-apps-secondary" onClick={() => void bridge.open(studioUrl)}>{studioLabel}</Button>}
+      {studioUrl && <StudioButton url={studioUrl} label={studioLabel} />}
     </header>}
     {notice}
     {children}

@@ -67,6 +67,9 @@ function activityLabel(activity, work, presentation) {
  * activity was read before and is now missing (for example, gone from the list) keeps its last label
  * as out of date.
  */
+/** Delegated work that ended and no longer moves: its timeline's last line already says how it ended, so no status shows. */
+export const workEnded = (work, animate) => work?.attention?.state === 'Done' && !animate;
+
 export function readThreadActivity({ activity, work, presentation, response, now }, previous) {
   let state = previous ?? { lastKnown: null, terminalByExecution: {} };
   if (activity?.kind === 'none' || activity?.kind === 'restricted' || (!activity && !state.lastKnown)) return { animate: false, label: '', state };

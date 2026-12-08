@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { createActivityFixture, evidenceThemes, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
 import { shapedResult } from '../src/mcp-apps-fixtures.mjs';
-import { cardStatus, cardTimeline } from '../src/thread-card-timeline.mjs';
+import { cardStatus, cardThread, cardTimeline } from '../src/thread-card-timeline.mjs';
 import { mediaFromMeta } from '../src/mcp-apps-cards.mjs';
 
 const fixtures = new URL('../src/mcp-apps/fixtures/', import.meta.url);
@@ -20,13 +20,8 @@ async function studioThread(name, base) {
   const read = result.structuredContent;
   const shell = threadSnapshot({ state: read.state, stage: read.attention?.stage ?? '', progress: read.progress ?? '' });
   const thread = {
-    ...shell, title: read.title, messages: [],
+    ...shell, ...cardThread(read), id: shell.id, messages: [],
     teamWork: { ...read, activity: read.activity ?? shell.teamWork.activity },
-    conversation: read.conversation ?? [],
-    localSessions: read.involved?.localSessions ?? [],
-    origin: read.origin ? { ...read.origin, conversationId: null } : null,
-    media: read.media ?? [],
-    members: read.involved?.members ?? [],
   };
   const inline = mediaFromMeta(result._meta, new URL(base).origin).images;
   return { thread, read, inline };

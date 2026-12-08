@@ -336,7 +336,7 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
                 crate::thread_conversation::thread_entries(&mut conn, id, None, 200).await?;
             let following =
                 crate::thread_conversation::subscription(&mut conn, id, actor).await?;
-            let origin_row = origin(&mut conn, org, id).await?;
+            let origin_row = thread_origin(&mut conn, org, id).await?;
             let initial_questions = if evidence.is_none() {
                 Some(project_questions(&mut *conn, id).await?)
             } else {
@@ -776,7 +776,7 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
     // Run independent secondary projections concurrently instead of stacking them
     // sequentially on the critical path. Box each future so `project_thread`'s
     // stack frame stays small in debug builds.
-    let origin_fut = Box::pin(origin_from_row(state, actor, org, origin_row));
+    let origin_fut = Box::pin(readable_origin(state, actor, org, origin_row));
     let local_sessions_fut = Box::pin(super::join::local_sessions(&state.pool, org, id));
     let media_fut = Box::pin(crate::media::thread_media(state, id));
     let proposals_fut = Box::pin(crate::knowledge_files::acceptance::proposals(
@@ -1391,7 +1391,7 @@ pub(crate) struct Origin {
 /// The conversation with Chief that opened thread `thread`, when it was opened from one:
 /// delivery work names it in `team_delegations`, a record-only thread in its `thread.origin`
 /// audit event (`team_work.rs` `record_only`).
-pub(crate) async fn origin(
+pub(crate) async fn thread_origin(
     conn: &mut sqlx::PgConnection,
     org: Uuid,
     thread: Uuid,
@@ -1410,7 +1410,7 @@ pub(crate) async fn origin(
 
 /// The thread's origin as its page shows it: when, by whom, and the conversation's id only
 /// when `actor` may read it: a conversation with Chief is its member's own.
-async fn origin_from_row(
+async fn readable_origin(
     state: &AppState,
     actor: Uuid,
     org: Uuid,

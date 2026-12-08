@@ -1,17 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { GitPullRequest, Network, Play } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { cardModel, changeRows, changesSaidMerged, changeStep, decideOutcome, fence, operationFor, POLL_FLOOR_MS, pictureSource, previewToLoad, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadNote, threadMeta, type MediaImage, type PictureLoad, type ThreadAction, type ThreadCard, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
-import { Actions, CardFrame, ExpandButton, Heading, Remainder, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
+import { Actions, CardFrame, ExpandButton, Heading, Remainder, Rows, Section, StudioButton, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
 import { ThreadTimeline } from "./ThreadTimeline";
 import { ThreadActivityIndicator } from "@/components/ThreadActivityIndicator";
 import { cardStatus } from "../../thread-card-timeline.mjs";
 import { statusCard } from "../../status-card.mjs";
-import type { TeamWorkStatus } from "../../thread-shapes";
 
 export function ThreadRows({ card, limit }: { card: ThreadsCard; limit: number }) {
   return <Rows>{card.threads.slice(0, limit).map(thread => <ListRow key={thread.id} icon={<Network size={16} />} title={thread.title} subtitle={thread.stage || undefined}
@@ -173,7 +171,7 @@ function ThreadDetail({ card }: { card: ThreadCard }) {
   const { actions, notice } = useThreadActions(card, true);
   const status = cardStatus(card.read);
   // A status Studio shows as a plain line (no progress to card) already says the stage.
-  const line = threadMeta(!statusCard(status.label, card.read as TeamWorkStatus) && status.label.startsWith(card.stage) ? { ...card, stage: "" } : card);
+  const line = threadMeta(!statusCard(status.label, card.read) && status.label.startsWith(card.stage) ? { ...card, stage: "" } : card);
   const { note } = changeStep(card.change);
   const [first] = card.openQuestions;
   const waiting = card.waiting && first?.question !== card.waiting && !status.label.includes(card.waiting);
@@ -181,13 +179,13 @@ function ThreadDetail({ card }: { card: ThreadCard }) {
     <div className="mcp-apps-stack mcp-apps-detail-body">
       <div className="mcp-apps-stack-tight">
         <Heading as="h1" title={card.title} pill={card.change?.label ?? card.state}
-          trailing={card.studioUrl && <Button variant="outline" className="mcp-apps-secondary" onClick={() => void bridge.open(card.studioUrl)}>{THREAD_WORDS.openInStudio}</Button>} />
+          trailing={card.studioUrl && <StudioButton url={card.studioUrl} label={THREAD_WORDS.openInStudio} />} />
         {line && <p className="mcp-apps-muted">{line}</p>}
       </div>
       {waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
       <ThreadTimeline card={card} />
       {/* Studio's status above its composer, as a box of its own: the card has no composer under it. */}
-      <ThreadActivityIndicator {...status} surface="conversation" work={card.read as TeamWorkStatus} className="rounded-lg border-b" />
+      <ThreadActivityIndicator {...status} surface="conversation" work={card.read} className="rounded-lg border-b" />
     </div>
     <div className="mcp-apps-footer">
       {note && <p className="mcp-apps-muted">{note}</p>}

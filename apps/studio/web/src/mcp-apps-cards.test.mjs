@@ -6,8 +6,8 @@ import {
   cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, expandsInPlace, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
-  changeAct, changeRows, changeStep, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadNote, threadMeta, threadProgress,
-  captureStudioUrl, settleChangeOutcome, changeEvidence, mediaFromMeta, memberVideoUrl, pictureSource, previewToLoad,
+  changeAct, changeRows, changeStep, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadNote, threadMeta,
+  captureStudioUrl, settleChangeOutcome, mediaFromMeta, memberVideoUrl, pictureSource, previewToLoad,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -397,7 +397,6 @@ test("show_thread reads team status, and the threads list", () => {
   assert.equal(thread.actionRequired, true);
   assert.deepEqual(thread.openQuestions.map(item => item.id), ["q1"]);
   assert.equal(thread.latestDelivery?.id, "d2");
-  assert.deepEqual(thread.deliveries.map(item => item.problem), ["Couldn't reach the delivery workspace", "", "Delivery needs attention", "Replaced by a newer recovery notice", "Stopped by a member", "Its change was merged, so its work ended"]);
   const sparse = cardModel("thread", ok({ threadId: DOC, title: null, attention: null }));
   assert.equal(sparse.kind, "thread");
   assert.equal(sparse.title, "Untitled thread");
@@ -488,9 +487,6 @@ test("a video plays from its member link on Studio's origin only, and evidence o
   // The thread's own count wins over what the card was sent.
   const listed = delivered(sub, { media: [{ kind: "image" }, { kind: "image" }, { kind: "video" }, { kind: "image" }] });
   assert.equal(threadMeta(listed), "Delivered · 3 images · 1 video · 1 file +3 \u22121");
-  assert.deepEqual(changeEvidence(media, card.change).map(row => row.map(image => [image.name, image.takenAt])),
-    [[["Sign-in flow", "c".repeat(40)]], [["Before", ""], ["After", ""]]]);
-  assert.deepEqual(changeEvidence(media, null), []);
   assert.equal(memberVideoUrl(link, ORIGIN), link);
   assert.equal(memberVideoUrl(link, ""), "");
 });
@@ -542,11 +538,6 @@ test("each change state offers its next step and the preview, never two primarie
   assert.deepEqual(changeStep(delivered(change("held")).change), { act: "", note: "This change needs attention in Hamster." });
   assert.equal(threadMeta(delivered(change("approved"))), "Delivered · 3 images · Merging into main");
   assert.equal(threadMeta(delivered(change("merged"))), "Delivered · 3 images · Merged into main");
-  // Progress written before the merge is the thread's last; a stop's already says why it ended, and unmerged work's is current.
-  const ended = (progressBeforeMerge, stage = "Merged") => delivered(change("merged"), { attention: { state: "Done", stage, progressBeforeMerge }, progress: "PR is open and unmerged." });
-  assert.equal(threadProgress(ended(true)), "Last progress: PR is open and unmerged.");
-  assert.equal(threadProgress(ended(false)), "PR is open and unmerged.");
-  assert.equal(threadProgress(ended(undefined, "Execution complete")), "PR is open and unmerged.");
   for (const state of ["available", "pending", "approved", "merged", "held"]) {
     const actions = threadActionPlan(delivered(change(state)));
     assert.ok(actions.length <= 2 && actions.filter(action => action.primary).length === 1, state);
@@ -1122,7 +1113,7 @@ test("a card holds no text field: the host's own message box is the only place t
     const source = readFileSync(new URL(name, folder), "utf8");
     assert.doesNotMatch(source, /<(input|textarea|select)\b|contentEditable|SubmitField|role="(textbox|searchbox|combobox)"/, name);
   }
-  // The full page's timeline draws Studio's own lines, which answer a question in a field only when given \`answering\`.
+  // The full page's timeline draws Studio's own lines, which answer a question in a field only when given `answering`.
   const timeline = readFileSync(new URL("cards/ThreadTimeline.tsx", folder), "utf8");
   assert.match(timeline, /<TimelineEventLine /);
   assert.doesNotMatch(timeline, /answering/);

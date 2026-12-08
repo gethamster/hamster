@@ -5,7 +5,7 @@
 // involved, its media list and, from widget-only `_meta`, the media's inline images.
 import { exchangeMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
 import { mediaCards, messageMediaCard, referencedMedia } from './media-card.mjs';
-import { readThreadActivity } from './thread-activity.mjs';
+import { readThreadActivity, workEnded } from './thread-activity.mjs';
 
 const object = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 const list = value => Array.isArray(value) ? value : [];
@@ -74,9 +74,9 @@ export function cardTimeline(read, inline) {
 
 /** The status Studio's page shows above its composer (`ThreadActivityIndicator`), from the read's own `activity`
  * as just read at `now`: its label and whether the work moves. Ended work shows none, since its timeline's last
- * line already says how it ended (`ThreadDetail.tsx` `workEnded`). */
+ * line already says how it ended (`workEnded`, as Studio's page). */
 export function cardStatus(read, now = Date.now()) {
   const work = object(read);
   const { animate, label } = readThreadActivity({ activity: work.activity, work, response: { receivedAt: now }, now });
-  return object(work.attention).state === 'Done' && !animate ? { animate: false, label: '' } : { animate, label };
+  return workEnded(work, animate) ? { animate: false, label: '' } : { animate, label };
 }

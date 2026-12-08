@@ -1,7 +1,7 @@
 # MCP Apps cards
 
 Follow the [Studio notes](../../../AGENTS.md) first. These notes cover the MCP Apps view (`View.tsx`, `bridge.ts`,
-`cards/`), its copy and shaping (`../mcp-apps-cards.mjs`), and the index page that shows them
+`cards/`), its copy and shaping (`../mcp-apps-cards.mjs`, and the thread page's timeline in `../thread-card-timeline.mjs`), and the index page that shows them
 (`../McpAppsIndex.tsx`, `../McpAppsIndexWeb.tsx`, `../mcp-apps-index.mjs`, `../flows`). Server paths below are relative to
 `apps/studio/server/src/system_mcp/`, or to `apps/studio/server/src/` for `team_work.rs`, `integrations/` and
 `source/`.

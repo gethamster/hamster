@@ -5,6 +5,7 @@ import { ThreadActionsMenu, useTeamWorkActions, WorkStopConfirmation, type StopS
 import { AGENT_TAKES_TEXT_ONLY, canStop, deliveryAgentTakes, messagesReachChief } from "./work-summary-text.mjs";
 import { THREAD_WORDS } from "./mcp-apps-cards.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
+import { workEnded } from "./thread-activity.mjs";
 import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
@@ -278,7 +279,6 @@ export function Detail({
   // Send, so there (as for stoppable work that is not moving) the stop is in the thread header menu.
   const stoppable = thread.permissions?.execute === true && canStop(thread.teamWork);
   const ownConversation = conversation.id === thread.id;
-  const workEnded = thread.teamWork?.attention?.state === "Done" && !activity.animate;
   const offeredStop: StopSurface | null = !stoppable ? null
     : activity.animate && ownConversation ? (!draft.trim() && files.items.length === 0 ? "composer" : null)
     : "header";
@@ -913,7 +913,7 @@ export function Detail({
             </div>
             <PageContent width="conversation" className="conversation-composer shrink-0">
             {/* Ended work's status is the timeline's last delivery line, so the bar shows only live or waiting work. */}
-            {!(ownConversation && workEnded) && <ThreadActivityIndicator {...activity} surface="conversation" work={thread.teamWork} />}
+            {!(ownConversation && workEnded(thread.teamWork, activity.animate)) && <ThreadActivityIndicator {...activity} surface="conversation" work={thread.teamWork} />}
             <ChatComposer
               liftToasts
               onFiles={commenting || !agentTakes ? files.attach : undefined}

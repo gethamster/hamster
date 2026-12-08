@@ -15,7 +15,7 @@ import { inTimeOrder } from "../../timeline-order.mjs";
 import { timestampBefore } from "../../chat-timestamp.mjs";
 import { cardTimeline } from "../../thread-card-timeline.mjs";
 import type { TimelineEvent } from "../../thread-timeline.mjs";
-import type { ThreadCard } from "../../mcp-apps-cards.mjs";
+import { THREAD_WORDS, type ThreadCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 
 /** Studio's links on the timeline are its own routes (`#thread=…`); a click opens them, or any outside link,
@@ -38,8 +38,6 @@ function openThroughHost(event: MouseEvent, origin: string) {
  */
 export function ThreadTimeline({ card }: { card: ThreadCard }) {
   const { earlier, messages, events, media } = cardTimeline(card.read, card.media.images);
-  let origin = "";
-  try { origin = new URL(card.studioUrl).origin; } catch { /* No Studio link: its routes stay unopened. */ }
   const open = () => { if (card.studioUrl) void bridge.open(card.studioUrl); };
   const placedAt = (index: number) => foldedNodes(inTimeOrder<{ at?: string | null; node: ReactNode; event?: TimelineEvent }>([
     ...events.filter(placed => placed.index === index)
@@ -47,10 +45,10 @@ export function ThreadTimeline({ card }: { card: ThreadCard }) {
     ...media.filter(placed => placed.index === index)
       .map(placed => ({ at: placed.at, node: <MediaCard key={placed.card.key} card={placed.card} /> })),
   ]));
-  return <section className="mcp-apps-timeline" aria-label="Conversation" onClickCapture={event => openThroughHost(event, origin)}>
+  return <section aria-label="Conversation" onClickCapture={event => openThroughHost(event, card.studioOrigin)}>
     {earlier && card.studioUrl && <TimelineRun className="my-3">
       <TimelineRow key="earlier" system icon={<History aria-hidden="true" />}>
-        <p className="timeline-event-line m-0"><a href={card.studioUrl} className="underline-offset-2 hover:underline">Earlier on this thread</a></p>
+        <p className="timeline-event-line m-0"><a href={card.studioUrl} className="underline-offset-2 hover:underline">{THREAD_WORDS.earlier}</a></p>
       </TimelineRow>
     </TimelineRun>}
     {messages.map((message, index) => {
