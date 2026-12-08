@@ -328,13 +328,13 @@ async fn resolve_reasoning(
     model_id: &str,
 ) -> AppResult<super::reasoning::Applied> {
     let advertised = super::catalog::advertised_reasoning(provider, model_id).await;
-    let (saved, turn_text) = if work == "discovery" {
+    let (saved, turn) = if work == "discovery" {
         let mut conn = state.pool.acquire().await?;
         let saved = super::reasoning::saved(&mut conn, context.actor_id, personal).await?;
-        let turn_text = if saved.is_none() {
+        let turn = if saved.is_none() && super::reasoning::supports_auto(&advertised) {
             match context.conversation_id {
                 Some(conversation_id) => {
-                    super::reasoning::latest_turn_text(
+                    super::reasoning::latest_turn(
                         &mut conn,
                         context.organization_id,
                         conversation_id,
@@ -346,14 +346,20 @@ async fn resolve_reasoning(
         } else {
             None
         };
-        (saved, turn_text)
+        (saved, turn)
     } else {
         (None, None)
     };
-    Ok(super::reasoning::resolve(
+    let auto_tier = match (turn, context.conversation_id) {
+        (Some(turn), Some(conversation_id)) => {
+            super::reasoning::classify_turn(state, context, conversation_id, &turn).await
+        }
+        _ => None,
+    };
+    Ok(super::reasoning::resolve_with_tier(
         work,
         saved,
-        turn_text.as_deref(),
+        auto_tier,
         &advertised,
     ))
 }

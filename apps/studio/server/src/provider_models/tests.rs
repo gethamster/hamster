@@ -536,10 +536,31 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
         assert!(matches!(set_reasoning(roles, true, "discovery", Some("turbo")).await, Err(AppError::Invalid(_))));
         assert!(matches!(set_reasoning(roles, true, "delivery", Some("low")).await, Err(AppError::Invalid(_))));
 
-        // With no saved Discovery setting, Auto adapts per turn from the latest non-rejected
-        // user message in `backend_operations`, while explicit overrides still win.
+        // With no saved Discovery setting, Auto classifies each turn once via Jev from the
+        // latest non-pending, non-rejected user message in `backend_operations`, while explicit
+        // overrides and Delivery skip Jev completely.
+        use crate::chat::ambient::decide::{Answer, Answers};
+        use std::collections::BTreeMap;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let jev_calls = Arc::new(AtomicUsize::new(0));
+        let jev_calls_ref = jev_calls.clone();
+        reasoning::set_classifier_for_test(Some(move |state: &str, _questions: &[_]| {
+            jev_calls_ref.fetch_add(1, Ordering::SeqCst);
+            let probs = if state.contains("root cause") || state.contains("security audit") {
+                BTreeMap::from([("low".into(), 0.05), ("medium".into(), 0.15), ("high".into(), 0.80)])
+            } else if state.contains("webhook retry") {
+                BTreeMap::from([("low".into(), 0.10), ("medium".into(), 0.75), ("high".into(), 0.15)])
+            } else {
+                BTreeMap::from([("low".into(), 0.85), ("medium".into(), 0.10), ("high".into(), 0.05)])
+            };
+            Ok(Answers::from([("effort".into(), Answer::Choice(probs))]))
+        }));
+
         let chief_conversation = roles.chief.conversation_id.expect("chief conversation");
-        for (op, text, expected_effort, expected_tokens) in [
+        for (idx, (op, text, expected_effort, expected_tokens)) in [
             ("turn-1", "hi", "low", 12_288_u64),
             ("turn-2", "Fix the webhook retry bug", "medium", 16_384_u64),
             (
@@ -549,7 +570,10 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
                 32_768_u64,
             ),
             ("turn-4", "thanks!", "low", 12_288_u64),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state,updated_at) VALUES($1,$2,$3,$4,'agent_message',$4,$5,'complete',clock_timestamp())")
                 .bind(roles.chief.organization_id)
                 .bind(chief_conversation)
@@ -561,9 +585,15 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
             let chief = handed(roles, &roles.chief).await?;
             assert_eq!(chief["reasoningEffort"], expected_effort, "op={op}");
             assert_eq!(chief["maxOutputTokens"], expected_tokens, "op={op}");
+            assert_eq!(jev_calls.load(Ordering::SeqCst), idx + 1, "op={op}");
+
+            // A second LLM step in the same turn reuses the cached tier without calling Jev.
+            let step_two = handed(roles, &roles.chief).await?;
+            assert_eq!(step_two["reasoningEffort"], expected_effort, "op={op} step 2");
+            assert_eq!(jev_calls.load(Ordering::SeqCst), idx + 1, "op={op} cached");
         }
 
-        // A rejected message does not override the active turn's effort.
+        // A rejected message does not override the active turn's effort or bust its cache.
         sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state,updated_at) VALUES($1,$2,$3,'turn-rejected','agent_message','turn-rejected',$4,'rejected',clock_timestamp())")
             .bind(roles.chief.organization_id)
             .bind(chief_conversation)
@@ -574,6 +604,7 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
         let chief = handed(roles, &roles.chief).await?;
         assert_eq!(chief["reasoningEffort"], "low");
         assert_eq!(chief["maxOutputTokens"], 12_288);
+        assert_eq!(jev_calls.load(Ordering::SeqCst), 4);
 
         // A queued (`pending`) follow-up message must not override an in-flight turn mid-turn.
         sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state,updated_at) VALUES($1,$2,$3,'turn-inflight','agent_message','turn-inflight',$4,'dispatching',clock_timestamp())")
@@ -593,12 +624,14 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
         let chief = handed(roles, &roles.chief).await?;
         assert_eq!(chief["reasoningEffort"], "high");
         assert_eq!(chief["maxOutputTokens"], 32_768);
+        assert_eq!(jev_calls.load(Ordering::SeqCst), 5);
 
-        // An explicit Settings override bypasses Auto completely.
-        set_reasoning(roles, true, "discovery", Some("high")).await?;
+        // An explicit Settings override bypasses Jev completely.
+        set_reasoning(roles, true, "discovery", Some("low")).await?;
         let chief = handed(roles, &roles.chief).await?;
-        assert_eq!(chief["reasoningEffort"], "high");
-        assert_eq!(chief["maxOutputTokens"], 32_768);
+        assert_eq!(chief["reasoningEffort"], "low");
+        assert_eq!(chief["maxOutputTokens"], 12_288);
+        assert_eq!(jev_calls.load(Ordering::SeqCst), 5);
         set_reasoning(roles, true, "discovery", None).await?;
 
         // Packaged Vertex default (`selection: null`): opt-in `packagedReasoningCapable`
@@ -634,6 +667,23 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
         assert_eq!(capable_packaged["contextWindowTokens"], 1_048_576);
         assert_eq!(capable_packaged["reasoningEffort"], "high");
         assert_eq!(capable_packaged["maxOutputTokens"], 32_768);
+        assert_eq!(jev_calls.load(Ordering::SeqCst), 5);
+
+        // Unconfigured Jev falls back safely to the model's own default without failing.
+        reasoning::set_classifier_for_test(None::<fn(&str, &[_]) -> Result<Answers, String>>);
+        let fallback_packaged = selection::native(
+            &roles.state,
+            &roles.chief,
+            &json!({
+                "role": "discovery",
+                "model": {"provider": "vertex", "modelId": "gemini-4-argon"},
+                "packagedReasoningCapable": true
+            }),
+        )
+        .await?;
+        assert!(fallback_packaged["selection"].is_null());
+        assert!(fallback_packaged.get("reasoningEffort").is_none());
+        assert_eq!(fallback_packaged["maxOutputTokens"], 16_384);
         Ok(())
     })
     .await

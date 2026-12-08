@@ -1823,33 +1823,9 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
         .await?;
     let Some(row) = row else {
         // Outside thread work, thread-environment operations are not offered.
-        context.capabilities.retain(|c| {
-            !matches!(
-                c.as_str(),
-                "team.workspace"
-                    | "team.suspend"
-                    | "team.preview"
-                    | "team.coding"
-                    | "team.validation"
-                    | "team.code_checkpoint"
-                    | "team.code_checkpoint.read"
-                    | "team.source.list"
-                    | "team.source.checkout"
-                    | "team.source.authorize_remote"
-                    | "team.source.submit"
-                    | "team.delivery_screenshot"
-                    | "team.media"
-                    | "team.comment"
-                    | "team.knowledge"
-                    | "team.knowledge.used"
-                    | "team.knowledge.read"
-                    | "team.knowledge.search"
-                    | "terminology.check"
-                    | "team.progress"
-                    | "team.complete"
-                    | "team.question"
-            )
-        });
+        context
+            .capabilities
+            .retain(|c| !crate::intelligence::THREAD_ONLY_CAPABILITIES.contains(&c.as_str()));
         return Ok(());
     };
     let grant =
