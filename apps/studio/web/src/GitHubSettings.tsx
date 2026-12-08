@@ -347,21 +347,33 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
   const { busy, notice, setNotice, formError, setFormError, act, mounted, pending } = useAction();
   const loading = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
+  const wantFresh = useRef(false);
   const lastLoadedAt = useRef(0);
   const latestData = useRef<GitHubOrganizationData | null>(data);
   const loaded = useRef(data !== null);
   useEffect(() => { setUnfinished(false); }, [orgId]);
   useEffect(() => { latestData.current = data; rememberSettings(dataKey, data); }, [dataKey, data]);
   /** Reads only the installations or repository choices owned by this scope. */
-  const refresh = async (report?: (failure: unknown) => void) => {
+  const refresh = async (report?: (failure: unknown) => void, options?: { fresh?: boolean }) => {
     loading.current?.abort();
+    const fresh = Boolean(options?.fresh || wantFresh.current);
     const controller = new AbortController();
     loading.current = controller;
     inFlight.current = true;
     const signal = controller.signal;
     try {
-      const ok = await settleRead({ load: projectId ? loadGitHubProject(orgId, projectId, signal) : loadGitHubOrganization(orgId, signal), signal, mounted, loaded, apply: next => { latestData.current = next; setData(next); }, setError: setLoadError, report });
-      if (ok && !signal.aborted) lastLoadedAt.current = Date.now();
+      const ok = await settleRead({
+        load: projectId
+          ? loadGitHubProject(orgId, projectId, signal, { refresh: fresh })
+          : loadGitHubOrganization(orgId, signal, { refresh: fresh }),
+        signal, mounted, loaded,
+        apply: next => { latestData.current = next; setData(next); },
+        setError: setLoadError, report,
+      });
+      if (ok && !signal.aborted) {
+        if (fresh) wantFresh.current = false;
+        lastLoadedAt.current = Date.now();
+      }
       return ok;
     } finally {
       if (loading.current === controller) inFlight.current = false;
@@ -375,7 +387,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
     const loadOnMount = () => { if (document.visibilityState === 'visible' && !pending.current) void refresh(); };
     const loadOnFocus = () => {
       if (document.visibilityState !== 'visible' || pending.current || inFlight.current) return;
-      if (Date.now() - lastLoadedAt.current < 5_000) return;
+      if (!wantFresh.current && Date.now() - lastLoadedAt.current < 5_000) return;
       void refresh();
     };
     loadOnMount();
@@ -419,42 +431,67 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
     sendOnboardingEvent('github_setup_started', { orgId, projectId });
     const prevCount = data?.installations.length ?? 0;
     const prevRepos = data?.repositories.length ?? 0;
+    wantFresh.current = true;
     const flow = authorizeInPopup(connectGitHubInstallations(orgId).then(r => r.connectUrl ?? r.redirectUrl), result => {
       if (result?.type === 'error') {
         const message = gitHubConnectionErrorMessage(result.code, result.scope === 'organization');
         if (mounted.current) setFormError(message);
         toast.error(message, { id: 'github:connect-error' });
-        void refresh();
+        void refresh(undefined, { fresh: true });
         return;
       }
-      void refresh().then(ok => {
+      void refresh(undefined, { fresh: true }).then(ok => {
         if (!ok || !mounted.current) return;
         const next = latestData.current;
         if (!next) return;
+        const stillNeedsInstallation = next.installations.length === 0
+          || (!!projectId && next.projectRepositories.some(r => r.projectId === projectId && (r.waiting === 'installation_not_connected' || r.waiting === 'installation_gone')));
         if (next.installations.length > prevCount || next.repositories.length > prevRepos) {
           setUnfinished(false);
           setAdding(false);
-        } else {
+        } else if (stillNeedsInstallation) {
           setUnfinished(true);
         }
       });
     });
     void act(async () => { await flow; }, 'github-installations:connect');
   }
+  /** Opens GitHub's App installation / repository-selection page so the member can share more repositories. */
+  function manageRepositories() {
+    if (pending.current) return;
+    sendOnboardingEvent('github_setup_started', { orgId, projectId });
+    wantFresh.current = true;
+    const fallbackInstallUrl = data?.installUrl ?? null;
+    const flow = authorizeInPopup(
+      connectGitHubInstallations(orgId).then(r => r.connectUrl ?? r.installUrl ?? fallbackInstallUrl ?? r.redirectUrl),
+      result => {
+        if (result?.type === 'error') {
+          const message = gitHubConnectionErrorMessage(result.code, result.scope === 'organization');
+          if (mounted.current) { setNotice(''); setFormError(message); }
+          toast.error(message, { id: 'github:connect-error' });
+          void refresh(undefined, { fresh: true });
+          return;
+        }
+        void refresh(undefined, result?.type === 'done' ? { fresh: true } : undefined);
+      },
+    );
+    void act(async () => { await flow; }, 'github-installations:manage');
+  }
   function connectInstallations() {
     if (pending.current) return;
     sendOnboardingEvent('github_setup_started', { orgId, projectId });
     const prevCount = data?.installations.length ?? 0;
     const prevRepos = data?.repositories.length ?? 0;
+    wantFresh.current = true;
     const flow = authorizeInPopup(connectGitHubInstallations(orgId).then(({ redirectUrl }) => redirectUrl), result => {
       if (result?.type === 'error') {
         const message = gitHubConnectionErrorMessage(result.code, result.scope === 'organization');
         if (mounted.current) setFormError(message);
         toast.error(message, { id: 'github:connect-error' });
-        void refresh();
+        void refresh(undefined, { fresh: true });
         return;
       }
-      void refresh().then(ok => {
+      void refresh(undefined, { fresh: true }).then(ok => {
         if (!ok || !mounted.current) return;
         const next = latestData.current;
         if (next && (next.installations.length > prevCount || next.repositories.length > prevRepos)) {
@@ -476,7 +513,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
     </p>}
   </div> : <div className="flex flex-wrap items-center gap-2">
     {data.installUrl && <Button size="sm" variant="outline" role="link" nativeButton={false} disabled={busy}
-      onClick={() => sendOnboardingEvent('github_setup_started', { orgId, projectId })}
+      onClick={() => { wantFresh.current = true; sendOnboardingEvent('github_setup_started', { orgId, projectId }); }}
       render={<a href={data.installUrl} target="_blank" rel="noopener noreferrer" />}>{projectId ? 'Install on GitHub' : 'Install GitHub app'}</Button>}
     <p className="text-sm text-muted-foreground">An organization admin connects GitHub installations.</p>
   </div>);
@@ -485,17 +522,33 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
   const canOpen = !!project && !data?.repositoriesUnavailable && choices(project.id).length > 0;
   /** Links the member's own GitHub account in the authorization popup, then reads again: the same flow as Settings → Personal → Source and Chief's GitHub card. */
   function linkAccount(toastId: string) {
+    if (pending.current) return;
+    wantFresh.current = true;
     const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), result => {
       if (result?.type === 'error') {
         const message = gitHubConnectionErrorMessage(result.code, result.scope === 'organization');
-        if (mounted.current) setFormError(message);
+        if (mounted.current) { setNotice(''); setFormError(message); }
         toast.error(message, { id: 'github:account-error' });
+        void refresh(undefined, { fresh: true });
+        return;
       }
-      void refresh();
+      if (result?.type === 'done' && mounted.current) {
+        setNotice('GitHub connection refreshed.');
+        toast.success('GitHub connection refreshed.', { id: 'github:account-refreshed' });
+      }
+      void refresh(undefined, result?.type === 'done' ? { fresh: true } : undefined);
     });
     void act(async () => { await flow; }, toastId);
   }
-  const reconnect = data && !data.linkToListRepositories && data.installations.length > 0 && <p className="text-xs text-muted-foreground">Don’t see a repository? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => linkAccount('github-installations:reconnect')}>Reconnect GitHub</Button> to refresh what you can choose.</p>;
+  const manageAction = data && (canConnect
+    ? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs font-medium underline underline-offset-4" disabled={busy} onClick={manageRepositories}>Add or manage repositories on GitHub</Button>
+    : data.installUrl && <a href={data.installUrl} target="_blank" rel="noopener noreferrer"
+        onClick={() => { wantFresh.current = true; sendOnboardingEvent('github_setup_started', { orgId, projectId }); }}
+        className="font-medium text-primary underline underline-offset-4 hover:text-primary/80">Add or manage repositories on GitHub</a>);
+  const reconnectAction = <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground" disabled={busy} onClick={() => linkAccount('github-installations:reconnect')}>Reconnect GitHub</Button>;
+  const reconnect = data && !data.linkToListRepositories && data.installations.length > 0 && <p className="text-xs text-muted-foreground">
+    Don’t see a repository? {manageAction ? <>{manageAction}, or {reconnectAction} to refresh access.</> : <>{reconnectAction} to refresh access.</>}
+  </p>;
   return <section aria-label={projectId ? "Project repositories" : "GitHub connections"} className="grid gap-5" aria-busy={busy}>
     {!projectId && <PanelContentHeader title="Source" actions={data?.configured && canConnect && !waiting && <PanelAddAction label="Add source" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); }} />} />}
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
@@ -568,7 +621,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
         })()}
         {data.installations.some(i => i.newRepositoryUrl) && <SettingsNote className="flex flex-wrap items-center gap-2 text-xs">
           Starting fresh?
-          {data.installations.filter((i, n, all) => all.findIndex(j => j.account === i.account) === n).flatMap(i => i.newRepositoryUrl ? [<a key={i.id} className={buttonVariants({ size: 'sm', variant: 'outline' })} href={i.newRepositoryUrl} target="_blank" rel="noreferrer">New repository on {i.account}</a>] : [])}
+          {data.installations.filter((i, n, all) => all.findIndex(j => j.account === i.account) === n).flatMap(i => i.newRepositoryUrl ? [<a key={i.id} className={buttonVariants({ size: 'sm', variant: 'outline' })} href={i.newRepositoryUrl} target="_blank" rel="noreferrer" onClick={() => { wantFresh.current = true; }}>New repository on {i.account}</a>] : [])}
           {PRODUCT_NAME} adds a first commit to an empty repository.
         </SettingsNote>}
       </div>

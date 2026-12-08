@@ -20,7 +20,10 @@ export function openAuthorizationWindow(view = window) {
   let popup;
   try { popup = view.open('', name, `popup,width=${width},height=${height},left=${left},top=${top}`); }
   finally { view.sessionStorage.removeItem(marker); }
-  if (popup) popup.opener = null;
+  if (popup) {
+    popup.opener = null;
+    try { if (popup.document) popup.document.title = 'Connecting…'; } catch { /* ignore cross-origin or synthetic popups */ }
+  }
   return popup;
 }
 
@@ -30,7 +33,7 @@ export function openAuthorizationWindow(view = window) {
  * return lands back in Chief instead of opening Settings. Call it synchronously in the click; `url` may still be
  * pending. A null url, or a failure, closes the popup.
  * @param {string | null | Promise<string | null>} url
- * @param {(result?: { type: 'error'; code: string; scope?: string }) => void} onDone
+ * @param {(result?: { type: 'done' } | { type: 'error'; code: string; scope?: string }) => void} onDone
  * @param {Window} [view]
  * @returns {Promise<Window | null>} the popup, or null when nothing opened in one. */
 export async function authorizeInPopup(url, onDone, view = window) {
@@ -46,6 +49,7 @@ export async function authorizeInPopup(url, onDone, view = window) {
     view.location.assign(target);
     return null;
   }
+  if (popup.closed) return null;
   popup.location.href = target;
   // ponytail: the focus refresh stays until the landing reports; an abandoned popup leaves it for the page's life.
   const onFocus = () => onDone();
@@ -53,7 +57,8 @@ export async function authorizeInPopup(url, onDone, view = window) {
   finished.onmessage = event => {
     finished.close();
     view.removeEventListener('focus', onFocus);
-    const payload = event?.data && typeof event.data === 'object' ? event.data : undefined;
+    const data = event?.data;
+    const payload = data && typeof data === 'object' ? data : data === 'done' ? { type: 'done' } : undefined;
     onDone(payload);
   };
   view.addEventListener('focus', onFocus);

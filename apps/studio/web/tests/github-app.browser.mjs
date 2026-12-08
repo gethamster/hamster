@@ -389,6 +389,7 @@ async function run(theme) {
     assert.equal(await projectSource.getByText('Don’t see a repository?', { exact: false }).count(), 0, 'The reconnect hint is not on the closed page');
     await projectSource.getByRole('button', { name: 'Select repositories', exact: true }).click();
     assert.equal(await projectSource.getByText('No repositories selected', { exact: true }).count(), 0, 'While choosing, the picker is the only selection state');
+    assert.equal(await projectSource.locator('form').getByRole('button', { name: 'Add or manage repositories on GitHub', exact: true }).count(), 1, 'The manage-repositories action sits in the repository picker');
     assert.equal(await projectSource.locator('form').getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, 'The reconnect hint sits in the repository picker');
     assert.equal(await projectSource.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, 'Choosing shows exactly one reconnect action');
     repositoriesUnavailable = true;

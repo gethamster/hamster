@@ -53,26 +53,26 @@ test('a failed or empty url closes the popup and finishes nothing', async () => 
 
 test('the landing in the popup tells the opener over the channel, even cut off from it, and closes', async () => {
   const page = opener();
-  let done = 0;
-  await authorizeInPopup('https://provider.test/auth', () => { done += 1; }, page);
+  const received = [];
+  await authorizeInPopup('https://provider.test/auth', result => { received.push(result); }, page);
   page.popup.opener = null; // a provider's COOP severs it
   assert.equal(finishAuthorizationPopup(page.popup), true);
   assert.equal(page.popup.closed, true);
   await delivered();
-  assert.equal(done, 1);
+  assert.deepEqual(received, [{ type: 'done' }]);
   assert.equal(page.focusListeners.size, 0, 'a finished flow stops refreshing on focus');
 });
 
 test('coming back to the page refreshes until the landing reports', async () => {
   const page = opener();
-  let done = 0;
-  await authorizeInPopup('https://provider.test/auth', () => { done += 1; }, page);
+  const received = [];
+  await authorizeInPopup('https://provider.test/auth', result => { received.push(result); }, page);
   page.focus(); page.focus();
-  assert.equal(done, 2);
+  assert.deepEqual(received, [undefined, undefined]);
   finishAuthorizationPopup(page.popup);
   await delivered();
   page.focus();
-  assert.equal(done, 3);
+  assert.deepEqual(received, [undefined, undefined, { type: 'done' }]);
 });
 
 test('a page opened as a full tab is not a popup', () => {
@@ -101,4 +101,14 @@ test('a popup landing on githubConnectionError broadcasts the error code and sco
   assert.equal(page.popup.closed, true);
   await delivered();
   assert.deepEqual(received, { type: 'error', code: 'not-installed', scope: 'organization' });
+});
+
+test('a popup closed while the url is still resolving attaches no focus listener', async () => {
+  const page = opener();
+  let resolveUrl;
+  const pending = authorizeInPopup(new Promise(resolve => { resolveUrl = resolve; }), () => assert.fail('closed popup should not notify'), page);
+  page.popup.close();
+  resolveUrl('https://provider.test/auth');
+  assert.equal(await pending, null);
+  assert.equal(page.focusListeners.size, 0);
 });
