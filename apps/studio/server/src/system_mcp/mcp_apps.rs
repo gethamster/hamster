@@ -857,7 +857,7 @@ impl Kind {
                     "progress": {},
                     "pollAfterMs": {"type":"integer"},
                     "follow": {"type":"object","description":"For an ask still working: the read that follows it, which waits for the answer"},
-                    "studioUrl": page(),
+                    "studioUrl": {"type":"string","description":"The document Chief saved, else the project's Knowledge page"},
                     "untrusted": strings(),
                 }),
                 &["invocationId", "createdAt", "status", "studioUrl"],

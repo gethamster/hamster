@@ -70,7 +70,7 @@ fn card_tools_are_complete_and_explicit() {
     // Each says what it returns, then when to use it, then that card hosts show a card. The three
     // that draw none say to answer in words: find_decisions names show_decision for opening a
     // match, show_message names the update that replies or, with no body, acknowledges, and
-    // capture says what to tell the person for each way the call returns.
+    // capture says what to tell the person when it saved, is still saving, or Chief asks.
     let wordless: Vec<Card> = Card::ALL.into_iter().filter(|card| !card.draws()).collect();
     assert_eq!(
         wordless,

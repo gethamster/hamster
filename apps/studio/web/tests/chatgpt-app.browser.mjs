@@ -5,7 +5,7 @@
 // structuredContent). Never mock auth or the server.
 // The only non-live tool results are the files in src/mcp-apps/fixtures (`*.shaped.json`, written
 // to the server's exact result shapes for states a live run can't produce on demand) and the
-// capture results recorded from this stack in $TMPDIR/supabuild-chatgpt/recorded.
+// results recorded from this stack in $TMPDIR/supabuild-chatgpt/recorded.
 //
 // Env: STUDIO_PUBLIC_ORIGIN, and STUDIO_LOGIN_EMAIL + STUDIO_LOGIN_PASSWORD (`cargo dev login`)
 // Optional SUPABUILD_HARNESS_SHOTS (screenshot folder).
@@ -414,32 +414,29 @@ async function checkSurface(token) {
 }
 
 /**
- * Records a real capture: the first `working` response, then the settled one. A retryable
+ * Runs a real capture until it settles, and checks it links the document Chief saved. A retryable
  * refusal (a team workspace still waking after a restart) is retried with the same key and
  * body, as the refusal's recovery says; the ask is delivered at most once.
  */
 async function recordCapture(token) {
-  await mkdir(recorded, { recursive: true });
   const args = {
     kind: 'intent', title: 'Ground cohort prompts in each customer\'s own event names',
     statement: 'The cohort builder should test every prompt against the customer\'s real event taxonomy before the keynote.',
     rationale: 'Demo prompts written against our sample taxonomy failed on Dana\'s team\'s event names in the beta.',
     context: 'Raised in the cohort builder thread after the beta feedback notes; Priya and Sarah agreed to try it on two customers first.',
   };
-  const workingFile = join(recorded, 'capture-working.json');
   const deadline = Date.now() + 5 * 60_000;
   let result = await callTool(token, 'capture', args);
   while (Date.now() < deadline
     && (result.structuredContent?.status === 'working' || (result.isError && result.structuredContent?.error?.retryable))) {
-    if (result.structuredContent.status === 'working' && !existsSync(workingFile)) {
-      await writeFile(workingFile, JSON.stringify(result, null, 2).replaceAll(origin, '{origin}'));
-    }
     await new Promise(resolve => setTimeout(resolve, 10_000));
     result = await callTool(token, 'capture', args);
   }
   assert.ok(!result.isError, `capture refused: ${JSON.stringify(result.structuredContent)}`);
   assert.equal(result.structuredContent.status, 'completed', `capture must complete: ${JSON.stringify(result.structuredContent)}`);
-  return { args, haveWorking: existsSync(workingFile) };
+  const saved = result.structuredContent.published?.[0]?.studioUrl;
+  assert.ok(saved && result.structuredContent.studioUrl === saved, `a saved capture links its document: ${JSON.stringify(result.structuredContent)}`);
+  return { args, studioUrl: saved };
 }
 
 /** A Claude connection is pinned by its callback: it gets the four card tools and the app-only card actions, and the
@@ -1462,8 +1459,9 @@ try {
     console.log(JSON.stringify({ step: 'claude surface', ...await checkClaudeSurface(claudeToken) }));
     const cardTools = await checkSurface(token);
     console.log(JSON.stringify({ step: 'surface', cards: cardTools }));
-    const capture = liveCapture && (!only || only.includes('capture')) ? await recordCapture(token) : { haveWorking: false };
-    console.log(JSON.stringify({ step: 'capture', recordedWorking: capture.haveWorking }));
+    if (liveCapture && (!only || only.includes('capture'))) {
+      console.log(JSON.stringify({ step: 'capture', studioUrl: (await recordCapture(token)).studioUrl }));
+    }
     // Flows that create or decide documents run in their own project, seeded the same way.
     const scratch = await ensureProject(context, SCRATCH_PROJECT);
     const scratchToken = await connectAs(context, scratch);
