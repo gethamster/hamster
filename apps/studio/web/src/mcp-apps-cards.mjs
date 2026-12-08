@@ -4,6 +4,7 @@ import { FROM_A_CARD, knowledgeHash, knowledgeRoute, standingLabel } from "./kno
 import { splitFrontmatter } from "./markdown.mjs";
 import { displayTitle } from "./display-title.mjs";
 import { changeLabels } from "./change-labels.mjs";
+import { repositoryLabel } from "./repository-label.mjs";
 import { walkthroughImage } from "./walkthrough-line.mjs";
 import surfaceWords from "./surface-words.mjs";
 
@@ -551,6 +552,7 @@ export function sourceChange(value, studioOrigin) {
     provider: text(data.provider),
     state,
     label: changeLabels[state],
+    title: text(data.title),
     canReview: data.canReview === true,
     canApprove: data.canApprove === true,
     access: { review: access.review === true, approve: access.approve === true },
@@ -568,6 +570,17 @@ export function sourceChange(value, studioOrigin) {
     project: text(data.project),
     studioUrl: studioOrigin && isStudioUrl(studioUrl, studioOrigin) ? studioUrl : "",
   };
+}
+
+/** The thread's changes as rows: each named by its own title, else its branch, else its repository; the repository
+ * under it only when the changes span more than one. */
+export function changeRows(changes) {
+  const spread = new Set(changes.map(change => change.repository)).size > 1;
+  return changes.map(change => {
+    const repository = repositoryLabel(change.repository);
+    const title = change.title || change.branch || repository;
+    return { id: change.id, title, subtitle: spread && title !== repository ? repository : "", label: change.label, studioUrl: change.studioUrl };
+  });
 }
 
 export function threadCard(data, meta) {
