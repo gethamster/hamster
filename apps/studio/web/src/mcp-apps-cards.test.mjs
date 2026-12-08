@@ -44,6 +44,20 @@ test("a cancelled capture stays cancelled in its card and model context", () => 
   assert.equal(captureStudioUrl(card), docUrl(OTHER));
 });
 
+test("on the old tool list, capture still draws the capture card, polling and questions included, when its result declares no kind", () => {
+  // The current tool list binds capture to no view, but a host's cached list still does. Before its result arrives, or
+  // from a host that drops `_meta`, the tool that opened the view picks the card, and the card keeps polling and asking.
+  const working = ok({ invocationId: "conv-1", createdAt: "2026-11-04T00:00:00Z", status: "working" });
+  assert.equal(cardMeta(working).kind, "");
+  assert.equal(cardKind(working, "capture"), "capture");
+  assert.equal(cardModel(cardKind(working, "capture"), working).status, "working");
+  assert.equal(pollStep(working), "open");
+  const asking = ok({ invocationId: "conv-1", createdAt: "2026-11-04T00:00:00Z", status: "input_required", inputRequests: { "q-1": { requestId: "q-1", prompt: "Replace it?", options: [{ id: "replace", label: "Replace it" }, { id: "beside", label: "Keep both" }] } } });
+  const card = cardModel(cardKind(asking, "capture"), asking);
+  assert.equal(card.kind, "capture", JSON.stringify(card));
+  assert.deepEqual(card.requests[0].options.map(option => option.label), ["Replace it", "Keep both"]);
+});
+
 test("decisions keep the server's order", () => {
   const card = cardModel("decisions", ok({
     revision: "r1",

@@ -1,7 +1,7 @@
 //! MCP Apps cards. A connection of a card host (`CARD_KINDS`) sees seven card tools beside the
-//! five path tools, and the MCP Apps view that renders five of them; `find_decisions` and
-//! `show_message` draw no card, so the model answers in words. A pinned card host also gets the
-//! routing paragraph. Each card tool translates its arguments to one path call and runs it
+//! five path tools, and the MCP Apps view that renders four of them; `find_decisions`,
+//! `show_message` and `capture` draw no card, so the model answers in words. A pinned card host
+//! also gets the routing paragraph. Each card tool translates its arguments to one path call and runs it
 //! through the same route, schema, grant, links and untrusted marking as the path tools, then
 //! shapes the successful result for its card. The cards reach nothing the path tools don't;
 //! which tools a connection sees is presentation, not access.
@@ -140,16 +140,16 @@ pub fn action_refusal(result: Value) -> Value {
 }
 
 /// How long `capture` holds the call for Chief: quick clarifications and fast
-/// answers return in the same call, and anything longer returns `working` for the card to poll.
+/// answers return in the same call, and anything longer returns `working` for the model to follow.
 pub const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 
 /// Shown before the rest of the instructions. ChatGPT shows the model only their first 219
 /// characters before it discovers the tools (`tests::PREVIEW_CHARS`), so the first sentence
-/// routes every card tool and the next `find_decisions` and `show_message`, which draw none; the
-/// last says why a short reply is enough.
+/// routes every card tool and the next `find_decisions`, `show_message` and `capture`, which draw
+/// none; the last says why a short reply is enough.
 const ROUTING: &str = concat!(
     studio_core::product_name!(),
-    " cards: a thread or PR, show_thread; one decision, show_decision; before building, get_guidance; proposals, open_decisions; save a decision, capture. Past decisions, find_decisions, and messages, show_message: answer in words. Capture needs the person's own edit permission. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The five path tools below cover everything else."
+    " cards: a thread or PR, show_thread; one decision, show_decision; before building, get_guidance; proposals, open_decisions. Past decisions, find_decisions; messages, show_message; save a decision, capture: answer in words. Capture needs the person's own edit permission. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The five path tools below cover everything else."
 );
 
 /// The server instructions a pinned card host receives (`managed` as in
@@ -973,9 +973,9 @@ enum Shape {
 }
 
 impl Shape {
-    /// The card this result draws; `find_decisions`'s matches draw none. `show_message`'s result
-    /// keeps its card kind for hosts on the old tool list, which still bind the tool to the view;
-    /// a host on the current list draws nothing for it (`Card::draws`).
+    /// The card this result draws; `find_decisions`'s matches draw none. `show_message`'s and
+    /// `capture`'s results keep their card kind for hosts on the old tool list, which still bind
+    /// the tool to the view; a host on the current list draws nothing for them (`Card::draws`).
     fn kind(&self) -> Option<Kind> {
         match self {
             Shape::Open => Some(Kind::Decisions),
@@ -1140,7 +1140,9 @@ impl Card {
                 concat!(
                     "Saves a decision or intent from this conversation to your team's knowledge: Chief, your team's agent, writes it as the person, under their own edit permission, and checks it against accepted decisions, and the result tracks its progress. Once Chief saved a document, ",
                     studio_core::product_name!(),
-                    " shows where it stands, including whether it still needs a decision; do not capture it again. Use this when the person asks to save, record or capture a decision, goal or scope that Chief should draft or check. One they dictate whole is not captured: publish it with create knowledge/<document path>, then accept it if they say so and hold approve permission. Without edit permission, do not capture: say they cannot edit knowledge here; in an active project a Contributor or an Admin can. Card hosts show its progress as a card."
+                    " shows where it stands, including whether it still needs a decision; do not capture it again. Use this when the person asks to save, record or capture a decision, goal or scope that Chief should draft or check. One they dictate whole is not captured: publish it with create knowledge/<document path>, then accept it if they say so and hold approve permission. Without edit permission, do not capture: say they cannot edit knowledge here; in an active project a Contributor or an Admin can. No card shows it: answer in words. It waits ten seconds. Saved: one sentence with its ",
+                    studio_core::product_name!(),
+                    " link. Working: say Chief is saving it, not that it saved. A question: ask it in chat and answer with update discovery/<invocationId>/requests/<requestId>."
                 )
             }
             Card::ShowThread => {
@@ -1265,9 +1267,10 @@ impl Card {
     /// Whether a host draws this tool's result as a card. `find_decisions` is a search, which
     /// the model reads and answers in words; it opens one match with `show_decision`.
     /// `show_message` is a message the model gives the person in words, and answers with
-    /// `update messages/<messageId>`.
+    /// `update messages/<messageId>`. `capture` is reported in words: saved with its link,
+    /// still saving, or Chief's question relayed in the chat.
     pub fn draws(self) -> bool {
-        !matches!(self, Card::FindDecisions | Card::ShowMessage)
+        !matches!(self, Card::FindDecisions | Card::ShowMessage | Card::Capture)
     }
 
     fn definition(self, organization: Option<&str>) -> Tool {
