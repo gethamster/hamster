@@ -1,0 +1,433 @@
+import type { ReactNode } from "react";
+import {
+  BookOpen,
+  CheckCircle2,
+  ExternalLink,
+  FileText,
+  GitBranch,
+  ListChecks,
+  MessageSquare,
+  Scale,
+} from "lucide-react";
+import {
+  isSafeCardUrl,
+  type InlineCard as Descriptor,
+  type InlineCardLink,
+  type InlineCardStatus,
+} from "../../agent-events";
+import { LinkCard } from "../InlineCard";
+
+function safeUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return isSafeCardUrl(trimmed) ? trimmed : undefined;
+}
+
+function safeLink(link?: InlineCardLink): InlineCardLink | undefined {
+  if (!link) return undefined;
+  const url = safeUrl(link.url);
+  if (!url) return undefined;
+  return { url, label: link.label?.trim() || "Open in Hamster" };
+}
+
+function textOf(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function toneClasses(tone?: string): string {
+  switch ((tone ?? "").toLowerCase()) {
+    case "attention":
+    case "proposed":
+    case "pending":
+    case "waiting":
+      return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
+    case "success":
+    case "accepted":
+    case "approved":
+    case "done":
+    case "completed":
+    case "published":
+    case "sent":
+      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
+    case "danger":
+    case "rejected":
+    case "failed":
+      return "border-destructive/30 bg-destructive/10 text-destructive";
+    case "info":
+    case "active":
+    case "running":
+    case "in_progress":
+      return "border-primary/30 bg-primary/10 text-primary";
+    default:
+      return "border-border bg-muted text-muted-foreground";
+  }
+}
+
+function StatusBadge({ label, tone }: { label: string; tone?: string }) {
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 ${toneClasses(tone ?? label)}`}
+    >
+      {label}
+    </span>
+  );
+}
+
+function ActionLink({ link, secondary = false }: { link: InlineCardLink; secondary?: boolean }) {
+  const isExternal = link.url.startsWith("https://") || link.url.startsWith("http://");
+  return (
+    <a
+      href={link.url}
+      target={isExternal ? "_blank" : undefined}
+      rel={isExternal ? "noopener noreferrer" : undefined}
+      className={
+        secondary
+          ? "inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          : "inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground transition-colors hover:bg-secondary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      }
+    >
+      <span>{link.label}</span>
+      <ExternalLink className="size-3 shrink-0" aria-hidden />
+    </a>
+  );
+}
+
+function CardShell({
+  kind,
+  icon,
+  title,
+  status,
+  link,
+  extraLink,
+  children,
+}: {
+  kind: string;
+  icon: ReactNode;
+  title: string;
+  status?: InlineCardStatus;
+  link?: InlineCardLink;
+  extraLink?: InlineCardLink;
+  children?: ReactNode;
+}) {
+  return (
+    <div
+      data-chief-inline-card={kind}
+      className="mt-2 overflow-hidden rounded-xl border border-border bg-card text-sm text-card-foreground"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+            {icon}
+          </span>
+          <span className="truncate font-medium text-foreground">{title}</span>
+          {status?.label && <StatusBadge label={status.label} tone={status.tone} />}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {extraLink && <ActionLink link={extraLink} secondary />}
+          {link && <ActionLink link={link} />}
+        </div>
+      </div>
+      {children && <div className="border-t border-border/70 px-3.5 py-2.5">{children}</div>}
+    </div>
+  );
+}
+
+function RowLink({
+  title,
+  subtitle,
+  badge,
+  badgeTone,
+  url,
+}: {
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  badgeTone?: string;
+  url?: string;
+}) {
+  const isExternal = !!url && (url.startsWith("https://") || url.startsWith("http://"));
+  const content = (
+    <>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-xs font-medium text-foreground">{title}</div>
+        {subtitle && <div className="truncate text-[11px] text-muted-foreground">{subtitle}</div>}
+      </div>
+      {badge && <StatusBadge label={badge} tone={badgeTone} />}
+    </>
+  );
+
+  if (url) {
+    return (
+      <a
+        href={url}
+        target={isExternal ? "_blank" : undefined}
+        rel={isExternal ? "noopener noreferrer" : undefined}
+        className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {content}
+      </a>
+    );
+  }
+
+  return <div className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5">{content}</div>;
+}
+
+export function DecisionsCard({ card }: { card: Descriptor }) {
+  const link = safeLink(card.link);
+  const rawItems = Array.isArray(card.data?.items) ? card.data.items : null;
+  if (!rawItems && !card.summary) return <LinkCard card={card} />;
+  const items = (rawItems ?? [])
+    .filter((item): item is Record<string, unknown> => !!item && typeof item === "object")
+    .slice(0, 6);
+
+  return (
+    <CardShell
+      kind="decisions"
+      icon={<Scale className="size-3.5" aria-hidden />}
+      title={card.title?.trim() || "Decisions"}
+      status={card.status}
+      link={link}
+    >
+      {items.length > 0 ? (
+        <div className="-mx-2 space-y-0.5">
+          {items.map((item, idx) => {
+            const title = textOf(item.title) ?? "Untitled decision";
+            const standing = textOf(item.standing) ?? "proposed";
+            const group = textOf(item.group);
+            const subtitle =
+              group === "mine"
+                ? "Waiting on you"
+                : group === "waitingOnOthers"
+                  ? "Waiting on teammates"
+                  : group === "recent"
+                    ? "Recent"
+                    : undefined;
+            return (
+              <RowLink
+                key={textOf(item.id) ?? `${idx}`}
+                title={title}
+                subtitle={subtitle}
+                badge={standing}
+                badgeTone={standing}
+                url={safeUrl(item.studioUrl)}
+              />
+            );
+          })}
+        </div>
+      ) : (
+        card.summary && <p className="text-xs text-muted-foreground">{card.summary}</p>
+      )}
+    </CardShell>
+  );
+}
+
+export function DecisionCard({ card }: { card: Descriptor }) {
+  const link = safeLink(card.link);
+  const standing = textOf(card.data?.standing);
+  const rationale = textOf(card.data?.rationale) ?? card.summary?.trim();
+  const path = textOf(card.data?.path);
+  if (!card.title && !rationale && !standing) return <LinkCard card={card} />;
+
+  const status = card.status ?? (standing ? { label: standing, tone: standing } : undefined);
+  const allowedActions = (card.actions ?? []).filter((a) => a.allowed);
+
+  return (
+    <CardShell
+      kind="decision"
+      icon={<Scale className="size-3.5" aria-hidden />}
+      title={card.title?.trim() || textOf(card.data?.title) || "Decision"}
+      status={status}
+      link={link}
+    >
+      <div className="space-y-1.5">
+        {rationale && <p className="text-xs leading-relaxed text-muted-foreground">{rationale}</p>}
+        {(path || allowedActions.length > 0) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-muted-foreground">
+            {path && <span className="truncate font-mono">{path}</span>}
+            {allowedActions.length > 0 && link && (
+              <span>
+                Available in Hamster: {allowedActions.map((a) => a.label).join(" / ")}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    </CardShell>
+  );
+}
+
+export function ThreadsCard({ card }: { card: Descriptor }) {
+  const link = safeLink(card.link);
+  const rawItems = Array.isArray(card.data?.items) ? card.data.items : null;
+  if (!rawItems && !card.summary) return <LinkCard card={card} />;
+  const items = (rawItems ?? [])
+    .filter((item): item is Record<string, unknown> => !!item && typeof item === "object")
+    .slice(0, 6);
+
+  return (
+    <CardShell
+      kind="threads"
+      icon={<ListChecks className="size-3.5" aria-hidden />}
+      title={card.title?.trim() || "Threads"}
+      status={card.status}
+      link={link}
+    >
+      {items.length > 0 ? (
+        <div className="-mx-2 space-y-0.5">
+          {items.map((item, idx) => {
+            const title = textOf(item.title) ?? "Untitled thread";
+            const state = textOf(item.state) ?? "active";
+            const phase = textOf(item.phase);
+            return (
+              <RowLink
+                key={textOf(item.id) ?? `${idx}`}
+                title={title}
+                subtitle={phase && phase !== state ? phase : undefined}
+                badge={state}
+                badgeTone={state}
+                url={safeUrl(item.studioUrl)}
+              />
+            );
+          })}
+        </div>
+      ) : (
+        card.summary && <p className="text-xs text-muted-foreground">{card.summary}</p>
+      )}
+    </CardShell>
+  );
+}
+
+export function ThreadCard({ card }: { card: Descriptor }) {
+  const link = safeLink(card.link);
+  const state = textOf(card.data?.state);
+  const progress = textOf(card.data?.progress) ?? card.summary?.trim();
+  const phase = textOf(card.data?.phase);
+  const changeUrl = safeUrl(card.data?.changeUrl);
+  if (!card.title && !progress && !state) return <LinkCard card={card} />;
+
+  const status = card.status ?? (state ? { label: state, tone: state } : undefined);
+  const extraLink = changeUrl ? { url: changeUrl, label: "Review change" } : undefined;
+
+  return (
+    <CardShell
+      kind="thread"
+      icon={<GitBranch className="size-3.5" aria-hidden />}
+      title={card.title?.trim() || textOf(card.data?.title) || "Thread"}
+      status={status}
+      link={link}
+      extraLink={extraLink}
+    >
+      <div className="space-y-1">
+        {progress && <p className="text-xs leading-relaxed text-muted-foreground">{progress}</p>}
+        {phase && phase !== state && (
+          <div className="text-[11px] text-muted-foreground">Stage: {phase}</div>
+        )}
+      </div>
+    </CardShell>
+  );
+}
+
+export function GuidanceCard({ card }: { card: Descriptor }) {
+  const link = safeLink(card.link);
+  const decisions = Array.isArray(card.data?.decisions)
+    ? card.data.decisions.filter((d): d is Record<string, unknown> => !!d && typeof d === "object").slice(0, 5)
+    : [];
+  const methods = Array.isArray(card.data?.methods)
+    ? card.data.methods.filter((m): m is Record<string, unknown> => !!m && typeof m === "object").slice(0, 5)
+    : [];
+  if (decisions.length === 0 && methods.length === 0 && !card.summary) {
+    return <LinkCard card={card} />;
+  }
+
+  return (
+    <CardShell
+      kind="guidance"
+      icon={<BookOpen className="size-3.5" aria-hidden />}
+      title={card.title?.trim() || "Project guidance"}
+      status={card.status}
+      link={link}
+    >
+      {decisions.length > 0 || methods.length > 0 ? (
+        <div className="-mx-2 space-y-0.5">
+          {decisions.map((item, idx) => (
+            <RowLink
+              key={textOf(item.id) ?? `d-${idx}`}
+              title={textOf(item.title) ?? "Decision"}
+              subtitle={textOf(item.why)}
+              badge="Decision"
+              badgeTone="info"
+              url={safeUrl(item.studioUrl)}
+            />
+          ))}
+          {methods.map((item, idx) => (
+            <RowLink
+              key={textOf(item.id) ?? `m-${idx}`}
+              title={textOf(item.title) ?? "Method"}
+              subtitle={textOf(item.why)}
+              badge="Method"
+              badgeTone="neutral"
+              url={safeUrl(item.studioUrl)}
+            />
+          ))}
+        </div>
+      ) : (
+        card.summary && <p className="text-xs text-muted-foreground">{card.summary}</p>
+      )}
+    </CardShell>
+  );
+}
+
+export function CaptureCard({ card }: { card: Descriptor }) {
+  const link = safeLink(card.link);
+  const changed = Array.isArray(card.data?.changed)
+    ? card.data.changed.filter((c): c is Record<string, unknown> => !!c && typeof c === "object").slice(0, 5)
+    : [];
+  if (changed.length === 0 && !card.summary) return <LinkCard card={card} />;
+
+  return (
+    <CardShell
+      kind="capture"
+      icon={<CheckCircle2 className="size-3.5" aria-hidden />}
+      title={card.title?.trim() || "Captured in Knowledge"}
+      status={card.status}
+      link={link}
+    >
+      {changed.length > 0 ? (
+        <div className="-mx-2 space-y-0.5">
+          {changed.map((item, idx) => (
+            <RowLink
+              key={textOf(item.id) ?? `c-${idx}`}
+              title={textOf(item.title) ?? textOf(item.path) ?? "Document"}
+              subtitle={textOf(item.path) && textOf(item.title) !== textOf(item.path) ? textOf(item.path) : undefined}
+              url={safeUrl(item.studioUrl)}
+            />
+          ))}
+        </div>
+      ) : (
+        card.summary && <p className="text-xs text-muted-foreground">{card.summary}</p>
+      )}
+    </CardShell>
+  );
+}
+
+export function MessageCard({ card }: { card: Descriptor }) {
+  const link = safeLink(card.link);
+  const body = textOf(card.data?.body) ?? card.summary?.trim();
+  const recipient = textOf(card.data?.recipient);
+  if (!body && !recipient) return <LinkCard card={card} />;
+
+  return (
+    <CardShell
+      kind="message"
+      icon={recipient ? <MessageSquare className="size-3.5" aria-hidden /> : <FileText className="size-3.5" aria-hidden />}
+      title={card.title?.trim() || "Teammate message"}
+      status={card.status}
+      link={link}
+    >
+      <div className="space-y-1">
+        {recipient && <div className="text-[11px] font-medium text-foreground">{recipient}</div>}
+        {body && <p className="text-xs leading-relaxed text-muted-foreground">{body}</p>}
+      </div>
+    </CardShell>
+  );
+}
