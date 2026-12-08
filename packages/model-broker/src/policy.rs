@@ -132,23 +132,23 @@ pub(crate) fn inspect_web(route: &str, bytes: &[u8]) -> anyhow::Result<(Request,
                 _ => false,
             };
             if native {
-                let fields = [
-                    "type",
-                    "name",
-                    "max_uses",
-                    "allowed_domains",
-                    "blocked_domains",
-                    "user_location",
-                    "search_context_size",
-                    "filters",
-                    "external_web_access",
-                    "parameters",
-                ];
+                // Admit only the options Hamster emits, not arbitrary provider options.
+                let fields: &[&str] = match route {
+                    "anthropic.messages" => &["type", "name", "max_uses"],
+                    "openrouter.chat" => &["type", "parameters"],
+                    _ => &["type"],
+                };
                 ensure!(
                     tool.as_object()
                         .is_some_and(|o| o.keys().all(|k| fields.contains(&k.as_str())))
                 );
-                if route == "openrouter.chat" {
+                if route == "anthropic.messages" {
+                    ensure!(
+                        tool["max_uses"]
+                            .as_u64()
+                            .is_some_and(|n| (1..=20).contains(&n))
+                    );
+                } else if route == "openrouter.chat" {
                     ensure!(
                         tool["parameters"]
                             == serde_json::json!({"engine":"exa","max_results":10,"max_characters":1000,"max_uses":20})
@@ -205,6 +205,7 @@ fn clean_web_history(value: &mut Value, route: &str, depth: usize) -> anyhow::Re
                     _ => unreachable!(),
                 };
                 ensure!(object.keys().all(|key| fields.contains(&key.as_str())));
+                validate_web_history(object, kind)?;
                 // Historical evidence cannot initiate a search. Keep conversations readable
                 // after the admin switches search Off; only a current tool needs permission.
                 *value = serde_json::json!({"type":"text","text":"Native web search evidence"});
@@ -222,6 +223,96 @@ fn clean_web_history(value: &mut Value, route: &str, depth: usize) -> anyhow::Re
             }
         }
         _ => {}
+    }
+    Ok(())
+}
+
+// The original bytes go upstream. Validate every value before replacing an evidence
+// wrapper for the ordinary text-only policy, including nested results and actions.
+fn text_fields(value: &Value, allowed: &[&str]) -> anyhow::Result<()> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("invalid web evidence"))?;
+    ensure!(
+        object
+            .iter()
+            .all(|(key, value)| allowed.contains(&key.as_str())
+                && (value.is_string() || value.is_null()))
+    );
+    Ok(())
+}
+
+fn citation_fields(value: &Value) -> anyhow::Result<()> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("invalid citation"))?;
+    for (key, value) in object {
+        match key.as_str() {
+            "url" | "title" | "content" => ensure!(value.is_string()),
+            "start_index" | "end_index" => ensure!(value.as_u64().is_some()),
+            _ => bail!("invalid citation field"),
+        }
+    }
+    Ok(())
+}
+
+fn validate_web_history(object: &serde_json::Map<String, Value>, kind: &str) -> anyhow::Result<()> {
+    for (key, value) in object {
+        match (kind, key.as_str()) {
+            ("server_tool_use", "input") => {
+                text_fields(value, &["query"])?;
+                ensure!(value["query"].is_string());
+                reject_content(value, 0)?;
+            }
+            ("web_search_tool_result", "content") => {
+                if let Some(results) = value.as_array() {
+                    for result in results {
+                        ensure!(result["type"] == "web_search_result");
+                        text_fields(
+                            result,
+                            &["type", "url", "title", "encrypted_content", "page_age"],
+                        )?;
+                    }
+                } else {
+                    ensure!(value["type"] == "web_search_tool_result_error");
+                    text_fields(value, &["type", "error_code"])?;
+                }
+            }
+            ("web_search_call", "action") => {
+                let action = value
+                    .as_object()
+                    .ok_or_else(|| anyhow::anyhow!("invalid search action"))?;
+                let fields: &[&str] = match value["type"].as_str() {
+                    Some("search") => &["type", "query", "queries", "sources"],
+                    Some("open_page") => &["type", "url"],
+                    Some("find_in_page") => &["type", "url", "pattern"],
+                    _ => bail!("invalid search action"),
+                };
+                for (key, value) in action {
+                    ensure!(fields.contains(&key.as_str()));
+                    match key.as_str() {
+                        "queries" => ensure!(
+                            value
+                                .as_array()
+                                .is_some_and(|a| a.iter().all(Value::is_string))
+                        ),
+                        "sources" => {
+                            for source in value
+                                .as_array()
+                                .ok_or_else(|| anyhow::anyhow!("invalid sources"))?
+                            {
+                                text_fields(source, &["type", "url", "name"])?;
+                                ensure!(matches!(source["type"].as_str(), Some("url" | "api")));
+                            }
+                        }
+                        _ => ensure!(value.is_string() || value.is_null()),
+                    }
+                }
+            }
+            ("url_citation", "url_citation") => citation_fields(value)?,
+            (_, "start_index" | "end_index") => ensure!(value.as_u64().is_some()),
+            _ => ensure!(value.is_string() || value.is_null()),
+        }
     }
     Ok(())
 }
