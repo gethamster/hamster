@@ -27,6 +27,55 @@ fn provider_requests_reject_external_state_tools_and_uncapped_generation() {
 }
 
 #[test]
+fn native_search_is_a_separate_admission_and_never_admits_other_hosted_tools() {
+    let base = json!({"model":"gpt-test","input":"hi","stream":true,
+        "max_output_tokens":12,"store":false,"tools":[{"type":"web_search"}]});
+    let inspect = |value: &serde_json::Value| {
+        policy::inspect_web("openai.responses", &serde_json::to_vec(value).unwrap())
+    };
+    assert!(inspect(&base).unwrap().1);
+    assert!(policy::inspect("openai.responses", &serde_json::to_vec(&base).unwrap()).is_err());
+    for tool in [
+        json!({"type":"computer_use_preview"}),
+        json!({"type":"file_search","vector_store_ids":["other"]}),
+        json!({"type":"mcp","server_url":"https://private"}),
+        json!({"type":"web_search","file_url":"https://private"}),
+    ] {
+        let mut body = base.clone();
+        body["tools"] = json!([tool]);
+        assert!(inspect(&body).is_err(), "{body}");
+    }
+    let claude = json!({"model":"claude-test","messages":[],"stream":true,"max_tokens":12,
+        "tools":[{"type":"web_search_20250305","name":"web_search","max_uses":20}]});
+    assert!(
+        policy::inspect_web("anthropic.messages", &serde_json::to_vec(&claude).unwrap())
+            .unwrap()
+            .1
+    );
+    let mut no_tool = base;
+    no_tool["tools"] = json!([]);
+    no_tool["input"] = json!([{"type":"web_search_call","id":"s1","status":"completed","action":{"type":"search","query":"past question"}}]);
+    assert!(!inspect(&no_tool).unwrap().1);
+
+    let mut openrouter = json!({"model":"any/model","messages":[],"stream":true,"max_completion_tokens":12,"stream_options":{"include_usage":true},
+        "tools":[{"type":"openrouter:web_search","parameters":{"engine":"exa","max_results":10,"max_characters":1000,"max_uses":20}}]});
+    assert!(
+        policy::inspect_web("openrouter.chat", &serde_json::to_vec(&openrouter).unwrap())
+            .unwrap()
+            .1
+    );
+    assert!(policy::inspect("openrouter.chat", &serde_json::to_vec(&openrouter).unwrap()).is_err());
+    openrouter["tools"][0]["parameters"]["engine"] = json!("auto");
+    assert!(
+        policy::inspect_web("openrouter.chat", &serde_json::to_vec(&openrouter).unwrap()).is_err()
+    );
+    openrouter["tools"][0]["type"] = json!("openrouter:web_fetch");
+    assert!(
+        policy::inspect_web("openrouter.chat", &serde_json::to_vec(&openrouter).unwrap()).is_err()
+    );
+}
+
+#[test]
 fn service_headers_reject_duplicate_and_malformed_credentials() {
     let mut headers = axum::http::HeaderMap::new();
     assert!(proxy::bearer(&headers, "authorization").is_err());
@@ -171,6 +220,45 @@ use sha2::Digest;
 pub(crate) const TERMINAL: &str = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n";
 
 #[tokio::test]
+async fn native_search_requires_studios_permission_before_provider_dispatch() {
+    for enabled in [false, true] {
+        let f = Fixture::new().await;
+        let mut lease = f.lease();
+        // Absent is the response from the previous Studio interface.
+        if enabled {
+            lease["web_search"] = json!(true);
+        }
+        f.claim(lease).await;
+        f.completion().await;
+        f.upstream(TERMINAL).await;
+        let mut request = f.request();
+        *request.body_mut() = Body::from(
+            json!({"model":"gpt-test","input":"Search for Rust",
+            "stream":true,"store":false,"max_output_tokens":12,"tools":[{"type":"web_search"}]})
+            .to_string(),
+        );
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            if enabled {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+        let _ = to_bytes(response.into_body(), 8192).await.unwrap();
+        f.receipt().await;
+        assert_eq!(
+            f.upstream.received_requests().await.unwrap().len(),
+            usize::from(enabled)
+        );
+        let requests = f.studio.received_requests().await.unwrap();
+        let claim: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(claim["web_search_capable"], true);
+    }
+}
+
+#[tokio::test]
 async fn real_http_flow_claims_once_strips_credentials_and_settles_verified_usage() {
     let f = Fixture::new().await;
     f.claim(f.lease()).await;
@@ -193,6 +281,8 @@ async fn real_http_flow_claims_once_strips_credentials_and_settles_verified_usag
     let claim: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(claim["tenant_id"], "one");
     assert_eq!(claim["permit"], "opaque-permit");
+    // An ordinary call keeps the old claim shape for Studio releases without web support.
+    assert!(claim.get("web_search_capable").is_none());
     assert_eq!(claim["wire_sha256"].as_str().unwrap().len(), 64);
     assert_eq!(receipt["outcome"], "completed");
     assert_eq!(receipt["input_tokens"], 2);
