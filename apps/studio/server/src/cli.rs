@@ -323,10 +323,17 @@ async fn serve() -> anyhow::Result<()> {
     let chief_state = state.clone();
     let chief_dispatch = tokio::spawn(async move {
         loop {
-            if let Err(error) = crate::integrations::dispatch_chief_message(&chief_state).await {
-                tracing::warn!(target: LOG_TARGET, %error, "Chief message delivery awaits reconciliation");
+            match crate::integrations::dispatch_chief_message(&chief_state).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(target: LOG_TARGET, %error, "Chief message delivery awaits reconciliation");
+                }
             }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+                _ = crate::integrations::chief_dispatch_wake().notified() => {}
+            }
         }
     });
     // Catch-up copies of sessions nobody is reading live (a turn that runs on after its caller

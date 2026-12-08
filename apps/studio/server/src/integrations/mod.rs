@@ -1,7 +1,9 @@
 pub(crate) mod clients;
 pub(crate) mod conversations;
 pub mod current_owner;
-pub use conversations::admission::dispatch_one as dispatch_chief_message;
+pub use conversations::admission::{
+    dispatch_one as dispatch_chief_message, dispatch_wake as chief_dispatch_wake,
+};
 /// Copies recently active harness sessions into Studio's transcript (ADR 0008).
 pub use conversations::transcripts::{
     Backfill as TranscriptBackfill, backfill as backfill_transcripts,

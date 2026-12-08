@@ -603,6 +603,41 @@ test("tool events surface readable per-tool progress labels matching MCP phrases
   assert.equal(chiefView(events).label,"Checking your team’s existing decisions…");
   events.push({type:"action.result",data:{turnId:"turn:opaque",result:{toolName:"decisions_list"}}});
   assert.equal(chiefView(events).label,AGENT_WORKING_LABEL);
+  // Adam emits `actions.requested` for zero-arg tools and non-streaming tool calls.
+  events.push({type:"actions.requested",data:{turnId:"turn:opaque",actions:[{kind:"tool-call",toolName:"orient",input:{}}]}});
+  assert.equal(chiefView(events).label,"Reading your project to get oriented…");
+  events.push({type:"actions.requested",data:{turnId:"turn:opaque",actions:[{kind:"tool-call",toolName:"context",input:{kind:"threads"}}]}});
+  assert.equal(chiefView(events).label,"Reading open threads…");
+  events.push({type:"actions.requested",data:{turnId:"turn:opaque",actions:[{kind:"load-skill",input:{name:"triage"}}]}});
+  assert.equal(chiefView(events).label,"Reading its guide for this kind of work…");
+  assert.equal(toolProgressLabel("knowledge_context"),"Searching project knowledge…");
+  assert.equal(toolProgressLabel("search_web"),"Searching the web…");
+  assert.equal(toolProgressLabel("media_files"),"Inspecting attached media…");
+});
+
+test("terminal message.completed unlocks the turn immediately while tool-calls keeps it active",()=>{
+  const toolCallStep=observeChiefResponse([
+    chiefSession,
+    chiefTurn,
+    {type:"message.completed",data:{turnId:"turn:opaque",message:"Let me check.",finishReason:"tool-calls"}},
+  ]);
+  assert.equal(toolCallStep.sessions.get("chief:session").active.has("turn:opaque"),true);
+  for(const finishReason of ["stop","length","content-filter"]){
+    const settled=observeChiefResponse([
+      chiefSession,
+      chiefTurn,
+      {type:"message.completed",data:{turnId:"turn:opaque",message:"All set.",finishReason}},
+    ]);
+    assert.equal(settled.sessions.get("chief:session").active.has("turn:opaque"),false,finishReason);
+    assert.equal(settled.sessions.get("chief:session").completed.has("turn:opaque"),true,finishReason);
+    assert.equal(chiefResponsePresentation(settled,chiefContact,1_000).working,false,finishReason);
+    // Late turn.completed / session.waiting after terminal message.completed stays cleanly settled.
+    const afterLate=observeChiefResponse([
+      {type:"turn.completed",data:{turnId:"turn:opaque"}},
+      {type:"session.waiting",data:{wait:"next-user-message"}},
+    ],settled);
+    assert.equal(afterLate.sessions.get("chief:session").active.size,0,finishReason);
+  }
 });
 
 test("a card that comes before Chief's reply text moves into the reply as the turn streams, with one key throughout",()=>{
