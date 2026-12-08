@@ -52,6 +52,7 @@ pub mod addressee;
 pub mod ambient;
 pub mod app;
 pub mod audience;
+pub mod card_render;
 pub mod channel_context;
 pub mod channels;
 pub mod command;
