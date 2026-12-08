@@ -3,6 +3,10 @@ import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
 export const AGENT_WORKING_LABEL='Working on it…';
 /** What a failed turn says when its event carries no sentence of its own. */
 export const STOPPED_TURN='The agent stopped before it finished. Send your message again.';
+/** Subtle status line shown in the transcript when a turn was cancelled by Stop. */
+export const CANCELLED_TURN_LABEL='Stopped';
+/** Subtle status line shown when a turn completes without any reply, card, or thread. */
+export const EMPTY_TURN_LABEL='Chief didn’t return a reply. Send a message to try again.';
 /** Readable per-tool progress label matching the MCP Chief progress phrases (`external_agents/chief.rs`). */
 export function toolProgressLabel(tool:unknown):string|null {
   if(typeof tool!=="string")return null;
@@ -325,7 +329,7 @@ export function inlineCardView(early:EarlyCard|null,placed:PlacedCard|null):Inli
   if(placed&&placed.revision>early.baseRevision){
     return {slot:"early",card:{kind:placed.kind,projectId:placed.projectId??early.projectId,provider:placed.provider,sourceReady:placed.sourceReady,ourGitCreationAvailable:placed.ourGitCreationAvailable,...(placed.openPicker!==undefined?{openPicker:placed.openPicker}:{}),...(placed.newRepository?{newRepository:placed.newRepository}:{}),...(placed.title?{title:placed.title}:{}),...(placed.status?{status:placed.status}:{}),...(placed.draw?{draw:placed.draw}:{}),...(placed.summary?{summary:placed.summary}:{}),...(placed.link?{link:placed.link}:{}),...(placed.data?{data:placed.data}:{}),...(placed.actions?{actions:placed.actions}:{})},revision:placed.revision};
   }
-  return {slot:"early",card:{kind:early.kind,projectId:early.projectId,ourGitCreationAvailable:early.ourGitCreationAvailable,...(early.openPicker!==undefined?{openPicker:early.openPicker}:{}),...(early.title?{title:early.title}:{}),...(early.status?{status:early.status}:{}),...(early.draw?{draw:early.draw}:{}),...(early.summary?{summary:early.summary}:{}),...(early.link?{link:early.link}:{}),...(early.data?{data:early.data}:{}),...(early.actions?{actions:early.actions}:{})},revision:early.baseRevision};
+  return {slot:"early",card:{kind:early.kind,projectId:early.projectId,ourGitCreationAvailable:early.ourGitCreationAvailable,...(early.openPicker!==undefined?{openPicker:early.openPicker}:{}),...(early.newRepository?{newRepository:early.newRepository}:{}),...(early.title?{title:early.title}:{}),...(early.status?{status:early.status}:{}),...(early.draw?{draw:early.draw}:{}),...(early.summary?{summary:early.summary}:{}),...(early.link?{link:early.link}:{}),...(early.data?{data:early.data}:{}),...(early.actions?{actions:early.actions}:{})},revision:early.baseRevision};
 }
 /** An earlier turn whose inline card has moved to a later turn or the early slot. */
 export type CardReceipt={kind:InlineCardKind;provider?:string;assistantId?:string;precedingId:string|null};
@@ -354,7 +358,8 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
   const messages=new Map<string,AgentMessage>();
   const models=new Map<string,AgentModel>();
   const seen=new Set<string>();
-  type Turn={assistantId?:string;threadIds:Set<string>;precedingId:string|null};
+  type Turn={assistantId?:string;hasVisibleReply:boolean;hasUserMessage:boolean;hasCard:boolean;sawEmptyMessage:boolean;failed:boolean;threadIds:Set<string>;precedingId:string|null};
+  const emptyTurn=(preceding:string|null):Turn=>({hasVisibleReply:false,hasUserMessage:false,hasCard:false,sawEmptyMessage:false,failed:false,threadIds:new Set(),precedingId:preceding});
   const sessions=new Map<string,Map<string,Turn>>();
   const createdTurns:Turn[]=[];
   const cardTurns:Array<{turn:Turn;precedingId:string|null;card:InlineCard}>=[];
@@ -372,22 +377,28 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
       let turns=sessions.get(session);
       if(!turns){turns=new Map();sessions.set(session,turns);}
       turn=turns.get(turnId);
-      if(!turn){turn={threadIds:new Set(),precedingId:null};turns.set(turnId,turn);}
+      if(!turn){turn=emptyTurn(null);turns.set(turnId,turn);}
     }
     const threadId=data.result?.output?.threadId;
     if(event.type==="action.result"&&data.result?.toolName==="create_thread"&&typeof threadId==="string"&&threadId.trim()){
-      const creation=turn??{threadIds:new Set<string>(),precedingId};
+      const creation=turn??emptyTurn(precedingId);
       if(!creation.threadIds.size){creation.precedingId=precedingId;createdTurns.push(creation);}
       creation.threadIds.add(threadId);
     }
     const card=event.type==="action.result"?inlineCardOf(data.result):null;
     if(card){
       cardResults++;
-      const owner=turn??{threadIds:new Set<string>(),precedingId};
+      if(turn)turn.hasCard=true;
+      const owner=turn??emptyTurn(precedingId);
       const existing=turn?cardTurns.findIndex(entry=>entry.turn===turn):-1;
       if(existing>=0){
         const prior=cardTurns.splice(existing,1)[0];
-        cardTurns.push({turn:owner,precedingId:prior.precedingId,card});
+        // Preserve a named new-repository target from an earlier Source result in the same turn
+        // when a follow-up result (e.g. listing repositories with openPicker) omits it.
+        const mergedCard=prior.card.kind===card.kind&&prior.card.newRepository&&!card.newRepository
+          ? {...card,newRepository:prior.card.newRepository}
+          : card;
+        cardTurns.push({turn:owner,precedingId:prior.precedingId,card:mergedCard});
       }else{
         cardTurns.push({turn:owner,precedingId,card});
       }
@@ -404,15 +415,36 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
     if(event.type === "message.received" && !data.kind){
       const id=`${event.meta?.id||`${data.turnId}:${data.sequence}`}:user`;
       if(!messages.has(id))precedingId=id;
+      if(turn)turn.hasUserMessage=true;
       messages.set(id,{id,role:"user",author:data.authorName,text:data.message||"",at:event.meta?.at});
     }
     if(event.type === "message.appended" || event.type === "message.completed"){
       const id=assistantId;
       const previous=messages.get(id);
       const text=event.type === "message.completed" ? data.message || previous?.text || "" : `${previous?.text||""}${data.messageDelta||""}`;
-      if(text){
+      if(text.trim()){
         if(!previous){precedingId=id;if(turn)turn.assistantId=id;}
+        if(turn)turn.hasVisibleReply=true;
         messages.set(id,{id,role:"assistant",text,model:models.get(id),at:previous?.at??event.meta?.at});
+      }else if(event.type==="message.completed"&&turn){
+        turn.sawEmptyMessage=true;
+      }
+    }
+    if(event.type==="turn.failed"&&turn){
+      turn.failed=true;
+    }
+    if(event.type==="turn.cancelled"){
+      const id=`${session}:${turnId??event.meta?.id??"cancelled"}:status:cancelled`;
+      if(!messages.has(id)){
+        precedingId=id;
+        messages.set(id,{id,role:"status",text:CANCELLED_TURN_LABEL,at:event.meta?.at});
+      }
+    }
+    if(event.type==="turn.completed"&&turn&&!turn.hasVisibleReply&&!turn.failed&&turn.threadIds.size===0&&!turn.hasCard&&(turn.hasUserMessage||turn.sawEmptyMessage)){
+      const id=`${session}:${turnId}:status:empty`;
+      if(!messages.has(id)){
+        precedingId=id;
+        messages.set(id,{id,role:"status",text:EMPTY_TURN_LABEL,at:event.meta?.at});
       }
     }
   }

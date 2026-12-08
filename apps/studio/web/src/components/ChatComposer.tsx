@@ -56,6 +56,8 @@ type ChatComposerProps = {
   suggestions?: ReactNode;
   error?: string;
   recoveryAction?: { label: string; onSelect: () => void };
+  /** Retry and discard controls for a failed durable send whose draft is locked read-only. */
+  retryActions?: { onRetry: () => void; onDiscard: () => void };
   /** Compact controls (e.g. a project picker) placed beside `+`; on narrow screens they drop under the text. */
   controls?: ReactNode;
   /** Files picked from `+` → Upload files, pasted, or dropped on the composer. */
@@ -97,6 +99,7 @@ export function ChatComposer({
   suggestions,
   error,
   recoveryAction,
+  retryActions,
   controls,
   onFiles,
   accept = ATTACHMENT_ACCEPT,
@@ -350,6 +353,16 @@ export function ChatComposer({
         <Button type="button" variant="secondary" size="sm" className="mt-3" disabled={disabled} onClick={recoveryAction.onSelect}>
           {recoveryAction.label}
         </Button>
+      )}
+      {!recoveryAction && retryActions && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <Button type="button" variant="secondary" size="sm" disabled={disabled || submitDisabled} onClick={retryActions.onRetry}>
+            Retry
+          </Button>
+          <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={retryActions.onDiscard}>
+            Discard
+          </Button>
+        </div>
       )}
     </form>
   );

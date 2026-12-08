@@ -18,6 +18,8 @@ let deliveryId = '';
 let streamRes = null;
 let pendingInputs = [];
 let failNextInput = false;
+let nextMessageError = null;
+const sentMessages = [];
 const submittedInputs = [];
 const sockets = new Set();
 
@@ -48,6 +50,12 @@ const server = await createServer({
         if (path === '/api/v1/conversations/conv-1/messages' && req.method === 'POST') {
           let body = ''; for await (const chunk of req) body += chunk;
           const post = JSON.parse(body);
+          sentMessages.push(post);
+          if (nextMessageError) {
+            const failure = nextMessageError;
+            nextMessageError = null;
+            return json(res, failure.body, failure.status);
+          }
           deliveryId = `edwin:${post.operationId}`;
           return json(res, { conversationId: 'conv-1', operationId: post.operationId, deliveryId, state: 'complete', result: { agentSessionId: 'wrun_chief_1' } });
         }
@@ -126,6 +134,13 @@ try {
   emit({ type: 'reasoning.appended', meta: { id: 'e5', at: now }, data: { sequence: 1, stepIndex: 0, turnId: 'turn_1', reasoningDelta: 'Checking' } });
   await page.locator(ownActivity).getByText('Thinking…', { exact: true }).waitFor();
   assert.equal(await page.locator(ownMark).count(), 1, 'Thinking… stays visible during reasoning');
+  // Typing a follow-up draft while Chief is working keeps the Stop button visible and enabled.
+  const chatComposer = page.getByRole('textbox', { name: 'Message Chief', exact: true });
+  await chatComposer.fill('Follow-up draft while Chief thinks');
+  const stopBtn = page.getByRole('button', { name: 'Stop work', exact: true });
+  await stopBtn.waitFor();
+  assert.equal(await stopBtn.isEnabled(), true, 'Stop work stays visible and enabled even when draft is non-empty');
+  await chatComposer.fill('');
 
   // 3. Chief asks a clarifying question (input.requested + session.waiting):
   //    working indicator pauses, inline Your answer… is hidden, bottom composer becomes AskQuestionsFlow.
@@ -255,6 +270,61 @@ try {
   await waitFor(async () => (await page.locator('[data-slot="ask-questions-flow"]').count()) === 0);
   await page.getByRole('textbox', { name: 'Message Chief', exact: true }).waitFor();
   assert.equal(submittedInputs.length, beforeNavSubmissions, 'Enter on Close dismissed dialog without submitting');
+
+  // 7. Cancelled and empty turns surface explicit status lines; model_request_too_large offers Start new conversation.
+  emit({ type: 'turn.started', meta: { id: 'e14', at: now }, data: { sequence: 4, turnId: 'turn_4' } });
+  emit({ type: 'message.received', meta: { id: 'e15', at: now }, data: { sequence: 4, turnId: 'turn_4', message: 'Long task' } });
+  emit({ type: 'turn.cancelled', meta: { id: 'e16', at: now }, data: { sequence: 4, turnId: 'turn_4' } });
+  await page.getByRole('status').filter({ hasText: 'Stopped' }).waitFor();
+
+  emit({ type: 'turn.started', meta: { id: 'e17', at: now }, data: { sequence: 5, turnId: 'turn_5' } });
+  emit({ type: 'message.received', meta: { id: 'e18', at: now }, data: { sequence: 5, turnId: 'turn_5', message: 'Empty reply task' } });
+  emit({ type: 'message.completed', meta: { id: 'e19', at: now }, data: { sequence: 5, turnId: 'turn_5', message: '' } });
+  emit({ type: 'turn.completed', meta: { id: 'e20', at: now }, data: { sequence: 5, turnId: 'turn_5' } });
+  await page.getByRole('status').filter({ hasText: 'Chief didn’t return a reply. Send a message to try again.' }).waitFor();
+
+  emit({ type: 'turn.started', meta: { id: 'e21', at: now }, data: { sequence: 6, turnId: 'turn_6' } });
+  emit({ type: 'turn.failed', meta: { id: 'e22', at: now }, data: { sequence: 6, turnId: 'turn_6', code: 'MODEL_CALL_FAILED', details: { personFacingReason: 'model_request_too_large' } } });
+  await page.getByRole('button', { name: 'Start new conversation', exact: true }).waitFor();
+
+  // 8. Failed pending send (503) locks textarea with Retry + Discard; Discard works across reload and unlocks the composer.
+  pendingInputs = [];
+  const page2 = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page2.on('pageerror', error => errors.push(error.message));
+  await page2.goto(`${server.resolvedUrls.local[0]}#system&conversation=conv-1`);
+  const composer2 = page2.getByRole('textbox', { name: 'Message Chief', exact: true });
+  await composer2.waitFor();
+  nextMessageError = { status: 503, body: { error: 'Chief is temporarily unavailable. Try again.' } };
+  await composer2.fill('Unsent durable message');
+  await page2.getByRole('button', { name: 'Send message', exact: true }).click();
+  await page2.getByRole('button', { name: 'Discard', exact: true }).waitFor();
+  await page2.getByRole('button', { name: 'Retry', exact: true }).waitFor();
+  assert.equal(await composer2.getAttribute('readonly'), '', 'Failed 503 send locks textarea read-only.');
+  const opKey = 'studio:edwin:operation:chief-message:conv-1';
+  const failedOpId = JSON.parse(await page2.evaluate(k => sessionStorage.getItem(k), opKey)).operationId;
+  await page2.reload();
+  await composer2.waitFor();
+  assert.equal(await composer2.getAttribute('readonly'), '', 'Pending send stays locked after reload until retried or discarded.');
+  await page2.getByRole('button', { name: 'Discard', exact: true }).click();
+  await waitFor(async () => (await page2.evaluate(k => sessionStorage.getItem(k), opKey)) === null);
+  assert.equal(await composer2.getAttribute('readonly'), null, 'Discard unlocks the textarea.');
+  assert.equal(await page2.getByRole('button', { name: 'Discard', exact: true }).count(), 0);
+  await composer2.fill('Fresh message after discard');
+  await page2.getByRole('button', { name: 'Send message', exact: true }).click();
+  await waitFor(() => sentMessages.some(m => m.text === 'Fresh message after discard'));
+  const freshMsg = sentMessages.find(m => m.text === 'Fresh message after discard');
+  assert.notEqual(freshMsg.operationId, failedOpId, 'Discarded send is replaced with a fresh operationId.');
+
+  // 9. HTTP model_request_too_large clears any pending operation and renders Start new conversation.
+  nextMessageError = { status: 409, body: { code: 'model_request_too_large', error: 'This message and the conversation before it are too large for one model call.' } };
+  await page2.reload();
+  await composer2.waitFor();
+  await composer2.fill('Oversized follow-up');
+  await page2.getByRole('button', { name: 'Send message', exact: true }).click();
+  await page2.getByRole('button', { name: 'Start new conversation', exact: true }).waitFor();
+  assert.equal(await page2.evaluate(k => sessionStorage.getItem(k), opKey), null, 'model_request_too_large clears pending operation.');
+  assert.equal(await composer2.getAttribute('readonly'), null, 'model_request_too_large leaves draft editable.');
+  await page2.close();
 
   assert.deepEqual(errors, []);
   console.log('PASS Chief working indicator persists across unnamed session.started/turn.started, pauses on input.requested, and unifies single freeform answers into the bottom composer');
