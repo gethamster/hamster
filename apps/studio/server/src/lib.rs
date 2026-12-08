@@ -7,9 +7,9 @@ pub use studio_identity::{
 pub mod agent_kit;
 pub mod alerts;
 pub mod chat;
+pub mod cli;
 #[cfg(test)]
 mod column_encryption_tests;
-pub mod cli;
 pub mod db_lock;
 pub mod db_watch;
 pub mod delivery_settings;
@@ -47,6 +47,7 @@ pub mod telemetry_investigation;
 pub(crate) mod tenant_activity;
 pub mod variables;
 pub mod vocabulary;
+pub mod web_research;
 pub mod webhooks;
 pub mod workspace;
 
@@ -468,6 +469,7 @@ pub fn router(state: AppState) -> Router {
         .merge(dependency_preparations::router())
         .merge(variables::router())
         .merge(delivery_settings::router())
+        .merge(web_research::router())
         .merge(managed_releases::router())
         .merge(telemetry::router())
         .merge(alerts::router())

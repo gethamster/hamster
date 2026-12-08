@@ -1,7 +1,7 @@
 import type { OrganizationPage } from "./admin/admin-types";
 import { effectiveHash } from "./navigation.mjs";
 
-export type SettingsPage = "profile" | "source" | "delivery" | "build" | "dependencies" | "variables" | "telemetry" | "alerts" | "github" | "github-organization" | "personal-source" | "instance-source" | "organization-source" | "organization-agents" | "personal-inference" | "instance-inference" | "updates" | "secrets" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "networks" | "build-providers" | "models" | "usage" | OrganizationPage;
+export type SettingsPage = "web-search" | "profile" | "source" | "delivery" | "build" | "dependencies" | "variables" | "telemetry" | "alerts" | "github" | "github-organization" | "personal-source" | "instance-source" | "organization-source" | "organization-agents" | "personal-inference" | "instance-inference" | "updates" | "secrets" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "networks" | "build-providers" | "models" | "usage" | OrganizationPage;
 
 // Keep existing bookmarks/callbacks resolving to the page that now owns their work.
 export function canonicalSettingsPage(page: SettingsPage): SettingsPage {

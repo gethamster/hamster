@@ -56,7 +56,13 @@ pub(super) fn fields(
         || turn.iter().any(|e| {
             matches!(
                 e["type"].as_str(),
-                Some("turn.cancelled" | "turn.failed" | "session.failed" | "session.completed")
+                Some(
+                    "turn.cancelled"
+                        | "turn.completed"
+                        | "turn.failed"
+                        | "session.failed"
+                        | "session.completed"
+                )
             )
         })
         || turn.last().is_some_and(|e| e["type"] == "session.waiting");
@@ -126,7 +132,7 @@ pub(crate) async fn cancel(
         "complete" => stop_turn(state, asker.actor_id, id).await?,
         _ => {
             return Err(AppError::Unavailable(format!(
-                "{HANDING_OVER} Retry the cancel with the same path in a few seconds."
+                "{HANDING_OVER} Cancel again in a few seconds."
             )));
         }
     };
@@ -163,7 +169,7 @@ async fn withdraw(
         .rows_affected();
     if withdrawn != 1 {
         return Err(AppError::Unavailable(format!(
-            "{HANDING_OVER} Retry the cancel with the same path in a few seconds."
+            "{HANDING_OVER} Cancel again in a few seconds."
         )));
     }
     Ok("withdrawn")
@@ -190,10 +196,7 @@ async fn stop_turn(state: &AppState, asker: Uuid, id: Uuid) -> AppResult<&'stati
         .json(&json!({"tasks": true}));
     let response = request.send().await.map_err(|error| {
         tracing::warn!(conversation_id=%id, %error, "Chief cancel did not reach the harness");
-        AppError::Unavailable(
-            "Chief's workspace did not receive the cancel. Retry the cancel with the same path."
-                .into(),
-        )
+        AppError::Unavailable("Chief's workspace did not receive the cancel. Cancel again.".into())
     })?;
     let status = response.status();
     // A session the harness no longer holds runs nothing either.
@@ -202,7 +205,7 @@ async fn stop_turn(state: &AppState, asker: Uuid, id: Uuid) -> AppResult<&'stati
     }
     tracing::warn!(conversation_id=%id, %status, "Chief cancel refused by the harness");
     Err(AppError::Unavailable(
-        "Chief's workspace did not accept the cancel. Retry the cancel with the same path.".into(),
+        "Chief's workspace did not accept the cancel. Cancel again.".into(),
     ))
 }
 
@@ -216,4 +219,67 @@ async fn end_questions(pool: &sqlx::PgPool, id: Uuid) -> AppResult<()> {
         questions::end(pool, id, &request, questions::Ending::AskCancelled).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cancelled(stop: &str) -> Cancellation {
+        Cancellation {
+            at: chrono::Utc::now(),
+            by: Uuid::nil(),
+            stop: stop.into(),
+        }
+    }
+
+    fn stopped(turn: &[Value], stop: &str) -> Value {
+        let fields = fields(
+            turn,
+            "https://studio.example",
+            &cancelled(stop),
+            Uuid::nil(),
+        );
+        assert_eq!(fields["status"], "cancelled");
+        fields["cancellation"]["stopped"].clone()
+    }
+
+    /// Edwin's review: a turn that completed as the cancel landed has stopped, even before its
+    /// `session.waiting` arrives.
+    #[test]
+    fn a_turn_that_completed_reads_stopped() {
+        let turn = [
+            json!({"type":"message.received"}),
+            json!({"type":"action.input.appended","data":{"toolName":"bash"}}),
+            json!({"type":"step.completed"}),
+            json!({"type":"turn.completed"}),
+        ];
+        assert_eq!(stopped(&turn, "sent"), true);
+    }
+
+    #[test]
+    fn a_running_turn_reads_stopping_until_chief_confirms() {
+        let mut turn = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"action.input.appended","data":{"toolName":"bash"}}),
+        ];
+        assert_eq!(stopped(&turn, "sent"), false);
+        turn.push(json!({"type":"turn.cancelled"}));
+        assert_eq!(stopped(&turn, "sent"), true);
+    }
+
+    /// A queued ask withdrawn before Chief received it has no turn: it reads stopped, and its
+    /// summary says it was cancelled before Chief received it.
+    #[test]
+    fn a_withdrawn_ask_reads_stopped_by_its_asker() {
+        let fields = fields(
+            &[],
+            "https://studio.example",
+            &cancelled("withdrawn"),
+            Uuid::nil(),
+        );
+        assert_eq!(fields["cancellation"]["stopped"], true);
+        assert_eq!(fields["cancellation"]["byAsker"], true);
+        assert_eq!(fields["progress"]["summary"], WITHDRAWN);
+    }
 }
