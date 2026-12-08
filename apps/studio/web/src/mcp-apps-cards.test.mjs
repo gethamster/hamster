@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   captureActivity, captureContext, cancelledCaptureContext, CAPTURE_WORDS, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
-  cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
+  cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, expandsInPlace, keepsChatMeasure, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
@@ -21,6 +21,17 @@ const docUrl = id => `${ORIGIN}/#knowledge&project=${PROJECT}&doc=${id}`;
 const KNOWLEDGE = `${ORIGIN}/#knowledge&project=${PROJECT}`;
 const ok = structuredContent => ({ structuredContent, isError: false });
 const summary = (id, title, standing, extra = {}) => ({ id, path: `decisions/${id}.md`, revision: "r1", type: "decision", title, status: standing, standing, appliesTo: [], studioUrl: docUrl(id), ...extra });
+
+test("on the old tool list, show_message still draws the message card when its result declares no kind", () => {
+  // The current tool list binds show_message to no view, but ChatGPT and Claude keep a connector's cached list, which
+  // still does. Before its result arrives, or from a host that drops `_meta`, the tool that opened the view picks the card.
+  const result = ok({ messageId: "m1", from: { memberId: "a", name: "Ana" }, to: [{ memberId: "b", name: "Bo", state: "pending", respondedAt: null }], body: "Ship it?", replyTo: null, sentAt: "2026-11-04T00:00:00Z", yourState: "pending", replies: [], untrusted: ["from", "to", "body", "replies"] });
+  assert.equal(cardMeta(result).kind, "");
+  const card = cardModel(cardKind(result, "show_message"), result);
+  assert.equal(card.kind, "message", JSON.stringify(card));
+  assert.equal(card.body, "Ship it?");
+  assert.equal(card.yourState, "pending");
+});
 
 test("decisions keep the server's order", () => {
   const card = cardModel("decisions", ok({
@@ -981,4 +992,21 @@ test("elapsed time reads as seconds, then minutes", () => {
   assert.equal(elapsed(start, Date.parse(start) + 45_000), "45s");
   assert.equal(elapsed(start, Date.parse(start) + 185_000), "3m 05s");
   assert.equal(elapsed("", 0), "");
+});
+
+test("only a host with no fullscreen grows a list in place, and only one that also sends no width keeps the measure itself", () => {
+  // What each host sent in ui/initialize (styles and tool info left out).
+  const grokBot = { theme: "dark", displayMode: "inline", availableDisplayModes: ["inline"], locale: "en-US", timeZone: "America/New_York", platform: "desktop", userAgent: "grok-bot" };
+  const chatgpt = { displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"], containerDimensions: { maxWidth: 767 }, locale: "en-US", platform: "web", safeAreaInsets: { bottom: 0, left: 0, right: 0, top: 0 }, theme: "dark", userAgent: "chatgpt" };
+  assert.deepEqual([expandsInPlace(grokBot), keepsChatMeasure(grokBot)], [true, true]);
+  assert.deepEqual([expandsInPlace(chatgpt), keepsChatMeasure(chatgpt)], [false, false]);
+  assert.deepEqual([expandsInPlace({ ...chatgpt, displayMode: "fullscreen" }), keepsChatMeasure({ ...chatgpt, displayMode: "fullscreen" })], [false, false]);
+  // Any host that lists fullscreen, as Claude does, or sends a container width of its own is untouched.
+  for (const host of [{ availableDisplayModes: ["inline", "fullscreen"] }, { availableDisplayModes: ["fullscreen"] }, { ...grokBot, availableDisplayModes: ["inline", "fullscreen"] }]) {
+    assert.equal(expandsInPlace(host), false, JSON.stringify(host));
+    assert.equal(keepsChatMeasure(host), false, JSON.stringify(host));
+  }
+  for (const containerDimensions of [{ maxWidth: 900 }, { width: 640 }]) assert.equal(keepsChatMeasure({ ...grokBot, containerDimensions }), false);
+  // A host that lists no display modes, or no context yet, keeps the earlier behaviour too.
+  for (const host of [{}, null, { displayMode: "inline" }, { availableDisplayModes: [] }]) assert.deepEqual([expandsInPlace(host), keepsChatMeasure(host)], [false, false]);
 });
