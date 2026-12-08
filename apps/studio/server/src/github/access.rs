@@ -18,6 +18,27 @@ use uuid::Uuid;
 #[path = "access_tests.rs"]
 pub(crate) mod tests;
 
+/// Typed outcome of `POST /v1/github/pulls` on sandbox access (interface level 3).
+#[derive(Debug)]
+pub(crate) enum OpenPullOutcome {
+    /// GitHub created the pull request as the member.
+    Opened(wire::OpenedPullRequest),
+    /// GitHub reported 422 "pull request already exists" (e.g. concurrent raise race).
+    AlreadyExists,
+    /// Timeout or 5xx on POST: outcome on GitHub is unknown; caller should re-list before failing.
+    Uncertain(AppError),
+    /// Member has no linked GitHub account or stored user token is unusable/revoked.
+    MustLinkGitHub,
+    /// Empty-body 404 from an older sandbox access (level 1 or 2) without `/v1/github/pulls`.
+    Unsupported,
+    /// GitHub refused PR creation (422, e.g. no commits ahead or branch missing).
+    Refused,
+    /// GitHub returned 404 for the repository or branch under the member's token.
+    NotFound,
+    /// GitHub returned 403 / refused under the member's token.
+    Forbidden,
+}
+
 #[derive(Clone)]
 pub(crate) struct Client {
     access: SandboxAccess,
@@ -207,6 +228,53 @@ impl Client {
     pub(crate) async fn remove_app(&self) -> AppResult<()> {
         self.send(Method::DELETE, wire::route::APP, NONE).await
     }
+
+    /// Open a pull request on GitHub as the member via `POST /v1/github/pulls` (interface level 3).
+    /// Treats only an empty-body 404 as older sandbox access; a 404 with a fixed refusal code is
+    /// handled as its real refusal. Timeouts and 5xx answers return [`OpenPullOutcome::Uncertain`]
+    /// so the caller can re-list before reporting a failure.
+    pub(crate) async fn open_pull_request(
+        &self,
+        request: &wire::OpenPullRequest,
+    ) -> AppResult<OpenPullOutcome> {
+        let path = wire::route::PULLS;
+        match self
+            .access
+            .github::<_, wire::OpenedPullRequest>(Method::POST, path, Some(request))
+            .await
+        {
+            Ok(opened) => Ok(OpenPullOutcome::Opened(opened)),
+            Err(Error::Http {
+                status: 404,
+                code: None,
+                empty_body: true,
+                ..
+            }) => Ok(OpenPullOutcome::Unsupported),
+            Err(Error::Http {
+                code: Some(code),
+                status,
+                ..
+            }) => match Refusal::from_code(&code) {
+                Some(Refusal::PullRequestExists) => Ok(OpenPullOutcome::AlreadyExists),
+                Some(Refusal::MemberNotLinked | Refusal::MemberCredentialUnusable) => {
+                    Ok(OpenPullOutcome::MustLinkGitHub)
+                }
+                Some(Refusal::PullRequestRefused) => Ok(OpenPullOutcome::Refused),
+                Some(Refusal::GitHubNotFound) => Ok(OpenPullOutcome::NotFound),
+                Some(Refusal::GitHubRefused) => Ok(OpenPullOutcome::Forbidden),
+                Some(Refusal::GitHubUnavailable) => {
+                    Ok(OpenPullOutcome::Uncertain(from_refusal(Refusal::GitHubUnavailable)))
+                }
+                Some(other) if status >= 500 => Ok(OpenPullOutcome::Uncertain(from_refusal(other))),
+                _ => Err(answer(status, Some(&code))),
+            },
+            Err(error @ Error::Unavailable) => Ok(OpenPullOutcome::Uncertain(failed(path, error))),
+            Err(error @ Error::Http { status, .. }) if status >= 500 => {
+                Ok(OpenPullOutcome::Uncertain(failed(path, error)))
+            }
+            Err(error) => Err(failed(path, error)),
+        }
+    }
 }
 
 /// The member has not approved their device authorization yet.
@@ -253,8 +321,8 @@ pub(super) fn from_refusal(refusal: Refusal) -> AppError {
                 .into(),
         ),
         Refusal::DevicePending => AppError::Conflict(DEVICE_PENDING.into()),
-        // Mapped on the pull-request creation path in Change 2; Studio does not
-        // call POST /v1/github/pulls yet at interface speaks = 1.
+        // Pull-request creation refusals (interface level 3); handled directly in
+        // `Client::open_pull_request` and mapped here for completeness.
         Refusal::MemberCredentialUnusable => AppError::ReauthenticationRequired,
         Refusal::PullRequestExists | Refusal::PullRequestRefused => {
             AppError::Conflict(refusal.code().into())

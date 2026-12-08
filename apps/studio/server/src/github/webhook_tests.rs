@@ -648,11 +648,15 @@ async fn postgres_github_webhook_merges_stacked_pr_and_rejects_fork_or_cross_rep
 mod hosted_jwt_tests {
     use super::*;
     use crate::auth::federation::config::{FederationConfig, Mode};
-    use crate::github::jwks::{FRESH, JwksCache, JwksError, MAX_STALE, UNKNOWN_KID_THROTTLE, parse_es256_keys};
+    use crate::github::jwks::{
+        FRESH, JwksCache, JwksError, MAX_STALE, UNKNOWN_KID_THROTTLE, parse_es384_keys,
+    };
     use axum::{Router, http::StatusCode, routing::get};
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-    use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+    use ring::signature::{
+        ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, KeyPair,
+    };
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -661,12 +665,45 @@ mod hosted_jwt_tests {
 
     struct TestEcKey {
         kid: String,
+        alg: Algorithm,
         encoding: EncodingKey,
         jwk: Value,
     }
 
     impl TestEcKey {
         fn generate(kid: &str) -> Self {
+            let rng = ring::rand::SystemRandom::new();
+            let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &rng)
+                .expect("generate P-384 key");
+            let pair = EcdsaKeyPair::from_pkcs8(
+                &ECDSA_P384_SHA384_FIXED_SIGNING,
+                pkcs8.as_ref(),
+                &rng,
+            )
+            .expect("parse P-384 key");
+            let pub_bytes = pair.public_key().as_ref();
+            assert_eq!(pub_bytes.len(), 97);
+            assert_eq!(pub_bytes[0], 0x04);
+            let x = URL_SAFE_NO_PAD.encode(&pub_bytes[1..49]);
+            let y = URL_SAFE_NO_PAD.encode(&pub_bytes[49..97]);
+            let jwk = json!({
+                "kty": "EC",
+                "crv": "P-384",
+                "use": "sig",
+                "alg": "ES384",
+                "kid": kid,
+                "x": x,
+                "y": y,
+            });
+            Self {
+                kid: kid.to_owned(),
+                alg: Algorithm::ES384,
+                encoding: EncodingKey::from_ec_der(pkcs8.as_ref()),
+                jwk,
+            }
+        }
+
+        fn generate_p256(kid: &str) -> Self {
             let rng = ring::rand::SystemRandom::new();
             let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
                 .expect("generate P-256 key");
@@ -692,6 +729,7 @@ mod hosted_jwt_tests {
             });
             Self {
                 kid: kid.to_owned(),
+                alg: Algorithm::ES256,
                 encoding: EncodingKey::from_ec_der(pkcs8.as_ref()),
                 jwk,
             }
@@ -702,7 +740,7 @@ mod hosted_jwt_tests {
         }
 
         fn sign_event(&self, claims: &Value) -> String {
-            let mut header = Header::new(Algorithm::ES256);
+            let mut header = Header::new(self.alg);
             header.typ = Some(EVENT_TOKEN_TYP.to_owned());
             header.kid = Some(self.kid.clone());
             encode(&header, claims, &self.encoding).expect("sign event token")
@@ -827,6 +865,70 @@ mod hosted_jwt_tests {
         }
     }
 
+    #[test]
+    fn parse_es384_keys_accepts_only_p384_signing_keys() {
+        let p384 = TestEcKey::generate("kid-p384");
+        let p384_no_alg_base = TestEcKey::generate("kid-p384-no-alg");
+        let mut p384_no_alg = p384_no_alg_base.jwk.clone();
+        p384_no_alg.as_object_mut().unwrap().remove("alg");
+        p384_no_alg.as_object_mut().unwrap().remove("use");
+
+        let p384_wrong_alg_base = TestEcKey::generate("kid-p384-es256");
+        let mut p384_wrong_alg = p384_wrong_alg_base.jwk.clone();
+        p384_wrong_alg["alg"] = json!("ES256");
+
+        let p384_enc_base = TestEcKey::generate("kid-p384-enc");
+        let mut p384_enc = p384_enc_base.jwk.clone();
+        p384_enc["use"] = json!("enc");
+
+        let p256 = TestEcKey::generate_p256("kid-p256");
+        let p256_no_alg_base = TestEcKey::generate_p256("kid-p256-no-alg");
+        let mut p256_no_alg = p256_no_alg_base.jwk.clone();
+        p256_no_alg.as_object_mut().unwrap().remove("alg");
+
+        let ed25519 = json!({
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "use": "sig",
+            "alg": "EdDSA",
+            "kid": "kid-ed25519",
+            "x": URL_SAFE_NO_PAD.encode([7u8; 32]),
+        });
+        let rsa = json!({
+            "kty": "RSA",
+            "use": "sig",
+            "alg": "RS256",
+            "kid": "kid-rsa",
+            "n": URL_SAFE_NO_PAD.encode([9u8; 256]),
+            "e": "AQAB",
+        });
+
+        let jwks = serde_json::to_vec(&json!({
+            "keys": [
+                p384.jwk,
+                p384_no_alg,
+                p384_wrong_alg,
+                p384_enc,
+                p256.jwk,
+                p256_no_alg,
+                ed25519,
+                rsa,
+            ]
+        }))
+        .unwrap();
+
+        let keys = parse_es384_keys(&jwks).expect("parse mixed JWKS");
+        assert!(keys.contains_key("kid-p384"));
+        assert!(keys.contains_key("kid-p384-no-alg"));
+        assert_eq!(keys.len(), 2);
+        assert!(!keys.contains_key("kid-p384-es256"));
+        assert!(!keys.contains_key("kid-p384-enc"));
+        assert!(!keys.contains_key("kid-p256"));
+        assert!(!keys.contains_key("kid-p256-no-alg"));
+        assert!(!keys.contains_key("kid-ed25519"));
+        assert!(!keys.contains_key("kid-rsa"));
+    }
+
     #[tokio::test]
     async fn jwks_cache_replaces_throttles_unknown_kids_and_caps_stale_reuse() {
         let key1 = TestEcKey::generate("kid-1");
@@ -836,8 +938,8 @@ mod hosted_jwt_tests {
         let t0 = Instant::now();
         let fetches = Arc::new(AtomicUsize::new(0));
 
-        let k1_map = parse_es256_keys(&key1.jwks_bytes()).unwrap();
-        let k2_map = parse_es256_keys(&key2.jwks_bytes()).unwrap();
+        let k1_map = parse_es384_keys(&key1.jwks_bytes()).unwrap();
+        let k2_map = parse_es384_keys(&key2.jwks_bytes()).unwrap();
 
         // 1. Cold fetch loads kid-1.
         let res = cache
@@ -938,8 +1040,10 @@ mod hosted_jwt_tests {
     async fn verify_event_token_enforces_claims_typ_aud_exp_replay_and_jwks() {
         let key = TestEcKey::generate("kid-main");
         let wrong_key = TestEcKey::generate("kid-main");
+        let p256_key = TestEcKey::generate_p256("kid-p256");
         let hits = Arc::new(AtomicUsize::new(0));
-        let jwks_state = Arc::new(tokio::sync::RwLock::new((StatusCode::OK, key.jwks_bytes())));
+        let mixed_jwks = serde_json::to_vec(&json!({ "keys": [key.jwk, p256_key.jwk] })).unwrap();
+        let jwks_state = Arc::new(tokio::sync::RwLock::new((StatusCode::OK, mixed_jwks)));
         let origin = spawn_jwks_server(jwks_state.clone(), hits.clone()).await;
 
         let hosted = HostedWebhookConfig {
@@ -950,7 +1054,7 @@ mod hosted_jwt_tests {
         let replays = ReplayCache::new();
         let now = Utc::now().timestamp();
 
-        // 1. Valid ES256 event token succeeds.
+        // 1. Valid ES384 event token succeeds.
         let valid_claims = sample_event_claims(&origin, "tenant-alpha", now, "delivery-1");
         let valid_token = key.sign_event(&valid_claims);
         let (jti, sync) = verify_event_token(&hosted, &jwks, &replays, now, valid_token.as_bytes())
@@ -996,7 +1100,7 @@ mod hosted_jwt_tests {
         );
 
         // 4. Wrong typ (including real-shaped Dashboard agent identity assertion) is rejected.
-        let mut agent_header = Header::new(Algorithm::ES256);
+        let mut agent_header = Header::new(Algorithm::ES384);
         agent_header.kid = Some(key.kid.clone());
         let agent_assertion = encode(
             &agent_header,
@@ -1094,7 +1198,7 @@ mod hosted_jwt_tests {
             Some(EventTokenError::InvalidToken)
         );
 
-        // 10. Non-ES256 alg (HS256) is rejected.
+        // 10. Non-ES384 algs (HS256 and ES256) and P-256 JWKS keys are rejected.
         let mut hs_header = Header::new(Algorithm::HS256);
         hs_header.typ = Some(EVENT_TOKEN_TYP.to_owned());
         hs_header.kid = Some(key.kid.clone());
@@ -1109,6 +1213,37 @@ mod hosted_jwt_tests {
                 .await
                 .err(),
             Some(EventTokenError::WrongAlgorithm)
+        );
+
+        let es256_token = p256_key.sign_event(&sample_event_claims(
+            &origin,
+            "tenant-alpha",
+            now,
+            "delivery-8-es256",
+        ));
+        assert_eq!(
+            verify_event_token(&hosted, &jwks, &replays, now, es256_token.as_bytes())
+                .await
+                .err(),
+            Some(EventTokenError::WrongAlgorithm)
+        );
+
+        // Token claiming alg=ES384 for a P-256 JWKS kid fails closed as UnknownKey because
+        // parse_es384_keys ignores P-256 keys.
+        let mut p256_kid_es384_header = Header::new(Algorithm::ES384);
+        p256_kid_es384_header.typ = Some(EVENT_TOKEN_TYP.to_owned());
+        p256_kid_es384_header.kid = Some(p256_key.kid.clone());
+        let p256_kid_token = encode(
+            &p256_kid_es384_header,
+            &sample_event_claims(&origin, "tenant-alpha", now, "delivery-8-p256-kid"),
+            &key.encoding,
+        )
+        .unwrap();
+        assert_eq!(
+            verify_event_token(&hosted, &jwks, &replays, now, p256_kid_token.as_bytes())
+                .await
+                .err(),
+            Some(EventTokenError::Jwks(JwksError::UnknownKey))
         );
 
         // 11. Oversized body (> 4 KiB) is rejected.
@@ -1155,9 +1290,11 @@ mod hosted_jwt_tests {
         let _serial = WEBHOOK_TEST_LOCK.lock().await;
         studio_db::test_util::isolated("hosted_github_webhook_jwt", |pool| async move {
             let key = TestEcKey::generate("kid-live");
+            let p256_key = TestEcKey::generate_p256("kid-live-p256");
             let hits = Arc::new(AtomicUsize::new(0));
-            let jwks_state =
-                Arc::new(tokio::sync::RwLock::new((StatusCode::OK, key.jwks_bytes())));
+            let live_jwks =
+                serde_json::to_vec(&json!({ "keys": [key.jwk, p256_key.jwk] })).unwrap();
+            let jwks_state = Arc::new(tokio::sync::RwLock::new((StatusCode::OK, live_jwks)));
             let origin = spawn_jwks_server(jwks_state.clone(), hits.clone()).await;
 
             let mut state = test_state(&pool).await?;
@@ -1212,7 +1349,7 @@ mod hosted_jwt_tests {
                     StatusCode::UNAUTHORIZED
                 );
 
-                // 2. Valid ES256 token for ANOTHER tenant is rejected (401).
+                // 2. Valid ES384 token for ANOTHER tenant is rejected (401), and ES256 token is rejected (401).
                 let wrong_tenant_tok = key.sign_event(&sample_event_claims(
                     &origin,
                     "other-tenant",
@@ -1233,7 +1370,27 @@ mod hosted_jwt_tests {
                     .unwrap();
                 assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-                // 3. Valid ES256 synchronize token reconciles PR and preserves stored title.
+                let es256_tok = p256_key.sign_event(&sample_event_claims(
+                    &origin,
+                    "tenant-live",
+                    now,
+                    "live-jti-es256-reject",
+                ));
+                let resp = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/api/v1/github/webhook")
+                            .header("content-type", "application/jwt")
+                            .body(Body::from(es256_tok))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+                // 3. Valid ES384 synchronize token reconciles PR and preserves stored title.
                 let head_v2 = "2".repeat(40);
                 let sync_tok = key.sign_event(&json!({
                     "iss": origin,
@@ -1291,7 +1448,7 @@ mod hosted_jwt_tests {
                 .await?;
                 assert_eq!(updated_title, "Preserve my real PR title");
 
-                // 4. Valid ES256 merged token marks PR merged, preserves title, and completes thread.
+                // 4. Valid ES384 merged token marks PR merged, preserves title, and completes thread.
                 let merged_at = (Utc::now() + chrono::Duration::seconds(5)).to_rfc3339();
                 let merge_tok = key.sign_event(&json!({
                     "iss": origin,

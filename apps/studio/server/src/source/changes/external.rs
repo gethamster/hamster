@@ -41,19 +41,22 @@ impl Host {
     }
 }
 
-/// What a member asks to adopt as a change on a thread.
+/// What a member asks to adopt (or open and adopt) as a change on a thread.
 pub(super) struct Adopt {
     pub operation_id: Uuid,
     pub thread_id: Uuid,
     pub repository_id: String,
     pub number: Option<String>,
     pub branch: String,
+    pub base_branch: Option<String>,
     pub head_sha: String,
+    pub title: Option<String>,
     pub description: Option<String>,
     pub media: Vec<Uuid>,
 }
 
 /// What a host adapter verified about the change request.
+#[derive(Debug)]
 pub(super) struct Verified {
     pub number: String,
     pub url: String,
@@ -63,6 +66,8 @@ pub(super) struct Verified {
     pub draft: bool,
     pub blockers: Vec<String>,
     pub files: Vec<Value>,
+    /// Whether Studio opened a new pull request in this call (`true`) or adopted an existing one.
+    pub opened: bool,
 }
 
 fn refused(message: String, recovery: String) -> AppError {
@@ -99,13 +104,14 @@ pub(super) async fn require_joined(pool: &PgPool, thread: Uuid, actor: Uuid) -> 
     Ok(())
 }
 
-/// Adopts an existing open pull request on an external Git host as a change on `adopt.thread_id`.
+/// Adopts an existing open pull request on an external Git host as a change on `adopt.thread_id`,
+/// or opens one as `actor` when none exists and `title` is provided.
 pub(super) async fn adopt_as(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     project: Uuid,
-    adopt: Adopt,
+    mut adopt: Adopt,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, project, "git_write").await?;
     state
@@ -135,6 +141,27 @@ pub(super) async fn adopt_as(
             "Push your work to a branch named with letters, digits, '-', '_', '.' and '/', then raise that branch.".into(),
         ));
     }
+    let base_branch = adopt
+        .base_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|base| !base.is_empty())
+        .map(str::to_owned);
+    if let Some(base) = base_branch.as_deref() {
+        if !valid_branch(base) {
+            return Err(refused(
+                format!("{base} is not a base branch name Studio can target."),
+                "Pass a branch name with letters, digits, '-', '_', '.' and '/', or omit base to use the repository's default base branch.".into(),
+            ));
+        }
+        if base == adopt.branch {
+            return Err(refused(
+                format!("{} cannot open a pull request into itself.", adopt.branch),
+                "Pass a different base branch, or omit base to use the repository's configured base branch.".into(),
+            ));
+        }
+    }
+    let title = raise::title(adopt.title.as_deref())?;
     let description = raise::description(adopt.description.as_deref())?;
 
     require_joined(&state.pool, adopt.thread_id, actor).await?;
@@ -145,6 +172,16 @@ pub(super) async fn adopt_as(
         .find(|source| source.binding.repository_id == adopt.repository_id)
         .ok_or_else(no_repository)?;
     let host = Host::from_provider(source.binding.provider).ok_or_else(no_repository)?;
+
+    // Reject colliding `operation_id` BEFORE any external side effect (such as opening a PR),
+    // and pin a replayed `operation_id` to its already-recorded PR number so a retry never opens
+    // a second pull request.
+    if let Some(existing_number) =
+        replayed_before_verify(&state.pool, project, host, &adopt).await?
+        && adopt.number.is_none()
+    {
+        adopt.number = Some(existing_number);
+    }
 
     // Check caller's live reach BEFORE any call with the binder's token.
     let verified = match host {
@@ -165,7 +202,24 @@ pub(super) async fn adopt_as(
                     "Link the GitHub account that has access (read source, githubNextStep), or ask a repository admin for access.".into(),
                 ));
             }
-            github::verify_adoption(state, org, project, repo_id, &adopt).await?
+            let thread_url = crate::system_mcp::links::thread(
+                state.config.origin(),
+                &adopt.thread_id.to_string(),
+            );
+            adopt.base_branch = base_branch;
+            github::verify_adoption(
+                state,
+                actor,
+                org,
+                project,
+                repo_id,
+                reach,
+                &adopt,
+                title.as_deref(),
+                description.as_deref(),
+                &thread_url,
+            )
+            .await?
         }
     };
 
@@ -323,6 +377,7 @@ pub(super) async fn adopt_as(
     Ok(json!({
         "changeId": change_id,
         "state": state_name,
+        "action": if verified.opened { "opened" } else { "adopted" },
         "headSha": adopt.head_sha,
         "branch": adopt.branch,
         "baseBranch": verified.base_branch,
@@ -335,6 +390,38 @@ pub(super) async fn adopt_as(
         "blockers": verified.blockers,
         "evidenceCheck": evidence,
     }))
+}
+
+async fn replayed_before_verify(
+    pool: &PgPool,
+    project: Uuid,
+    host: Host,
+    adopt: &Adopt,
+) -> AppResult<Option<String>> {
+    let row: Option<(Uuid, Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT project_id,thread_id,provider,external_repository_id,external_change_id FROM thread_external_changes WHERE operation_id=$1",
+    )
+    .bind(adopt.operation_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((row_project, row_thread, row_provider, row_repo, row_change)) = row else {
+        return Ok(None);
+    };
+    let same = row_project == project
+        && row_thread == adopt.thread_id
+        && row_provider == host.name()
+        && row_repo == adopt.repository_id
+        && adopt
+            .number
+            .as_deref()
+            .is_none_or(|number| number == row_change);
+    if same {
+        Ok(Some(row_change))
+    } else {
+        Err(AppError::Conflict(
+            "This key was used for another change. Use a new key.".into(),
+        ))
+    }
 }
 
 async fn replayed(

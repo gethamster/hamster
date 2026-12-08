@@ -384,9 +384,12 @@ Follow up in the same conversation to carry on; do not open a second ask for the
 
    When `read source` gives the repository `provider` other than `our_git` (an external
    Git host, GitHub today), push to that host with the developer's own credential for it,
-   to the repository's `cloneUrl`. Then open or update the pull request as the developer
-   (GitHub: `gh pr create --base <baseBranch>` — or another branch in the same repository for a stacked pull request — with the thread's link in the body).
-   Never use an installation credential, and never open the pull request as a bot.
+   to the repository's `cloneUrl`, then raise the pushed branch directly (step 3). Studio
+   adopts an existing open pull request for the branch, or opens one as the developer via
+   their linked GitHub account with a `Thread:` backlink when none exists and `title` is
+   passed. Opening the pull request manually first (for example with `gh pr create --base
+   <baseBranch>`) remains optional and supported. Never use an installation credential,
+   and never open the pull request as a bot.
 3. **Raise it as a change on the thread:**
    - **Our Git:** `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
    with the repository's id from `read source`, the pushed commit as `head`, and always
@@ -395,12 +398,17 @@ Follow up in the same conversation to carry on; do not open a second ask for the
    says, so each change on the thread reads as its own work, not as the thread.
    Percent-encode a space in `title` as `%20`. An isolated `+` is read as a
    space; write a plus sign as `%2B`. Do not encode a space as `+`.
-   - **An external Git host (GitHub today):** `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>`,
-   optionally with `&number=<n>` and `&media=<mediaId>,…`, with the description as the body. The pull request's own title names the change, so
-   `title` is not used. The result gives `changeId`, `prUrl`, `studioUrl` and
-   `evidenceCheck`. Raise again after a new push or after leaving draft. Review comments
-   go on the pull request; a person with Merge Git and write access on the host approves
-   and merges it in Hamster.
+   - **An external Git host (GitHub today):** `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
+   optionally with `&base=<baseBranch>` (for a stacked pull request targeting another
+   branch in the same repository), `&number=<n>` (to adopt a specific existing pull
+   request), and `&media=<mediaId>,…`, with the description as the body. When an open pull
+   request already exists for the branch, Studio adopts it (`action: "adopted"`); when none
+   exists, no `number` was passed, and `title` is given, Studio verifies the pushed branch
+   and evidence first, opens the pull request as the developer with a `Thread:` link, and
+   adopts it in the same call (`action: "opened"`). The result gives `changeId`, `action`,
+   `prUrl`, `studioUrl` and `evidenceCheck`. Raise again after a new push or after leaving
+   draft. Review comments go on the pull request; a person with Merge Git and write access
+   on the host approves and merges it in Hamster.
 
    Pass the before and after already on the thread with the raise:
    `&media=<beforeId>,<afterId>` (up to 16 items). The result's `evidenceCheck` says whether
