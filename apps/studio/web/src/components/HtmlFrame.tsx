@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { leftItsPage, pageHeight, START_HEIGHT } from "../html-frame.mjs";
+import { FOLDED_HEIGHT, leftItsPage, pageHeight, START_HEIGHT } from "../html-frame.mjs";
 import { cn } from "cn";
+import { Button } from "@/components/ui/button";
 import { PRODUCT_NAME } from "../product-name.mjs";
 
 /** Studio's theme now: the page follows it through `?theme=` (browsers do not pass it into the frame's
@@ -24,7 +25,9 @@ const AHEAD = "200px 0px";
  * origin, never Studio's. It loads only while it is on screen and the tab is shown, so a page off screen does not
  * keep running; it is sized from the one message Studio takes from it (its height, capped); and when the page moves
  * its frame to another address (a second load), the frame is removed for good, with a link to open the item in a
- * tab. `allow-same-origin` is never added. Studio's theme reaches the page as `data-theme` on its root.
+ * tab. `allow-same-origin` is never added. Studio's theme reaches the page as `data-theme` on its root. A page taller
+ * than FOLDED_HEIGHT shows that much, with Show more and Show less; the page keeps its full height and is clipped, so it
+ * never scrolls inside its frame.
  */
 export function HtmlFrame({ src, title, className }: { src: string; title: string; className?: string }) {
   const box = useRef<HTMLDivElement>(null);
@@ -34,6 +37,8 @@ export function HtmlFrame({ src, title, className }: { src: string; title: strin
   const [shown, setShown] = useState(() => document.visibilityState !== "hidden");
   const [height, setHeight] = useState(START_HEIGHT);
   const [stopped, setStopped] = useState(false);
+  const [open, setOpen] = useState(false);
+  const long = !stopped && height > FOLDED_HEIGHT;
   const running = onScreen && shown && !stopped;
   const theme = useStudioTheme();
   const themed = `${src}${src.includes("?") ? "&" : "?"}theme=${theme}`;
@@ -64,11 +69,11 @@ export function HtmlFrame({ src, title, className }: { src: string; title: strin
     return () => window.removeEventListener("message", message);
   }, [running, theme]);
 
-  return <div ref={box} data-html-frame={stopped ? "stopped" : running ? "running" : "paused"}
+  return <><div ref={box} data-html-frame={stopped ? "stopped" : running ? "running" : "paused"}
     className={cn("html-frame w-full overflow-hidden rounded-md border bg-background", className)}
-    style={stopped ? undefined : { height }}>
+    style={stopped ? undefined : { height: long && !open ? FOLDED_HEIGHT : height }}>
     {running && <iframe key={theme} ref={frame} src={themed} title={title} sandbox="allow-scripts" referrerPolicy="no-referrer"
-      className="block size-full border-0"
+      className="block w-full border-0" style={{ height }}
       onLoad={() => {
         loads.current += 1;
         if (leftItsPage(loads.current)) setStopped(true);
@@ -77,5 +82,8 @@ export function HtmlFrame({ src, title, className }: { src: string; title: strin
       “{title}” tried to open another address, so {PRODUCT_NAME} stopped it.{" "}
       <a className="underline" href={src} target="_blank" rel="noopener noreferrer">Open in full</a>
     </p>}
-  </div>;
+  </div>
+  {long && <Button type="button" variant="link" size="xs" className="html-frame-toggle h-auto self-start px-0 text-muted-foreground"
+    onClick={() => setOpen(!open)}>{open ? "Show less" : "Show more"}</Button>}
+  </>;
 }

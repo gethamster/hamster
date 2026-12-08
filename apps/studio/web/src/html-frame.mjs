@@ -6,6 +6,8 @@
 export const MAX_PAGE_HEIGHT = 4000;
 /** The height a frame takes before its page says how tall it is. */
 export const START_HEIGHT = 240;
+/** The most of a taller page a frame shows until Show more, the height videos and images stop at. */
+export const FOLDED_HEIGHT = 400;
 
 /**
  * The height a message gives, or null when it is not one Studio takes: only from `frame` (the

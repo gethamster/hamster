@@ -6,15 +6,21 @@ import { cn } from "cn";
 import { TimelineRow } from "./components/TimelineRail";
 import { HtmlFrame } from "./components/HtmlFrame";
 
+/** The live views a card's label names by caption: all of them, or only the first of more than two. */
+function namedViews(tiles: MediaTileImage[]) {
+  const views = tiles.filter(tile => tile.kind === "html");
+  return views.length > 2 ? views.slice(0, 1) : views;
+}
+
 /** "2 images, 1 video and “Callback timings”": a live view (a chart, table or prototype) is named by its caption,
  * never by its format. */
-function countLabel(rows: MediaTileImage[][]) {
-  const tiles = rows.flat();
+function countLabel(tiles: MediaTileImage[]) {
   const videos = tiles.filter(tile => tile.kind === "video").length;
-  const views = tiles.filter(tile => tile.kind === "html").map(tile => `“${tile.name}”`);
-  const images = tiles.length - videos - views.length;
+  const views = tiles.filter(tile => tile.kind === "html").length;
+  const images = tiles.length - videos - views;
   const part = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  const named = views.length > 2 ? [views[0], `${views.length - 1} more`] : views;
+  const named = namedViews(tiles).map(tile => `“${tile.name}”`);
+  if (views > named.length) named.push(`${views - 1} more`);
   const parts = [images && part(images, "image"), videos && part(videos, "video"), ...named].filter(Boolean);
   return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts.join("");
 }
@@ -38,9 +44,10 @@ const FRAME = "block w-full overflow-hidden rounded-md border bg-muted p-0 focus
  * walkthrough's card says "Walkthrough"; a message's own media (`bare`) show without a heading. */
 export function MediaCard({ card, bare = false }: { card: MediaCardModel; bare?: boolean }) {
   const [open, setOpen] = useState<MediaTileImage | null>(null);
-  const label = card.label ?? `${card.by ?? "Someone"} shared ${countLabel(card.rows)}`;
-  const Icon = card.label ? Camera : Images;
   const tiles = card.rows.flat();
+  const label = card.label ?? `${card.by ?? "Someone"} shared ${countLabel(tiles)}`;
+  const Icon = card.label ? Camera : Images;
+  const inLabel = bare || card.label ? [] : namedViews(tiles);
   const images = tiles.filter(tile => tile.kind === "image");
   const runs: MediaTileImage[][] = [];
   for (const tile of tiles) {
@@ -52,7 +59,7 @@ export function MediaCard({ card, bare = false }: { card: MediaCardModel; bare?:
     ? <figure key={run[0].key} className="m-0 flex min-w-0 flex-col gap-1.5">
       <HtmlFrame src={run[0].src} title={run[0].name} />
       <figcaption className="flex flex-wrap items-baseline gap-x-2 text-xs text-secondary-foreground wrap-anywhere">
-        <span dir="auto">{run[0].name}</span>
+        {!inLabel.includes(run[0]) && <span dir="auto">{run[0].name}</span>}
         <a className="underline hover:text-foreground" href={run[0].src} target="_blank" rel="noopener noreferrer">Open in full</a>
       </figcaption>
     </figure>
