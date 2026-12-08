@@ -179,7 +179,7 @@ export function CardFrame({ full, studioUrl, studioLabel = "Open in Hamster", re
   </div>;
 }
 
-/** Under every row the server sent, when there are more: how many of them the list shows. */
+/** Under a list the server cut short: how many of its `total` rows the list shows. */
 export function Remainder({ shown, total }: { shown: number; total: number }) {
   if (total <= shown) return null;
   return <p className="mcp-apps-muted">Showing {shown} of {total}.</p>;

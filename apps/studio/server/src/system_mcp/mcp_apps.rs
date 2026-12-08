@@ -1491,7 +1491,8 @@ impl Translated {
 /// `open_decisions` shows at most this many: the card lists the top ones and links to Studio.
 const OPEN_LIMIT: usize = 30;
 /// `show_thread` without a thread lists at most this many, the ones that need the person first: each
-/// row carries what the card draws, and `total` says how many the project has.
+/// row carries what the card draws, and `total` says how many the read returned (the project's most
+/// recently updated threads, at most a page).
 const THREADS_LIMIT: usize = 30;
 /// `find_decisions` shows the best matches; Studio filters by type before ranking.
 const FIND_LIMIT: usize = 8;
