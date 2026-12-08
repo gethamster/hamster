@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { createActivityFixture, evidenceThemes, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
 import { shapedResult } from '../src/mcp-apps-fixtures.mjs';
-import { cardTimeline } from '../src/thread-card-timeline.mjs';
+import { cardStatus, cardTimeline } from '../src/thread-card-timeline.mjs';
 import { mediaFromMeta } from '../src/mcp-apps-cards.mjs';
 
 const fixtures = new URL('../src/mcp-apps/fixtures/', import.meta.url);
@@ -21,7 +21,7 @@ async function studioThread(name, base) {
   const shell = threadSnapshot({ state: read.state, stage: read.attention?.stage ?? '', progress: read.progress ?? '' });
   const thread = {
     ...shell, title: read.title, messages: [],
-    teamWork: { ...read, activity: shell.teamWork.activity },
+    teamWork: { ...read, activity: read.activity ?? shell.teamWork.activity },
     conversation: read.conversation ?? [],
     localSessions: read.involved?.localSessions ?? [],
     origin: read.origin ? { ...read.origin, conversationId: null } : null,
@@ -78,6 +78,8 @@ try {
       assert.ok(at >= 0, `${name}: the page tells “${text}” where the card does: ${JSON.stringify(lines)}`);
       from = at + 1;
     }
+    const strip = await detail.locator('[data-thread-activity="conversation"] [aria-live]').first().textContent().catch(() => '');
+    assert.equal(strip.trim(), cardStatus(read).label, `${name}: the page and the card show the same status of the work`);
     await evidenceThemes(page, state, { fullPage: false });
     console.log(`PASS ${name}: ${authors.length} messages and ${told.length} lines, as the card tells them.`);
   }

@@ -18,3 +18,5 @@ export type CardTimeline = {
 };
 
 export function cardTimeline(read: unknown, inline: readonly InlineMedia[]): CardTimeline;
+
+export function cardStatus(read: unknown, now?: number): { animate: boolean; label: string };

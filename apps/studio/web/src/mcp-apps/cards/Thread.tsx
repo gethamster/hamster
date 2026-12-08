@@ -8,6 +8,10 @@ import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
 import { Actions, CardFrame, ExpandButton, Heading, Remainder, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
 import { ThreadTimeline } from "./ThreadTimeline";
+import { ThreadActivityIndicator } from "@/components/ThreadActivityIndicator";
+import { cardStatus } from "../../thread-card-timeline.mjs";
+import { statusCard } from "../../status-card.mjs";
+import type { TeamWorkStatus } from "../../thread-shapes";
 
 export function ThreadRows({ card, limit }: { card: ThreadsCard; limit: number }) {
   return <Rows>{card.threads.slice(0, limit).map(thread => <ListRow key={thread.id} icon={<Network size={16} />} title={thread.title} subtitle={thread.stage || undefined}
@@ -162,13 +166,17 @@ function ThreadNote({ card }: { card: ThreadCard }) {
 }
 
 /** The thread's full page, as Studio's thread page reads: the title with its state and the one Open in Hamster
- * link, the meta line and what the thread waits for, then its timeline (\`ThreadTimeline\`). What stops this
+ * link, the meta line and what the thread waits for, then its timeline (`ThreadTimeline`) and the state and progress
+ * Studio shows above its composer (`ThreadActivityIndicator`). What stops this
  * person from acting and how to reach the thread sit under the last entry, right above the change's actions. */
 function ThreadDetail({ card }: { card: ThreadCard }) {
   const { actions, notice } = useThreadActions(card, true);
-  const line = threadMeta(card);
+  const status = cardStatus(card.read);
+  // A status Studio shows as a plain line (no progress to card) already says the stage.
+  const line = threadMeta(!statusCard(status.label, card.read as TeamWorkStatus) && status.label.startsWith(card.stage) ? { ...card, stage: "" } : card);
   const { note } = changeStep(card.change);
   const [first] = card.openQuestions;
+  const waiting = card.waiting && first?.question !== card.waiting && !status.label.includes(card.waiting);
   return <div className="mcp-apps-detail" data-page="thread">
     <div className="mcp-apps-stack mcp-apps-detail-body">
       <div className="mcp-apps-stack-tight">
@@ -176,8 +184,10 @@ function ThreadDetail({ card }: { card: ThreadCard }) {
           trailing={card.studioUrl && <Button variant="outline" className="mcp-apps-secondary" onClick={() => void bridge.open(card.studioUrl)}>{THREAD_WORDS.openInStudio}</Button>} />
         {line && <p className="mcp-apps-muted">{line}</p>}
       </div>
-      {card.waiting && first?.question !== card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
+      {waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
       <ThreadTimeline card={card} />
+      {/* Studio's status above its composer, as a box of its own: the card has no composer under it. */}
+      <ThreadActivityIndicator {...status} surface="conversation" work={card.read as TeamWorkStatus} className="rounded-lg border-b" />
     </div>
     <div className="mcp-apps-footer">
       {note && <p className="mcp-apps-muted">{note}</p>}

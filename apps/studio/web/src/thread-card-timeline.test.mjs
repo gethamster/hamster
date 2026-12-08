@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { cardModel } from "./mcp-apps-cards.mjs";
 import { shapedResult } from "./mcp-apps-fixtures.mjs";
-import { cardThread, cardTimeline } from "./thread-card-timeline.mjs";
+import { cardStatus, cardThread, cardTimeline } from "./thread-card-timeline.mjs";
 
 const ORIGIN = "https://studio.example";
 const fixture = name => shapedResult(readFileSync(new URL(`./mcp-apps/fixtures/${name}.shaped.json`, import.meta.url), "utf8"),
@@ -64,4 +64,12 @@ test("media the card has no inline copy of, and live views, stay out of the page
   const inline = [{ id: "i-1", src: "data:image/png;base64,AAAA", video: "" }, { id: "h-1", src: "data:image/png;base64,BBBB", video: "" }];
   const { media } = cardTimeline(read, inline);
   assert.deepEqual(media.map(placed => [placed.card.count, placed.card.rows.flat().map(tile => [tile.key, tile.src])]), [[1, [["i-1", "data:image/png;base64,AAAA"]]]]);
+});
+
+test("the full page keeps the status Studio shows above its composer, and none once the work is done", () => {
+  const working = cardStatus(card("thread-working").read);
+  assert.deepEqual(working, { animate: true, label: "Running the cutover checklist · Rollback command written and tested against the 25% step." });
+  assert.equal(cardStatus(card("thread-conversation").read).label.startsWith("Waiting for an answer · "), true);
+  assert.deepEqual(cardStatus(card("thread-delivered").read), { animate: false, label: "" });
+  assert.deepEqual(cardStatus({ threadId: "t" }), { animate: false, label: "" });
 });

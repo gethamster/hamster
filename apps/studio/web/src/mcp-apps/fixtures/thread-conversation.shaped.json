@@ -1,6 +1,17 @@
 {
   "structuredContent": {
     "threadId": "7d3e1b90-2c4f-4a8e-9b61-5f0a2d8c3e17",
+    "activity": {
+      "kind": "waiting",
+      "reason": "question",
+      "execution": {
+        "conversationId": null,
+        "sessionId": "fixture-session",
+        "retryId": null,
+        "generation": 1
+      },
+      "observedAt": "2026-12-02T10:50:00Z"
+    },
     "title": "Green Get started button on the home page",
     "state": "waiting",
     "attention": {
