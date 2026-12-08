@@ -449,11 +449,12 @@ pub(crate) fn in_this_workspace(channel: &Value) -> bool {
 }
 
 /// Whether only the conversation's members can read it: a private channel or a group DM. A
-/// channel shared with another organization (Slack Connect) counts the same: Slack lists the
-/// other organization's members too, and each must pass the per-person check.
+/// channel shared with another organization (Slack Connect) counts the same once the invitation
+/// is accepted: Slack lists that organization's members too, and each must pass the per-person
+/// check. While an invitation is still pending they are not listed yet, so the channel is refused.
 fn closed_audience(channel: &Value) -> bool {
     let flag = |name: &str| channel[name] == json!(true);
-    flag("is_private") || flag("is_mpim")
+    (flag("is_private") || flag("is_mpim")) && !flag("is_pending_ext_shared")
 }
 
 /// Whether `conversation` is shared with another workspace or organization (Slack Connect), by
@@ -2497,6 +2498,10 @@ mod tests {
         assert!(
             !closed_audience(&json!({"is_private": false, "is_ext_shared": true})),
             "a public Slack Connect channel, like any public channel"
+        );
+        assert!(
+            !closed_audience(&json!({"is_private": true, "is_pending_ext_shared": true})),
+            "a pending Slack Connect invite, with members Slack does not list yet"
         );
     }
 
