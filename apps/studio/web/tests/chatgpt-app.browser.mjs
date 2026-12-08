@@ -627,6 +627,7 @@ function measure({ clearance }) {
     return /(auto|scroll)/.test(`${style.overflowX} ${style.overflowY}`)
       && (element.scrollHeight > element.clientHeight + 1 || element.scrollWidth > element.clientWidth + 1);
   }).map(label);
+  const fields = all.filter(element => element.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="searchbox"], [role="combobox"]')).map(label);
   const actions = document.querySelector('[data-actions]');
   const actionCount = actions ? [...actions.querySelectorAll('button, a[href], [role="button"]')].filter(visible).length : 0;
   const root = document.documentElement;
@@ -655,7 +656,7 @@ function measure({ clearance }) {
     .map(element => element.getBoundingClientRect().bottom));
   return {
     overflowX: root.scrollWidth > root.clientWidth + 1,
-    smallText, smallTargets, nestedScroll, actionCount,
+    smallText, smallTargets, nestedScroll, actionCount, fields,
     hasActions: Boolean(actions),
     dark: root.classList.contains('dark'),
     docHeight: root.scrollHeight, viewHeight: window.innerHeight,
@@ -729,6 +730,8 @@ async function runCell(browser, cell) {
       check(!zoomed.squeezed.length, `squeezed at ${cell.zoom * 100}% text: ${zoomed.squeezed.join(', ')}`);
     }
     check(!facts.overflowX, 'horizontal overflow');
+    // The host's own message box is the only place to type: a card holds no text field, in any state or view.
+    check(!facts.fields.length, `text field in the card: ${facts.fields.join(', ')}`);
     check(!facts.smallText.length, `text under 12px: ${facts.smallText.join(', ')}`);
     check(!facts.smallTargets.length, `tap targets under 24px: ${facts.smallTargets.join(', ')}`);
     check(facts.dark === (cell.theme === 'dark'), `theme ${cell.theme} not applied`);
@@ -854,7 +857,7 @@ function cells({ threadId }) {
       { state: 'delivered', result: 'thread-delivered.shaped', expectText: /Green Get started button/, images: 3, titleLink: true, actions: ['Open pull request', 'Open preview'] },
       { state: 'delivered-fullscreen', mode: 'fullscreen', result: 'thread-delivered.shaped', expectText: /Progress/, images: 3, actions: ['Open pull request', 'Open preview'] },
       // Its Our Git change, from delivered to merged: each state's next step and the preview inline, with three thumbnails;
-      // fullscreen, the walkthrough at full size (a Before / After pair and one more), the change and the composer.
+      // fullscreen, the walkthrough at full size (a Before / After pair and one more), and the change.
       ...[
         ['available', ['Submit for review', 'Open preview'], /Changes available/],
         ['pending', ['Approve and merge', 'Open preview'], /Awaiting approval/],
