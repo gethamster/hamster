@@ -184,6 +184,7 @@ export function threadActionPlan(card: ThreadCard): ThreadAction[];
 export function threadMeta(card: ThreadCard): string;
 export function threadProgress(card: ThreadCard): string;
 export function changesMerged(card: ThreadCard): boolean;
+export function changesSaidMerged(card: ThreadCard): boolean;
 export function threadComposer(card: ThreadCard): ThreadComposer;
 export function threadsCard(data: unknown): ThreadsCard;
 export function whyText(item: unknown): string;
