@@ -153,6 +153,7 @@ fn chief_checks_conflicts_asks_real_questions_and_speaks_plainly() {
     for needle in [
         "Before create_thread, check the request against work in flight",
         "ask with ask_question and give two to four concrete options",
+        "Before calling ask_question, write what you found so far in your reply text, because the member sees it with the question.",
         "leave file paths, document or revision IDs and timestamps out of replies",
         "call `workspace_setup_help` with topic `invite` to share the link where an admin can invite someone to review it first",
         "Do not decide your own proposal for the member.",

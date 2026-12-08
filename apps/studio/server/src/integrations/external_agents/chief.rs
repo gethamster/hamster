@@ -494,6 +494,27 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
     }
 }
 
+/// The text Chief wrote before asking a question in this turn: the last non-empty
+/// `message.completed` after the last `input.resolved`, so a second question never repeats an
+/// earlier preface.
+pub(super) fn input_preface(turn: &[Value]) -> Option<String> {
+    let start = turn
+        .iter()
+        .rposition(|e| e["type"] == "input.resolved")
+        .map_or(0, |index| index + 1);
+    turn[start..]
+        .iter()
+        .rev()
+        .filter(|e| e["type"] == "message.completed")
+        .find_map(|e| {
+            e["data"]["message"]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        })
+}
+
 /// The failure of a failed ask whose turn says nothing Studio can read.
 fn unknown() -> TurnFailure {
     TurnFailure::from_event(&json!({"type":"turn.failed"})).expect("a failed turn")
@@ -1150,6 +1171,9 @@ async fn invocation_with(
                     .filter_map(|r| Some((r["requestId"].as_str()?.to_owned(), r.clone())))
                     .collect::<serde_json::Map<String, Value>>()
             );
+            if let Some(preface) = input_preface(events) {
+                value["preface"] = json!(preface);
+            }
         }
         ("completed", reply) => {
             value["status"] = json!("completed");
@@ -2408,6 +2432,47 @@ mod tests {
         assert_eq!(
             status(&failed, &[]).1.unwrap()["message"],
             "Chief stopped before it finished. Send a message to continue."
+        );
+    }
+
+    #[test]
+    fn input_preface_picks_last_message_after_last_input_resolved() {
+        let none = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"input.requested"}),
+        ];
+        assert_eq!(input_preface(&none), None);
+
+        let before_question = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"message.completed","data":{"message":"  First draft  "}}),
+            json!({"type":"message.completed","data":{"message":"  Here is what I found.  "}}),
+            json!({"type":"input.requested"}),
+        ];
+        assert_eq!(
+            input_preface(&before_question).as_deref(),
+            Some("Here is what I found.")
+        );
+
+        let after_resolved_without_new_text = vec![
+            json!({"type":"message.completed","data":{"message":"Old findings"}}),
+            json!({"type":"input.requested"}),
+            json!({"type":"input.resolved"}),
+            json!({"type":"message.completed","data":{"message":"   "}}),
+            json!({"type":"input.requested"}),
+        ];
+        assert_eq!(input_preface(&after_resolved_without_new_text), None);
+
+        let after_resolved_with_new_text = vec![
+            json!({"type":"message.completed","data":{"message":"Old findings"}}),
+            json!({"type":"input.requested"}),
+            json!({"type":"input.resolved"}),
+            json!({"type":"message.completed","data":{"message":"Updated findings"}}),
+            json!({"type":"input.requested"}),
+        ];
+        assert_eq!(
+            input_preface(&after_resolved_with_new_text).as_deref(),
+            Some("Updated findings")
         );
     }
 
