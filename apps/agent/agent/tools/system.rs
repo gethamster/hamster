@@ -8,7 +8,8 @@ adam::dynamic!(tools |ctx: adam::DynamicResolveContext| async move {
     let auth = ctx.session.auth.current.as_ref()
         .ok_or_else(|| anyhow::anyhow!("Verified Studio session is required"))?;
     system_agent::capabilities::native_tools_for(&ctx, auth, ToolScope::Session, Capabilities::new([
-        ToolGroup::Orientation, ToolGroup::Artifacts, ToolGroup::Research,
-        ToolGroup::Collaboration, ToolGroup::Signals, ToolGroup::Connections,
+        ToolGroup::Orientation, ToolGroup::Organization, ToolGroup::Goals,
+        ToolGroup::Artifacts, ToolGroup::Research, ToolGroup::Collaboration,
+        ToolGroup::Signals, ToolGroup::Connections,
     ])).await
 });
