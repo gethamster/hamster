@@ -10,6 +10,7 @@
 //! - Every mutation (link, unlink, install connect, disconnect, repository selection save,
 //!   GitHub App change) invalidates affected keys and bumps the generation counter so a
 //!   stale in-flight fetch from before the mutation never writes back into the cache.
+use super::app::RepositoryBranches;
 use crate::error::AppResult;
 use std::{
     collections::HashMap,
@@ -24,8 +25,18 @@ use uuid::Uuid;
 
 /// How long successful GitHub overview reads are reused before re-querying GitHub.
 pub(crate) const CACHE_TTL: Duration = Duration::from_secs(45);
+/// How long successful repository branch listings are reused before re-querying GitHub.
+pub(crate) const BRANCHES_CACHE_TTL: Duration = Duration::from_secs(60);
 /// Hard cap on entries per cache map so memory stays bounded.
 const MAX_ENTRIES: usize = 512;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct BranchCacheKey {
+    pub app_api: String,
+    pub app_slug: String,
+    pub installation: u64,
+    pub repository: u64,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct RepoCacheKey {
@@ -281,6 +292,21 @@ static REPOSITORIES: LazyLock<SingleFlightCache<RepoCacheKey, Vec<Repository>>> 
 static INSTALLATIONS: LazyLock<SingleFlightCache<InstallationCacheKey, ()>> =
     LazyLock::new(|| SingleFlightCache::new(CACHE_TTL, MAX_ENTRIES));
 
+static BRANCHES: LazyLock<SingleFlightCache<BranchCacheKey, RepositoryBranches>> =
+    LazyLock::new(|| SingleFlightCache::new(BRANCHES_CACHE_TTL, MAX_ENTRIES));
+
+pub(crate) async fn branches<F, Fut>(
+    key: BranchCacheKey,
+    force_refresh: bool,
+    fetch: F,
+) -> AppResult<Arc<RepositoryBranches>>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = AppResult<RepositoryBranches>>,
+{
+    BRANCHES.get_or_fetch(key, force_refresh, fetch).await
+}
+
 pub(crate) async fn repositories<F, Fut>(
     key: RepoCacheKey,
     force_refresh: bool,
@@ -318,16 +344,25 @@ pub(crate) fn invalidate_member(member: Uuid) {
     REPOSITORIES.invalidate_where(|key| key.member == member);
 }
 
+/// Invalidate cached branch listing for one repository (e.g. after seeding an empty repository).
+pub(crate) fn invalidate_repository_branches(installation: u64, repository: u64) {
+    BRANCHES.invalidate_where(|key| {
+        key.installation == installation && key.repository == repository
+    });
+}
+
 /// Invalidate cached listings and existence checks for `installation`.
 pub(crate) fn invalidate_installation(installation: u64) {
     REPOSITORIES.invalidate_where(|key| key.installation == installation);
     INSTALLATIONS.invalidate_where(|key| key.installation == installation);
+    BRANCHES.invalidate_where(|key| key.installation == installation);
 }
 
 /// Clear all cached GitHub overview data (e.g. after switching GitHub App).
 pub(crate) fn invalidate_all() {
     REPOSITORIES.clear();
     INSTALLATIONS.clear();
+    BRANCHES.clear();
 }
 
 #[cfg(test)]
@@ -548,5 +583,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(second[0].full_name, "acme/v2");
+    }
+
+    #[tokio::test]
+    async fn branch_cache_reuses_entries_and_invalidates_by_repository() {
+        let key = BranchCacheKey {
+            app_api: format!("https://api.branch-cache-test.{}", Uuid::new_v4()),
+            app_slug: "test-app".into(),
+            installation: 77,
+            repository: 88,
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let fetch = |branch: &'static str| {
+            let calls = Arc::clone(&calls);
+            move || {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(RepositoryBranches {
+                        branches: vec![branch.into()],
+                        default_branch: branch.into(),
+                        empty: false,
+                    })
+                }
+            }
+        };
+
+        let first = branches(key.clone(), false, fetch("main")).await.unwrap();
+        assert_eq!(first.branches, vec!["main"]);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let cached = branches(key.clone(), false, fetch("develop")).await.unwrap();
+        assert_eq!(cached.branches, vec!["main"], "second read hits 60s TTL cache");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        invalidate_repository_branches(77, 88);
+
+        let refreshed = branches(key, false, fetch("develop")).await.unwrap();
+        assert_eq!(refreshed.branches, vec!["develop"]);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

@@ -19,7 +19,7 @@ import { Field, FormSection, formValue, reloadWarning } from './admin/AdminContr
 import { useMountEffect } from './hooks/useMountEffect';
 import {
   connectGitHubInstallations, createGitHubApp, disconnectGitHubForEveryone, disconnectGitHubInstallation, gitHubAppErrorMessage, gitHubConnectionErrorMessage,
-  linkGitHubAccount, loadGitHubAccount, loadGitHubApp, loadGitHubOrganization, loadGitHubProject, returnToHamsterGitHubApp, saveOwnGitHubApp,
+  linkGitHubAccount, loadGitHubAccount, loadGitHubApp, loadGitHubOrganization, loadGitHubProject, loadGitHubRepositoryBranches, returnToHamsterGitHubApp, saveOwnGitHubApp,
   selectProjectRepositories, takeGitHubCallbackResult, unlinkGitHubAccount,
   type GitHubAccountData, type GitHubAppData, type GitHubOrganizationData, type GitHubWaitingAuthorization, type GitHubNextStep,
 } from './github';
@@ -558,6 +558,11 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
               repositories={choices(project.id).map(r => ({ key: String(r.id), fullName: r.fullName, defaultBranch: r.defaultBranch, locked: r.locked }))}
               initial={current.map(r => ({ key: String(r.id), branch: r.baseBranch ?? r.defaultBranch }))}
               compatible={(chosen, next) => owner(project.id, chosen) === owner(project.id, next)}
+              loadBranches={key => {
+                const repo = choices(project.id).find(r => String(r.id) === key);
+                if (!repo) return Promise.resolve({ branches: [], empty: true });
+                return loadGitHubRepositoryBranches(orgId, project.id, repo.installationId, repo.id);
+              }}
               notes={<>
                 <p className="text-xs text-muted-foreground">Repositories for one project come from one GitHub account.</p>
                 {canOpen && reconnect}
