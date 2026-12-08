@@ -997,7 +997,21 @@ async fn native_operation_inner(
     {
         sources::capture(&state, &context, &result).await?;
     }
-    if result.is_object()
+    if input.capability == "workspace.context"
+        && arguments.get("kind").and_then(Value::as_str) == Some("threads")
+        && result.is_array()
+        && let Some(descriptor) = crate::cards::chief::descriptor_for_capability_for_actor(
+            &input.capability,
+            &result,
+            state.config.origin(),
+            context.project_id,
+            None,
+        )
+        && let Ok(card) = serde_json::to_value(descriptor)
+    {
+        let threads = std::mem::replace(&mut result, Value::Null);
+        result = serde_json::json!({ "threads": threads, "card": card });
+    } else if result.is_object()
         && result.get("card").is_none()
         && result.get("error").is_none()
     {

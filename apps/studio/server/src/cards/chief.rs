@@ -90,19 +90,24 @@ fn normalized_origin(origin: &str) -> Option<&str> {
 fn standing_tone(standing: &str) -> (&'static str, &'static str) {
     match standing.to_ascii_lowercase().as_str() {
         "proposed" | "pending" => ("Proposed", "attention"),
-        "accepted" | "approved" => ("Accepted", "success"),
-        "rejected" | "declined" => ("Rejected", "danger"),
-        "superseded" => ("Superseded", "neutral"),
+        "accepted" | "accept" | "approved" => ("Accepted", "success"),
+        "rejected" | "reject" | "declined" => ("Rejected", "danger"),
+        "superseded" | "retired" | "retire" => ("Superseded", "neutral"),
         _ => ("Decision", "neutral"),
     }
 }
 
 fn thread_state_tone(state: &str) -> (String, &'static str) {
     match state.to_ascii_lowercase().as_str() {
-        "running" | "in_progress" | "active" | "working" => ("Active".into(), "info"),
+        "running" | "in_progress" | "in progress" | "active" | "working" => {
+            ("Active".into(), "info")
+        }
+        "needs_you" | "needs you" => ("Needs you".into(), "attention"),
         "waiting" | "blocked" | "needs_input" | "paused" => ("Waiting".into(), "attention"),
         "done" | "completed" | "merged" => ("Done".into(), "success"),
         "failed" | "error" => ("Failed".into(), "danger"),
+        "not_started" | "not started" => ("Not started".into(), "neutral"),
+        "idle" => ("Idle".into(), "neutral"),
         "closed" | "stopped" | "cancelled" => ("Closed".into(), "neutral"),
         other if !other.is_empty() => {
             let mut chars = other.chars();
@@ -114,6 +119,30 @@ fn thread_state_tone(state: &str) -> (String, &'static str) {
         }
         _ => ("Active".into(), "neutral"),
     }
+}
+
+/// Extracts a human-readable state string from a thread item across `team.get`,
+/// `workspace.context` (`kind: "threads"` / `"thread"`), and `team.delegate` payloads.
+fn thread_item_state(item: &Value) -> &str {
+    non_empty_str(&item["status"]["label"])
+        .or_else(|| non_empty_str(&item["status"]["key"]))
+        .or_else(|| non_empty_str(&item["teamWork"]["attention"]["status"]["label"]))
+        .or_else(|| non_empty_str(&item["teamWork"]["attention"]["status"]["key"]))
+        .or_else(|| non_empty_str(&item["teamWork"]["state"]))
+        .or_else(|| non_empty_str(&item["state"]))
+        .or_else(|| non_empty_str(&item["status"]))
+        .or_else(|| non_empty_str(&item["phase"]))
+        .unwrap_or("active")
+}
+
+fn thread_item_progress(item: &Value) -> Option<&str> {
+    non_empty_str(&item["progress"])
+        .or_else(|| non_empty_str(&item["teamWork"]["progress"]))
+        .or_else(|| non_empty_str(&item["status"]["detail"]))
+        .or_else(|| non_empty_str(&item["teamWork"]["attention"]["status"]["detail"]))
+        .or_else(|| non_empty_str(&item["summary"]))
+        .or_else(|| non_empty_str(&item["deliveryProgress"]))
+        .or_else(|| non_empty_str(&item["brief"]))
 }
 
 /// Builds a unified [`Descriptor`] for a Chief native capability result, or `None` when the
@@ -156,8 +185,8 @@ pub fn descriptor_for_capability_for_actor(
         "knowledge.checkpoint" | "knowledge.create" | "knowledge.revise" | "knowledge.amend" => {
             build_capture(result, origin, project_id)
         }
-        "team.delegate" | "team.get" => build_thread(result, origin),
-        "team.status" => {
+        "team.delegate" => build_thread(result, origin),
+        "team.get" | "team.status" => {
             if let Some(threads) = result.get("threads").and_then(Value::as_array) {
                 if threads.len() == 1 {
                     build_thread(&threads[0], origin)
@@ -169,10 +198,16 @@ pub fn descriptor_for_capability_for_actor(
             }
         }
         "workspace.context" => {
-            if result.get("threads").and_then(Value::as_array).is_some() {
+            if result.is_array() || result.get("threads").and_then(Value::as_array).is_some() {
                 build_threads(result, origin)
             } else if let Some(thread) = result.get("thread") {
                 build_thread(thread, origin)
+            } else if non_empty_str(&result["id"])
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .is_some()
+                && (result.get("phase").is_some() || result.get("teamWork").is_some())
+            {
+                build_thread(result, origin)
             } else {
                 None
             }
@@ -185,19 +220,41 @@ pub fn descriptor_for_capability_for_actor(
 
 fn build_decisions(result: &Value, origin: &str, project_id: Option<Uuid>) -> Option<Descriptor> {
     let groups = result.get("groups");
+    let has_top_level_groups = result.get("mine").is_some()
+        || result.get("waitingOnOthers").is_some()
+        || result.get("recent").is_some();
     let mut rows = Vec::new();
     let mut mine_count = 0usize;
     let mut waiting_count = 0usize;
     let mut recent_count = 0usize;
 
     let collect_group = |group_name: &str, out: &mut Vec<Value>| -> usize {
-        let items = groups
-            .and_then(|g| g.get(group_name))
-            .and_then(Value::as_array);
-        let Some(items) = items else {
+        // Real `collaboration.decisions` (`decisions::overview`) returns top-level group objects
+        // `{ "mine": { "items": [...], "total": N, ... }, "waitingOnOthers": ..., "recent": ... }`.
+        // Also support legacy flat arrays under `result[group_name]` or `result["groups"][group_name]`.
+        let group_val = result
+            .get(group_name)
+            .or_else(|| groups.and_then(|g| g.get(group_name)));
+        let Some(group_val) = group_val else {
             return 0;
         };
-        let count = items.len();
+        let (items, reported_total) = if let Some(arr) = group_val.as_array() {
+            (arr.as_slice(), None)
+        } else if let Some(arr) = group_val.get("items").and_then(Value::as_array) {
+            let total = group_val
+                .get("total")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
+            (arr.as_slice(), total)
+        } else {
+            let total = group_val
+                .get("total")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(0);
+            return total;
+        };
+        let count = reported_total.unwrap_or(items.len()).max(items.len());
         for item in items {
             if out.len() >= MAX_LIST_ROWS {
                 break;
@@ -227,7 +284,7 @@ fn build_decisions(result: &Value, origin: &str, project_id: Option<Uuid>) -> Op
         count
     };
 
-    if groups.is_some() {
+    if has_top_level_groups || groups.is_some() {
         mine_count = collect_group("mine", &mut rows);
         waiting_count = collect_group("waitingOnOthers", &mut rows);
         recent_count = collect_group("recent", &mut rows);
@@ -246,7 +303,12 @@ fn build_decisions(result: &Value, origin: &str, project_id: Option<Uuid>) -> Op
             }
             rows.push(row);
         }
-        mine_count = items.len();
+        mine_count = result
+            .get("total")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(items.len())
+            .max(items.len());
     }
 
     let total = mine_count + waiting_count + recent_count;
@@ -314,6 +376,7 @@ fn build_decision(
     let doc = result.get("document").unwrap_or(result);
     let doc_id = non_empty_str(&doc["id"])
         .or_else(|| non_empty_str(&result["documentId"]))
+        .or_else(|| non_empty_str(&result["fileId"]))
         .unwrap_or_default();
     let revision = non_empty_str(&result["revision"])
         .or_else(|| non_empty_str(&doc["revision"]))
@@ -325,6 +388,12 @@ fn build_decision(
     let standing = non_empty_str(&doc["standing"])
         .or_else(|| non_empty_str(&result["standing"]))
         .or_else(|| non_empty_str(&result["decision"]))
+        .or_else(|| match non_empty_str(&result["action"]) {
+            Some(a) if a.eq_ignore_ascii_case("accept") => Some("accepted"),
+            Some(a) if a.eq_ignore_ascii_case("reject") => Some("rejected"),
+            Some(a) if a.eq_ignore_ascii_case("retire") => Some("retired"),
+            _ => None,
+        })
         .unwrap_or("proposed");
     let (status_label, status_tone) = standing_tone(standing);
     let rationale = non_empty_str(&doc["rationale"])
@@ -414,14 +483,9 @@ fn build_thread(result: &Value, origin: &str) -> Option<Descriptor> {
     let title = non_empty_str(&result["title"])
         .or_else(|| non_empty_str(&result["name"]))
         .unwrap_or("Thread");
-    let state = non_empty_str(&result["state"])
-        .or_else(|| non_empty_str(&result["status"]))
-        .or_else(|| non_empty_str(&result["phase"]))
-        .unwrap_or("active");
+    let state = thread_item_state(result);
     let (status_label, status_tone) = thread_state_tone(state);
-    let progress = non_empty_str(&result["progress"])
-        .or_else(|| non_empty_str(&result["summary"]))
-        .or_else(|| non_empty_str(&result["deliveryProgress"]));
+    let progress = thread_item_progress(result);
     let summary = progress
         .map(|text| truncate_text(text, MAX_SUMMARY_CHARS))
         .unwrap_or_else(|| format!("Thread status: {}.", status_label));
@@ -460,7 +524,9 @@ fn build_thread(result: &Value, origin: &str) -> Option<Descriptor> {
 }
 
 fn build_threads(result: &Value, origin: &str) -> Option<Descriptor> {
-    let items = result.get("threads").and_then(Value::as_array)?;
+    let items = result
+        .as_array()
+        .or_else(|| result.get("threads").and_then(Value::as_array))?;
     let total = items.len();
     let truncated = result["truncated"].as_bool().unwrap_or(false);
     let mut rows = Vec::new();
@@ -471,10 +537,7 @@ fn build_threads(result: &Value, origin: &str) -> Option<Descriptor> {
         let title = non_empty_str(&item["title"])
             .or_else(|| non_empty_str(&item["name"]))
             .unwrap_or("Untitled thread");
-        let state = non_empty_str(&item["state"])
-            .or_else(|| non_empty_str(&item["status"]))
-            .or_else(|| non_empty_str(&item["phase"]))
-            .unwrap_or("active");
+        let state = thread_item_state(item);
         let item_url = safe_url(item["studioUrl"].as_str()).or_else(|| {
             let uuid = Uuid::parse_str(id).ok()?;
             Some(links::thread(origin, &uuid.to_string()))
@@ -561,7 +624,8 @@ fn build_guidance(result: &Value, origin: &str, project_id: Option<Uuid>) -> Opt
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
     let proposals_count = result
-        .get("proposals")
+        .get("openProposals")
+        .or_else(|| result.get("proposals"))
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
 
@@ -1109,5 +1173,148 @@ mod tests {
         )
         .expect("accepted decision descriptor");
         assert!(accepted.actions.is_empty());
+    }
+
+    #[test]
+    fn real_handler_shapes_populate_decisions_threads_guidance_and_decide_cards() {
+        let project = Uuid::new_v4();
+        let doc_1 = Uuid::new_v4();
+        let doc_2 = Uuid::new_v4();
+        let rev_id = Uuid::new_v4();
+        let thread_1 = Uuid::new_v4();
+        let thread_2 = Uuid::new_v4();
+
+        // 1. Real `collaboration.decisions` (`decisions::overview`): top-level `{ mine: { items, total }, waitingOnOthers: { items, total }, recent: { items, total } }`.
+        let decisions = descriptor_for_capability(
+            "collaboration.decisions",
+            &json!({
+                "revision": rev_id,
+                "mine": {
+                    "items": [
+                        {"id": doc_1, "title": "Card parity", "standing": "proposed", "studioUrl": format!("{ORIGIN}/projects/{project}/knowledge/{doc_1}")},
+                        {"id": doc_2, "title": "Slack link-only", "standing": "proposed", "studioUrl": format!("{ORIGIN}/projects/{project}/knowledge/{doc_2}")}
+                    ],
+                    "total": 56,
+                    "offset": 0,
+                    "complete": true,
+                    "nextRead": null
+                },
+                "waitingOnOthers": {"items": [], "total": 0, "offset": 0, "complete": true, "nextRead": null},
+                "recent": {"items": [], "total": 12, "offset": 0, "complete": true, "nextRead": null}
+            }),
+            ORIGIN,
+            Some(project),
+        )
+        .expect("real decisions overview descriptor");
+        assert_eq!(decisions.kind, CardKind::Decisions);
+        assert_eq!(decisions.status.as_ref().unwrap().label, "56 waiting on you");
+        assert_eq!(decisions.data["mineCount"], 56);
+        assert_eq!(decisions.data["recentCount"], 12);
+        assert_eq!(decisions.data["total"], 68);
+        assert_eq!(decisions.data["items"].as_array().unwrap().len(), 2);
+        assert_eq!(decisions.data["items"][0]["group"], "mine");
+
+        // 2. Real `workspace.context` (`kind: "threads"`): top-level JSON array with object `status: { key, label, detail }` and `teamWork`.
+        let ws_threads = descriptor_for_capability(
+            "workspace.context",
+            &json!([
+                {
+                    "id": thread_1,
+                    "title": "Card parity P2",
+                    "phase": "delivery",
+                    "status": {"key": "in_progress", "label": "In progress", "detail": "Building cards"},
+                    "teamWork": {"state": "running", "progress": "Running tests"},
+                    "studioUrl": format!("{ORIGIN}/threads/{thread_1}")
+                },
+                {
+                    "id": thread_2,
+                    "title": "Auth cleanup",
+                    "phase": "discovery",
+                    "status": {"key": "needs_you", "label": "Needs you", "detail": "Awaiting decision"},
+                    "studioUrl": format!("{ORIGIN}/threads/{thread_2}")
+                }
+            ]),
+            ORIGIN,
+            Some(project),
+        )
+        .expect("real workspace.context threads array descriptor");
+        assert_eq!(ws_threads.kind, CardKind::Threads);
+        assert_eq!(ws_threads.data["total"], 2);
+        assert_eq!(ws_threads.data["items"][0]["state"], "In progress");
+        assert_eq!(ws_threads.data["items"][1]["state"], "Needs you");
+
+        // 3. Real `team.get` from Chief (`team_work::delegated`): `{ threads: [...], truncated: false }`.
+        let delegated = descriptor_for_capability(
+            "team.get",
+            &json!({
+                "threads": [
+                    {"threadId": thread_1, "title": "Delegated A", "state": "running"},
+                    {"threadId": thread_2, "title": "Delegated B", "state": "done"}
+                ],
+                "truncated": false
+            }),
+            ORIGIN,
+            Some(project),
+        )
+        .expect("real team.get delegated threads descriptor");
+        assert_eq!(delegated.kind, CardKind::Threads);
+        assert_eq!(delegated.data["total"], 2);
+
+        // 4. Real `workspace.context` (`kind: "thread"`): top-level projected thread object.
+        let ws_thread = descriptor_for_capability(
+            "workspace.context",
+            &json!({
+                "id": thread_1,
+                "title": "Single thread detail",
+                "phase": "delivery",
+                "teamWork": {
+                    "state": "running",
+                    "progress": "Compiling server",
+                    "attention": {"status": {"key": "in_progress", "label": "In progress", "detail": "Working"}}
+                }
+            }),
+            ORIGIN,
+            Some(project),
+        )
+        .expect("real workspace.context single thread descriptor");
+        assert_eq!(ws_thread.kind, CardKind::Thread);
+        assert_eq!(ws_thread.status.as_ref().unwrap().label, "Active");
+        assert_eq!(ws_thread.data["progress"], "Compiling server");
+
+        // 5. Real `knowledge.context`: uses `openProposals` (not `proposals`).
+        let guidance = descriptor_for_capability(
+            "knowledge.context",
+            &json!({
+                "revision": rev_id,
+                "applicableDecisions": [{"id": doc_1, "title": "Card parity", "why": "Applies"}],
+                "method": [],
+                "lessons": [],
+                "openProposals": [{"id": doc_2, "title": "Draft"}]
+            }),
+            ORIGIN,
+            Some(project),
+        )
+        .expect("real knowledge.context guidance descriptor");
+        assert_eq!(guidance.data["proposalsCount"], 1);
+
+        // 6. Real `knowledge.decide` (`acceptance::decide_tx`): uses `fileId` and `action: "accept"`.
+        let decided = descriptor_for_capability(
+            "knowledge.decide",
+            &json!({
+                "fileId": doc_1,
+                "action": "accept",
+                "reviewedRevision": rev_id,
+                "revision": rev_id,
+                "replayed": false
+            }),
+            ORIGIN,
+            Some(project),
+        )
+        .expect("real knowledge.decide descriptor");
+        assert_eq!(decided.kind, CardKind::Decision);
+        assert_eq!(decided.data["id"], doc_1.to_string());
+        assert_eq!(decided.data["standing"], "accepted");
+        assert_eq!(decided.status.as_ref().unwrap().label, "Accepted");
+        assert!(decided.actions.is_empty());
     }
 }

@@ -43,7 +43,7 @@ export function Source({ card, full }: { card: SourceCard; full: boolean }) {
     return (
       <CardFrame full studioUrl={safeUrl}>
         <Heading title={title} pill={card.statusLabel} as="h1" href={safeUrl || undefined} />
-        {card.summary && <p className="mcp-apps-prose" dir="auto">{card.summary}</p>}
+        {hasRepos && card.summary && <p className="mcp-apps-prose" dir="auto">{card.summary}</p>}
         {hasRepos ? (
           <Section label="Connected repositories">
             <RepositoryRows repositories={visible} />

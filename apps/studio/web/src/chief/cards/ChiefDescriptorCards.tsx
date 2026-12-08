@@ -314,7 +314,8 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
   async function submitDecision(action: "accept" | "reject", rationaleText: string) {
     const target = action === "accept" ? acceptTarget : rejectTarget;
     if (!effectiveProjectId || !target || busyAction || settled || stale) return;
-    const opKey = `${target.documentId}:${target.revision}:${action}`;
+    const trimmedRationale = rationaleText.trim();
+    const opKey = `${target.documentId}:${target.revision}:${action}:${trimmedRationale}`;
     if (pendingOp.current?.key !== opKey) {
       pendingOp.current = { key: opKey, id: operationId() };
     }
@@ -329,7 +330,7 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
           fileId: target.documentId,
           revision: target.revision,
           action,
-          rationale: rationaleText.trim(),
+          rationale: trimmedRationale,
         },
       );
       if (!mounted.current) return;
