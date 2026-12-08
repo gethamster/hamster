@@ -162,8 +162,8 @@ export function ErrorState({ card }: { card: ErrorCard }) {
   return <EmptyList role="alert" message={card.hint ? `${card.message} ${card.hint}` : card.message} />;
 }
 
-/** Every card's frame. Inline: a padded card, `ref` its root. Fullscreen: the title and the Studio link on top, one
- * scroll column under it. A host request that failed shows on top of either. */
+/** Every card's frame. Inline: a padded card, `ref` its root. Fullscreen: the title and the Studio link on top, the
+ * page scrolling under it. A host request that failed shows on top of either. */
 export function CardFrame({ full, studioUrl, studioLabel = "Open in Hamster", ref, children }: { full: boolean; studioUrl?: string; studioLabel?: string; ref?: Ref<HTMLDivElement>; children: ReactNode }) {
   const { failure } = useSyncExternalStore(bridge.subscribe, bridge.getState);
   const title = bridge.title();

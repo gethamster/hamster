@@ -291,8 +291,8 @@ html:has(.mcp-apps-card) {
 }
 /* Fullscreen paints the theme surface. A transparent frame leaves button text (the link rows) in the
    dark-theme color on a light host page, so the rows vanish under headings that set their own muted color.
-   The footer paints the same surface, so no band shows between them. The record scrolls with the page, so
-   nothing is cut off mid-screen; a short one still ends with its footer at the bottom of the window. */
+   The record and its footer scroll with the page, so nothing is cut off mid-screen; a short one still ends with
+   its footer at the bottom of the window. */
 .mcp-apps-full:has(> .mcp-apps-detail) {
   display: flex;
   flex-direction: column;
@@ -465,10 +465,10 @@ button.mcp-apps-chip {
 .mcp-apps-relation-group + .mcp-apps-relation-group {
   margin-top: var(--space-2);
 }
-/* Relations, which a folded relation chip opens fullscreen on, scrolls to the record's top edge, focused without a
-   ring. */
+/* Relations, which a folded relation chip opens fullscreen on, scrolls to the page's top edge below the host's inset,
+   focused without a ring. */
 .mcp-apps-detail-body > section[tabindex] {
-  scroll-margin-block-start: var(--space-2);
+  scroll-margin-block-start: calc(var(--space-2) + var(--sb-safe-top));
   outline: none;
 }
 /* Fullscreen's facts: labels stacked over values in a narrow view, a label column beside a value column from 480px. */
