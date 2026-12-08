@@ -115,7 +115,7 @@ export type ThreadActionKey = "submit" | "approve" | "pullRequest" | "preview" |
 export type ThreadAction = { key: ThreadActionKey; label: string; primary: boolean };
 export type ThreadComposer = { mode: "" | "message" | "ask" | "closed"; note: string };
 export type ThreadRow = { id: string; title: string; state: string; stage: string; studioUrl: string };
-export type ThreadsCard = { kind: "threads"; threads: ThreadRow[]; studioUrl: string };
+export type ThreadsCard = { kind: "threads"; threads: ThreadRow[]; total: number; studioUrl: string };
 export type GuidanceEntry = { id: string; title: string; why: string; studioUrl: string };
 export type GuidanceCard = {
   kind: "guidance";

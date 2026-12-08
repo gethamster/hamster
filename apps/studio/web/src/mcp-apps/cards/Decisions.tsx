@@ -5,7 +5,7 @@ import { CARD_WORDS, cardModel, decisionContext, refreshedRow, type Card, type D
 import { bridge } from "../bridge";
 import { DecisionDetail } from "./Decision";
 import { EmptyList } from "@/components/EmptyList";
-import { Actions, CardFrame, DecisionListRow, ErrorState, Rows, Section, Skeleton, studioAction, studioLabel, useRowLimit } from "./shared";
+import { Actions, CardFrame, DecisionListRow, ErrorState, Remainder, Rows, Section, Skeleton, studioAction, studioLabel, useRowLimit } from "./shared";
 import { ThreadRows } from "./Thread";
 
 const THREAD_ROWS = 5;
@@ -67,12 +67,6 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
         : <EmptyList message="No threads yet. Ask for a change in this chat to start one." />}
     </Section>
   </CardFrame>;
-}
-
-/** Under every row the server sent, when the team has more: how many of the team's decisions the list shows. */
-function Remainder({ shown, total }: { shown: number; total: number }) {
-  if (total <= shown) return null;
-  return <p className="mcp-apps-muted">Showing {shown} of {total}.</p>;
 }
 
 export function Decisions({ card, full }: { card: DecisionsCard; full: boolean }) {

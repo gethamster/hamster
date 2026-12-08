@@ -535,6 +535,25 @@ fn card_of(card: Card, arguments: Value, content: Value) -> Value {
 }
 
 #[test]
+fn the_thread_list_is_bounded_and_puts_what_needs_the_person_first() {
+    let mut rows: Vec<Value> = (0..31)
+        .map(|n| json!({"id":format!("t-{n}"),"title":format!("Thread {n}"),"state":"Done","stage":"Merged","creator":"Ada Lovelace","creatorId":"u-1","studioUrl":format!("https://studio.example/#thread=t-{n}"),"lastMessage":{"text":"long"},"teamWork":{"records":[1,2,3]}}))
+        .collect();
+    rows[30]["state"] = json!("Needs you");
+    let threads = card_of(Card::ShowThread, json!({}), Value::Array(rows));
+    let content = &threads["structuredContent"];
+    assert_eq!(content["total"], 31);
+    let listed = content["threads"].as_array().unwrap();
+    assert_eq!(listed.len(), 30);
+    assert_eq!(
+        listed[0],
+        json!({"id":"t-30","title":"Thread 30","state":"Needs you","stage":"Merged","creator":"Ada Lovelace","studioUrl":"https://studio.example/#thread=t-30"}),
+        "the thread that needs the person comes first, with what the card draws and who started it"
+    );
+    assert_eq!(listed[1]["id"], "t-0", "the rest keep the read's order");
+}
+
+#[test]
 fn card_results_follow_the_contract() {
     let page = format!("https://studio.example/#knowledge&project={PROJECT}");
     let mut documents = vec![
@@ -659,7 +678,7 @@ fn card_results_follow_the_contract() {
     let threads = card_of(Card::ShowThread, json!({}), json!([row]));
     assert_eq!(
         threads["structuredContent"],
-        json!({"threads":[row],"studioUrl":page,"untrusted":["threads"]})
+        json!({"total":1,"threads":[{"id":id,"title":"CSV export","state":null,"stage":null,"creator":null,"studioUrl":null}],"studioUrl":page,"untrusted":["threads"]})
     );
     assert_eq!(threads["_meta"][CARD_META]["kind"], "threads");
     assert_eq!(
