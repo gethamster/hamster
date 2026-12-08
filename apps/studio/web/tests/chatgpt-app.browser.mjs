@@ -5,7 +5,7 @@
 // structuredContent). Never mock auth or the server.
 // The only non-live tool results are the files in src/mcp-apps/fixtures (`*.shaped.json`, written
 // to the server's exact result shapes for states a live run can't produce on demand) and the
-// capture results recorded from this stack in $TMPDIR/supabuild-chatgpt/recorded.
+// results recorded from this stack in $TMPDIR/supabuild-chatgpt/recorded.
 //
 // Env: STUDIO_PUBLIC_ORIGIN, and STUDIO_LOGIN_EMAIL + STUDIO_LOGIN_PASSWORD (`cargo dev login`)
 // Optional SUPABUILD_HARNESS_SHOTS (screenshot folder).
@@ -36,8 +36,8 @@ const seedOnly = process.argv.includes('--seed-only');
 // `touch` the touch-target check. `--hosts=claude,desktop` runs the grid in just those host shapes.
 const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7).split(',');
 const hosts = process.argv.find(arg => arg.startsWith('--hosts='))?.slice(8).split(',') ?? ['chatgpt', 'claude', 'desktop'];
-// `--capture=fixtures` skips recording a live capture (it needs the stack's model access): capture's completed state is
-// left out, and its other states draw from fixtures and a refused call.
+// `--capture=fixtures` skips the live capture check (it needs the stack's model access). capture draws no card, so the
+// grid has no capture cells.
 // `--capture=audit` renders the audit grid instead (see auditGrid) and records no live capture either.
 const audit = process.argv.includes('--capture=audit');
 const liveCapture = !process.argv.includes('--capture=fixtures') && !audit;
@@ -57,14 +57,14 @@ const VIEW_VERSION = (await readFile(new URL('../chatgpt-view-version', import.m
 const VIEW_URI = `ui://supabuild/view-${VIEW_VERSION}.html`;
 const ASSETS = `${origin}/chatgpt/${VIEW_VERSION}`;
 const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message'];
-/** Model tools beside the cards: the path tools, and find_decisions and show_message, which draw no card. Tool
- * problems are `create feedback/hamster` with `about=tool`. */
-const MODEL_TOOLS = [...PATH_TOOLS, 'find_decisions', 'show_message'];
+/** Model tools beside the cards: the path tools, and find_decisions, show_message and capture, which draw no card.
+ * Tool problems are `create feedback/hamster` with `about=tool`. */
+const MODEL_TOOLS = [...PATH_TOOLS, 'find_decisions', 'show_message', 'capture'];
 /** Each card tool's own title, the noun a result's `_meta` heads the card with (`Card::title`); `tools/list` titles
  * the tool itself as an action instead. */
 const CARD_TITLES = {
   open_decisions: 'Decisions', show_decision: 'Decision',
-  capture: 'Capture', show_thread: 'Thread', get_guidance: 'Guidance',
+  show_thread: 'Thread', get_guidance: 'Guidance',
 };
 const DECIDE_TOOL = 'decide_proposal';
 // The card's own actions: hidden from the model, callable only by the card.
@@ -384,8 +384,8 @@ async function checkSurface(token) {
   const { tools: listed } = await rpc(token, 'tools/list');
   const tools = appOnly(listed, 'ChatGPT');
   const cards = tools.filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
-  assert.deepEqual(tools.filter(tool => !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the path tools and the two tools that draw no card.');
-  assert.equal(cards.length, 5, 'A ChatGPT connection adds five card tools.');
+  assert.deepEqual(tools.filter(tool => !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the path tools and the three tools that draw no card.');
+  assert.equal(cards.length, 4, 'A ChatGPT connection adds four card tools.');
   for (const tool of cards) {
     assert.deepEqual(tool._meta?.ui?.visibility, ['model', 'app'], `${tool.name} visibility`);
     assert.ok(tool._meta['openai/toolInvocation/invoking'] && tool._meta['openai/toolInvocation/invoked'], `${tool.name} invocation text`);
@@ -414,40 +414,37 @@ async function checkSurface(token) {
 }
 
 /**
- * Records a real capture: the first `working` response, then the settled one. A retryable
+ * Runs a real capture until it settles, and checks it links the document Chief saved. A retryable
  * refusal (a team workspace still waking after a restart) is retried with the same key and
  * body, as the refusal's recovery says; the ask is delivered at most once.
  */
 async function recordCapture(token) {
-  await mkdir(recorded, { recursive: true });
   const args = {
     kind: 'intent', title: 'Ground cohort prompts in each customer\'s own event names',
     statement: 'The cohort builder should test every prompt against the customer\'s real event taxonomy before the keynote.',
     rationale: 'Demo prompts written against our sample taxonomy failed on Dana\'s team\'s event names in the beta.',
     context: 'Raised in the cohort builder thread after the beta feedback notes; Priya and Sarah agreed to try it on two customers first.',
   };
-  const workingFile = join(recorded, 'capture-working.json');
   const deadline = Date.now() + 5 * 60_000;
   let result = await callTool(token, 'capture', args);
   while (Date.now() < deadline
     && (result.structuredContent?.status === 'working' || (result.isError && result.structuredContent?.error?.retryable))) {
-    if (result.structuredContent.status === 'working' && !existsSync(workingFile)) {
-      await writeFile(workingFile, JSON.stringify(result, null, 2).replaceAll(origin, '{origin}'));
-    }
     await new Promise(resolve => setTimeout(resolve, 10_000));
     result = await callTool(token, 'capture', args);
   }
   assert.ok(!result.isError, `capture refused: ${JSON.stringify(result.structuredContent)}`);
   assert.equal(result.structuredContent.status, 'completed', `capture must complete: ${JSON.stringify(result.structuredContent)}`);
-  return { args, haveWorking: existsSync(workingFile) };
+  const saved = result.structuredContent.published?.[0]?.studioUrl;
+  assert.ok(saved && result.structuredContent.studioUrl === saved, `a saved capture links its document: ${JSON.stringify(result.structuredContent)}`);
+  return { args, studioUrl: saved };
 }
 
-/** A Claude connection is pinned by its callback: it gets the five card tools and the app-only card actions, and the
+/** A Claude connection is pinned by its callback: it gets the four card tools and the app-only card actions, and the
  * view without ChatGPT's ui.domain, whose format Claude doesn't share. */
 async function checkClaudeSurface(token) {
   const { tools } = await rpc(token, 'tools/list');
   const cards = appOnly(tools, 'Claude').filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
-  assert.equal(cards.length, 5, 'A Claude connection adds five card tools.');
+  assert.equal(cards.length, 4, 'A Claude connection adds four card tools.');
   const { contents } = await rpc(token, 'resources/read', { uri: VIEW_URI });
   // Studio names its origin as ui.domain only for ChatGPT, and only over https; Claude keeps its default sandbox.
   if (origin.startsWith('https://')) assert.equal(contents[0]._meta.ui.domain, undefined, 'Claude gets its default sandbox domain.');
@@ -800,7 +797,7 @@ async function runCell(browser, cell) {
   return { name, ok: !problems.length, problems, ...(layout && { layout }) };
 }
 
-function cells({ threadId, haveWorking, live }) {
+function cells({ threadId }) {
   const random = randomUUID();
   const variants = [
     // Proposals first: Tessera has six awaiting a decision, so the inline card shows only proposals.
@@ -848,13 +845,6 @@ function cells({ threadId, haveWorking, live }) {
     ] },
     { variant: 'retired', kind: 'decision', tool: 'show_decision', args: { document_id: doc('24') }, states: [
       { state: 'inline', expectText: /Archived[\s\S]*Archived by/ },
-    ] },
-    { variant: 'capture', kind: 'capture', tool: 'capture', args: {}, states: [
-      ...(haveWorking ? [{ state: 'working', result: 'capture-working', expectText: /Chief is working on it/, modelContext: / is working\. / }] : []),
-      ...(live ? [{ state: 'completed', expectText: /waiting for a person to review/, modelContext: /completed/ }] : []),
-      { state: 'input-required', result: 'capture-input-required.shaped', expectText: /Keep both/, modelContext: /<untrusted>.*<\/untrusted>/s },
-      { state: 'failed', result: 'capture-failed.shaped', expectText: /Hamster could not start the model call/ },
-      { state: 'error', args: { kind: 'opinion', title: 'x', statement: 'x' } },
     ] },
     { variant: 'thread', kind: 'thread', tool: 'show_thread', args: { thread_id: threadId }, states: [
       { state: 'inline', expectText: /Frankfurt cutover/i, expand: 'Expand' },
@@ -1469,8 +1459,9 @@ try {
     console.log(JSON.stringify({ step: 'claude surface', ...await checkClaudeSurface(claudeToken) }));
     const cardTools = await checkSurface(token);
     console.log(JSON.stringify({ step: 'surface', cards: cardTools }));
-    const capture = liveCapture && (!only || only.includes('capture')) ? await recordCapture(token) : { haveWorking: false };
-    console.log(JSON.stringify({ step: 'capture', recordedWorking: capture.haveWorking }));
+    if (liveCapture && (!only || only.includes('capture'))) {
+      console.log(JSON.stringify({ step: 'capture', studioUrl: (await recordCapture(token)).studioUrl }));
+    }
     // Flows that create or decide documents run in their own project, seeded the same way.
     const scratch = await ensureProject(context, SCRATCH_PROJECT);
     const scratchToken = await connectAs(context, scratch);
@@ -1485,10 +1476,9 @@ try {
       const results = await auditGrid(browser, context, token, { project: scratch, token: scratchToken, proposer: proposerToken });
       assert.equal(results.filter(result => !result.ok).length, 0, 'audit cells failed their checks');
     } else {
-      const grid = cells({ threadId: seeded.threadId, haveWorking: capture.haveWorking, live: liveCapture })
+      const grid = cells({ threadId: seeded.threadId })
         .filter(cell => (!only || only.includes(cell.variant)) && hosts.includes(cell.host))
-        .map(cell => ({ ...cell, title: CARD_TITLES[cell.tool] }))
-        .map(cell => (cell.variant === 'capture' && cell.state !== 'error' ? { ...cell, args: capture.args } : cell));
+        .map(cell => ({ ...cell, title: CARD_TITLES[cell.tool] }));
       const results = [];
       for (const cell of grid) {
         const result = await runCell(browser, cell);
