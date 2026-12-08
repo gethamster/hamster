@@ -320,10 +320,10 @@ export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
 }
 
 export function Threads({ card, full }: { card: ThreadsCard; full: boolean }) {
-  const { limit, inPlace, action } = useRowLimit(card.threads.length);
+  const { limit, action } = useRowLimit(card.threads.length);
   return <CardFrame full={full} studioUrl={card.studioUrl}>
     {card.threads.length ? <ThreadRows card={card} limit={full ? card.threads.length : limit} /> : <EmptyList message="No threads yet. Ask for a change in this chat to start one." />}
-    {(full || inPlace) && <Remainder shown={card.threads.length} total={card.total} />}
+    {full && <Remainder shown={card.threads.length} total={card.total} />}
     {!full && <Actions actions={[studioAction(card.studioUrl), action]} />}
   </CardFrame>;
 }

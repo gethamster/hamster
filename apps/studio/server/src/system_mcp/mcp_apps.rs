@@ -1147,7 +1147,7 @@ impl Card {
                 )
             }
             Card::ShowThread => {
-                "Returns a thread's status: what it is waiting for, its open questions, its latest deliveries and the pull request it opened; without thread_id, it lists up to 30 of the project's threads, those that need the person first, and how many there are. Use this when the person asks about their threads, how one stands, or a pull request one opened. Card hosts show it as a card."
+                "Returns a thread's status: what it is waiting for, its open questions, its latest deliveries and the pull request it opened; without thread_id, it lists up to 30 of the project's most recently updated threads, those that need the person first, and how many it read. Use this when the person asks about their threads, how one stands, or a pull request one opened. Card hosts show it as a card."
             }
             Card::GetGuidance => {
                 "Returns the guidance a feature or change must follow: the accepted decisions and method that apply, each with why, plus open proposals and questions. Use this when the person is about to plan or build something. Card hosts show it as a card."
