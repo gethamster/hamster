@@ -6,7 +6,7 @@ import {
   cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, expandsInPlace, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
-  changeAct, changeRows, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
+  changeAct, changeRows, changeStep, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
   captureStudioUrl, settleChangeOutcome, commentPosted, changeEvidence, mediaFromMeta, memberVideoUrl,
 } from "./mcp-apps-cards.mjs";
 
@@ -602,6 +602,17 @@ test("a failed thread whose change is merged says so and asks for no retry", () 
   assert.deepEqual(threadComposer(delivered(change("merged"))), { mode: "ask", note: "" });
   assert.equal(changesMerged(delivered(null)), false);
 });
+});
+
+test("a thread whose changes all merged says Merged once: its rows carry no pill, and a mixed thread keeps every pill", () => {
+  const merged = { stage: "Merged", state: "Done" };
+  const at = (states, attention = merged) => changesSaidMerged(delivered(null, { attention, sourceChanges: states.map((state, index) => change(state, { id: `submission:${index}` })) }));
+  assert.equal(at(["merged", "merged", "merged"]), true);
+  assert.equal(at(["merged", "pending", "merged"]), false);
+  assert.equal(at(["merged", "merged"], { stage: "Execution complete", state: "Done" }), false);
+  // All merged while a question waits: nothing above the rows says Merged, so they keep their pills.
+  assert.equal(at(["merged", "merged"], { stage: "Question for you", state: "Needs you" }), false);
+  assert.equal(at([]), false);
 });
 
 test("a thread stopped by its change's merge says the change merged; one a member stopped keeps the stopped line", () => {
