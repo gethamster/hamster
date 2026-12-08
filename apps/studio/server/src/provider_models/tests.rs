@@ -535,6 +535,52 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
         assert!(matches!(set_reasoning(roles, false, "discovery", Some("low")).await, Err(AppError::Forbidden)));
         assert!(matches!(set_reasoning(roles, true, "discovery", Some("turbo")).await, Err(AppError::Invalid(_))));
         assert!(matches!(set_reasoning(roles, true, "delivery", Some("low")).await, Err(AppError::Invalid(_))));
+
+        // With no saved Discovery setting, Auto adapts per turn from the latest non-rejected
+        // user message in `backend_operations`, while explicit overrides still win.
+        let chief_conversation = roles.chief.conversation_id.expect("chief conversation");
+        for (op, text, expected_effort, expected_tokens) in [
+            ("turn-1", "hi", "low", 12_288_u64),
+            ("turn-2", "Fix the webhook retry bug", "medium", 16_384_u64),
+            (
+                "turn-3",
+                "Do a root cause analysis of the race condition and propose a migration plan",
+                "high",
+                32_768_u64,
+            ),
+            ("turn-4", "thanks!", "low", 12_288_u64),
+        ] {
+            sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state,updated_at) VALUES($1,$2,$3,$4,'agent_message',$4,$5,'complete',clock_timestamp())")
+                .bind(roles.chief.organization_id)
+                .bind(chief_conversation)
+                .bind(roles.actor)
+                .bind(op)
+                .bind(json!({"text": text, "sourceKind": "human"}))
+                .execute(&roles.state.pool)
+                .await?;
+            let chief = handed(roles, &roles.chief).await?;
+            assert_eq!(chief["reasoningEffort"], expected_effort, "op={op}");
+            assert_eq!(chief["maxOutputTokens"], expected_tokens, "op={op}");
+        }
+
+        // A rejected message does not override the active turn's effort.
+        sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state,updated_at) VALUES($1,$2,$3,'turn-rejected','agent_message','turn-rejected',$4,'rejected',clock_timestamp())")
+            .bind(roles.chief.organization_id)
+            .bind(chief_conversation)
+            .bind(roles.actor)
+            .bind(json!({"text": "Run a comprehensive architecture security audit", "sourceKind": "human"}))
+            .execute(&roles.state.pool)
+            .await?;
+        let chief = handed(roles, &roles.chief).await?;
+        assert_eq!(chief["reasoningEffort"], "low");
+        assert_eq!(chief["maxOutputTokens"], 12_288);
+
+        // An explicit Settings override bypasses Auto completely.
+        set_reasoning(roles, true, "discovery", Some("high")).await?;
+        let chief = handed(roles, &roles.chief).await?;
+        assert_eq!(chief["reasoningEffort"], "high");
+        assert_eq!(chief["maxOutputTokens"], 32_768);
+        set_reasoning(roles, true, "discovery", None).await?;
         Ok(())
     })
     .await

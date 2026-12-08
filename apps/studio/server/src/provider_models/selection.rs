@@ -312,16 +312,31 @@ pub(crate) async fn native(
             super::catalog::advertised_window(&selected.provider, &selected.model_id).await;
         let advertised =
             super::catalog::advertised_reasoning(&selected.provider, &selected.model_id).await;
-        let saved = if selected.work == "discovery" {
+        let (saved, turn_text) = if selected.work == "discovery" {
             let mut conn = state.pool.acquire().await?;
-            super::reasoning::saved(&mut conn, context.actor_id, selected.personal).await?
+            let saved =
+                super::reasoning::saved(&mut conn, context.actor_id, selected.personal).await?;
+            let turn_text = if saved.is_none() {
+                match context.conversation_id {
+                    Some(conversation_id) => {
+                        super::reasoning::latest_turn_text(
+                            &mut conn,
+                            context.organization_id,
+                            conversation_id,
+                        )
+                        .await?
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            (saved, turn_text)
         } else {
-            None
+            (None, None)
         };
-        let applied = super::reasoning::applied(
-            super::reasoning::wanted(selected.work, saved).as_deref(),
-            &advertised,
-        );
+        let applied =
+            super::reasoning::resolve(selected.work, saved, turn_text.as_deref(), &advertised);
         selected.reasoning_effort = applied.effort;
         selected.max_output_tokens = Some(applied.max_output_tokens);
     }
