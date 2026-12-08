@@ -199,8 +199,8 @@ async fn still(bytes: Vec<u8>, format: image::ImageFormat) -> AppResult<Still> {
     })
 }
 
-/// Renders a bounded JPEG preview for a poster-less text-output HTML page (`<pre>` text dump)
-/// under [`DECODES`] so Slack and Studio show an inline preview immediately.
+/// Renders a bounded JPEG preview for a poster-less HTML page (plain `<pre>` text dumps and
+/// styled HTML reports) under [`DECODES`] so Slack and Studio show an inline preview immediately.
 async fn html_text_preview(bytes: Vec<u8>, caption: String) -> AppResult<Option<Vec<u8>>> {
     let _permit = DECODES.acquire().await.map_err(anyhow::Error::from)?;
     tokio::task::spawn_blocking(move || super::text_preview::render(&bytes, &caption))
