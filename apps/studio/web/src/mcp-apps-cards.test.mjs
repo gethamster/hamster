@@ -22,6 +22,17 @@ const KNOWLEDGE = `${ORIGIN}/#knowledge&project=${PROJECT}`;
 const ok = structuredContent => ({ structuredContent, isError: false });
 const summary = (id, title, standing, extra = {}) => ({ id, path: `decisions/${id}.md`, revision: "r1", type: "decision", title, status: standing, standing, appliesTo: [], studioUrl: docUrl(id), ...extra });
 
+test("on the old tool list, show_message still draws the message card when its result declares no kind", () => {
+  // The current tool list binds show_message to no view, but ChatGPT and Claude keep a connector's cached list, which
+  // still does. Before its result arrives, or from a host that drops `_meta`, the tool that opened the view picks the card.
+  const result = ok({ messageId: "m1", from: { memberId: "a", name: "Ana" }, to: [{ memberId: "b", name: "Bo", state: "pending", respondedAt: null }], body: "Ship it?", replyTo: null, sentAt: "2026-11-04T00:00:00Z", yourState: "pending", replies: [], untrusted: ["from", "to", "body", "replies"] });
+  assert.equal(cardMeta(result).kind, "");
+  const card = cardModel(cardKind(result, "show_message"), result);
+  assert.equal(card.kind, "message", JSON.stringify(card));
+  assert.equal(card.body, "Ship it?");
+  assert.equal(card.yourState, "pending");
+});
+
 test("decisions keep the server's order", () => {
   const card = cardModel("decisions", ok({
     revision: "r1",

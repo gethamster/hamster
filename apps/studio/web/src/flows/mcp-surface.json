@@ -615,7 +615,7 @@
     {
       "server": "instance",
       "name": "show_message",
-      "description": "Displays a message with its recipients’ states and replies. Requires a card-capable host. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Returns a message with its recipients’ states and replies for the model to give in words; it draws no card. Requires a card-capable host. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
       "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission and visibility as the message’s sender or recipient.",
       "journeySteps": [],

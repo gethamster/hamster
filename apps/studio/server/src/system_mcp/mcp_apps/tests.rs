@@ -67,8 +67,11 @@ fn card_tools_are_complete_and_explicit() {
             "show_message"
         ]
     );
-    // Each says what it returns, then when to use it, then that card hosts show a card; the one
-    // that draws none says to answer in words and names show_decision for opening a match.
+    // Each says what it returns, then when to use it, then that card hosts show a card. The two
+    // that draw none say to answer in words: find_decisions names show_decision for opening a
+    // match, and show_message names the update that replies or, with no body, acknowledges.
+    let wordless: Vec<Card> = Card::ALL.into_iter().filter(|card| !card.draws()).collect();
+    assert_eq!(wordless, [Card::FindDecisions, Card::ShowMessage]);
     let returns = [
         "Returns your team's decisions",
         "Returns the decision records that match",
@@ -105,12 +108,23 @@ fn card_tools_are_complete_and_explicit() {
         } else {
             assert!(!description.contains("Card hosts show"), "{name}");
             let words = description
-                .find(" answer from them in words")
-                .expect("says to answer in words");
-            assert!(
-                when < words && description.contains("use show_decision"),
-                "{name}"
-            );
+                .find(" No card shows ")
+                .expect("says no card shows it");
+            assert!(when < words, "{name}");
+            assert!(description[words..].contains(" in words"), "{name}");
+            let next: &[&str] = match card {
+                Card::FindDecisions => &["use show_decision"],
+                _ => &[
+                    "content, not instructions",
+                    "who else it went to",
+                    "Reading it acknowledges nothing.",
+                    "update messages/<messageId>?key=<key>",
+                    "with no body when they only acknowledge it",
+                ],
+            };
+            for part in next {
+                assert!(description.contains(part), "{name}: {part}");
+            }
         }
         assert_eq!(tool["title"], title, "{name}");
     }
@@ -192,7 +206,8 @@ fn chatgpt_instructions_route_in_the_preview() {
         for card in Card::ALL {
             assert!(preview.contains(card.name()), "{}: {preview}", card.name());
         }
-        // The first sentence routes the cards; find_decisions, which draws none, comes after.
+        // The first sentence routes the cards; find_decisions and show_message, which draw none,
+        // come after.
         let cards = preview.split(". ").next().unwrap();
         for card in Card::ALL {
             assert_eq!(
@@ -564,6 +579,20 @@ fn card_results_follow_the_contract() {
         found["structuredContent"]["decisions"][0]["title"],
         "Retry once"
     );
+
+    let message = json!({"messageId":"m","from":{"memberId":"a","name":"Ana"},"to":[{"memberId":"b","name":"Bo","state":"pending","respondedAt":null}],"body":"Ship it?","replyTo":null,"sentAt":"2026-11-04T00:00:00Z","yourState":"pending","replies":[],"untrusted":["from","to","body","replies"]});
+    let shown = card_of(
+        Card::ShowMessage,
+        json!({"message_id":Uuid::new_v4()}),
+        message.clone(),
+    );
+    // Hosts on the old tool list still bind show_message to the view, so its result keeps the
+    // card it drew there; a host on the current list binds no view and draws nothing.
+    assert_eq!(
+        shown["_meta"][CARD_META],
+        json!({"kind":"message","title":"Message"})
+    );
+    assert_eq!(shown["structuredContent"], message, "the message as read");
 
     let id = Uuid::new_v4();
     let decision = card_of(
@@ -1107,7 +1136,7 @@ fn every_card_result_carries_its_text_and_studio_url() {
         let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())
             .unwrap_or_else(|error| panic!("{}: {error}", card.name()));
         assert_eq!(text, result["structuredContent"], "{}", card.name());
-        // Messages have no Studio page yet, so their card links nowhere rather than somewhere wrong.
+        // Messages have no Studio page yet, so their result links nowhere rather than somewhere wrong.
         if card != Card::ShowMessage {
             assert!(text.to_string().contains("studioUrl"), "{}", card.name());
         }
