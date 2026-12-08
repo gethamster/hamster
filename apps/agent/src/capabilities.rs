@@ -80,7 +80,8 @@ pub fn capability_effect(capability: &str) -> Effect {
         || capability.ends_with(".neighbors")
         || matches!(
             capability,
-            "knowledge.read"
+            "web.fetch"
+                | "knowledge.read"
                 | "media.read"
                 | "research.read"
                 | "workspace.orient"
@@ -494,6 +495,20 @@ fn native_tool_definitions(
             }
         };
     }
+    tool!(
+        crate::web_research::Search,
+        "search_web",
+        "web.search",
+        Research,
+        "Search the web. Returns sources with links and short excerpts."
+    );
+    tool!(
+        crate::web_research::Fetch,
+        "fetch_url",
+        "web.fetch",
+        Research,
+        "Read a public HTTPS page linked by the user, search results or a page already read."
+    );
     if crate::minion::thread_minion() {
         tool!(
             crate::code_checkpoint::RestoreInput,
@@ -944,6 +959,9 @@ mod chief_catalog_tests {
         else {
             panic!("Chief's catalog is a map of tools");
         };
+        assert!(tools.contains_key("search_web"));
+        assert!(tools.contains_key("fetch_url"));
+        assert_eq!(capability_effect("web.fetch"), Effect::Read);
         assert!(tools.contains_key("comment_thread"));
         assert!(tools.contains_key("team_status"));
         for source_tool in [
@@ -984,6 +1002,8 @@ mod chief_catalog_tests {
             "ok": true,
         });
         for name in [
+            "search_web",
+            "fetch_url",
             "knowledge_files",
             "research_list",
             "research_read",
@@ -1010,7 +1030,10 @@ mod chief_catalog_tests {
                 value.starts_with(&format!("<<<untrusted-data source=\"{name}\">>>\n")),
                 "{name}: {value}"
             );
-            assert!(value.ends_with("\n<<<end-untrusted-data>>>"), "{name}: {value}");
+            assert!(
+                value.ends_with("\n<<<end-untrusted-data>>>"),
+                "{name}: {value}"
+            );
             assert_eq!(
                 value.matches("<<<end-untrusted-data>>>").count(),
                 1,

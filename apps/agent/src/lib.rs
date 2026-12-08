@@ -53,17 +53,18 @@ mod knowledge_use;
 mod lookups;
 pub mod media_files;
 pub mod minion;
-pub mod sandbox_owner;
 pub mod native_coding;
 pub mod parallelism;
 pub mod preview;
 pub mod preview_runtime;
 pub mod sandbox_env;
 pub mod sandbox_media;
+pub mod sandbox_owner;
 pub mod source_checkout;
 pub mod system_relay;
 pub mod validation;
 pub mod vocabulary;
+pub mod web_research;
 
 pub mod telemetry;
 

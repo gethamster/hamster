@@ -44,6 +44,18 @@ fn cursor_http1(home: &std::path::Path) -> Result<()> {
         });
     config["network"] = json!({"useHttp1ForAgent": true});
     std::fs::write(&path, serde_json::to_vec(&config)?)?;
+    let mcp_path = dir.join("mcp.json");
+    let mut mcp = std::fs::read(&mcp_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| json!({"mcpServers":{}}));
+    if !mcp["mcpServers"].is_object() {
+        mcp["mcpServers"] = json!({});
+    }
+    mcp["mcpServers"]["hamster-web"] =
+        json!({"command":"/usr/local/bin/system-agent","args":["web-tools"]});
+    std::fs::write(&mcp_path, serde_json::to_vec(&mcp)?)?;
     Ok(())
 }
 

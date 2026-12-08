@@ -33,6 +33,8 @@ struct Selection {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Response {
     selection: Option<Selection>,
+    #[serde(default)]
+    web_search: bool,
     /// What the packaged model advertises when no Settings choice applies.
     #[serde(default)]
     context_window_tokens: Option<u64>,
@@ -87,14 +89,20 @@ async fn resolve(
     let role = role(crate::minion::thread_minion());
     let response: Response = serde_json::from_value(
         client
-            .execute("model.selection", json!({"role":role,"model":packaged}))
+            .execute(
+                "model.selection",
+                json!({"role":role,"model":packaged,"webSearchCapable":true}),
+            )
             .await?,
     )?;
     let Some(selection) = response.selection else {
-        return Ok(with_advertised_window(
-            fallback,
-            response.context_window_tokens,
-        ));
+        let mut chosen = with_advertised_window(fallback, response.context_window_tokens);
+        crate::model_broker::select_web_search(
+            &mut chosen,
+            packaged["provider"].as_str().unwrap_or(""),
+            response.web_search,
+        );
+        return Ok(chosen);
     };
     anyhow::ensure!(
         matches!(
@@ -135,6 +143,7 @@ async fn resolve(
     if let Some(tokens) = selection_output_tokens(selection.max_output_tokens) {
         crate::model_broker::ask_for_output(&mut chosen, tokens);
     }
+    crate::model_broker::select_web_search(&mut chosen, &selection.provider, response.web_search);
     Ok(chosen)
 }
 

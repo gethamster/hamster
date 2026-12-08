@@ -424,11 +424,21 @@ pub(crate) fn request_bytes(
                 AssistantContentPart::ToolResult {
                     output,
                     provider_executed,
+                    tool_name,
                     ..
-                } => *provider_executed != Some(true) && output_is_inline(output),
+                } => {
+                    (*provider_executed != Some(true)
+                        || matches!(tool_name.as_str(), "web_search" | "search_web"))
+                        && output_is_inline(output)
+                }
                 AssistantContentPart::ToolCall {
-                    provider_executed, ..
-                } => *provider_executed != Some(true),
+                    provider_executed,
+                    tool_name,
+                    ..
+                } => {
+                    *provider_executed != Some(true)
+                        || matches!(tool_name.as_str(), "web_search" | "search_web")
+                }
                 AssistantContentPart::Text { .. }
                 | AssistantContentPart::Reasoning { .. }
                 | AssistantContentPart::ToolApprovalRequest { .. } => true,
@@ -446,9 +456,10 @@ pub(crate) fn request_bytes(
     if request
         .tools
         .iter()
-        .any(|t| matches!(t, adam::model::ToolSpec::Provider { .. }))
+        .any(|t| matches!(t, adam::model::ToolSpec::Provider { name, id, .. }
+            if !matches!(name.as_str(), "web_search" | "search_web") || !matches!(id.as_str(), "openai.web_search" | "anthropic.web_search_20250305" | "openai.openrouter:web_search")))
     {
-        return Err(error("Bounded model calls reject provider-executed tools"));
+        return Err(error("Bounded model calls admit only configured native web search among provider tools"));
     }
     if let Some(options) = &request.provider_options {
         for (provider, namespace) in options {

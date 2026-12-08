@@ -581,12 +581,40 @@ impl Supervisor {
                     "--verbose",
                     "--dangerously-skip-permissions",
                 ]);
+                command.args([
+                    "--mcp-config",
+                    &serde_json::json!({"mcpServers":{"hamster-web":{
+                        "command":"/usr/local/bin/system-agent", "args":["web-tools"]
+                    }}})
+                    .to_string(),
+                ]);
+                command.args([
+                    "--disallowedTools",
+                    if self.model.as_ref().is_some_and(|m| m["webSearch"] == true) {
+                        "WebFetch"
+                    } else {
+                        "WebSearch,WebFetch"
+                    },
+                ]);
                 let session = session.context("Claude sessions need a native ID")?;
                 command.args([if resume { "--resume" } else { "--session-id" }, session]);
             }
             Harness::Codex => {
                 command = tokio::process::Command::new("/usr/local/bin/system-agent");
-                command.args(["coding-exec", "codex"]);
+                command.args([
+                    "coding-exec",
+                    "codex",
+                    "-c",
+                    "mcp_servers.hamster-web.command=\"/usr/local/bin/system-agent\"",
+                    "-c",
+                    "mcp_servers.hamster-web.args=[\"web-tools\"]",
+                    "-c",
+                    if self.model.as_ref().is_some_and(|m| m["webSearch"] == true) {
+                        "web_search=\"live\""
+                    } else {
+                        "web_search=\"disabled\""
+                    },
+                ]);
                 command.arg("exec");
                 if resume {
                     command.args([
@@ -1410,14 +1438,16 @@ async fn delivery_model(client: &StudioClient) -> anyhow::Result<Value> {
     let answer = client
         .execute(
             "model.selection",
-            json!({"role":"delivery","model":packaged.clone()}),
+            json!({"role":"delivery","model":packaged.clone(),"webSearchCapable":true}),
         )
         .await
         .context("The Delivery model could not be read")?;
-    Ok(match &answer["selection"] {
+    let mut selected = match &answer["selection"] {
         Value::Null => packaged,
         selection => selection.clone(),
-    })
+    };
+    selected["webSearch"] = json!(answer["webSearch"] == true);
+    Ok(selected)
 }
 
 fn native_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
@@ -1690,19 +1720,9 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
         scope: Some(client.broker_scope()),
         ..Supervisor::in_sandbox()?
     };
-    // A built-in session on the Delivery route runs on the thread's Delivery model, read
-    // at each start and steer so a Settings change reaches its next turn.
-    let native = match &input {
-        Input::Start { harness, .. } => *harness == Harness::Native,
-        Input::Steer { attempt_id, .. } => supervisor
-            .attempt(attempt_id)
-            .is_ok_and(|attempt| attempt.harness == Harness::Native),
-        Input::Inspect { .. } | Input::Cancel { .. } => false,
-    };
-    if native
-        && crate::native_coding::route(|name| std::env::var(name).ok())
-            == crate::native_coding::Route::Delivery
-    {
+    // Read the existing model selection on start/steer so coding harnesses use the
+    // installation's search choice too. Inspect and cancel need no model setup.
+    if matches!(&input, Input::Start { .. } | Input::Steer { .. }) {
         supervisor.model = Some(delivery_model(&client).await?);
     }
     watch_captures(&client);
