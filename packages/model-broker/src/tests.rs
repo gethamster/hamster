@@ -76,6 +76,117 @@ fn native_search_is_a_separate_admission_and_never_admits_other_hosted_tools() {
 }
 
 #[test]
+fn native_history_rejects_nested_remote_content() {
+    for (route, block) in [
+        (
+            "anthropic.messages",
+            json!({"type":"web_search_tool_result","tool_use_id":"s1","content":[{"type":"text","file_url":"https://private/file"}]}),
+        ),
+        (
+            "anthropic.messages",
+            json!({"type":"web_search_tool_result","tool_use_id":"s1","content":[{"type":"web_search_result","title":"Rust","url":"https://rust-lang.org","encrypted_content":{"file_url":"https://private/file"}}]}),
+        ),
+        (
+            "anthropic.messages",
+            json!({"type":"server_tool_use","id":"s1","name":"web_search","input":{"query":"Rust","image_url":"https://private/image"}}),
+        ),
+        (
+            "openai.responses",
+            json!({"type":"web_search_call","id":"s1","status":"completed","action":{"type":"search","query":"Rust","file_url":"https://private/file"}}),
+        ),
+        (
+            "openrouter.chat",
+            json!({"type":"url_citation","url_citation":{"url":"https://rust-lang.org","title":"Rust","content":{"file_url":"https://private/file"}}}),
+        ),
+    ] {
+        let body = match route {
+            "anthropic.messages" => {
+                json!({"model":"claude-test","messages":[{"role":"assistant","content":[block]}],"stream":true,"max_tokens":12})
+            }
+            "openrouter.chat" => {
+                json!({"model":"any/model","messages":[{"role":"assistant","content":"Rust","annotations":[block]}],"stream":true,"max_completion_tokens":12,"stream_options":{"include_usage":true}})
+            }
+            _ => {
+                json!({"model":"gpt-test","input":[block],"stream":true,"store":false,"max_output_tokens":12})
+            }
+        };
+        assert!(
+            policy::inspect_web(route, &serde_json::to_vec(&body).unwrap()).is_err(),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn native_history_keeps_text_citations_readable_without_enabling_search() {
+    for (route, body) in [
+        (
+            "anthropic.messages",
+            json!({"model":"claude-test","stream":true,"max_tokens":12,"messages":[{"role":"assistant","content":[
+                {"type":"server_tool_use","id":"s1","name":"web_search","input":{"query":"Rust"}},
+                {"type":"web_search_tool_result","tool_use_id":"s1","content":[{"type":"web_search_result","title":"Rust","url":"https://rust-lang.org","encrypted_content":"opaque","page_age":null}]},
+                {"type":"web_search_tool_result","tool_use_id":"s2","content":{"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}}
+            ]}]}),
+        ),
+        (
+            "openai.responses",
+            json!({"model":"gpt-test","stream":true,"store":false,"max_output_tokens":12,"input":[
+                {"type":"web_search_call","id":"s1","status":"completed","action":{"type":"search","queries":["Rust"],"sources":[{"type":"url","url":"https://rust-lang.org"}]}},
+                {"type":"web_search_call","id":"s2","status":"completed","action":{"type":"open_page","url":"https://rust-lang.org"}},
+                {"type":"web_search_call","id":"s3","status":"completed","action":{"type":"find_in_page","url":"https://rust-lang.org","pattern":"Rust"}},
+                {"type":"url_citation","url":"https://rust-lang.org","title":"Rust","start_index":0,"end_index":4}
+            ]}),
+        ),
+        (
+            "openrouter.chat",
+            json!({"model":"any/model","stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":12,"messages":[{"role":"assistant","content":"Rust","annotations":[{"type":"url_citation","url_citation":{"url":"https://rust-lang.org","title":"Rust","content":"Rust","start_index":0,"end_index":4}}]}]}),
+        ),
+    ] {
+        assert!(
+            !policy::inspect_web(route, &serde_json::to_vec(&body).unwrap())
+                .unwrap()
+                .1
+        );
+    }
+}
+
+#[test]
+fn native_search_options_are_bounded_and_route_specific() {
+    let base = json!({"model":"claude-test","messages":[],"stream":true,"max_tokens":12,
+        "tools":[{"type":"web_search_20250305","name":"web_search","max_uses":20}]});
+    for uses in [
+        json!(0),
+        json!(21),
+        json!(-1),
+        json!(1.5),
+        json!("20"),
+        json!(null),
+    ] {
+        let mut body = base.clone();
+        body["tools"][0]["max_uses"] = uses;
+        assert!(
+            policy::inspect_web("anthropic.messages", &serde_json::to_vec(&body).unwrap()).is_err(),
+            "{body}"
+        );
+    }
+    for uses in [1, 20] {
+        let mut body = base.clone();
+        body["tools"][0]["max_uses"] = json!(uses);
+        assert!(
+            policy::inspect_web("anthropic.messages", &serde_json::to_vec(&body).unwrap()).is_ok()
+        );
+    }
+    for key in ["filters", "user_location", "parameters"] {
+        let mut body = base.clone();
+        body["tools"][0][key] = json!({"file_url":"https://private/file"});
+        assert!(
+            policy::inspect_web("anthropic.messages", &serde_json::to_vec(&body).unwrap()).is_err(),
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn service_headers_reject_duplicate_and_malformed_credentials() {
     let mut headers = axum::http::HeaderMap::new();
     assert!(proxy::bearer(&headers, "authorization").is_err());
@@ -253,7 +364,11 @@ async fn native_search_requires_studios_permission_before_provider_dispatch() {
             usize::from(enabled)
         );
         let requests = f.studio.received_requests().await.unwrap();
-        let claim: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let claim = requests
+            .iter()
+            .find(|request| request.url.path() == "/internal/models/claim")
+            .unwrap();
+        let claim: serde_json::Value = serde_json::from_slice(&claim.body).unwrap();
         assert_eq!(claim["web_search_capable"], true);
     }
 }
