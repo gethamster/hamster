@@ -637,6 +637,10 @@ async fn act(
     if let Some(click) = super::prompts::SetClick::of(envelope) {
         return super::prompts::click_set(state, &install, click, event_id).await;
     }
+    // A Save click on an inline Slack `CardKind::Source` repository picker.
+    if let Some(click) = SourceSelectClick::of(envelope) {
+        return source_select_click(state, &install, click).await;
+    }
     // A negative Slack reaction (👎 / 🔇) on an offer card records calibration feedback.
     if let Some((conversation, message_ts, reaction)) = super::slack::reaction_added(envelope) {
         return super::ambient::offer::handle_reaction_feedback(
@@ -2112,7 +2116,19 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             remember_deliveries(state, &install, &ask, link, &result).await?;
             let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
             let action = github_source_action(&result, grant.project_id, state.config.origin());
+            let picker = if buttons(&install)
+                && install.provider.private_conversation(&ask.conversation)
+            {
+                source_picker_for_reply(state, &grant, &result, state.config.origin()).await
+            } else {
+                None
+            };
             let text = format!("{}{}", answer(&result), media.text);
+            let reply_action = if picker.is_some() {
+                None
+            } else {
+                action.as_ref()
+            };
             ask.post_once_with(
                 state,
                 &install,
@@ -2120,10 +2136,30 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                 "answered",
                 &text,
                 &media.images,
-                action.as_ref(),
+                reply_action,
                 project_cue.as_deref(),
             )
-            .await?
+            .await?;
+            // Post the interactive repository picker as its own follow-up card in the same
+            // DM thread so clicking Save updates only the picker card and never wipes Chief's reply.
+            if let Some(picker) = picker {
+                let blocks = super::card_render::source_picker_blocks(&picker);
+                let fallback_text = format!(
+                    "Select GitHub repositories for this project, or open Source settings: {}",
+                    picker.settings_url
+                );
+                if let Err(error) = super::slack::api::post_in_thread(
+                    &install.token,
+                    &ask.conversation,
+                    &ask.thread,
+                    &fallback_text,
+                    blocks,
+                )
+                .await
+                {
+                    tracing::warn!(%error, install = %install.id, "slack inline source picker not posted");
+                }
+            }
         }
         Some("failed") => {
             remember_deliveries(state, &install, &ask, link, &result).await?;
@@ -2361,6 +2397,238 @@ fn github_source_action(
         label,
         url,
     })
+}
+
+/// Builds an inline Slack Block Kit [`super::card_render::SourcePicker`] when Chief returned a
+/// GitHub `source` card and the member has ≤10 reachable repositories on a single account.
+/// Returns `None` on any refusal, multi-account setup, >10 repos, or `our_git` project so Slack
+/// falls back cleanly to the 1-click Source settings button.
+async fn source_picker_for_reply(
+    state: &AppState,
+    grant: &Grant,
+    result: &Value,
+    origin: &str,
+) -> Option<super::card_render::SourcePicker> {
+    let card = result.get("card")?;
+    let kind = card["kind"].as_str().and_then(crate::cards::CardKind::parse)?;
+    if kind != crate::cards::CardKind::Source || card["provider"].as_str() == Some("our_git") {
+        return None;
+    }
+    let project_id = card["projectId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .unwrap_or(grant.project_id);
+    if project_id != grant.project_id {
+        return None;
+    }
+    let member = crate::system_mcp::source::Member {
+        actor_id: grant.actor_id,
+        org_id: grant.org_id,
+        project_id,
+    };
+    let listed = crate::system_mcp::source::for_member(
+        state,
+        member,
+        crate::system_mcp::source::LIST_OPERATION,
+        &Value::Null,
+    )
+    .await
+    .ok()?;
+    let settings_url = crate::source::readiness::settings_url(origin.trim().trim_end_matches('/'), project_id);
+    let settings_label = format!("Open Source settings in {PRODUCT_NAME}");
+    super::card_render::source_picker_from_list(project_id, &listed, settings_url, settings_label)
+}
+
+/// Verified `block_actions` click on the inline Slack `CardKind::Source` "Save repositories" button.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SourceSelectClick {
+    pub(crate) user: String,
+    pub(crate) conversation: String,
+    pub(crate) message_ts: String,
+    pub(crate) project_id: Uuid,
+    pub(crate) repositories: Vec<String>,
+}
+
+impl SourceSelectClick {
+    pub(crate) const KIND: &'static str = "source_select_click";
+
+    pub(crate) fn of(envelope: &Value) -> Option<Self> {
+        if envelope["kind"].as_str() != Some(Self::KIND) {
+            return None;
+        }
+        let user = envelope["user"].as_str()?.trim();
+        let conversation = envelope["conversation"].as_str()?.trim();
+        let message_ts = envelope["messageTs"].as_str()?.trim();
+        let project_id = Uuid::parse_str(envelope["projectId"].as_str()?).ok()?;
+        if user.is_empty() || conversation.is_empty() || message_ts.is_empty() {
+            return None;
+        }
+        let repositories = envelope["repositories"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.contains('/'))
+                    .take(super::card_render::SOURCE_INLINE_MAX_REPOS)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            user: user.to_owned(),
+            conversation: conversation.to_owned(),
+            message_ts: message_ts.to_owned(),
+            project_id,
+            repositories,
+        })
+    }
+}
+
+/// Handles a Slack "Save repositories" click on an inline `CardKind::Source` card.
+/// Always re-checks that the interaction is in a private DM, verifies the clicking member's
+/// active link, org-scoped project membership, `git_merge` / project source permission, and
+/// GitHub reach via [`crate::system_mcp::source::for_member`].
+async fn source_select_click(
+    state: &AppState,
+    install: &Install,
+    click: SourceSelectClick,
+) -> AppResult<bool> {
+    // Defense-in-depth: inline Source pickers are DM-only; never mutate a shared channel message.
+    if !install.provider.private_conversation(&click.conversation) {
+        return Ok(false);
+    }
+
+    let origin = state.config.origin().trim().trim_end_matches('/');
+    let settings_url = crate::source::readiness::settings_url(origin, click.project_id);
+
+    let linked: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT l.actor_id, i.org_id \
+         FROM chat_links l \
+         JOIN chat_installs i ON i.id=l.install_id \
+         WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL \
+         LIMIT 1",
+    )
+    .bind(install.id)
+    .bind(&click.user)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let Some((actor_id, org_id)) = linked else {
+        let blocks = super::card_render::source_error_blocks(
+            &format!("Link your {PRODUCT_NAME} account first, then save repositories in Source settings."),
+            &settings_url,
+        );
+        let _ = super::slack::api::update_blocks(
+            &install.token,
+            &click.conversation,
+            &click.message_ts,
+            "Link your account to save project repositories.",
+            blocks,
+        )
+        .await;
+        return Ok(true);
+    };
+
+    let project_in_org: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND kind='project')",
+    )
+    .bind(click.project_id)
+    .bind(org_id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    if !project_in_org {
+        let blocks = super::card_render::source_error_blocks(
+            "You do not have permission to update repositories for this project.",
+            &settings_url,
+        );
+        let _ = super::slack::api::update_blocks(
+            &install.token,
+            &click.conversation,
+            &click.message_ts,
+            "Could not save project repositories.",
+            blocks,
+        )
+        .await;
+        return Ok(true);
+    }
+
+    if click.repositories.is_empty() {
+        let reason = format!(
+            "Select at least one repository, or open Source settings in {PRODUCT_NAME} to clear all repositories."
+        );
+        let blocks = super::card_render::source_error_blocks(&reason, &settings_url);
+        let _ = super::slack::api::update_blocks(
+            &install.token,
+            &click.conversation,
+            &click.message_ts,
+            &format!("Could not save project repositories. {reason}"),
+            blocks,
+        )
+        .await;
+        return Ok(true);
+    }
+
+    let member = crate::system_mcp::source::Member {
+        actor_id,
+        org_id,
+        project_id: click.project_id,
+    };
+    let body = json!({"body": click.repositories.join("\n")});
+    match crate::system_mcp::source::for_member(
+        state,
+        member,
+        crate::system_mcp::source::SELECT_OPERATION,
+        &body,
+    )
+    .await
+    {
+        Ok(_) => {
+            let blocks =
+                super::card_render::source_saved_blocks(&click.repositories, &settings_url);
+            let plain = format!(
+                "Saved project repositories: {}",
+                click.repositories.join(", ")
+            );
+            let _ = super::slack::api::update_blocks(
+                &install.token,
+                &click.conversation,
+                &click.message_ts,
+                &plain,
+                blocks,
+            )
+            .await;
+        }
+        Err(error) => {
+            let reason = match error {
+                AppError::Forbidden => {
+                    "You need Merge Git permission on this project to choose repositories."
+                        .to_owned()
+                }
+                AppError::SourceGitHubReach(_) => {
+                    format!(
+                        "Refresh your GitHub access in {PRODUCT_NAME} Source settings, then try again."
+                    )
+                }
+                AppError::Conflict(msg) | AppError::Invalid(msg) => msg,
+                _ => format!(
+                    "Open Source settings in {PRODUCT_NAME} to finish selecting repositories."
+                ),
+            };
+            let blocks = super::card_render::source_error_blocks(&reason, &settings_url);
+            let _ = super::slack::api::update_blocks(
+                &install.token,
+                &click.conversation,
+                &click.message_ts,
+                &format!("Could not save project repositories. {reason}"),
+                blocks,
+            )
+            .await;
+        }
+    }
+    Ok(true)
 }
 
 /// Plain-text/markdown fallback for an ask reply when Block Kit blocks cannot be used (e.g.

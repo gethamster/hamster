@@ -13,6 +13,8 @@
 //! - Secrets (one-time approvals, media `data:` URLs, member-scoped media links, OAuth tokens)
 //!   never ride in a descriptor; they stay in widget-only `_meta` or per-surface side channels.
 
+pub mod chief;
+
 use crate::system_mcp::mcp_apps;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

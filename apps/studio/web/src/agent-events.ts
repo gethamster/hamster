@@ -193,6 +193,18 @@ export type InlineCardKind=
   |"notice";
 /** Safe direct link carried by a unified card descriptor for link-only fallback rendering. */
 export type InlineCardLink={url:string;label:string};
+/** Optional status pill carried by a unified card descriptor. */
+export type InlineCardStatus={label:string;tone?:string};
+/** Non-secret action intent metadata carried by a unified card descriptor. */
+export type InlineCardAction={
+  id:string;
+  label:string;
+  style?:"primary"|"secondary"|"danger";
+  operation:string;
+  arguments?:Record<string,unknown>;
+  needs?:string;
+  allowed?:boolean;
+};
 /** A new GitHub repository the person asked Chief for (`source_repositories_new`): the card offers GitHub's new-repository page, with the name filled in when they gave one. */
 export type NewGitHubRepository={name?:string;owner?:string};
 export type InlineCard={
@@ -204,8 +216,12 @@ export type InlineCard={
   openPicker?:boolean;
   newRepository?:NewGitHubRepository;
   title?:string;
+  status?:InlineCardStatus;
+  draw?:"act"|"open"|"live";
   summary?:string;
   link?:InlineCardLink;
+  data?:Record<string,unknown>;
+  actions?:InlineCardAction[];
 };
 /** Where the latest card goes: in the reply `assistantId`, else after the message `precedingId`
  * (null: first). `revision` counts card results, so a new one reads again. */
@@ -238,6 +254,35 @@ const newRepositoryOf=(value:any):NewGitHubRepository|undefined=>{
   const name=nonEmpty(value.name),owner=nonEmpty(value.owner);
   return {...(name?{name}:{}),...(owner?{owner}:{})};
 };
+const cardStatusOf=(value:any):InlineCardStatus|undefined=>{
+  if(!value||typeof value!=="object")return undefined;
+  const label=nonEmpty(value.label)?.trim();
+  if(!label)return undefined;
+  const tone=nonEmpty(value.tone)?.trim();
+  return tone?{label,tone}:{label};
+};
+const cardDrawOf=(value:unknown):InlineCard["draw"]=>
+  value==="act"||value==="open"||value==="live"?value:undefined;
+const cardDataOf=(value:unknown):Record<string,unknown>|undefined=>
+  value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
+const cardActionsOf=(value:unknown):InlineCardAction[]|undefined=>{
+  if(!Array.isArray(value))return undefined;
+  const actions:InlineCardAction[]=[];
+  for(const item of value){
+    if(!item||typeof item!=="object")continue;
+    const id=nonEmpty((item as any).id)?.trim();
+    const label=nonEmpty((item as any).label)?.trim();
+    const operation=nonEmpty((item as any).operation)?.trim();
+    if(!id||!label||!operation)continue;
+    const rawStyle=(item as any).style;
+    const style=rawStyle==="primary"||rawStyle==="secondary"||rawStyle==="danger"?rawStyle:undefined;
+    const args=cardDataOf((item as any).arguments);
+    const needs=nonEmpty((item as any).needs)?.trim();
+    const allowed=optionalBool((item as any).allowed);
+    actions.push({id,label,operation,...(style?{style}:{}),...(args?{arguments:args}:{}),...(needs?{needs}:{}),...(allowed!==undefined?{allowed}:{})});
+  }
+  return actions.length>0?actions:undefined;
+};
 /** The card a tool result declares in `output.card`, else the one its tool drew before. */
 export function inlineCardOf(result:any):InlineCard|null {
   const output=result?.output;
@@ -250,10 +295,14 @@ export function inlineCardOf(result:any):InlineCard|null {
     return {kind,projectId:nonEmpty(declared?.projectId)??nonEmpty(output?.projectId),provider:nonEmpty(output?.provider),sourceReady:optionalBool(output?.sourceReady),ourGitCreationAvailable:optionalBool(output?.ourGitCreationAvailable),...(openPicker!==undefined?{openPicker}:{}),...(newRepository?{newRepository}:{})};
   }
   const title=nonEmpty(declared?.title);
+  const status=cardStatusOf(declared?.status);
+  const draw=cardDrawOf(declared?.draw);
   const summary=nonEmpty(declared?.summary);
   const link=safeCardLinkOf(declared?.link);
+  const data=cardDataOf(declared?.data);
+  const actions=cardActionsOf(declared?.actions);
   if(!link&&!summary)return null;
-  return {kind,...(title?{title}:{}),...(summary?{summary}:{}),...(link?{link}:{})};
+  return {kind,...(title?{title}:{}),...(status?{status}:{}),...(draw?{draw}:{}),...(summary?{summary}:{}),...(link?{link}:{}),...(data?{data}:{}),...(actions?{actions}:{})};
 }
 /** A card the hint at Send showed before Chief's turn; `baseRevision` is the placed card's
  * revision and `baseReplies` the count of Chief's replies with text at that Send. */
@@ -274,9 +323,9 @@ export type InlineCardView={slot:"early";card:InlineCard;revision:number}|{slot:
 export function inlineCardView(early:EarlyCard|null,placed:PlacedCard|null):InlineCardView|null {
   if(!early)return placed?{slot:"placed",card:placed,revision:placed.revision}:null;
   if(placed&&placed.revision>early.baseRevision){
-    return {slot:"early",card:{kind:placed.kind,projectId:placed.projectId??early.projectId,provider:placed.provider,sourceReady:placed.sourceReady,ourGitCreationAvailable:placed.ourGitCreationAvailable,...(placed.openPicker!==undefined?{openPicker:placed.openPicker}:{}),...(placed.newRepository?{newRepository:placed.newRepository}:{}),...(placed.title?{title:placed.title}:{}),...(placed.summary?{summary:placed.summary}:{}),...(placed.link?{link:placed.link}:{})},revision:placed.revision};
+    return {slot:"early",card:{kind:placed.kind,projectId:placed.projectId??early.projectId,provider:placed.provider,sourceReady:placed.sourceReady,ourGitCreationAvailable:placed.ourGitCreationAvailable,...(placed.openPicker!==undefined?{openPicker:placed.openPicker}:{}),...(placed.newRepository?{newRepository:placed.newRepository}:{}),...(placed.title?{title:placed.title}:{}),...(placed.status?{status:placed.status}:{}),...(placed.draw?{draw:placed.draw}:{}),...(placed.summary?{summary:placed.summary}:{}),...(placed.link?{link:placed.link}:{}),...(placed.data?{data:placed.data}:{}),...(placed.actions?{actions:placed.actions}:{})},revision:placed.revision};
   }
-  return {slot:"early",card:{kind:early.kind,projectId:early.projectId,ourGitCreationAvailable:early.ourGitCreationAvailable,...(early.openPicker!==undefined?{openPicker:early.openPicker}:{}),...(early.title?{title:early.title}:{}),...(early.summary?{summary:early.summary}:{}),...(early.link?{link:early.link}:{})},revision:early.baseRevision};
+  return {slot:"early",card:{kind:early.kind,projectId:early.projectId,ourGitCreationAvailable:early.ourGitCreationAvailable,...(early.openPicker!==undefined?{openPicker:early.openPicker}:{}),...(early.title?{title:early.title}:{}),...(early.status?{status:early.status}:{}),...(early.draw?{draw:early.draw}:{}),...(early.summary?{summary:early.summary}:{}),...(early.link?{link:early.link}:{}),...(early.data?{data:early.data}:{}),...(early.actions?{actions:early.actions}:{})},revision:early.baseRevision};
 }
 /** An earlier turn whose inline card has moved to a later turn or the early slot. */
 export type CardReceipt={kind:InlineCardKind;provider?:string;assistantId?:string;precedingId:string|null};
