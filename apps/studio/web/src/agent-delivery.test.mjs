@@ -10,6 +10,16 @@ const line = ({ reason, next }) => `${reason} ${next}`;
 const MODEL_FAILED = line(turnFailures.failures.model_call_failed);
 const OTHER_FAILED = line(turnFailures.unknown);
 
+test("a stopped workflow offers the saved conversation without exposing the usage handoff", () => {
+  const event = { type: "session.failed", data: { code: "WORKFLOW_EXECUTION_FAILED",
+    message: "The prior Session usage handoff could not be verified.",
+    details: { errorId: "9de8bf72-f777-4167-803b-000aaf8cf7ff" } } };
+  const shown = agentFailureReason(event);
+  console.log(`restart failure replay: ${shown}`);
+  assert.equal(shown, "Chief's conversation stopped unexpectedly. Send a message to continue from the saved conversation. (Error 9de8bf72-f777-4167-803b-000aaf8cf7ff)");
+  assert.equal(turnFailure(event).retryable, true);
+});
+
 test("every coded refusal reads as its own sentence in Chief and in a thread, whatever the message says", () => {
   for (const [code, sentence] of Object.entries(refusals.sentences)) {
     for (const type of ["turn.failed", "session.failed"]) {

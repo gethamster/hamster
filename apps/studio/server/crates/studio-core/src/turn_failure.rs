@@ -22,6 +22,11 @@ use crate::error::ModelRefusal;
 /// sentence says who failed: a call that did not start never reached the model.
 pub const READER_SENTENCES: &[(&str, &str, &str)] = &[
     (
+        "workflow_execution_failed",
+        "Chief's conversation stopped unexpectedly.",
+        "Send a message to continue from the saved conversation.",
+    ),
+    (
         "model_call_not_started",
         "Hamster could not start the model call, so the model was not asked.",
         "Ask the people who run this Hamster installation to check Hamster, then send your message again.",
@@ -283,6 +288,24 @@ mod tests {
 
     fn turn_failed(data: Value) -> Value {
         json!({"type":"turn.failed","meta":{"id":"01JDXV7Q2R9K"},"data":data})
+    }
+
+    #[test]
+    fn a_stopped_workflow_offers_the_saved_conversation() {
+        let event = json!({"type":"session.failed","data":{
+            "code":"WORKFLOW_EXECUTION_FAILED",
+            "message":"The prior Session usage handoff could not be verified.",
+            "details":{"errorId":"9de8bf72-f777-4167-803b-000aaf8cf7ff"}
+        }});
+        let failure = TurnFailure::from_event(&event).unwrap();
+        println!("restart failure replay: {}", failure.sentence_with_id());
+        assert_eq!(failure.reason, "Chief's conversation stopped unexpectedly.");
+        assert_eq!(
+            failure.next,
+            "Send a message to continue from the saved conversation."
+        );
+        assert!(failure.retryable);
+        assert!(!failure.sentence().contains("handoff"));
     }
 
     /// Foundry, 25 November 2026: the database pool refused model admission, and the

@@ -1,5 +1,9 @@
 {
   "failures": {
+    "workflow_execution_failed": {
+      "reason": "Chief's conversation stopped unexpectedly.",
+      "next": "Send a message to continue from the saved conversation."
+    },
     "model_call_not_started": {
       "reason": "Hamster could not start the model call, so the model was not asked.",
       "next": "Ask the people who run this Hamster installation to check Hamster, then send your message again."
