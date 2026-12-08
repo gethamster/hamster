@@ -56,11 +56,16 @@ struct CacheEntry {
     expires_at: Instant,
 }
 
+struct InflightEntry {
+    lock: Arc<tokio::sync::Mutex<()>>,
+    waiters: usize,
+}
+
 /// Bounded TTL cache mapping `conversation_id` to the resolved Jev tier, with per-session
 /// single-flight deduplication so Jev is called at most once per Chief conversation.
 pub(crate) struct SessionEffortCache {
     entries: Mutex<HashMap<Uuid, CacheEntry>>,
-    inflight: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
+    inflight: Mutex<HashMap<Uuid, InflightEntry>>,
     max_entries: usize,
     hit_ttl: Duration,
     fallback_ttl: Duration,
@@ -79,11 +84,13 @@ impl Drop for InflightGuard<'_> {
             .inflight
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = inflight.get(&self.conversation_id)
-            && Arc::ptr_eq(existing, &self.lock)
-            && Arc::strong_count(existing) == 2
+        if let Some(entry) = inflight.get_mut(&self.conversation_id)
+            && Arc::ptr_eq(&entry.lock, &self.lock)
         {
-            inflight.remove(&self.conversation_id);
+            entry.waiters = entry.waiters.saturating_sub(1);
+            if entry.waiters == 0 {
+                inflight.remove(&self.conversation_id);
+            }
         }
     }
 }
@@ -146,10 +153,14 @@ impl SessionEffortCache {
     fn acquire_inflight(&self, conversation_id: Uuid) -> InflightGuard<'_> {
         let lock = {
             let mut inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
-            inflight
+            let entry = inflight
                 .entry(conversation_id)
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .clone()
+                .or_insert_with(|| InflightEntry {
+                    lock: Arc::new(tokio::sync::Mutex::new(())),
+                    waiters: 0,
+                });
+            entry.waiters += 1;
+            entry.lock.clone()
         };
         InflightGuard {
             cache: self,
@@ -1064,6 +1075,119 @@ mod tests {
         assert_eq!(third, Some(AutoEffort::High));
         assert_eq!(jev_calls.load(Ordering::SeqCst), 1);
         assert_eq!(prompt_loads.load(Ordering::SeqCst), 1);
+        assert!(cache.inflight.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn multithreaded_contention_and_leader_cancellation_leave_no_inflight_leaks() {
+        let cache = Arc::new(SessionEffortCache::new(
+            64,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        ));
+        let caps = Arc::new(crate::intelligence::discovery_capabilities());
+
+        // 1. Heavy multi-threaded contention across many conversations: each conversation calls
+        // Jev once and leaves 0 leaked entries in `cache.inflight`.
+        for _ in 0..32 {
+            let conv = Uuid::new_v4();
+            let jev_calls = Arc::new(AtomicUsize::new(0));
+            let prompt_loads = Arc::new(AtomicUsize::new(0));
+            let barrier = Arc::new(tokio::sync::Barrier::new(8));
+            let mut handles = Vec::with_capacity(8);
+            for _ in 0..8 {
+                let cache = cache.clone();
+                let caps = caps.clone();
+                let jc = jev_calls.clone();
+                let pl = prompt_loads.clone();
+                let barrier = barrier.clone();
+                handles.push(tokio::spawn(async move {
+                    barrier.wait().await;
+                    classify_session_with(
+                        &cache,
+                        conv,
+                        &caps,
+                        Duration::from_secs(1),
+                        move || {
+                            pl.fetch_add(1, Ordering::SeqCst);
+                            async { Ok(Some("Plan the architecture migration".into())) }
+                        },
+                        move |_state, _q| {
+                            jc.fetch_add(1, Ordering::SeqCst);
+                            async {
+                                tokio::time::sleep(Duration::from_millis(5)).await;
+                                Ok(choice_answers(0.05, 0.15, 0.80))
+                            }
+                        },
+                    )
+                    .await
+                    .unwrap()
+                }));
+            }
+            for handle in handles {
+                assert_eq!(handle.await.unwrap(), Some(AutoEffort::High));
+            }
+            assert_eq!(jev_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(prompt_loads.load(Ordering::SeqCst), 1);
+        }
+        assert!(cache.inflight.lock().unwrap().is_empty());
+
+        // 2. Leader cancellation while holding the single-flight lock: follower wakes up,
+        // classifies cleanly, populates the cache, and leaves `cache.inflight` empty.
+        let conv = Uuid::new_v4();
+        let leader_entered = Arc::new(tokio::sync::Notify::new());
+        let leader_entered_tx = leader_entered.clone();
+        let jev_calls = Arc::new(AtomicUsize::new(0));
+
+        let cache_leader = cache.clone();
+        let caps_leader = caps.clone();
+        let jc_leader = jev_calls.clone();
+        let leader = tokio::spawn(async move {
+            classify_session_with(
+                &cache_leader,
+                conv,
+                &caps_leader,
+                Duration::from_secs(5),
+                || async { Ok(Some("Investigate production latency".into())) },
+                move |_state, _q| {
+                    jc_leader.fetch_add(1, Ordering::SeqCst);
+                    leader_entered_tx.notify_one();
+                    async { std::future::pending::<Result<Answers, String>>().await }
+                },
+            )
+            .await
+        });
+
+        // Wait until leader holds the single-flight lock inside `ask`.
+        leader_entered.notified().await;
+
+        let cache_follower = cache.clone();
+        let caps_follower = caps.clone();
+        let jc_follower = jev_calls.clone();
+        let follower = tokio::spawn(async move {
+            classify_session_with(
+                &cache_follower,
+                conv,
+                &caps_follower,
+                Duration::from_secs(1),
+                || async { Ok(Some("Investigate production latency".into())) },
+                move |_state, _q| {
+                    jc_follower.fetch_add(1, Ordering::SeqCst);
+                    async { Ok(choice_answers(0.10, 0.75, 0.15)) }
+                },
+            )
+            .await
+            .unwrap()
+        });
+
+        // Give follower time to queue on the single-flight lock, then cancel leader.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        leader.abort();
+        let _ = leader.await;
+
+        assert_eq!(follower.await.unwrap(), Some(AutoEffort::Medium));
+        assert_eq!(jev_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(cache.get(conv), Some(Some(AutoEffort::Medium)));
         assert!(cache.inflight.lock().unwrap().is_empty());
     }
 
