@@ -2258,11 +2258,14 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                 }
             }
             if !posted_set {
-                let here = match starter {
+                let asked = match starter {
                     Some(starter) => {
-                        super::prompts::ask_in_thread(
+                        if !ask.set(state, "working", "posting").await? {
+                            return Ok(true);
+                        }
+                        match super::prompts::ask_in_thread(
                             &state.pool,
-                            install.id,
+                            &install,
                             &ask.conversation,
                             &ask.thread,
                             &starter,
@@ -2270,14 +2273,45 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                             &result,
                             origin,
                         )
-                        .await?
+                        .await
+                        {
+                            Ok(super::prompts::Asked::Card) => {
+                                ask.set(state, "posting", "waiting").await?;
+                                return Ok(true);
+                            }
+                            Ok(super::prompts::Asked::Settled) => {
+                                ask.set(state, "posting", "working").await?;
+                                return Ok(true);
+                            }
+                            Ok(other) => {
+                                ask.set(state, "posting", "working").await?;
+                                other
+                            }
+                            Err(error) => {
+                                ask.set(state, "posting", "working").await?;
+                                return Err(error);
+                            }
+                        }
                     }
-                    None => None,
+                    None => super::prompts::Asked::NotSingle,
                 };
-                let text = here.unwrap_or_else(|| questions(&result, state.config.origin()));
-                ask.post_once(state, &install, "working", "waiting", &text)
-                    .await?;
+                match asked {
+                    super::prompts::Asked::Card | super::prompts::Asked::Settled => {}
+                    super::prompts::Asked::Text(text) => {
+                        ask.post_once(state, &install, "working", "waiting", &text)
+                            .await?;
+                    }
+                    super::prompts::Asked::NotSingle => {
+                        let text = questions(&result, state.config.origin());
+                        ask.post_once(state, &install, "working", "waiting", &text)
+                            .await?;
+                    }
+                }
             }
+        }
+        // Self-heal an ask stuck in `waiting` once Chief reports `working`.
+        Some("working") if ask.state == "waiting" => {
+            ask.set(state, "waiting", "working").await?;
         }
         // Still working: refresh the status before the provider drops it.
         Some("working") if ask.state == "working" && stale_status => {

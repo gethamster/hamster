@@ -5157,4 +5157,296 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
     .await
 }
 
+#[test]
+fn click_choice_label_allows_in_thread_card_with_card_ts() {
+    let options = json!([
+        {"id": "yes", "label": "Yes, open a delivery thread", "style": "primary"},
+        {"id": "no", "label": "No, just keep notes"}
+    ]);
+    let plain_in_thread = Prompt {
+        id: Uuid::new_v4(),
+        install: Uuid::new_v4(),
+        user: "UALICE".into(),
+        kind: "discovery_input".into(),
+        target: Uuid::new_v4(),
+        request: "req-1".into(),
+        detail: json!({"inThread": true, "options": options}),
+        state: "open".into(),
+    };
+    assert_eq!(click_choice_label(&plain_in_thread, "yes"), None);
+
+    let card_in_thread = Prompt {
+        detail: json!({"inThread": true, "cardTs": "100.2", "buttons": true, "options": options}),
+        ..plain_in_thread
+    };
+    assert_eq!(
+        click_choice_label(&card_in_thread, "yes").as_deref(),
+        Some("Yes, open a delivery thread")
+    );
+    assert_eq!(click_choice_label(&card_in_thread, "unknown"), None);
+}
+
+#[test]
+fn question_preface_combines_and_deduplicates_preface_and_context() {
+    let result = json!({
+        "preface": "  Status is green on staging.  ",
+        "inputRequests": {
+            "req-1": {
+                "prompt": "Open a delivery thread?",
+                "action": {"input": {"context": "Needs owner sign-off."}}
+            }
+        }
+    });
+    assert_eq!(
+        question_preface(&result, Some(&result["inputRequests"]["req-1"])).as_deref(),
+        Some("Status is green on staging.\n\nNeeds owner sign-off.")
+    );
+    let dup = json!({
+        "preface": "Same text",
+        "inputRequests": {
+            "req-1": {
+                "prompt": "Proceed?",
+                "action": {"input": {"context": "  Same text  "}}
+            }
+        }
+    });
+    assert_eq!(
+        question_preface(&dup, Some(&dup["inputRequests"]["req-1"])).as_deref(),
+        Some("Same text")
+    );
+    let empty = json!({"preface": "   ", "inputRequests": {"req-1": {"prompt": "Proceed?"}}});
+    assert_eq!(
+        question_preface(&empty, Some(&empty["inputRequests"]["req-1"])),
+        None
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL via TEST_DATABASE_URL"]
+async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_and_settled()
+-> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
+    studio_db::test_util::isolated("chat_ask_in_thread_single_card", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+
+        let fake_gcloud = std::env::temp_dir().join(format!("fake-gcloud-{}", Uuid::new_v4()));
+        std::fs::write(&fake_gcloud, "#!/bin/sh\nprintf '%s' xoxb-test\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_gcloud, std::fs::Permissions::from_mode(0o755))?;
+        }
+        unsafe {
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &fake_gcloud);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+        }
+        sqlx::query("UPDATE chat_installs SET token_reference=$2,app_version=$3 WHERE id=$1")
+            .bind(install_id)
+            .bind(format!("system-project-{install_id}-{}", Uuid::new_v4()))
+            .bind(super::super::slack::MANIFEST_VERSION_ACTIONS)
+            .execute(&pool)
+            .await?;
+        let loaded_install = install(&state, install_id)
+            .await?
+            .expect("install loaded");
+
+        let invocation = Uuid::new_v4();
+        let result = json!({
+            "status": "input_required",
+            "preface": "Deploy finished on staging and all smoke checks passed.",
+            "inputRequests": {
+                "req-single": {
+                    "requestId": "req-single",
+                    "prompt": "Want a delivery thread for the follow-up?",
+                    "allowFreeform": true,
+                    "options": [
+                        {"id": "yes", "label": "Yes, open one", "style": "primary"},
+                        {"id": "no", "label": "No, skip for now"}
+                    ]
+                }
+            }
+        });
+
+        // 1. First call posts preface + Block Kit button card in thread and records cardTs.
+        let asked = ask_in_thread(
+            &pool,
+            &loaded_install,
+            "CCHAN1",
+            "1700.0001",
+            "UBOB",
+            invocation,
+            &result,
+            "https://foundry.tryhamster.dev/#chief",
+        )
+        .await?;
+        assert_eq!(asked, Asked::Card);
+
+        let (prompt_id, message_ts, detail): (Uuid, String, Value) = sqlx::query_as(
+            "SELECT id, message_ts, detail FROM chat_prompts \
+             WHERE install_id=$1 AND target_id=$2 AND request_id='req-single'",
+        )
+        .bind(install_id)
+        .bind(invocation)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(message_ts, "1700.0001");
+        assert_eq!(detail["inThread"], true);
+        assert_eq!(detail["buttons"], true);
+        assert_eq!(detail["prefacePosted"], true);
+        let card_ts = detail["cardTs"]
+            .as_str()
+            .expect("cardTs recorded")
+            .to_owned();
+
+        let post_count_after_first = {
+            let recorded = calls.lock().await;
+            let posts: Vec<Value> = recorded
+                .iter()
+                .filter(|(m, _)| m == "chat.postMessage")
+                .map(|(_, b)| serde_json::from_str(b).unwrap())
+                .collect();
+            assert_eq!(posts.len(), 2, "expected preface post + Block Kit card post");
+            assert_eq!(posts[0]["thread_ts"], "1700.0001");
+            assert!(
+                posts[0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("Deploy finished on staging")
+            );
+            assert_eq!(posts[1]["thread_ts"], "1700.0001");
+            let blocks = posts[1]["blocks"].as_array().expect("card blocks");
+            let actions = blocks
+                .iter()
+                .find(|b| b["type"] == "actions")
+                .expect("actions block");
+            let elements = actions["elements"].as_array().expect("action elements");
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| e["value"] == format!("{prompt_id}:yes")),
+                "button value must encode prompt_id:option_id"
+            );
+            posts.len()
+        };
+
+        // 2. Retry while still open with cardTs does NOT double-post preface or card.
+        let retry = ask_in_thread(
+            &pool,
+            &loaded_install,
+            "CCHAN1",
+            "1700.0001",
+            "UBOB",
+            invocation,
+            &result,
+            "https://foundry.tryhamster.dev/#chief",
+        )
+        .await?;
+        assert_eq!(retry, Asked::Card);
+        {
+            let recorded = calls.lock().await;
+            let posts = recorded
+                .iter()
+                .filter(|(m, _)| m == "chat.postMessage")
+                .count();
+            assert_eq!(posts, post_count_after_first);
+        }
+
+        // 3. Button click matches via cardTs and render_outcome updates cardTs in-place.
+        let click = Click {
+            user: "UBOB".into(),
+            conversation: "CCHAN1".into(),
+            message_ts: card_ts.clone(),
+            prompt: prompt_id,
+            option: "yes".into(),
+        };
+        let loaded = clicked(&pool, install_id, &click)
+            .await?
+            .expect("clicked resolves in-thread card via cardTs");
+        assert_eq!(loaded.id, prompt_id);
+        assert_eq!(
+            click_choice_label(&loaded, "yes").as_deref(),
+            Some("Yes, open one")
+        );
+
+        sqlx::query(
+            "UPDATE chat_prompts SET state='answered', \
+             detail=detail||jsonb_build_object('outcome', jsonb_build_object('answer','Yes, open one','by','UBOB','at',1700000000)) \
+             WHERE id=$1",
+        )
+        .bind(prompt_id)
+        .execute(&pool)
+        .await?;
+        assert!(show_prompt_outcome(&state, &loaded_install, prompt_id).await?);
+        {
+            let recorded = calls.lock().await;
+            let update = recorded
+                .iter()
+                .rev()
+                .find(|(m, _)| m == "chat.update")
+                .expect("outcome chat.update");
+            let body: Value = serde_json::from_str(&update.1)?;
+            assert_eq!(body["channel"], "CCHAN1");
+            assert_eq!(body["ts"], card_ts);
+        }
+
+        // 4. Re-asking after settlement returns Asked::Settled and posts nothing.
+        let settled = ask_in_thread(
+            &pool,
+            &loaded_install,
+            "CCHAN1",
+            "1700.0001",
+            "UBOB",
+            invocation,
+            &result,
+            "https://foundry.tryhamster.dev/#chief",
+        )
+        .await?;
+        assert_eq!(settled, Asked::Settled);
+        {
+            let recorded = calls.lock().await;
+            let posts = recorded
+                .iter()
+                .filter(|(m, _)| m == "chat.postMessage")
+                .count();
+            assert_eq!(posts, post_count_after_first);
+        }
+
+        // 5. Old app version falls back to plain numbered text with inline short preface.
+        sqlx::query("UPDATE chat_installs SET app_version=1 WHERE id=$1")
+            .bind(install_id)
+            .execute(&pool)
+            .await?;
+        let old_install = install(&state, install_id)
+            .await?
+            .expect("old install loaded");
+        let old_invocation = Uuid::new_v4();
+        let fallback = ask_in_thread(
+            &pool,
+            &old_install,
+            "CCHAN1",
+            "1700.0002",
+            "UBOB",
+            old_invocation,
+            &result,
+            "https://foundry.tryhamster.dev/#chief",
+        )
+        .await?;
+        match fallback {
+            Asked::Text(rendered) => {
+                assert!(rendered.contains("Deploy finished on staging"));
+                assert!(rendered.contains("1. Yes, open one"));
+                assert!(rendered.contains("2. No, skip for now"));
+            }
+            other => panic!("expected Asked::Text fallback for old app version, got {other:?}"),
+        }
+        Ok(())
+    })
+    .await
+}
+
 mod burst;

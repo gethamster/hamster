@@ -1267,7 +1267,7 @@ pub(crate) async fn channel_requests(
     .await?;
     context.conversation_id = Some(id);
     capture_native_inputs(state, &context, &conversation).await?;
-    Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state!='resolved' AND {} ORDER BY i.input_request_id",questions::open()))
+    Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND {} ORDER BY i.input_request_id",questions::open()))
         .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
 }
 
@@ -1292,7 +1292,7 @@ pub(crate) async fn channel_requests_from_history(
     .await?;
     context.conversation_id = Some(id);
     capture_native_inputs_from_history(state, &context, &conversation, history, false).await?;
-    Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state!='resolved' AND {} ORDER BY i.input_request_id",questions::open()))
+    Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND {} ORDER BY i.input_request_id",questions::open()))
         .bind(id).bind(session).fetch_all(&state.pool).await?)
 }
 
