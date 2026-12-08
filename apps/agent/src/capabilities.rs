@@ -157,7 +157,9 @@ where
                             crate::delivery_tools::marker(name).unwrap_or(capability)
                         )
                     );
-                    if name == "delivery_run" {
+                    if name == "search_web" {
+                        crate::web_research::search(&client, args, ctx.abort().clone()).await
+                    } else if name == "delivery_run" {
                         crate::delivery_run::execute(client, serde_json::from_value(args)?).await
                     } else if name == "coding_session" {
                         crate::coding::supervise(client, serde_json::from_value(args)?).await
@@ -236,7 +238,9 @@ where
                         crate::redaction::model_value(result)
                     })
                 })
-                .map_err(crate::redaction::error)
+                .map_err(|error| {
+                    crate::redaction::error(crate::web_research::recovery(name, error))
+                })
             })
         }),
     );
@@ -418,8 +422,8 @@ pub enum ToolScope {
 /// [`native_tools`] for a dynamic definition. Adam evaluates a definition before every
 /// model call, so the Studio lookup a thread minion needs is kept in the definition's memo
 /// for `scope` and is not repeated on each call. Chief's catalog is offline and is built
-/// again each time: it reads only the session's identity, so it stays byte-identical for a
-/// conversation.
+/// again each time. Its catalog stays stable except that a permanent page-origin
+/// refusal removes page fetching for the remainder of the member's turn.
 pub async fn native_tools_for(
     ctx: &adam::DynamicResolveContext,
     auth: &SessionAuthContext,
@@ -427,7 +431,9 @@ pub async fn native_tools_for(
     groups: Capabilities,
 ) -> anyhow::Result<DynamicToolResult> {
     if !crate::minion::thread_minion() {
-        return native_tool_definitions(auth, groups, None);
+        let mut tools = native_tool_definitions(auth, groups, None)?;
+        crate::web_research::guard_fetch(&mut tools, ctx).await?;
+        return Ok(tools);
     }
     let turn = match scope {
         ToolScope::Session => None,
@@ -445,7 +451,9 @@ pub async fn native_tools_for(
         })
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    native_tool_definitions(auth, groups, serde_json::from_value(permitted)?)
+    let mut tools = native_tool_definitions(auth, groups, serde_json::from_value(permitted)?)?;
+    crate::web_research::guard_fetch(&mut tools, ctx).await?;
+    Ok(tools)
 }
 
 /// A thread minion's exact binding, read from Studio. `None` for Chief, whose catalog
@@ -1072,6 +1080,63 @@ mod dream_tests {
 #[cfg(test)]
 mod chief_catalog_tests {
     use super::*;
+
+    #[test]
+    fn chief_web_fetch_refusal_removes_fetch_and_keeps_search() {
+        let auth = SessionAuthContext {
+            authenticator: "studio-service".into(),
+            principal_type: "service".into(),
+            principal_id: "studio".into(),
+            subject: None,
+            issuer: None,
+            attributes: Default::default(),
+        };
+        let catalog = || {
+            native_tool_definitions(&auth, Capabilities::new([ToolGroup::Research]), None).unwrap()
+        };
+        let mut messages = vec![adam_protocol::ModelMessage::user_text(
+            "Latest Rust release?",
+        )];
+        let mut tools = catalog();
+        crate::web_research::guard_refused_fetch(
+            &mut tools,
+            crate::web_research::fetch_refused(&messages),
+        );
+        let DynamicToolResult::Map(initial) = tools else {
+            panic!("tool map")
+        };
+        assert!(initial.contains_key("fetch_url"));
+        messages.push(adam_protocol::ModelMessage::Tool {
+            content: vec![adam_protocol::ToolContentPart::ToolResult {
+                tool_call_id: "refused".into(), tool_name: "fetch_url".into(),
+                output: adam_protocol::ToolResultOutput::ErrorText {
+                    value: "That URL did not come from this conversation. Use a link from the member, search results or a page already read.".into(),
+                }, provider_options: None,
+            }], provider_options: None,
+        });
+        let mut tools = catalog();
+        crate::web_research::guard_refused_fetch(
+            &mut tools,
+            crate::web_research::fetch_refused(&messages),
+        );
+        let DynamicToolResult::Map(guarded) = tools else {
+            panic!("tool map")
+        };
+        assert!(!guarded.contains_key("fetch_url"));
+        assert!(guarded.contains_key("search_web"));
+        messages.push(adam_protocol::ModelMessage::user_text(
+            "Read https://www.rust-lang.org/",
+        ));
+        let mut tools = catalog();
+        crate::web_research::guard_refused_fetch(
+            &mut tools,
+            crate::web_research::fetch_refused(&messages),
+        );
+        let DynamicToolResult::Map(next_turn) = tools else {
+            panic!("tool map")
+        };
+        assert!(next_turn.contains_key("fetch_url"));
+    }
 
     /// Foundry, 2026-12-02: Chief called team_progress on a thread it had just opened and
     /// Studio refused it, since only a thread's own delivery holds `team.progress`. Chief's
