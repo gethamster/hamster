@@ -652,7 +652,7 @@ export function threadCard(data, meta) {
     previewUrl: list(source.previews).map(object).map(item => text(item.url)).find(url => studioOrigin && isStudioUrl(url, studioOrigin)) ?? "",
     change,
     changes,
-    approvals: { submit: text(approval.submit_change), approve: text(approval.approve_change), ask: text(approval.ask_for_changes) },
+    approvals: { submit: text(approval.submit_change), approve: text(approval.approve_change) },
     media: mediaFromMeta(meta, studioOrigin),
     // Every item the thread holds, which the card shows only some of (Studio sends at most eight in `_meta`).
     mediaCount: {
@@ -662,7 +662,7 @@ export function threadCard(data, meta) {
   };
 }
 
-/** The thread card's words for the change review and the composer, in one place. */
+/** The thread card's words for the change review and its notes, in one place. */
 export const THREAD_WORDS = {
   delivered: "Delivered",
   media: (images, videos) => [images > 0 && `${images} ${images === 1 ? "image" : "images"}`, videos > 0 && `${videos} ${videos === 1 ? "video" : "videos"}`].filter(Boolean).join(" · "),
@@ -692,21 +692,11 @@ export const THREAD_WORDS = {
   showMedia: "Show the media",
   changes: "Changes",
   moreFiles: count => `${count} more ${count === 1 ? "file" : "files"} in Hamster`,
-  message: "Message the thread",
-  messageHelp: "The thread's agent takes this as its next instruction.",
-  messagePlaceholder: "What should the agent do next?",
-  ask: surfaceWords.ask,
   askHelp: "Sends your request to the thread's Chief.",
-  askPlaceholder: "What should change?",
-  send: "Send",
-  sending: "Sending…",
-  sent: "Sent to the thread.",
-  asked: "Chief has your request.",
   closed: { blocked: "This thread is blocked. Open it in Hamster to continue.", failed: "This thread failed. To retry it, ask in this chat.", merged: "This change is merged.", stopped: "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief." },
   answerFirst: "To answer a question, reply in this chat.",
   chatCantRun: "This chat couldn’t run that. Review it in Hamster.",
   refused: "Hamster couldn’t do that. Review it in Hamster.",
-  notSent: "Your message wasn’t sent. Try again.",
 };
 
 /** What the change asks of this person next: `act` (submit or approve) when they can do it here, else `note`, the
@@ -814,22 +804,19 @@ export function changesSaidMerged(card) {
   return changesMerged(card) && card.stage === "Merged";
 }
 
-/** How the person can reach the thread from its card: `message` (its delivery agent takes the next instruction:
- * `message threads/<id>`), `ask` (a finished thread: the person's own message goes to the thread's Chief, as Studio's
- * composer sends it; Chief may decline the follow-up), `closed` (blocked, failed or stopped: no message here, with
- * `note`), or none while a question waits for its answer or the thread hasn't started. A stopped or failed thread's open
- * question waits for nobody: Studio refuses its answer (`team_work.rs` team.answer), for good once stopped and until a
- * retry once failed, and no longer asks for one (`team_work/attention.rs` `derive`). A failed or stopped thread whose
- * change is merged says so and asks for no retry: a member may approve a change whose session failed, and a merge ends
- * the work of the thread that made it (`team_work.rs` `end_merged_in_tx`, which stops it). Studio has no retry
- * control for a failed thread; the chat's agent retries it (`create threads/<id>/deliveries/<id>/retries`). */
-export function threadComposer(card) {
-  if (card.work === "failed" || card.work === "stopped") return { mode: "closed", note: changesMerged(card) ? THREAD_WORDS.closed.merged : THREAD_WORDS.closed[card.work] };
-  if (card.openQuestions.length) return { mode: "", note: THREAD_WORDS.answerFirst };
-  if (["queued", "running", "waiting", "ready"].includes(card.work)) return { mode: "message", note: "" };
-  if (card.work === "completed") return { mode: "ask", note: "" };
-  if (card.work === "blocked") return { mode: "closed", note: THREAD_WORDS.closed.blocked };
-  return { mode: "", note: "" };
+/** What the card says about reaching the thread, or nothing. A question waiting for its answer is answered in the chat
+ * (`update threads/<id>/questions/<id>`, which the host's agent can call). Blocked, failed or stopped work says why it
+ * takes no message here. A stopped or failed thread's open question waits for nobody: Studio refuses its answer
+ * (`team_work.rs` team.answer), for good once stopped and until a retry once failed, and no longer asks for one
+ * (`team_work/attention.rs` `derive`). A failed or stopped thread whose change is merged says so and asks for no retry:
+ * a member may approve a change whose session failed, and a merge ends the work of the thread that made it
+ * (`team_work.rs` `end_merged_in_tx`, which stops it). Studio has no retry control for a failed thread; the chat's agent
+ * retries it (`create threads/<id>/deliveries/<id>/retries`). */
+export function threadNote(card) {
+  if (card.work === "failed" || card.work === "stopped") return changesMerged(card) ? THREAD_WORDS.closed.merged : THREAD_WORDS.closed[card.work];
+  if (card.openQuestions.length) return THREAD_WORDS.answerFirst;
+  if (card.work === "blocked") return THREAD_WORDS.closed.blocked;
+  return "";
 }
 
 export function threadsCard(data) {
@@ -1134,7 +1121,7 @@ export function cancelledCaptureContext(card) {
  * a host may turn any result into a rejection, so a host refusal is no verdict until the re-read says so. A refusal
  * that retrying can't help links `studioUrl`, the decision's Studio page, and the card offers that instead. A host
  * error that carries none of Studio's JSON never reached Studio, so it can be retried. The thread card's change actions
- * (submit_change, approve_change, ask_for_changes) share it with their own `words` (`chatCantRun`, `refused`). */
+ * (submit_change, approve_change) share it with their own `words` (`chatCantRun`, `refused`). */
 export function decideOutcome(result, studioUrl = "", words = CARD_WORDS) {
   const error = object(object(object(result).structuredContent).error);
   const code = typeof error.code === "string" ? error.code : "";
@@ -1175,16 +1162,6 @@ export function settleChangeOutcome(outcome, read, action) {
   if (outcome.done || !read) return outcome;
   if (changeStep(read.change).act === action) return { ...outcome, retry: true, calm: true, studioUrl: undefined };
   return PAST_STEP[action].includes(read.change?.state) ? { done: true, message: "", retry: false, refresh: false } : outcome;
-}
-
-/** The start of Studio's refusal of `ask_for_changes` when the message was already posted as the person's comment
- * (`system_mcp/mcp_apps.rs` `ChangeAction::outcome`). The refusal carries no flag for it, so its sentence tells. The
- * thread page gets the same fact as `stored` on its command answer, and takes the message as sent. */
-const COMMENT_POSTED = "Your message was posted on the thread as your comment.";
-
-/** Whether a refused ask says its message was posted anyway: sending it again would post it twice. */
-export function commentPosted(outcome) {
-  return !outcome.done && outcome.message.startsWith(COMMENT_POSTED);
 }
 
 /** The decide_proposal operation for an Accept or Reject click. A retry of the same intent reuses the pending one, so

@@ -75,10 +75,11 @@ pins), then its configured provider, then its registered name (`registered_kind`
   Thread events still carry no images (`events/observe.rs` `thread_payload`, test
   `a_delivered_thread_payload_links_its_pull_request_and_preview_never_its_images`).
 - **A person's actions are card-only.** `decide_proposal` and the change actions (`ChangeAction`: submit, approve,
-  ask for changes) are app-only tools (`"visibility": ["app"]`), listed only where `decides` holds. Studio can't see
+  ask for changes, which no card calls now) are app-only tools (`"visibility": ["app"]`), listed only where `decides` holds. Studio can't see
   who clicked, so each also spends a one-time approval that `show_thread` mints and hands only to the card in
   widget-only `_meta`: submit and approve for the change's open step only, bound to the person, change and head; ask
-  for changes for a completed thread (`mcp_apps/approvals.rs` `for_card`, `APPROVAL_META`). The card draws Submit or
+  for changes for a completed thread, which the card no longer uses (`mcp_apps/approvals.rs` `for_card`,
+  `APPROVAL_META`). The card draws Submit or
   Approve only while it holds that step's approval (`../mcp-apps-cards.mjs` `changeAct`), so a failed mint or a host
   that drops `_meta` shows the change's Studio page, never a button Studio refuses. Never give the model a path
   to these.
@@ -102,6 +103,7 @@ Every card follows these. `#dev/components` shows every card state and the real 
 - The status pill sits beside the title, on its first line.
 - Pills and affordances carry the information, not prose.
 - Expand is a small icon button at the top right, on the title's first line, never in the button row.
+- Cards hold no text fields: the host's own message box is the only place to type.
 - At most two actions inline, primary first; Capture's question options allow three (see Decisions).
 - One filled primary; any other action is outline.
 - Buttons are pills; chips and tags are not.
@@ -127,12 +129,10 @@ Each is real today; say so on the flow screen it affects rather than hiding it.
   merged.
 - **Text agents can't submit or approve:** the change actions are app-only and listed only for pinned card hosts
   (test `mcp_apps::tests::mcp_apps_surface_is_gated`).
-- **Revising after delivery needs a new thread:** a follow-up to a completed thread is refused for the delivery
-  agent (`team_work.rs` `queue_follow_up`); Ask for changes after delivery reaches Chief instead
-  (`server.rs` `change_now`, `ChangeRequest::Ask` sends a member message, `integrations/delivery.rs` routes it). Chief
-  may still refuse to start the follow-up: delegation is refused (409) while the member has several active
-  connected clients in the project (`team_work.rs` `delegate_in`), so the card says only "Chief has your request."
-  (`../mcp-apps-cards.mjs` `THREAD_WORDS.asked`).
+- **Revising after delivery needs Hamster:** a follow-up to a completed thread is refused for the delivery agent
+  (`team_work.rs` `queue_follow_up`, and `message threads/<id>` answers `conflict`), and Ask for changes, which reaches
+  Chief, is app-only (`ask_for_changes`) and has no field in the card, so the host's agent can't send it. The card's
+  route is Open in Hamster.
 - **A pull request merged on github.com isn't announced:** only Studio's own approve marks the threads that link it
   as changed (`source/changes.rs`, `team_work.rs` `touch_linking`); the events sweep reads only threads and Our Git
   submissions that moved (`events/store.rs` `changed_threads`).

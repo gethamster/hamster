@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import {
   captureActivity, captureContext, cancelledCaptureContext, CAPTURE_WORDS, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
   cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, expandsInPlace, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
-  changeAct, changeRows, changeStep, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
-  captureStudioUrl, settleChangeOutcome, commentPosted, changeEvidence, mediaFromMeta, memberVideoUrl, pictureSource, previewToLoad,
+  changeAct, changeRows, changeStep, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadNote, threadMeta, threadProgress,
+  captureStudioUrl, settleChangeOutcome, changeEvidence, mediaFromMeta, memberVideoUrl, pictureSource, previewToLoad,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -583,9 +583,9 @@ test("without a change, a thread still at work offers Studio first, then its pul
 
 test("the change's one-time approval comes only from widget-only data, for the tool it names", () => {
   const withApproval = approval => cardModel("thread", { structuredContent: { threadId: DOC, sourceChange: change("pending"), approval: "model-visible" }, _meta: { "supabuild/approval": approval }, isError: false });
-  assert.deepEqual(withApproval({ approve_change: "card-only", ask_for_changes: "ask-only" }).approvals, { submit: "", approve: "card-only", ask: "ask-only" });
-  assert.deepEqual(withApproval(undefined).approvals, { submit: "", approve: "", ask: "" });
-  assert.deepEqual(delivered(change("available"), {}, {}).approvals, { submit: "", approve: "", ask: "" });
+  assert.deepEqual(withApproval({ approve_change: "card-only", ask_for_changes: "ask-only" }).approvals, { submit: "", approve: "card-only" });
+  assert.deepEqual(withApproval(undefined).approvals, { submit: "", approve: "" });
+  assert.deepEqual(delivered(change("available"), {}, {}).approvals, { submit: "", approve: "" });
 });
 
 test("no approval, no button: a step the card holds no approval for offers the change in Studio instead", () => {
@@ -596,30 +596,30 @@ test("no approval, no button: a step the card holds no approval for offers the c
   assert.equal(changeAct(delivered(change("available"))), "submit");
 });
 
-test("the card's composer: an open thread's agent takes a message, a finished one sends Chief the request, others point to Studio", () => {
-  const at = (state, extra = {}) => threadComposer(delivered(null, { state, ...extra }));
-  for (const state of ["queued", "running", "waiting", "ready"]) assert.deepEqual(at(state), { mode: "message", note: "" });
-  assert.deepEqual(at("completed"), { mode: "ask", note: "" });
-  assert.deepEqual(at("blocked"), { mode: "closed", note: "This thread is blocked. Open it in Hamster to continue." });
-  assert.deepEqual(at("failed"), { mode: "closed", note: "This thread failed. To retry it, ask in this chat." });
+test("the thread card holds no message box: it says only why a waiting, blocked, failed or stopped thread takes no message here", () => {
+  const at = (state, extra = {}) => threadNote(delivered(null, { state, ...extra }));
+  for (const state of ["queued", "running", "waiting", "ready"]) assert.deepEqual(at(state), "");
+  assert.deepEqual(at("completed"), "");
+  assert.deepEqual(at("blocked"), "This thread is blocked. Open it in Hamster to continue.");
+  assert.deepEqual(at("failed"), "This thread failed. To retry it, ask in this chat.");
   // A member stopped it for good: its delivery agent takes no messages, and it isn't a thread that hasn't started. Studio's
   // own composer still sends a message to Chief (`integrations/delivery.rs` `dispatch_as`), which the card can't.
-  assert.deepEqual(at("stopped"), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief." });
-  assert.deepEqual(at("running", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "", note: "To answer a question, reply in this chat." });
+  assert.deepEqual(at("stopped"), "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief.");
+  assert.deepEqual(at("running", { questions: [{ id: "q1", question: "Which?", answer: null }] }), "To answer a question, reply in this chat.");
   // Stopping leaves the question open but Studio no longer asks for its answer (`team_work/attention.rs::derive`)
   // and refuses one (`team_work.rs` team.answer), so the card doesn't invite a reply.
-  assert.deepEqual(at("stopped", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief." });
+  assert.deepEqual(at("stopped", { questions: [{ id: "q1", question: "Which?", answer: null }] }), "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief.");
   // Failed work refuses the answer too, until a retry requeues it, so the card points to the retry instead.
-  assert.deepEqual(at("failed", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread failed. To retry it, ask in this chat." });
+  assert.deepEqual(at("failed", { questions: [{ id: "q1", question: "Which?", answer: null }] }), "This thread failed. To retry it, ask in this chat.");
 
 test("a failed thread whose change is merged says so and asks for no retry", () => {
-  const at = (changes, extra = {}) => threadComposer(delivered(changes.length === 1 ? changes[0] : null, { state: "failed", sourceChanges: changes, ...extra }));
-  const merged = { mode: "closed", note: "This change is merged." };
-  const retry = { mode: "closed", note: "This thread failed. To retry it, ask in this chat." };
+  const at = (changes, extra = {}) => threadNote(delivered(changes.length === 1 ? changes[0] : null, { state: "failed", sourceChanges: changes, ...extra }));
+  const merged = "This change is merged.";
+  const retry = "This thread failed. To retry it, ask in this chat.";
   assert.deepEqual(at([change("merged", { mergeSha: "c".repeat(40) })]), merged);
   assert.deepEqual(at([change("merged", { provider: "github", id: "github:1:92" })]), merged);
   // A host that sends only the one change still reads it.
-  assert.deepEqual(threadComposer(delivered(change("merged"), { state: "failed" })), merged);
+  assert.deepEqual(threadNote(delivered(change("merged"), { state: "failed" })), merged);
   // Its open question waits for nobody, as on any failed thread.
   assert.deepEqual(at([change("merged")], { questions: [{ id: "q1", question: "Which?", answer: null }] }), merged);
   for (const state of ["available", "pending", "approved", "held"]) assert.deepEqual(at([change(state)]), retry, state);
@@ -627,8 +627,8 @@ test("a failed thread whose change is merged says so and asks for no retry", () 
   // Two repositories: both changes must be merged.
   assert.deepEqual(at([change("merged"), change("pending", { id: "submission:other" })]), retry);
   assert.deepEqual(at([change("merged"), change("merged", { id: "submission:other" })]), merged);
-  // Only a failed thread: a merged change on other work keeps that work's composer.
-  assert.deepEqual(threadComposer(delivered(change("merged"))), { mode: "ask", note: "" });
+  // Only a failed thread: a merged change on other work says nothing.
+  assert.deepEqual(threadNote(delivered(change("merged"))), "");
   assert.equal(changesMerged(delivered(null)), false);
 });
 });
@@ -645,9 +645,9 @@ test("a thread whose changes all merged says Merged once: its rows carry no pill
 });
 
 test("a thread stopped by its change's merge says the change merged; one a member stopped keeps the stopped line", () => {
-  const stopped = { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief." };
-  const merged = { mode: "closed", note: "This change is merged." };
-  const at = (changes, extra = {}) => threadComposer(delivered(changes.length === 1 ? changes[0] : null, { state: "stopped", sourceChanges: changes, ...extra }));
+  const stopped = "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief.";
+  const merged = "This change is merged.";
+  const at = (changes, extra = {}) => threadNote(delivered(changes.length === 1 ? changes[0] : null, { state: "stopped", sourceChanges: changes, ...extra }));
   assert.deepEqual(at([change("merged", { mergeSha: "c".repeat(40) })]), merged);
   assert.deepEqual(at([change("merged", { provider: "github", id: "github:1:92" })]), merged);
   assert.deepEqual(at([change("merged")], { questions: [{ id: "q1", question: "Which?", answer: null }] }), merged);
@@ -714,25 +714,6 @@ test("a refused Submit or Approve is done only when the re-read shows the change
   // No usable re-read, or a success: nothing to settle.
   assert.equal(settleChangeOutcome(conflict, null, "approve"), conflict);
   assert.equal(settleChangeOutcome(done, read("merged"), "approve"), done);
-});
-
-test("a refused message that Studio says was posted as a comment is told apart from one that posted nothing", () => {
-  const ask = recovery => decideOutcome({ structuredContent: { error: { code: "forbidden", recovery } }, isError: false }, CHANGE_URL("x"), { chatCantRun: THREAD_WORDS.chatCantRun, refused: THREAD_WORDS.notSent });
-  const server = readFileSync(new URL("../../server/src/system_mcp/mcp_apps.rs", import.meta.url), "utf8");
-  for (const posted of [
-    "Your message was posted on the thread as your comment. It was not sent to the running work because that needs execute access. Do not send it again.",
-    "Your message was posted on the thread as your comment. Access was refused after it was posted. Do not send it again.",
-  ]) {
-    assert.ok(server.includes(posted), "Studio still words the refusal this way");
-    assert.equal(commentPosted(ask(posted)), true);
-    assert.equal(ask(posted).message, posted, "the card shows Studio's own sentence");
-  }
-  for (const unposted of ["You need comment access on this thread.", "You need execute access on this thread.", "You do not have access to send this message."]) {
-    assert.ok(server.includes(unposted), "Studio still words the refusal this way");
-    assert.equal(commentPosted(ask(unposted)), false);
-  }
-  assert.equal(commentPosted(decideOutcome({ isError: false, structuredContent: {} }, "", THREAD_WORDS)), false);
-  assert.equal(commentPosted(decideOutcome(hostRefused(), "", THREAD_WORDS)), false);
 });
 
 test("get_guidance explains why each item applies and flags gaps", () => {
@@ -1131,4 +1112,14 @@ test("source card shapes connected repositories, disconnected fallback, safe URL
   assert.equal(disconnected.statusLabel, "Not connected");
   assert.equal(disconnected.actionLabel, "Connect GitHub");
   assert.equal(disconnected.studioUrl, "");
+});
+
+test("a card holds no text field: the host's own message box is the only place to type", () => {
+  const folder = new URL("./mcp-apps/", import.meta.url);
+  const sources = ["View.tsx", ...readdirSync(new URL("cards/", folder)).map(name => `cards/${name}`)].filter(name => /\.tsx$/.test(name));
+  assert.ok(sources.length > 5);
+  for (const name of sources) {
+    const source = readFileSync(new URL(name, folder), "utf8");
+    assert.doesNotMatch(source, /<(input|textarea|select)\b|contentEditable|SubmitField|role="(textbox|searchbox|combobox)"/, name);
+  }
 });
