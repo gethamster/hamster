@@ -67,6 +67,7 @@ pub(crate) static SOURCE: &[(&str, &[u8])] = kit_files![
     "skills/hamster-oss/references/setup.md",
     "skills/hamster-oss/references/thread-writing.md",
     "skills/hamster-oss/scripts/media.py",
+    "skills/hamster-oss/templates/evidence.html",
 ];
 
 /// Clients and their minimum versions, shared with `build_kit.py`.

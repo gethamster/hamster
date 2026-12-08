@@ -336,20 +336,21 @@ Follow up in the same conversation to carry on; do not open a second ask for the
   before/after numbers, send the chart itself, not a screenshot of it**: one `.html` file
   with its data inside, sent with its picture; keep screenshots for real UI. Name it by what it
   shows, never by its format
-  ([media](references/media.md#html-pages-for-charts-and-tables)). When uploading an `.html`
+  ([media](references/media.md#charts-tables-and-prototypes-as-live-views)). When uploading an `.html`
   page, upload a screenshot image first and pass `&poster=<imageMediaId>` on `create media`;
   without a poster at creation time, Slack shows only a link. For layout, copy, or
   message-format changes (such as Slack cards/threads, MCP client cards, or static UI copy)
   use the repository's existing browser-fixture pattern: headless Chromium mounting the
   real component with fixture API replies, without a running backend stack. Capture the
   same scenario on the base and change head and attach the before/after screenshots.
-  For Slack Block Kit, attach the rendered payload JSON plus a Block Kit preview image
-  when the repository has a renderer; otherwise attach the payload. A hand-written mockup
+  For Slack Block Kit, summarize the rendered payload in the evidence page, with a Block Kit
+  preview image when the repository has a renderer; keep payload JSON collapsed at the bottom.
+  A hand-written mockup
   may illustrate an idea but does not prove the changed component rendered
   ([media](references/media.md#lightweight-html-surface-mockups)).
-  Never screenshot test runner output (such as `cargo test` PNGs): keep test results as
-  text in the change description or a change comment (`changes/<changeId>/comments`), and
-  use screenshots only for visible UI changes or a visible downstream surface
+  Never screenshot test runner output (such as `cargo test` PNGs): show measured test
+  results in the evidence page as a chart or table, with raw logs optional and collapsed
+  at the bottom. Use screenshots for real UI or a visible downstream surface
   ([media](references/media.md#evidence-on-the-change-at-close-out)).
 - **Reach your developer yourself, never through Chief.** To ask the developer something, get
   their feedback or show them where the work stands, ask them in this session, and put progress
@@ -427,19 +428,22 @@ Follow up in the same conversation to carry on; do not open a second ask for the
    fixture with `rg --files -g '*.browser.mjs' -g '*playwright*'`, read its launch and
    screenshot options, and run the matching test against the real component with fixture
    API replies in headless Chromium. A missing local stack does not prevent this. Attach
-   before/after images; for runtime boundaries, attach the raw local test or smoke output
-   at the change's head with `media.py text` as the reference shows. Only the remaining
+   before/after images; for runtime boundaries, summarize the observed local test or smoke
+   results in the evidence page at the change's head, as the reference shows. Only the remaining
    check that truly requires a named live external service belongs under `Not checked here:`.
    These are kit instructions and hook reminders, not new Studio enforcement.
 
-   **This kit asks for more than the instance checks: every change that touches code or
-   configuration carries the real output of running it, as an item on the change.**
-   Screenshots for screens; for everything else the raw output of the test run, benchmark
-   or command, turned into an item with `media.py text`
-   ([media](references/media.md#2-backend-and-non-ui-changes)). Never only numbers or a pass
-   count in the description: attach the output they came from. Only prose, tests and lock
-   files need none. The instance may read "No evidence needed" for such a change; attach it
-   anyway. The session hooks remind you once, at the raise or at the end, and never refuse.
+   **Every change that touches code or configuration carries one designed evidence page.**
+   Start from [the reusable template](templates/evidence.html): a short headline of what
+   changed, key measured numbers in a chart or table, and real before/after screenshots
+   side by side where UI changed. Use one `.html` media item that follows the reader's
+   theme. Keep raw logs optional, collapsed at the bottom or omitted; they are never the
+   main evidence. Include the exact check command, tested revision, units and limitations.
+   Keep all data and images inside the page; use only allowed, pinned CDN chart libraries
+   ([media](references/media.md#designed-evidence-page)). Attach required screenshot pairs
+   separately too, so the existing instance evidence check can recognise them.
+   Only prose, tests and lock files need no item. The instance may read "No evidence needed";
+   attach the page anyway for code or configuration. The hooks remind once and never refuse.
    A change that touches what people see is refused when it brings no media, holds none and
    its description has no `Not checked here: <why>` line.
 
@@ -463,13 +467,13 @@ Follow up in the same conversation to carry on; do not open a second ask for the
      and headless Chromium, a component harness, or an already-running slot). Run the same
      scenario on base and head, enable screenshot output and inspect both captures. Wired
      UI also exercises its local runtime boundary. Slack Block Kit changes attach the
-     rendered payload JSON and the repository's preview image when available, otherwise
-     the payload; do not substitute a hand-written mockup.
+     payload summary and the repository's preview image in the evidence page when available;
+     keep payload JSON optional and collapsed at the bottom; do not substitute a hand-written mockup.
    - **Backend or non-UI changes:**
      - *Pure logic, human docs, comments, or internal refactors (not agent-facing skills or
-       prompts):* targeted unit or integration tests are enough. Put the exact command and
-       pass summary (plus a small before→after snippet if an output or contract changed) in
-       the change description or a change comment (`create changes/<changeId>/comments?key=<key>`).
+       prompts):* targeted unit or integration tests are enough. For code, show the measured
+       results, exact command and any changed output in the designed evidence page.
+       For human docs or comments alone, a check summary in the description is enough.
      - *Crosses a runtime boundary* (HTTP/MCP routes, auth/permissions, logging/stdout
        format, DB/migrations, Slack/webhooks, nginx/proxy, background jobs/sync):
        **non-negotiable before raising** — boot the compiled binary or local stack (e.g.
@@ -477,8 +481,8 @@ Follow up in the same conversation to carry on; do not open a second ask for the
        changed path (real HTTP/MCP/DB/proxy calls), and include the real observed output
        (captured JSON log lines, HTTP response headers/body, DB query/state, live proxy
        output, or a downstream surface screenshot) on the thread/change before raising.
-       Attach the raw test or smoke output with `media.py text` at the change's head;
-       rerun the affected check and attach fresh output when that head changes.
+       Summarize those observations in the designed evidence page at the change's head;
+       rerun the affected check and refresh the page when that head changes.
        - **Not valid blockers:** "I didn't start Postgres/Docker", "the local stack wasn't
          already running", or "unit tests already cover this" do **not** excuse skipping
          the live check.
