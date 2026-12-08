@@ -460,7 +460,9 @@ fn take_selected_output(request: &mut ModelRequest) -> Option<u64> {
     if options.is_empty() {
         request.provider_options = None;
     }
-    if let Some(provider) = selected.get("webSearch").and_then(Value::as_str)
+    if request.tools.iter().any(
+        |tool| matches!(tool, adam::model::ToolSpec::Function { name, .. } if name == "search_web"),
+    ) && let Some(provider) = selected.get("webSearch").and_then(Value::as_str)
         && let Some(tool) = crate::web_research::native_tool(provider, true)
     {
         request.tools.retain(|tool| !matches!(tool, adam::model::ToolSpec::Function { name, .. } if name == "search_web"));
@@ -1085,6 +1087,14 @@ mod tests {
                 ),
                 ..ModelRequest::default()
             };
+            let mut tool_free = request.clone();
+            tool_free.tools.clear();
+            apply_selected_output(&mut tool_free);
+            assert!(
+                tool_free.tools.is_empty(),
+                "{provider}: utility calls must stay tool-free"
+            );
+            assert!(tool_free.provider_options.is_none());
             apply_selected_output(&mut request);
             assert!(request.provider_options.is_none());
             assert_eq!(
