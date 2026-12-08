@@ -9,6 +9,8 @@ pub(crate) struct Selection {
     /// connection (`openai-compatible`). Absent for every fixed-host provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
     /// The window the model advertises; absent when no catalog advertises one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window_tokens: Option<u64>,
@@ -36,7 +38,10 @@ impl Selection {
             "openai" => "openai.responses",
             "anthropic" => "anthropic.messages",
             "chatgpt" => "codex.responses",
-            // The agent calls an OpenAI-compatible server through OpenAI's Chat Completions model.
+            // The connection names its wire API; older connections default to Chat Completions.
+            "openai-compatible" if self.transport.as_deref() == Some("responses") => {
+                "openai.responses"
+            }
             "openai-compatible" => "openai.chat",
             _ => "google.vertex.chat",
         }
@@ -150,7 +155,9 @@ pub(super) fn hosted_provider_unusable_reason(
     if !hosted_transport()? {
         return Ok(None);
     }
-    if !matches!(library, "openrouter" | "tuara" | "openai" | "anthropic") {
+    if !matches!(library, "openrouter" | "tuara" | "openai" | "anthropic")
+        && !(library == "openai-compatible" && endpoints::enabled())
+    {
         return Ok(Some(
             HostedProviderUnusableReason::ProviderNotSupportedOnHostedTransport,
         ));
@@ -293,8 +300,19 @@ pub(super) async fn for_scope(
         return Err(reason.error());
     }
     let provider = compatible(&library).ok_or(AppError::Forbidden)?;
+    let config: Value = row.get("public_config");
+    let transport = if library == "openai-compatible" {
+        let models = endpoints::configured_models(&config)?;
+        if !models.is_empty() && !models.iter().any(|entry| entry["id"] == model) {
+            return Err(invalid(
+                "The selected model is no longer configured for this endpoint. Choose a model in Settings.",
+            ));
+        }
+        Some(endpoints::transport(&config)?.to_owned())
+    } else {
+        None
+    };
     let base_url = if library == "openai-compatible" {
-        let config: Value = row.get("public_config");
         let endpoint = config["endpoint"].as_str().unwrap_or_default();
         Some(
             system_provider_library::sandbox_base_url(
@@ -309,6 +327,7 @@ pub(super) async fn for_scope(
     Ok(Some(Selection {
         provider: provider.into(),
         base_url,
+        transport,
         context_window_tokens: None,
         model_id: model,
         connection_id: row.get("connection_id"),
@@ -395,6 +414,16 @@ pub(crate) async fn native(
     }
     let (mut selection, work, personal) = selected_with_scope(state, context).await?;
     if let Some(selected) = &mut selection {
+        if selected.provider == "openai-compatible"
+            && (hosted_transport()? || selected.transport.as_deref() == Some("responses"))
+        {
+            if args["endpointCapable"] != true {
+                return Err(invalid(
+                    "This agent cannot use the selected endpoint yet. Choose another model until the instance is updated.",
+                ));
+            }
+            endpoints::require().await?;
+        }
         selected.context_window_tokens =
             super::catalog::advertised_window(&selected.provider, &selected.model_id).await;
         let applied = resolve_reasoning(

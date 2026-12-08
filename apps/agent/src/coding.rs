@@ -1438,7 +1438,7 @@ async fn delivery_model(client: &StudioClient) -> anyhow::Result<Value> {
     let answer = client
         .execute(
             "model.selection",
-            json!({"role":"delivery","model":packaged.clone(),"webSearchCapable":true}),
+            json!({"role":"delivery","model":packaged.clone(),"webSearchCapable":true,"endpointCapable":true}),
         )
         .await
         .context("The Delivery model could not be read")?;

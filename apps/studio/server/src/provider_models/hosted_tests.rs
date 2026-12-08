@@ -10,6 +10,143 @@ struct Credentials {
     revoke: Option<sqlx::PgPool>,
     delay: bool,
 }
+
+struct EndpointCredential;
+#[async_trait::async_trait]
+impl Source for EndpointCredential {
+    async fn resolve(
+        &self,
+        _: &str,
+        _: &str,
+        keys: &[String],
+        _: u64,
+    ) -> Result<std::collections::HashMap<String, ProviderCredentialValue>, tonic::Status> {
+        assert_eq!(keys, &["OPENAI_API_KEY"]);
+        Ok([(
+            "OPENAI_API_KEY".into(),
+            ProviderCredentialValue {
+                value: "endpoint-fixture-key".into(),
+                expiration_time: None,
+            },
+        )]
+        .into())
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_instance_endpoint_claim_is_capability_gated_and_uses_current_connection()
+-> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("endpoint_claim", 8).await?;
+    let result = endpoint_claim(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+
+async fn endpoint_claim(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use axum::http::StatusCode;
+    let claims = Claims::new(pool.clone()).await?;
+    // The same registry selection machinery must authorize instance endpoints.
+    sqlx::query("UPDATE provider_connections SET library_id='openai-compatible',slot='openai',scope='instance',owner_user_id=NULL,public_config=$2 WHERE id=$1")
+        .bind(claims.provider).bind(json!({"endpoint":"https://models.example/v1","transport":"chat","models":"fixture-model"})).execute(&pool).await?;
+    sqlx::query("UPDATE provider_model_defaults SET scope='instance',owner_user_id=NULL,model_id='fixture-model' WHERE connection_id=$1")
+        .bind(claims.provider).execute(&pool).await?;
+    *credentials::TEST_SOURCE.lock().unwrap() = Some(std::sync::Arc::new(EndpointCredential));
+    unsafe {
+        std::env::set_var("STUDIO_OPENAI_COMPATIBLE_ENDPOINTS", "1");
+        std::env::remove_var("STUDIO_VERTEX_BROKER_URL");
+    }
+    // No broker advertisement: a connection never appears merely because rollout is set.
+    assert!(!endpoints::available().await);
+    let actor: Uuid = serde_json::from_value(claims.scope["actorId"].clone())?;
+    assert!(
+        settings_for(&claims.state, actor, true).await?["connections"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let broker = tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new().route("/capabilities", axum::routing::post(|| async {
+            axum::Json(json!({"openaiCompatible":{"transports":["chat","responses"],"publicAddressesOnly":true}}))
+        }))).await.unwrap();
+    });
+    unsafe {
+        std::env::set_var("STUDIO_VERTEX_BROKER_URL", origin);
+    }
+    assert!(endpoints::available().await);
+    save_default(
+        &claims.state,
+        actor,
+        true,
+        Save {
+            scope: "instance".into(),
+            role: "system".into(),
+            connection_id: Some(claims.provider),
+            model_id: Some("fixture-model".into()),
+        },
+    )
+    .await?;
+    assert_eq!(
+        settings_for(&claims.state, actor, true).await?["connections"][0]["usable"],
+        true
+    );
+    assert_eq!(
+        catalog_for(&claims.state, actor, claims.provider).await?["models"][0]["id"],
+        "fixture-model"
+    );
+    for (transport, route) in [("chat", "openai.chat"), ("responses", "openai.responses")] {
+        sqlx::query("UPDATE provider_connections SET public_config=jsonb_set(public_config,'{transport}',$2::jsonb) WHERE id=$1")
+            .bind(claims.provider).bind(json!(transport)).execute(&pool).await?;
+        let request = json!({"scope":claims.scope,"hostedBroker":true,"callId":Uuid::new_v4(),"requestHash":if transport=="chat" {"a".repeat(64)}else{"c".repeat(64)},"provider":route,"modelId":"fixture-model","inputBytes":500,"requestedOutputTokens":100});
+        let receipt = budgets::try_execute(&claims.state, "budget.reserve", &request)
+            .await?
+            .unwrap();
+        assert!(receipt.get("provider_credential").is_none());
+        let mut claim = json!({"tenant_id":claims.tenant,"permit":receipt["callPermit"],"route":route,"model_id":"fixture-model","wire_sha256":"b".repeat(64),"input_bytes":600,"max_output_tokens":100});
+        let refused = http(
+            &claims.app,
+            "/internal/models/claim",
+            claim.clone(),
+            Some(BROKER_AUTHORITY),
+            "",
+            "",
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert!(!claims.claimed(&receipt).await?);
+        claim["endpoint_capable"] = json!(true);
+        let accepted = http(
+            &claims.app,
+            "/internal/models/claim",
+            claim.clone(),
+            Some(BROKER_AUTHORITY),
+            "",
+            "",
+        )
+        .await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let lease = body(accepted).await;
+        assert_eq!(lease["provider_endpoint"], "https://models.example/v1");
+        assert_eq!(lease["provider_credential"], "endpoint-fixture-key");
+        assert_eq!(
+            http(
+                &claims.app,
+                "/internal/models/claim",
+                claim,
+                Some(BROKER_AUTHORITY),
+                "",
+                ""
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    broker.abort();
+    Ok(())
+}
 #[async_trait::async_trait]
 impl Source for Credentials {
     async fn resolve(

@@ -14,6 +14,8 @@ pub(crate) struct ClaimRequest<'a> {
     pub max_output_tokens: u64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub web_search_capable: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub endpoint_capable: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -38,6 +40,9 @@ pub(crate) struct Lease {
     pub max_output_tokens: u64,
     #[serde(default)]
     pub provider_credential: Option<ProviderCredential>,
+    /// Comes only from the authenticated Studio claim, never the inference request.
+    #[serde(default)]
+    pub provider_endpoint: Option<String>,
     #[serde(default)]
     pub web_search: bool,
     /// Local marker retained after the usable key is removed from the stream lease.

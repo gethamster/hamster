@@ -71,6 +71,14 @@ pub(super) fn prepare(
             result.public.insert(field.id.into(), value.into());
         }
     }
+    if library == "openai-compatible" {
+        let config = serde_json::to_value(&result.public).map_err(|_| AppError::Forbidden)?;
+        let transport = crate::provider_models::endpoints::transport(&config)?;
+        if transport == "responses" && !crate::provider_models::endpoints::enabled() {
+            return Err(AppError::Invalid("This instance cannot use compatible Responses endpoints yet. Choose Chat Completions.".into()));
+        }
+        crate::provider_models::endpoints::configured_models(&config)?;
+    }
     match library {
         "claude-code" => {
             let token = input(values, "token")?;

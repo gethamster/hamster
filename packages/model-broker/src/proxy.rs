@@ -39,10 +39,13 @@ impl Broker {
         Router::new()
             .route("/healthz", get(|| async { StatusCode::OK }))
             .route("/readyz", get(ready))
+            .route("/capabilities", get(capabilities).post(capabilities))
+            .route("/endpoints/models", post(crate::endpoints::models))
             .route("/sessions/vertex", post(crate::sessions::issue))
             .route("/sessions/usage", post(crate::sessions::usage))
             .route("/sessions/decision", post(crate::decisions::decide))
             .route("/openai/v1/responses", post(openai))
+            .route("/openai/v1/chat/completions", post(openai_chat))
             .route("/openrouter/v1/chat/completions", post(openrouter))
             .route("/tuara/v1/chat/completions", post(tuara))
             .route("/anthropic/v1/messages", post(anthropic))
@@ -56,6 +59,18 @@ impl Broker {
 /// last refused file.
 async fn ready(State(broker): State<Broker>) -> axum::Json<Value> {
     axum::Json(broker.state().readiness())
+}
+async fn capabilities(
+    State(broker): State<Broker>,
+    headers: HeaderMap,
+) -> Result<axum::Json<Value>, StatusCode> {
+    let tenant = crate::sessions::tenant(&broker, &headers)?;
+    Ok(axum::Json(
+        serde_json::json!({"openaiCompatible": {"transports": ["chat", "responses"], "publicAddressesOnly": !tenant.binding.allow_loopback_endpoints}}),
+    ))
+}
+async fn openai_chat(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
+    execute(broker, "openai.chat", headers, bytes, None).await
 }
 async fn openai(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
     execute(broker, "openai.responses", headers, bytes, None).await
@@ -223,6 +238,10 @@ async fn admit(
         input_bytes: bytes.len() as u64,
         max_output_tokens: request.max_output,
         web_search_capable: web_search,
+        endpoint_capable: route == "openai.chat"
+            || headers
+                .get("x-model-endpoint-capable")
+                .is_some_and(|value| value == "1"),
     };
     // Nothing has reached the provider yet, so Studio being down (it restarts its single
     // replica on every rollout) is a retryable 503. A refusal denies, and so does a late
@@ -260,13 +279,37 @@ async fn admit(
     timing.bind(tenant.clone(), &lease);
     timing.stage("model.admission", admission_started);
     let admitted = async {
+        if lease.provider_endpoint.is_some()
+            && (!claim.endpoint_capable || lease.provider_credential.is_none())
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
         if web_search && !lease.web_search {
             return Err(StatusCode::FORBIDDEN);
         }
         validate_lease(&lease, &tenant, route, &request, bytes.len())
             .map_err(|_| StatusCode::FORBIDDEN)?;
         let connection = if let Some(credential) = &lease.provider_credential {
-            selected_connection(route, credential)?
+            if let Some(endpoint) = &lease.provider_endpoint {
+                if credential.0.is_empty()
+                    || credential.0.len() > 8192
+                    || !credential.0.bytes().all(|b| b.is_ascii_graphic())
+                {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                let allow_loopback = tenant.binding.allow_loopback_endpoints;
+                config::Connection {
+                    platform_funded: false,
+                    endpoint: crate::endpoints::target(endpoint, route, allow_loopback)
+                        .map_err(|_| StatusCode::FORBIDDEN)?,
+                    source: Arc::new(config::CredentialSource::Endpoint {
+                        key: credential.clone(),
+                        allow_loopback,
+                    }),
+                }
+            } else {
+                selected_connection(route, credential)?
+            }
         } else {
             tenant
                 .connection(
@@ -347,6 +390,12 @@ async fn admit(
     // is cancelled, the provider may have the request.
     let in_flight = std::sync::atomic::AtomicBool::new(false);
     let upstream = async {
+        let client = match &*source {
+            config::CredentialSource::Endpoint { allow_loopback, .. } => {
+                crate::endpoints::client(&endpoint, *allow_loopback).await?
+            }
+            _ => broker.client.clone(),
+        };
         let mut rejected: Option<Zeroizing<String>> = None;
         for _ in 0..2 {
             let credential_started = std::time::Instant::now();
@@ -356,7 +405,7 @@ async fn admit(
             timing.stage("model.credentials", credential_started);
             let upstream_started = std::time::Instant::now();
             in_flight.store(true, std::sync::atomic::Ordering::SeqCst);
-            let request = broker.client.post(&endpoint);
+            let request = client.post(&endpoint);
             let request = if route == "anthropic.messages"
                 && matches!(&*source, config::CredentialSource::Selected(_))
             {
