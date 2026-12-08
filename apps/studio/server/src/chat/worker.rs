@@ -2116,29 +2116,50 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             remember_deliveries(state, &install, &ask, link, &result).await?;
             let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
             let action = github_source_action(&result, grant.project_id, state.config.origin());
-            let extra_blocks = if buttons(&install)
+            let picker = if buttons(&install)
                 && install.provider.private_conversation(&ask.conversation)
             {
-                source_picker_for_reply(state, &grant, &result, state.config.origin())
-                    .await
-                    .map(|picker| super::card_render::source_picker_blocks(&picker))
-                    .unwrap_or_default()
+                source_picker_for_reply(state, &grant, &result, state.config.origin()).await
             } else {
-                Vec::new()
+                None
             };
             let text = format!("{}{}", answer(&result), media.text);
-            ask.post_once_with_extra(
+            let reply_action = if picker.is_some() {
+                None
+            } else {
+                action.as_ref()
+            };
+            ask.post_once_with(
                 state,
                 &install,
                 ask.state,
                 "answered",
                 &text,
                 &media.images,
-                action.as_ref(),
-                &extra_blocks,
+                reply_action,
                 project_cue.as_deref(),
             )
-            .await?
+            .await?;
+            // Post the interactive repository picker as its own follow-up card in the same
+            // DM thread so clicking Save updates only the picker card and never wipes Chief's reply.
+            if let Some(picker) = picker {
+                let blocks = super::card_render::source_picker_blocks(&picker);
+                let fallback_text = format!(
+                    "Select GitHub repositories for this project, or open Source settings: {}",
+                    picker.settings_url
+                );
+                if let Err(error) = super::slack::api::post_in_thread(
+                    &install.token,
+                    &ask.conversation,
+                    &ask.thread,
+                    &fallback_text,
+                    blocks,
+                )
+                .await
+                {
+                    tracing::warn!(%error, install = %install.id, "slack inline source picker not posted");
+                }
+            }
         }
         Some("failed") => {
             remember_deliveries(state, &install, &ask, link, &result).await?;
@@ -2466,13 +2487,19 @@ impl SourceSelectClick {
 }
 
 /// Handles a Slack "Save repositories" click on an inline `CardKind::Source` card.
-/// Always re-checks the clicking member's active link, org-scoped project membership,
-/// `git_write` / project source permission, and GitHub reach via [`crate::system_mcp::source::for_member`].
+/// Always re-checks that the interaction is in a private DM, verifies the clicking member's
+/// active link, org-scoped project membership, `git_merge` / project source permission, and
+/// GitHub reach via [`crate::system_mcp::source::for_member`].
 async fn source_select_click(
     state: &AppState,
     install: &Install,
     click: SourceSelectClick,
 ) -> AppResult<bool> {
+    // Defense-in-depth: inline Source pickers are DM-only; never mutate a shared channel message.
+    if !install.provider.private_conversation(&click.conversation) {
+        return Ok(false);
+    }
+
     let origin = state.config.origin().trim().trim_end_matches('/');
     let settings_url = crate::source::readiness::settings_url(origin, click.project_id);
 
@@ -2528,6 +2555,22 @@ async fn source_select_click(
         return Ok(true);
     }
 
+    if click.repositories.is_empty() {
+        let reason = format!(
+            "Select at least one repository, or open Source settings in {PRODUCT_NAME} to clear all repositories."
+        );
+        let blocks = super::card_render::source_error_blocks(&reason, &settings_url);
+        let _ = super::slack::api::update_blocks(
+            &install.token,
+            &click.conversation,
+            &click.message_ts,
+            &format!("Could not save project repositories. {reason}"),
+            blocks,
+        )
+        .await;
+        return Ok(true);
+    }
+
     let member = crate::system_mcp::source::Member {
         actor_id,
         org_id,
@@ -2545,11 +2588,10 @@ async fn source_select_click(
         Ok(_) => {
             let blocks =
                 super::card_render::source_saved_blocks(&click.repositories, &settings_url);
-            let plain = if click.repositories.is_empty() {
-                "Cleared project repositories.".to_owned()
-            } else {
-                format!("Saved project repositories: {}", click.repositories.join(", "))
-            };
+            let plain = format!(
+                "Saved project repositories: {}",
+                click.repositories.join(", ")
+            );
             let _ = super::slack::api::update_blocks(
                 &install.token,
                 &click.conversation,
@@ -2562,7 +2604,7 @@ async fn source_select_click(
         Err(error) => {
             let reason = match error {
                 AppError::Forbidden => {
-                    "You need Git write permission on this project to choose repositories."
+                    "You need Merge Git permission on this project to choose repositories."
                         .to_owned()
                 }
                 AppError::SourceGitHubReach(_) => {
@@ -2615,7 +2657,6 @@ fn ask_reply_fallback(
 }
 
 /// Posts an ask's answer into `thread`. A missing parent does not stay as a channel root.
-#[allow(clippy::too_many_arguments)]
 async fn post_ask(
     install: &Install,
     conversation: &str,
@@ -2623,21 +2664,13 @@ async fn post_ask(
     text: &str,
     images: &[super::media::Image],
     action: Option<&super::slack::AskActionButton>,
-    extra_blocks: &[Value],
     project_cue: Option<&str>,
 ) -> AppResult<()> {
     let block_action = buttons(install).then_some(action).flatten();
-    let block_extras: &[Value] = if buttons(install) { extra_blocks } else { &[] };
-    if let Some(blocks) = super::slack::ask_reply_blocks_with_extra(
-        text,
-        images,
-        block_action,
-        block_extras,
-        project_cue,
-    ) {
+    if let Some(blocks) = super::slack::ask_reply_blocks(text, images, block_action, project_cue) {
         // When interactivity is unavailable on an older Slack app, keep the safe markdown link
         // in the body fallback instead of silently dropping it.
-        if action.is_none() || block_action.is_some() || !block_extras.is_empty() {
+        if action.is_none() || block_action.is_some() {
             match super::slack::api::post_in_thread(
                 &install.token,
                 conversation,
@@ -2702,23 +2735,6 @@ impl Ask {
         action: Option<&super::slack::AskActionButton>,
         project_cue: Option<&str>,
     ) -> AppResult<()> {
-        self.post_once_with_extra(state, install, from, to, text, images, action, &[], project_cue)
-            .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn post_once_with_extra(
-        &self,
-        state: &AppState,
-        install: &Install,
-        from: &str,
-        to: &str,
-        text: &str,
-        images: &[super::media::Image],
-        action: Option<&super::slack::AskActionButton>,
-        extra_blocks: &[Value],
-        project_cue: Option<&str>,
-    ) -> AppResult<()> {
         if self.set(state, from, "posting").await? {
             // A post the provider refused leaves the ask as it was, to post at the next check.
             let mut thread = self.thread.clone();
@@ -2729,7 +2745,6 @@ impl Ask {
                 text,
                 images,
                 action,
-                extra_blocks,
                 project_cue,
             )
             .await;
@@ -2770,7 +2785,6 @@ impl Ask {
                                 text,
                                 images,
                                 action,
-                                extra_blocks,
                                 project_cue,
                             )
                             .await

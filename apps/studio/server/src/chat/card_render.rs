@@ -196,19 +196,19 @@ pub(crate) fn source_picker_blocks(picker: &SourcePicker) -> Vec<Value> {
 
 /// Renders updated Slack Block Kit blocks after a member saves their repository selection inline.
 pub(crate) fn source_saved_blocks(saved_repos: &[String], settings_url: &str) -> Vec<Value> {
-    let summary = if saved_repos.is_empty() {
-        "*Project repositories updated* — cleared connected GitHub repositories.".to_owned()
+    let names = saved_repos
+        .iter()
+        .map(|r| {
+            format!(
+                "`{}`",
+                super::thread_list::mrkdwn_escape_text(r).replace('`', "'")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let summary = if names.is_empty() {
+        "*Saved project repositories.*".to_owned()
     } else {
-        let names = saved_repos
-            .iter()
-            .map(|r| {
-                format!(
-                    "`{}`",
-                    super::thread_list::mrkdwn_escape_text(r).replace('`', "'")
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
         format!("*Saved project repositories:* {names}")
     };
     let mut blocks = vec![json!({

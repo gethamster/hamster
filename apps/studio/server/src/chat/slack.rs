@@ -596,32 +596,18 @@ pub(crate) fn ask_reply_blocks(
     action: Option<&AskActionButton>,
     project_cue: Option<&str>,
 ) -> Option<Vec<Value>> {
-    ask_reply_blocks_with_extra(text, images, action, &[], project_cue)
-}
-
-/// Like [`ask_reply_blocks`], with optional extra Block Kit blocks (for example, an inline
-/// `CardKind::Source` repository picker) inserted before the project cue footer.
-pub(crate) fn ask_reply_blocks_with_extra(
-    text: &str,
-    images: &[super::media::Image],
-    action: Option<&AskActionButton>,
-    extra_blocks: &[Value],
-    project_cue: Option<&str>,
-) -> Option<Vec<Value>> {
     let cue = project_cue.map(str::trim).filter(|s| !s.is_empty());
     let action = action.filter(|button| {
         !button.label.trim().is_empty() && !button.url.trim().is_empty()
     });
-    if (images.is_empty() && action.is_none() && extra_blocks.is_empty() && cue.is_none())
+    if (images.is_empty() && action.is_none() && cue.is_none())
         || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX
     {
         return None;
     }
     let mut blocks = vec![json!({"type": "markdown", "text": text})];
     blocks.extend(images.iter().map(image_block));
-    if !extra_blocks.is_empty() {
-        blocks.extend(extra_blocks.iter().cloned());
-    } else if let Some(button) = action {
+    if let Some(button) = action {
         blocks.push(json!({
             "type": "actions",
             "elements": [{
