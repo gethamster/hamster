@@ -67,8 +67,10 @@ pub(super) struct Facts {
     pub asked_at: DateTime<Utc>,
     /// A model or tool call of the ask's turn that has not finished.
     pub open_call: Option<Call>,
-    /// When the sandbox or session generation that ran the ask was replaced, if it was.
+    /// When the sandbox that ran the ask was replaced, if it was.
     pub replaced: Option<DateTime<Utc>>,
+    /// A newer harness session superseded this ask without a later delivery.
+    pub restarted: Option<DateTime<Utc>>,
 }
 
 /// A call the harness started and has not finished.
@@ -320,6 +322,13 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
             ASK_AGAIN,
         );
     }
+    if facts.restarted.is_some_and(|at| at >= last_activity) {
+        return failed(
+            "session_ended",
+            "Chief's session restarted before it answered this ask. Follow up in this conversation to continue.".into(),
+            ASK_AGAIN,
+        );
+    }
     // A call in flight is never failed for silence before `LOST_AFTER`.
     let limit = if facts.open_call.is_some() {
         LOST_AFTER
@@ -369,8 +378,9 @@ pub(super) async fn facts(
     created: DateTime<Utc>,
 ) -> AppResult<Facts> {
     // The ask's sandbox is the one its latest session was bound to. It was replaced when the
-    // workspace now runs another sandbox, or none: a new generation that kept the sandbox
-    // keeps the session too (`transcripts::recover_workspace_session`).
+    // workspace now runs another sandbox, or none. A lost, stopping or suspended phase
+    // alone does not prove replacement: the same sandbox can resume its session
+    // (`transcripts::recover_workspace_session`).
     let row = sqlx::query(
         "SELECT \
            s.ended_reason AS ended, s.ended_at, s.generation AS session_generation, s.created_at AS session_created, \
@@ -379,7 +389,7 @@ pub(super) async fn facts(
            (SELECT o.result FROM backend_operations o WHERE o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id AND o.action='agent_message' AND o.state='rejected' AND o.result ? 'reason' ORDER BY o.updated_at DESC LIMIT 1) AS refusal, \
            EXISTS(SELECT 1 FROM model_call_permits p WHERE p.conversation_id=c.id AND p.completion IS NULL AND p.deadline>now()) AS model_open, \
            (SELECT COALESCE(GREATEST(b.revoked_at, w.updated_at), now()) FROM team_workspace_bindings b LEFT JOIN team_workspaces w ON w.project_id=b.project_id \
-              WHERE b.id=s.route_binding AND (w.project_id IS NULL OR w.phase IN ('stopping','suspended','lost') OR w.sandbox_id IS DISTINCT FROM b.sandbox_id)) AS sandbox_replaced \
+              WHERE b.id=s.route_binding AND (w.project_id IS NULL OR w.sandbox_id IS DISTINCT FROM b.sandbox_id)) AS sandbox_replaced \
          FROM agent_conversations c \
          LEFT JOIN LATERAL (SELECT * FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) s ON true \
          WHERE c.id=$1",
@@ -401,17 +411,14 @@ pub(super) async fn facts(
     // A newer session generation than the one that recorded the ask's events replaced it,
     // unless a later delivery started that generation.
     let later = ask.is_some_and(|a| !deliveries.later(a).is_empty());
-    let session_replaced = row
+    let restarted = row
         .get::<Option<i64>, _>("session_generation")
         .zip(row.get::<Option<i64>, _>("event_generation"))
         .filter(|(session, events)| received && !sending && !later && session > events)
         .and_then(|_| row.get::<Option<DateTime<Utc>>, _>("session_created"));
     let replaced = row
         .get::<Option<DateTime<Utc>>, _>("sandbox_replaced")
-        .filter(|_| !sending)
-        .into_iter()
-        .chain(session_replaced)
-        .max();
+        .filter(|_| !sending);
     let open_call =
         open_call(turn).or_else(|| row.get::<bool, _>("model_open").then_some(Call::Model));
     Ok(Facts {
@@ -425,6 +432,7 @@ pub(super) async fn facts(
         asked_at: asked_at(ask, created),
         open_call,
         replaced,
+        restarted,
     })
 }
 
@@ -631,6 +639,28 @@ mod tests {
         // Events recorded after the move came from the new sandbox: the run goes on.
         facts.replaced = Some(at(3));
         assert!(working(&facts).is_none());
+    }
+
+    #[test]
+    fn a_new_session_is_not_reported_as_a_replaced_sandbox() {
+        let mut facts = Facts {
+            delivery: Some(("complete".into(), at(3))),
+            last_event: Some(at(2)),
+            received: true,
+            asked_at: at(3),
+            restarted: Some(at(1)),
+            ..Facts::default()
+        };
+        let error = failure(&facts);
+        assert_eq!(error["reason"], "session_ended");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("session restarted")
+        );
+        facts.last_event = Some(Utc::now());
+        assert!(working(&facts).is_none(), "a resumed ask keeps working");
     }
 
     #[test]

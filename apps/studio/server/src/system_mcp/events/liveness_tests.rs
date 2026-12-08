@@ -352,6 +352,27 @@ async fn silent_asks(pool: PgPool) -> anyhow::Result<()> {
         changed(1).await?.is_empty(),
         "nothing changed in the last minute"
     );
+    // A crash or planned in-place restart keeps the sandbox and harness session.
+    // Revoking its old route during recovery does not prove the ask was lost.
+    for phase in ["lost", "stopping", "suspended", "starting", "active"] {
+        sqlx::query("UPDATE team_workspaces SET phase=$2,updated_at=now() WHERE project_id=$1")
+            .bind(owner.project_id)
+            .bind(phase)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "UPDATE team_workspace_bindings SET state='revoked',revoked_at=now() WHERE id=$1",
+        )
+        .bind(binding)
+        .execute(&pool)
+        .await?;
+        let status = get().await?;
+        assert_eq!(status["status"], "working", "{phase}: {status}");
+        assert!(
+            changed(1).await?.is_empty(),
+            "{phase} is not a replacement event"
+        );
+    }
     // A new generation that kept the sandbox keeps the session: still working.
     sqlx::query("UPDATE team_workspaces SET generation=2,updated_at=now() WHERE project_id=$1")
         .bind(owner.project_id)
@@ -375,5 +396,85 @@ async fn silent_asks(pool: PgPool) -> anyhow::Result<()> {
         "{status}"
     );
     assert_eq!(changed(1).await?.len(), 1, "the replacement is a change");
+
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_ask_resumes_after_its_workspace_restarts() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_restart", resumed_ask).await
+}
+
+async fn resumed_ask(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    let (_, invocation) = work(&pool, &owner).await?;
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "w".repeat(48));
+        std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1/");
+        std::env::set_var(
+            "STUDIO_BACKEND_CREDENTIALS_JSON",
+            json!({"events":{"organizationId":owner.org_id,"tenantId":"tenant-events"}})
+                .to_string(),
+        );
+    }
+    let state = scoped(&state, &owner);
+    let read = json!({"invocationId":invocation});
+    let get = || external_agents::execute(&state, &owner, "chief.get", &read);
+    sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,'mcp-invocation-0123456789abcdef0123456789abcdef-start','agent_message','fixture','{}','complete')")
+        .bind(owner.org_id).bind(invocation).bind(owner.actor_id).execute(&pool).await?;
+    transcript(
+        &pool,
+        invocation,
+        &[
+            json!({"type":"message.received"}),
+            json!({"type":"step.started"}),
+        ],
+    )
+    .await?;
+    quiet_for(&pool, invocation, 3).await?;
+    let binding = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation,sandbox_id) VALUES($1,$2,'active',160,'durable-workspace')")
+        .bind(owner.project_id).bind(owner.org_id).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,160,'durable-workspace','durable-workspace','http://127.0.0.1:1/sandboxes/durable-workspace/')")
+        .bind(binding).bind(owner.project_id).execute(&pool).await?;
+    sqlx::query("UPDATE conversation_sessions SET route_binding=$2 WHERE conversation_id=$1")
+        .bind(invocation)
+        .bind(binding)
+        .execute(&pool)
+        .await?;
+    for phase in ["lost", "starting", "active"] {
+        sqlx::query("UPDATE team_workspaces SET phase=$2,updated_at=now() WHERE project_id=$1")
+            .bind(owner.project_id)
+            .bind(phase)
+            .execute(&pool)
+            .await?;
+        let status = get().await?;
+        assert_eq!(status["status"], "working", "{phase}: {status}");
+    }
+    // The original session returns its answer without a second delivery.
+    transcript(
+        &pool,
+        invocation,
+        &[
+            json!({"type":"step.completed"}),
+            json!({"type":"message.completed","data":{"message":"Answer after restart"}}),
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+        ],
+    )
+    .await?;
+    let status = get().await?;
+    assert_eq!(status["status"], "completed", "{status}");
+    assert_eq!(status["result"]["text"], "Answer after restart", "{status}");
+    let session: (i64, String) = sqlx::query_as(
+        "SELECT generation,harness_session_id FROM conversation_sessions WHERE conversation_id=$1",
+    )
+    .bind(invocation)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(session, (1, "fixture-session".into()));
     Ok(())
 }
