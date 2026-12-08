@@ -164,6 +164,7 @@ export function mediaRows(items: { side?: "Before" | "After"; pair?: string; ima
 export function memberVideoUrl(value: unknown, studioOrigin: string): string;
 export type PictureLoad = { id: string; url: string; preview: number; inline: number };
 export function pictureSource(image: MediaImage, loaded: PictureLoad | null): { src: string } | { srcSet: string };
+export function previewToLoad(image: MediaImage, loaded: PictureLoad | null): string;
 export function changeEvidence(media: ThreadMedia, change: SourceChange | null): EvidenceImage[][];
 export function sourceChange(value: unknown, studioOrigin: string): SourceChange | null;
 export type ChangeRow = { id: string; title: string; subtitle: string; label: string; studioUrl: string };

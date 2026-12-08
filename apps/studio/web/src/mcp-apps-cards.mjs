@@ -494,6 +494,12 @@ export function pictureSource(image, loaded) {
   return { srcSet: `${loaded.url} ${loaded.preview / loaded.inline}x` };
 }
 
+/** The preview link a picture still has to load: its link until the item's preview has loaded once, then none. A
+ * polling card hands out a new link on every read; the loaded preview stays and is not fetched again. */
+export function previewToLoad(image, loaded) {
+  return loaded?.id === image.id ? "" : image.preview;
+}
+
 /** In order, a Before and an After with the same pair key are one row, Before first (a walkthrough's Before directly
  * followed by its After pairs without a key); every other item is a row of its own. */
 export function mediaRows(items) {

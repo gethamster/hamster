@@ -7,7 +7,7 @@ import {
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeRows, changeStep, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
-  captureStudioUrl, settleChangeOutcome, commentPosted, changeEvidence, mediaFromMeta, memberVideoUrl, pictureSource,
+  captureStudioUrl, settleChangeOutcome, commentPosted, changeEvidence, mediaFromMeta, memberVideoUrl, pictureSource, previewToLoad,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -510,6 +510,13 @@ test("a picture draws its inline data until its member preview loads, and keeps 
   assert.deepEqual(pictureSource(image, { id: "home", url: preview, preview: 1600, inline: 400 }), { srcSet: `${preview} 4x` });
   // Another item's loaded preview never shows under this one's caption, as when a refreshed card reorders its media.
   assert.deepEqual(pictureSource(image, { id: "other", url: preview, preview: 1600, inline: 400 }), { src: JPEG });
+  // A preview loads once per item: a polling card's next read hands out a new link, and the loaded preview stays.
+  const loaded = { id: "home", url: preview, preview: 1600, inline: 400 };
+  const relinked = { ...image, preview: `${ORIGIN}/m/${DOC}/preview/1790000060/xyz_789` };
+  assert.equal(previewToLoad(image, null), preview);
+  assert.equal(previewToLoad(relinked, loaded), "");
+  assert.deepEqual(pictureSource(relinked, loaded), { srcSet: `${preview} 4x` });
+  assert.equal(previewToLoad(relinked, { ...loaded, id: "other" }), relinked.preview);
   // A host without links gets exactly the inline data.
   assert.deepEqual(pictureSource(mediaFromMeta({ "supabuild/media": [{ kind: "image", caption: "Home page", src: JPEG }] }, ORIGIN).images[0], null),
     { src: JPEG });

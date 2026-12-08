@@ -5,7 +5,7 @@ import { GitPullRequest, MessageCircleQuestion, Network, Play, Truck } from "luc
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { SubmitField } from "@/components/SubmitField";
-import { cardModel, changeEvidence, changeRows, changesSaidMerged, changeStep, commentPosted, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, pictureSource, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type MediaImage, type PictureLoad, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
+import { cardModel, changeEvidence, changeRows, changesSaidMerged, changeStep, commentPosted, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, pictureSource, previewToLoad, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type MediaImage, type PictureLoad, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
 import { Actions, CardFrame, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
@@ -109,8 +109,9 @@ function useThreadActions(card: ThreadCard) {
 function Picture({ image, className, alt = "" }: { image: MediaImage; className?: string; alt?: string }) {
   const inline = useRef<HTMLImageElement>(null);
   const [loaded, setLoaded] = useState<PictureLoad | null>(null);
+  const url = previewToLoad(image, loaded);
   useEffect(() => {
-    const { id, preview: url } = image;
+    const { id } = image;
     if (!url) return;
     let live = true;
     const probe = new Image();
@@ -120,7 +121,7 @@ function Picture({ image, className, alt = "" }: { image: MediaImage; className?
       if (live && width) setLoaded({ id, url, preview: probe.naturalWidth, inline: width });
     }, () => {});
     return () => { live = false; };
-  }, [image.id, image.preview]);
+  }, [image.id, url]);
   return <img ref={inline} className={className} {...pictureSource(image, loaded)} alt={alt} />;
 }
 
