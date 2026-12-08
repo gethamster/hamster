@@ -717,8 +717,8 @@ try {
     await page.close();
   }
 
-  // Scenario 13: + Add repos in picker footer opens 1-click connectUrl, promotes "Installed the app? Finish connecting"
-  // on silent popup close, and clears unfinished fallback once same-account repositories.length grows.
+  // Scenario 13: + Add repos in picker footer opens 1-click connectUrl, forces a fresh (?refresh=1) reload
+  // on return/focus so newly shared repos appear immediately, and does not falsely trigger "Installed the app? Finish connecting".
   {
     currentGithub = {
       ...github,
@@ -733,8 +733,9 @@ try {
         { projectId: 'project', installationId: 1, id: 11, fullName: 'chowed/noodler', defaultBranch: 'main', baseBranch: 'main' },
       ],
     };
+    freshGithub = null;
     scenario = {
-      name: '+ Add repos silent popup fallback and same-account repo growth',
+      name: '+ Add repos fresh reload without false unfinished fallback',
       hint: false,
       turn: [
         ...opening,
@@ -764,29 +765,45 @@ try {
     await log.getByRole('button', { name: '+ Add repos', exact: true }).click();
     await page.waitForFunction(() => window.__popupUrls.length === 1);
     assert.equal((await page.evaluate(() => window.__popupUrls))[0], `${github.installUrl}?state=flow-1`);
-    // Popup closes silently with no repo growth -> promotes "Installed the app? Finish connecting" in footer.
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    const finishBtn = log.getByRole('button', { name: 'Installed the app? Finish connecting', exact: true });
-    await finishBtn.waitFor();
-    // Clicking the promoted fallback opens authorize-only redirectUrl; repo growth clears unfinished state.
-    await finishBtn.click();
-    await page.waitForFunction(() => window.__popupUrls.length === 2);
-    assert.equal((await page.evaluate(() => window.__popupUrls))[1], 'https://github.example.test/oauth/connect?state=flow-1');
-    currentGithub = {
+    // Adding a repo on GitHub (only visible when ?refresh=1 bypasses the server cache) shows up immediately on focus,
+    // and existing installation does not falsely trigger "Installed the app? Finish connecting".
+    freshGithub = {
       ...currentGithub,
       repositories: [
         ...currentGithub.repositories,
         { installationId: 1, id: 12, fullName: 'chowed/brand-new', defaultBranch: 'main' },
       ],
     };
+    const firstFresh = page.waitForRequest(req => req.url().includes('/projects/project/github') && new URL(req.url()).searchParams.get('refresh') === '1');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await firstFresh;
+    await log.getByRole('checkbox', { name: 'chowed/brand-new' }).waitFor();
+    const finishBtn = log.getByRole('button', { name: 'Installed the app? Finish connecting', exact: true });
+    assert.equal(await finishBtn.count(), 0, 'existing installation does not falsely trigger unfinished fallback.');
+    await log.getByRole('button', { name: 'Reconnect', exact: true }).waitFor();
+    // Clicking + Add repos again and returning with no new repo still must not show "Installed the app? Finish connecting",
+    // and a subsequent focus without reopening must not keep spamming ?refresh=1.
+    await log.getByRole('button', { name: '+ Add repos', exact: true }).click();
+    await page.waitForFunction(() => window.__popupUrls.length === 2);
+    const secondFresh = page.waitForRequest(req => req.url().includes('/projects/project/github') && new URL(req.url()).searchParams.get('refresh') === '1');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await secondFresh;
+    assert.equal(await finishBtn.count(), 0);
+    const nonFreshFocus = page.waitForRequest(req => req.url().includes('/projects/project/github') && new URL(req.url()).searchParams.get('refresh') !== '1');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await nonFreshFocus;
+    // Reconnect in footer also forces a fresh (?refresh=1) fetch on return.
+    await log.getByRole('button', { name: 'Reconnect', exact: true }).click();
+    await page.waitForFunction(() => window.__popupUrls.length === 3);
+    assert.equal((await page.evaluate(() => window.__popupUrls))[2], 'https://github.example.test/oauth/connect?state=flow-1');
+    const reconnectFresh = page.waitForRequest(req => req.url().includes('/projects/project/github') && new URL(req.url()).searchParams.get('refresh') === '1');
     await page.evaluate(() => {
       const ch = new BroadcastChannel('studio-authorization');
-      ch.postMessage({ type: 'done' });
+      ch.postMessage('done');
       ch.close();
     });
-    await log.getByRole('checkbox', { name: 'chowed/brand-new' }).waitFor();
-    assert.equal(await finishBtn.count(), 0, 'unfinished fallback clears once repositories.length grows.');
-    await log.getByRole('button', { name: 'Reconnect', exact: true }).waitFor();
+    await reconnectFresh;
+    freshGithub = null;
     assert.deepEqual(errors, []);
     await page.close();
   }

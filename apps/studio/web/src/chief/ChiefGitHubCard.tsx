@@ -101,9 +101,9 @@ export function ChiefGitHubCard({
     if (returnedError) setError(returnedError);
   }, []);
 
-  async function refresh(): Promise<View | undefined> {
+  async function refresh(options?: { fresh?: boolean }): Promise<View | undefined> {
     loading.current?.abort();
-    const fresh = wantFresh.current;
+    const fresh = Boolean(options?.fresh || wantFresh.current);
     const controller = new AbortController();
     loading.current = controller;
     const { signal } = controller;
@@ -179,12 +179,13 @@ export function ChiefGitHubCard({
   function authorize(
     url: string | Promise<string>,
     toastId: string,
-    onDone: (result?: { type: "error"; code: string; scope?: string }) => void = () => { void refresh(); },
+    onDone: (result?: { type: "done" } | { type: "error"; code: string; scope?: string }) => void = result => { void refresh(result?.type === "done" ? { fresh: true } : undefined); },
   ) {
+    wantFresh.current = true;
     const flow = authorizeInPopup(url, result => {
       if (result?.type === "error") {
         if (mounted.current) setError(gitHubConnectionErrorMessage(result.code, result.scope === "organization"));
-        void refresh();
+        void refresh({ fresh: true });
         return;
       }
       onDone(result);
@@ -196,17 +197,28 @@ export function ChiefGitHubCard({
     const connected = view?.kind === "project" ? view.data.installations.length : 0;
     const prevReposCount = view?.kind === "project" ? view.data.repositories.length : 0;
     // Dual-mode 1-click flow: uses install+authorize `connectUrl` when available, falling back to `redirectUrl`.
-    // When the popup closes with no error and nothing connected yet (e.g. App setting off), promote the Reconnect fallback.
+    // When the popup closes with no error and installation is still missing (e.g. App setting off), promote the Reconnect fallback.
     authorize(connectGitHubInstallations(orgId).then(r => r.connectUrl ?? r.redirectUrl), "chief-github:connect", () => {
-      void refresh().then(next => {
+      void refresh({ fresh: true }).then(next => {
         if (!mounted.current || next?.kind !== "project") return;
+        const stillNeedsInstallation = next.data.installations.length === 0
+          || next.data.projectRepositories.some(r => r.projectId === projectId && (r.waiting === "installation_not_connected" || r.waiting === "installation_gone"));
         if (next.data.installations.length > connected || next.data.repositories.length > prevReposCount) {
           setUnfinished(false);
-        } else {
+        } else if (stillNeedsInstallation) {
           setUnfinished(true);
         }
       });
     });
+  };
+  const manageRepositories = () => {
+    sendOnboardingEvent("github_setup_started", { orgId, projectId });
+    const fallbackInstallUrl = view?.kind === "project" ? view.data.installUrl : null;
+    authorize(
+      connectGitHubInstallations(orgId).then(r => r.connectUrl ?? r.installUrl ?? fallbackInstallUrl ?? r.redirectUrl),
+      "chief-github:connect",
+      result => { void refresh(result?.type === "done" ? { fresh: true } : undefined); },
+    );
   };
   const connectInstallations = () => {
     sendOnboardingEvent("github_setup_started", { orgId, projectId });
@@ -214,7 +226,7 @@ export function ChiefGitHubCard({
     const prevReposCount = view?.kind === "project" ? view.data.repositories.length : 0;
     // Authorize-only fallback: connects every reachable installation in one round trip.
     authorize(connectGitHubInstallations(orgId).then(r => r.redirectUrl), "chief-github:connect", () => {
-      void refresh().then(next => {
+      void refresh({ fresh: true }).then(next => {
         if (
           mounted.current
           && next?.kind === "project"
@@ -421,7 +433,7 @@ export function ChiefGitHubCard({
       </p>}
     </> : <div className="flex flex-wrap items-center gap-2">
       {data.installUrl && <Button type="button" size="sm" variant="outline" nativeButton={false} role="link" disabled={busy}
-        onClick={() => sendOnboardingEvent("github_setup_started", { orgId, projectId })}
+        onClick={() => { wantFresh.current = true; sendOnboardingEvent("github_setup_started", { orgId, projectId }); }}
         render={<a href={data.installUrl} target="_blank" rel="noopener noreferrer" />}>Install on GitHub<ExternalLink aria-hidden /></Button>}
       <span className="text-xs text-muted-foreground">An organization admin connects GitHub installations.</span>
     </div>}
@@ -429,9 +441,9 @@ export function ChiefGitHubCard({
 
   const pickerFooterStart = <>
     {canAdd && (canConnect
-      ? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy} onClick={connectGitHub}>+ Add repos</Button>
+      ? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy} onClick={manageRepositories}>+ Add repos</Button>
       : data.installUrl && <a href={data.installUrl} target="_blank" rel="noopener noreferrer"
-          onClick={() => sendOnboardingEvent("github_setup_started", { orgId, projectId })}
+          onClick={() => { wantFresh.current = true; sendOnboardingEvent("github_setup_started", { orgId, projectId }); }}
           className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">+ Add repos<ExternalLink className="size-3" aria-hidden /></a>)}
     {!named && newRepositoryAccounts.length === 1 && <a href={newRepositoryUrl(newRepositoryAccounts[0].newRepositoryUrl!)} target="_blank" rel="noopener noreferrer"
       onClick={() => { pendingNewRepo.current = true; }}
@@ -470,9 +482,9 @@ export function ChiefGitHubCard({
       </div>
       {!(picker && canPick) && (canAdd || (canConnect && unfinished)) && <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
         {canAdd && (canConnect
-          ? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy} onClick={connectGitHub}>Don’t see it? Share with app</Button>
+          ? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy} onClick={manageRepositories}>Don’t see it? Share with app</Button>
           : data.installUrl && <a href={data.installUrl} target="_blank" rel="noopener noreferrer"
-              onClick={() => sendOnboardingEvent("github_setup_started", { orgId, projectId })}
+              onClick={() => { wantFresh.current = true; sendOnboardingEvent("github_setup_started", { orgId, projectId }); }}
               className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">Don’t see it? Share with app<ExternalLink className="size-3" aria-hidden /></a>)}
         {canConnect && unfinished && <Button type="button" size="xs" variant="secondary" disabled={busy} onClick={connectInstallations}>Installed the app? Finish connecting</Button>}
       </div>}
