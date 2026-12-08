@@ -133,8 +133,8 @@ Tool copy (titles, descriptions, the routing paragraph and the server instructio
 | then: Accept it | the card's Accept, or `update knowledge/<documentId>/decision` | `update knowledge/<documentId>/decision` |
 | What should I follow to build CSV export? | `get_guidance` | `search knowledge/context` |
 | What's waiting for me to decide? | `open_decisions` | `read knowledge?standing=proposed` |
-| Save that we're dropping IE11 support | `capture` with `kind` `decision` | `create discovery` with the record as body |
-| Record our goal: self-serve onboarding this quarter | `capture` with `kind` `intent` | `create discovery` with the record as body |
+| Save that we're dropping IE11 support | `capture` with `kind` `decision`, then in words: saved with its link, or Chief is still saving it (it draws no card) | `create discovery` with the record as body |
+| Record our goal: self-serve onboarding this quarter | `capture` with `kind` `intent`, then in words (it draws no card) | `create discovery` with the record as body |
 | Have Studio build CSV export | `create discovery` | `create discovery` |
 | Show me Ana's message | `show_message` with its `message_id`, then the message in words (it draws no card) | `read messages/<messageId>` |
 | then: ok, thanks | `update messages/<messageId>?key=<key>` with no body | `update messages/<messageId>?key=<key>` with no body |

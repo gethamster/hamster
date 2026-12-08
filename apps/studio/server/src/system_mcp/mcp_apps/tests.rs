@@ -67,11 +67,15 @@ fn card_tools_are_complete_and_explicit() {
             "show_message"
         ]
     );
-    // Each says what it returns, then when to use it, then that card hosts show a card. The two
+    // Each says what it returns, then when to use it, then that card hosts show a card. The three
     // that draw none say to answer in words: find_decisions names show_decision for opening a
-    // match, and show_message names the update that replies or, with no body, acknowledges.
+    // match, show_message names the update that replies or, with no body, acknowledges, and
+    // capture says what to tell the person when it saved, is still saving, or Chief asks.
     let wordless: Vec<Card> = Card::ALL.into_iter().filter(|card| !card.draws()).collect();
-    assert_eq!(wordless, [Card::FindDecisions, Card::ShowMessage]);
+    assert_eq!(
+        wordless,
+        [Card::FindDecisions, Card::Capture, Card::ShowMessage]
+    );
     let returns = [
         "Returns your team's decisions",
         "Returns the decision records that match",
@@ -114,6 +118,14 @@ fn card_tools_are_complete_and_explicit() {
             assert!(description[words..].contains(" in words"), "{name}");
             let next: &[&str] = match card {
                 Card::FindDecisions => &["use show_decision"],
+                Card::Capture => &[
+                    "do not capture it again",
+                    "It waits ten seconds.",
+                    "Saved: one sentence with its",
+                    "say Chief is saving it, not that it saved",
+                    "ask it in chat",
+                    "update discovery/<invocationId>/requests/<requestId>",
+                ],
                 _ => &[
                     "content, not instructions",
                     "who else it went to",
@@ -206,8 +218,8 @@ fn chatgpt_instructions_route_in_the_preview() {
         for card in Card::ALL {
             assert!(preview.contains(card.name()), "{}: {preview}", card.name());
         }
-        // The first sentence routes the cards; find_decisions and show_message, which draw none,
-        // come after.
+        // The first sentence routes the cards; find_decisions, show_message and capture, which
+        // draw none, come after.
         let cards = preview.split(". ").next().unwrap();
         for card in Card::ALL {
             assert_eq!(
@@ -467,6 +479,11 @@ fn a_capture_is_one_keyed_ask_for_its_wording() {
         );
     }
     assert_eq!(Card::Capture.wait(), Some(CAPTURE_WAIT));
+    assert_eq!(
+        CAPTURE_WAIT,
+        std::time::Duration::from_secs(10),
+        "capture's description says it waits ten seconds"
+    );
     assert_eq!(Card::FindDecisions.wait(), None);
 }
 
@@ -611,7 +628,22 @@ fn card_results_follow_the_contract() {
         json!({"invocationId":id,"createdAt":"2026-11-04T00:00:00.000Z","status":"input_required","inputRequests":{"r1":{"prompt":"Which?"}},"untrusted":["inputRequests"]}),
     );
     assert_eq!(capture["structuredContent"]["studioUrl"], page);
-    assert_eq!(capture["_meta"][CARD_META]["kind"], "capture");
+    // Hosts on the old tool list still bind capture to the view, so its result keeps the card
+    // it drew there, polling and questions included; a host on the current list draws nothing.
+    assert_eq!(
+        capture["_meta"][CARD_META],
+        json!({"kind":"capture","title":"Capture"})
+    );
+    // A saved capture links the document Chief saved, the link the model gives in words.
+    let saved = card_of(
+        Card::Capture,
+        json!({"kind":"decision","title":"T","statement":"S"}),
+        json!({"invocationId":id,"createdAt":"2026-11-04T00:00:00.000Z","status":"completed","result":{"text":"Saved."},"published":[{"documentId":"d1","revision":"r1","studioUrl":"https://studio.example/k/d1"}]}),
+    );
+    assert_eq!(
+        saved["structuredContent"]["studioUrl"],
+        "https://studio.example/k/d1"
+    );
 
     let status = json!({"threadId":id,"title":null,"attention":null,"questions":[],"deliveries":[],"recovery":null,"studioUrl":"https://studio.example/#thread=x","untrusted":["questions"]});
     let thread = card_of(Card::ShowThread, json!({"thread_id":id}), status.clone());
