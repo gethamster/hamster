@@ -68,7 +68,12 @@ async fn cancel(
     Path(id): Path<Uuid>,
     Json(input): Json<Cancel>,
 ) -> AppResult<Json<Value>> {
-    let conversation = authorized(&state, user.user_id, id, "comment").await?;
+    let conversation = authorized(&state, user.user_id, id, "comment")
+        .await
+        .map_err(|error| match error {
+            AppError::Forbidden => AppError::NotFound,
+            other => other,
+        })?;
     let chief: bool = sqlx::query_scalar("SELECT creator_id=$2 AND NOT isolated AND creation_operation NOT LIKE 'team:%' FROM agent_conversations WHERE id=$1")
         .bind(id)
         .bind(user.user_id)
