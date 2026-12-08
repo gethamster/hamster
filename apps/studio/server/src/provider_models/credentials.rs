@@ -1,7 +1,7 @@
 //! Trusted host-only export for an authorized model claim.
 use super::*;
 use crate::intelligence::ExecutionContext;
-use system_sandbox_credential_relay::{Config, Primary, Source};
+use system_sandbox_credential_relay::Source;
 use zeroize::Zeroizing;
 
 /// The stored call's credential, for a claim whose scope `context` the caller has already
@@ -37,17 +37,15 @@ pub(super) async fn for_catalog(
     };
     check().await?;
     let value = tokio::time::timeout(EXPORT_LIMIT, async {
-        let path = studio_core::env::var("STUDIO_PROVIDER_CREDENTIALS_CONFIG")
+        let (primary, lifetime) = credential_source::configured()
+            .await
             .map_err(|_| unavailable())?;
-        let raw = tokio::fs::read(path).await.map_err(|_| unavailable())?;
-        let config: Config = serde_json::from_slice(&raw).map_err(|_| unavailable())?;
-        let primary = Primary::connect(&config).await.map_err(|_| unavailable())?;
         let mut values = primary
             .resolve(
                 &tenant()?,
                 &row.get::<String, _>("provider_name"),
                 &["OPENAI_API_KEY".into()],
-                config.minimum_remaining_lifetime_seconds,
+                lifetime,
             )
             .await
             .map_err(|_| unavailable())?;
@@ -79,19 +77,10 @@ async fn configured(
             return from_source(state, context, row, &*source, 300).await;
         }
     }
-    let path = studio_core::env::var("STUDIO_PROVIDER_CREDENTIALS_CONFIG")
-        .map_err(|_| AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into()))?;
-    let raw = tokio::fs::read(path).await.map_err(|_| unavailable())?;
-    let config: Config = serde_json::from_slice(&raw).map_err(|_| unavailable())?;
-    let primary = Primary::connect(&config).await.map_err(|_| unavailable())?;
-    from_source(
-        state,
-        context,
-        row,
-        &primary,
-        config.minimum_remaining_lifetime_seconds,
-    )
-    .await
+    let (source, lifetime) = credential_source::configured()
+        .await
+        .map_err(|_| unavailable())?;
+    from_source(state, context, row, &*source, lifetime).await
 }
 fn unavailable() -> AppError {
     AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into())
