@@ -40,23 +40,6 @@ impl SweepCache {
         Ok(result)
     }
 
-    /// Keeps a channel-scoped post refusal for the rest of this sweep, so later events report the
-    /// stop once instead of probing and posting to the same channel again.
-    fn remember_stop(
-        &mut self,
-        install: &super::Install,
-        channel: &str,
-        reason: StopReason,
-    ) -> ChannelStop {
-        let stop = ChannelStop {
-            reason,
-            channel_name: None,
-        };
-        self.channel_stops
-            .insert((install.id, channel.to_owned()), Some(stop.clone()));
-        stop
-    }
-
     #[allow(dead_code)]
     pub(crate) async fn private_members(
         &mut self,
@@ -2139,7 +2122,6 @@ const STOP_NOT_IN: &str = "The app is not in this channel, so sync cannot post. 
 const STOP_ARCHIVED: &str =
     "This channel is archived, so sync cannot post. Unarchive it, or choose another channel.";
 const STOP_PUBLIC: &str = "This channel is public. Choose a private channel the app is in.";
-const STOP_POST_DENIED: &str = "Slack does not allow the app to post in this channel. Allow it to post there, or choose another private channel.";
 const SAVE_NOT_IN: &str = "The app has to be in the channel. Invite it with /invite, then refresh.";
 const SAVE_OUTSIDE: &str = "Choose a channel in this workspace. Direct messages and channels shared outside it cannot stay in sync.";
 
@@ -2154,10 +2136,6 @@ fn posting_stop_reason(error: &str) -> Option<StopReason> {
         Some(StopReason::NotInChannel)
     } else if error.contains("is_archived") {
         Some(StopReason::Archived)
-    } else if error.contains("restricted_action") || error.contains("posting_to_channel_denied") {
-        // Slack refuses posts in this channel alone, by workspace or channel policy: read-only,
-        // thread-only, non-threadable, a locked thread, or files turned off.
-        Some(StopReason::PostingDenied)
     } else {
         None
     }
@@ -2525,22 +2503,11 @@ pub(crate) async fn project_with_cache(
         )
         .await
         {
-            // One install must not stop the others. A channel that refuses posts stops with the
-            // notice its admins already get, and the rest of this sweep skips it. A dead channel or
-            // revoked token is skipped so it never wedges the sweep. A transient Slack failure
-            // returns Err so the sweep leaves the observation and cursor uncommitted in Postgres
-            // and retries durably; `slack_thread_list_rows` and `slack_thread_list_events` keep
-            // retries idempotent.
-            if let Some(reason) = posting_stop_reason(&error.to_string()) {
-                tracing::warn!(
-                    %error,
-                    install = %install.id,
-                    reason = reason.key(),
-                    "thread list channel refused a post; stopped for this sweep"
-                );
-                let stop = cache.remember_stop(&install, &list_channel, reason);
-                notify_admins_channel_stopped(state, &install, &list_channel, &stop).await;
-            } else if is_permanent_list_error(&error) {
+            // One install must not stop the others. A dead channel or revoked token is skipped
+            // so it never wedges the sweep. A transient Slack failure returns Err so the sweep
+            // leaves the observation and cursor uncommitted in Postgres and retries durably;
+            // `slack_thread_list_rows` and `slack_thread_list_events` keep retries idempotent.
+            if is_permanent_list_error(&error) {
                 tracing::warn!(%error, install = %install.id, "thread list skipped a post");
             } else {
                 tracing::warn!(%error, install = %install.id, "thread list delivery failed transiently; will retry next sweep");
@@ -2568,15 +2535,15 @@ pub(crate) fn is_permanent_list_error(error: &AppError) -> bool {
         || FINAL_POST_REFUSALS.iter().any(|code| text.contains(code))
 }
 
-/// `chat.postMessage` refusals of the whole workspace that an install cannot expect to clear by
-/// retrying: it revoked what the app may do, or its token, so every sweep would fail the same way.
-/// A refusal of this channel alone (`restricted_action`, `posting_to_channel_denied`) is not here:
-/// `posting_stop_reason` stops the channel and tells its admins instead. `ratelimited`,
-/// `service_unavailable`, `internal_error` and `org_login_required` are absent on purpose: those
-/// clear, so they keep the sweep's retry.
+/// `chat.postMessage` refusals that an install cannot expect to clear by retrying: the workspace
+/// revoked what the app may do, or its token, so every sweep would fail the same way. `restricted_action`
+/// covers its channel and thread variants. `ratelimited`, `service_unavailable`, `internal_error` and
+/// `org_login_required` are absent on purpose: those clear, so they keep the sweep's retry.
 /// https://docs.slack.dev/reference/methods/chat.postMessage/
-const FINAL_POST_REFUSALS: [&str; 7] = [
+const FINAL_POST_REFUSALS: [&str; 9] = [
     "no_permission",
+    "restricted_action",
+    "posting_to_channel_denied",
     "ekm_access_denied",
     "messages_tab_disabled",
     "token_expired",
@@ -4318,7 +4285,6 @@ pub(crate) enum StopReason {
     Public,
     Archived,
     NotInChannel,
-    PostingDenied,
 }
 
 impl StopReason {
@@ -4328,7 +4294,6 @@ impl StopReason {
             Self::Public => "public",
             Self::Archived => "archived",
             Self::NotInChannel => "not_in_channel",
-            Self::PostingDenied => "posting_denied",
         }
     }
 
@@ -4338,7 +4303,6 @@ impl StopReason {
             Self::Public => STOP_PUBLIC,
             Self::Archived => STOP_ARCHIVED,
             Self::NotInChannel => STOP_NOT_IN,
-            Self::PostingDenied => STOP_POST_DENIED,
         }
     }
 }
@@ -4423,10 +4387,6 @@ pub(crate) fn stop_admin_dm_text(stop: &ChannelStop, public_origin: Option<&str>
         StopReason::NotInChannel => (
             "Sync stopped because the app was removed from the channel.".to_owned(),
             "Re-invite the app in Slack with `/invite` to resume sync automatically",
-        ),
-        StopReason::PostingDenied => (
-            format!("Sync stopped because Slack no longer allows the app to post in {subject}."),
-            "Allow the app to post there in Slack to resume sync automatically",
         ),
     };
     let settings_ref = public_origin
@@ -9238,32 +9198,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
         );
     }
 
-    /// `chat.postMessage` refusals of this channel alone. They stop it with the notice its admins
-    /// get, so they are not left as a silent skip.
-    const CHANNEL_SCOPED_REFUSALS: [&str; 6] = [
-        "restricted_action",
-        "restricted_action_non_threadable_channel",
-        "restricted_action_read_only_channel",
-        "restricted_action_thread_locked",
-        "restricted_action_thread_only_channel",
-        "posting_to_channel_denied",
-    ];
-
     #[test]
     fn permanent_list_error_distinguishes_dead_channel_from_transient_slack_failure() {
-        for scoped in CHANNEL_SCOPED_REFUSALS {
-            let refused = format!("Slack refused chat.postMessage ({scoped}).");
-            assert_eq!(
-                posting_stop_reason(&refused).map(StopReason::key),
-                Some("posting_denied"),
-                "expected a channel stop for {scoped}"
-            );
-            assert_eq!(posting_problem(&refused), Some(STOP_POST_DENIED));
-            assert!(
-                !FINAL_POST_REFUSALS.contains(&scoped),
-                "{scoped} stops the channel, so it is not a generic final refusal"
-            );
-        }
         for permanent in [
             "Slack refused chat.postMessage (not_in_channel).",
             "Slack refused chat.postMessage (channel_not_found).",
@@ -9392,6 +9328,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
             let _ = axum::serve(listener, app).await;
         });
 
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
         let cli = fake_secret_cli();
         let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
         let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
@@ -9543,6 +9480,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                 None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
             }
         }
+        if let Some(dir) = cli.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
         server.abort();
         result
     }
@@ -9610,11 +9550,6 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                                 2 => (
                                     StatusCode::OK,
                                     Json(json!({"ok": false, "error": "channel_not_found"})),
-                                ),
-                                // The sync channel refuses posts; the admin DM still gets through.
-                                3 if fields.get("channel").map(String::as_str) == Some("CDUR") => (
-                                    StatusCode::OK,
-                                    Json(json!({"ok": false, "error": "restricted_action_read_only_channel"})),
                                 ),
                                 _ => {
                                     let seq = ts_seq.fetch_add(1, Ordering::SeqCst);
@@ -9887,72 +9822,6 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                 assert_eq!(
                     obs_dead, 1,
                     "permanent Slack channel error must commit observation and not wedge sweep"
-                );
-
-                // 5. A refusal of this channel alone is a stop, not a silent skip: the sweep moves
-                //    on and the linked admins are told the channel stopped.
-                sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'UOWNER',$3,$4)")
-                    .bind(Uuid::new_v4())
-                    .bind(install_id)
-                    .bind(owner)
-                    .bind(connection)
-                    .execute(&pool)
-                    .await?;
-                let read_only_thread = Uuid::new_v4();
-                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
-                    .bind(read_only_thread)
-                    .bind(org)
-                    .bind(project)
-                    .bind(owner)
-                    .execute(&pool)
-                    .await?;
-                sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Read-only Slack channel','Refused posts stop the channel','building')")
-                    .bind(read_only_thread)
-                    .execute(&pool)
-                    .await?;
-                let mut conn = pool.acquire().await?;
-                let refused_entry = crate::thread_conversation::record(
-                    &mut conn,
-                    crate::thread_conversation::Entry {
-                        org,
-                        project: Some(project),
-                        thread: Some(read_only_thread),
-                        actor: Some(owner),
-                        kind: "comment",
-                        subject: None,
-                        addressed: Vec::new(),
-                        body: Some("Read-only channel stops the channel"),
-                        data: json!({}),
-                        operation: format!("comment:read-only:{read_only_thread}"),
-                    },
-                )
-                .await?;
-                drop(conn);
-                mode.store(3, Ordering::SeqCst);
-                crate::system_mcp::events::sweep(&state, &crate::webhooks::Sender::loopback())
-                    .await?;
-                let obs_stopped: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM mcp_event_observations WHERE subscription_id=$1 AND resource_id=$2",
-                )
-                .bind(&activity_sub)
-                .bind(refused_entry)
-                .fetch_one(&pool)
-                .await?;
-                assert_eq!(
-                    obs_stopped, 1,
-                    "a channel-scoped post refusal must commit observation, not wedge the sweep"
-                );
-                let stopped_reason: Option<String> = sqlx::query_scalar(
-                    "SELECT reason FROM slack_thread_list_stop_notices \
-                     WHERE install_id=$1 AND channel_id='CDUR' AND external_user_id='UOWNER'",
-                )
-                .bind(install_id)
-                .fetch_optional(&pool)
-                .await?;
-                assert_eq!(
-                    stopped_reason.as_deref(),
-                    Some("posting_denied"),
-                    "the linked admin must be told the channel stopped accepting posts"
                 );
                 Ok(())
             }
