@@ -1324,7 +1324,7 @@ impl Owner {
                     });
                 // The desired provider state a failing refresh is paced on.
                 let desired = format!("{}:{revision:?}", env["providerRevision"]);
-                let quiet = self.quiet(&key, env);
+                let quiet = self.quiet(&key);
                 let checked = self
                     .check(&key, generation, quiet, env["applicationRevision"].as_str())
                     .await;
