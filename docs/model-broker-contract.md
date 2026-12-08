@@ -2,7 +2,68 @@
 
 The trusted broker in team systems is the only hosted component that exchanges Google identities for provider credentials. Dashboard backends and tenant Systems call it with current Studio authority. Sandbox guests receive neither its service credentials nor cloud or provider credentials. Guest model tools require a separate, bounded runtime-issued capability; direct guest access is not enabled by this implementation.
 
-A Google issuer registration is reusable across Google Cloud projects. Platform inference uses the broker's dedicated Google service account. Customer-funded API connections require a tenant-specific Google identity and an exact, operator-enrolled provider binding. The broker may generate an ID token for that enrolled identity through IAM Credentials; its Google principal needs only the exact target identity-token permission. Wildcard impersonation and guest metadata access are prohibited.
+A Google issuer registration is reusable across Google Cloud projects. Platform inference uses the broker's dedicated Google service account. Customer-funded federated API connections require a tenant-specific Google identity and an exact, operator-enrolled provider binding. The broker may generate an ID token for that enrolled identity through IAM Credentials; its Google principal needs only the exact target identity-token permission. Wildcard impersonation and guest metadata access are prohibited. Customer OpenAI-compatible endpoints use their own API key and the address restrictions below.
+
+## OpenAI-compatible endpoints
+
+Studio stores the endpoint, `transport` (`chat` by default, or `responses`) and an
+optional comma-separated `models` allowlist on the existing provider connection.
+The key remains in its OpenShell provider profile. Selection metadata is not added
+to the profile recipe, so existing sandbox-access versions accept the same profile.
+Settings filters hosted compatible connections and the connection offer unless
+`STUDIO_OPENAI_COMPATIBLE_ENDPOINTS=1`, credential export is configured and the
+broker advertises both transports. The operator switch is a complete-runtime
+rollout assertion; it must stay off until Studio, the agent and broker expansions
+are published. Its prerequisites are `agent-harness` 5, `studio-agent-api` 33,
+`studio-model-access` 3 and `model-broker-api` 4. The later oss-sre change owns
+that assertion and outbound policy. Consumer level moves and activation follow
+provider publication; this expansion leaves current consumer levels unchanged.
+Direct installations retain existing Chat Completions connections; the new
+Responses choice is hidden until the same operator switch is enabled.
+
+Studio's model-selection expansion accepts `endpointCapable` and returns optional
+`transport`. An agent without that capability cannot receive hosted endpoints or
+Responses selections. The broker's claim expansion accepts `endpoint_capable`;
+only that broker receives `provider_endpoint` with the existing `provider_credential`. An old broker
+claiming an endpoint is refused before its permit is consumed. Fixed-provider
+claims and selections retain their existing shape.
+
+Compatible endpoints reuse the same credential relay as selected OpenRouter and
+Anthropic providers: Studio resolves `OPENAI_API_KEY` through the configured
+`Primary` source and passes it to the broker as `provider_credential`. There is no
+new Access export or redemption route, grant store or broker-to-Access credential.
+Existing provider credential behavior is unchanged; keys are not cached by this
+change. Rotation/deletion is checked on the next admitted call through that relay.
+
+An operator-enrolled connection may replace `federation` or `google` with
+`endpoint: {"base_url":"https://models.example/v1","api_key_file":"/run/models/key","transport":"chat"}`.
+Exactly one credential source is required. `transport` is `chat` or `responses`;
+the connection's existing `models` list remains an exact allowlist. The key file
+has the same private-file requirements and reload behavior as authority files.
+Endpoint connections are customer-funded: their usage settles in Studio, and
+the broker creates no platform inference charge.
+
+`GET` or `POST /capabilities`, authenticated with the enrolled Studio authority,
+advertises `openaiCompatible.transports` and `publicAddressesOnly`. The same
+authority may `POST /endpoints/models` with `base_url` and `api_key`; the broker
+returns up to 500 model IDs from the endpoint's `/models`, with an eight-second
+deadline and a one-MiB response limit. No key is returned.
+
+For a selected connection, a new caller marks its Responses request with
+`x-model-endpoint-capable: 1`; Chat Completions uses `/openai/v1/chat/completions`.
+The broker then advertises `endpoint_capable` on its Studio claim. Only that
+authenticated claim may return `provider_endpoint` beside `provider_credential`;
+request bodies cannot choose an upstream. Ordinary fixed-provider calls retain
+the prior claim shape for older Studio releases.
+
+Every endpoint request requires HTTPS, resolves DNS once, refuses any non-public
+answer, and pins the admitted addresses into a fresh client. Redirects and ambient
+proxies are disabled. Private, metadata, loopback, special-use and translation
+addresses are refused. The top-level operator setting `allow_loopback_endpoints`
+defaults to false and permits local model servers only for a local installation;
+hosted tenant configuration must leave it false. A tenant entry or a claim cannot
+enable it. Studio must expose this feature only after the broker, agent and
+credential path support it; hosted publication follows in the separate installation change.
 
 ## Tenant enrollment
 

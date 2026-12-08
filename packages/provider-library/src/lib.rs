@@ -11,6 +11,7 @@ pub use endpoints::{EndpointReach, HOST_ALIAS, local_endpoint, sandbox_base_url}
 pub use execution_scope::ExecutionScope;
 pub use our_git::{OUR_GIT_TOKEN_KEY, our_git_token_alias};
 pub use profiles::{FIXED_MODEL_HOSTS, Resolved, resolve, resolve_for_reach, resolve_for_scope};
+pub use public_egress::is_public_address;
 use std::collections::BTreeMap;
 
 pub type Configuration = BTreeMap<String, String>;

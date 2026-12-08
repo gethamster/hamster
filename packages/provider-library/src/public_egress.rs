@@ -3,6 +3,21 @@
 //! Excludes private, shared, loopback, link-local, documentation, benchmarking,
 //! multicast and reserved IPv4 space; IPv6 is global unicast without IETF special
 //! assignments, documentation and 6to4. No private DNS answer gains authority.
+
+/// Whether an address belongs to the public ranges admitted for compatible endpoints.
+/// Includes neither private networks nor metadata, translation or special-use ranges.
+pub fn is_public_address(address: std::net::IpAddr) -> bool {
+    static RANGES: std::sync::OnceLock<Vec<ipnet::IpNet>> = std::sync::OnceLock::new();
+    RANGES
+        .get_or_init(|| {
+            CIDRS
+                .iter()
+                .map(|cidr| cidr.parse().expect("public CIDR"))
+                .collect()
+        })
+        .iter()
+        .any(|range| range.contains(&address))
+}
 pub(crate) const CIDRS: &[&str] = &[
     "1.0.0.0/8",
     "2.0.0.0/7",

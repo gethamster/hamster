@@ -24,6 +24,7 @@ fn an_openai_compatible_connection_is_a_model_choice() {
         provider: "openai-compatible".into(),
         model_id: "qwen2.5:1.5b".into(),
         base_url: Some("http://host.openshell.internal:11434/v1".into()),
+        transport: None,
         context_window_tokens: None,
         connection_id: Uuid::new_v4(),
         connection_revision: 1,

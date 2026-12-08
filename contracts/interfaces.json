@@ -64,17 +64,17 @@
       }
     },
     "agent-harness": {
-      "summary": "Studio calls the agent harness at /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers; a Discovery cancel posts /eve/v1/session/{id}/cancel with {tasks:true}, which every level serves. Level 3 emits turn.failed data.failure for model failures. Level 4 accepts only ES384 session proofs bound to an explicitly tagged P384 verification key.",
+      "summary": "Studio calls /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers; all levels accept session cancellation. L3: turn.failed data.failure. L4: ES384 session proofs bound to tagged P384 keys. L5: compatible endpoint chat/responses selections, brokered when hosted.",
       "provider": "agent",
-      "serves": {"min": 4, "max": 4},
+      "serves": {"min": 4, "max": 5},
       "consumers": {
         "studio": {"speaks": 4}
       }
     },
     "model-broker-api": {
-      "summary": "The agent and thread owner relay provider calls through the model broker. Level 2 represents provider rate limits as HTTP 429 with retryAfterMs; level 3 admits only configured native web search with a Studio permission; level 1 preserves the established gateway error response.",
+      "summary": "The agent and thread owner relay provider calls through the model broker. L2: rate limits with retryAfterMs. L3: configured native web search. L4: OpenAI-compatible chat and responses endpoints, authenticated capability/model reads, public-address pinning and customer usage settlement; older fixed-provider requests remain unchanged.",
       "provider": "model-broker",
-      "serves": {"min": 1, "max": 3},
+      "serves": {"min": 1, "max": 4},
       "consumers": {
         "agent": {"speaks": 3}
       }
@@ -146,9 +146,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio serves native agent operations and model auth. L29: selected compatible models; L30: ES384 callback proofs; L31: team.pickup; L32: web.search and web.fetch with a signed turn_id, conversation URL provenance and finite limits.",
+      "summary": "Studio serves native agent operations and model auth. L29: selected compatible models; L30: ES384 callback proofs; L31: team.pickup; L32: web.search and web.fetch with a signed turn_id, conversation URL provenance and finite limits. L33: endpointCapable selections add optional chat/responses transport for connected endpoints, hidden until operator rollout.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 32},
+      "serves": {"min": 30, "max": 33},
       "consumers": {
         "agent": {"speaks": 32}
       }
@@ -162,9 +162,9 @@
       }
     },
     "studio-model-access": {
-      "summary": "The model broker claims, authorizes, completes and reports each model call to Studio (/internal/models/claim, authorize, complete, telemetry). Level 2 accepts web_search_capable on a claim and returns web_search only to that broker, authorized by the instance Web search setting.",
+      "summary": "The model broker claims, authorizes, completes and reports each model call to Studio (/internal/models/claim, authorize, complete, telemetry). Level 2 accepts web_search_capable on a claim and returns web_search only to that broker, authorized by the instance Web search setting. Level 3 accepts endpoint_capable and returns provider_endpoint only for the currently authorized compatible connection.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 2},
+      "serves": {"min": 1, "max": 3},
       "consumers": {
         "model-broker": {"speaks": 2}
       }

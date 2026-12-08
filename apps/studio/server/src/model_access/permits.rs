@@ -1003,6 +1003,20 @@ async fn take(
     if args["web_search_capable"] == true {
         projection["web_search"] = json!(crate::web_research::builtin_enabled_on(&mut *tx).await?);
     }
+    if let Some(id) = row.get::<Option<Uuid>, _>("provider_connection_id") {
+        let connection =
+            sqlx::query("SELECT library_id,public_config FROM provider_connections WHERE id=$1")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if connection.get::<String, _>("library_id") == "openai-compatible" {
+            if args["endpoint_capable"] != true {
+                return Err(step.refused("broker does not support the selected endpoint"));
+            }
+            let config: Value = connection.get("public_config");
+            projection["provider_endpoint"] = config["endpoint"].clone();
+        }
+    }
     if let Some(credential) = credential {
         projection["provider_credential"] = json!(credential.as_str());
     }
