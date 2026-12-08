@@ -3,6 +3,7 @@
 //! never settles; a session lost mid-ask fails the ask at once.
 use super::*;
 use crate::integrations::conversations::fake_harness::{Environment, Harness, LEASE};
+use sqlx::Row;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -700,6 +701,18 @@ async fn startup(pool: &sqlx::PgPool) -> anyhow::Result<Startup> {
 }
 
 impl Startup {
+    async fn cancel(&self, invocation: &Value, key: &str) -> AppResult<Value> {
+        let guard = agent_access::operation_guard(&self.state, self.grant.id).await?;
+        perform(
+            &self.state,
+            guard,
+            &self.grant,
+            "chief.cancel",
+            &json!({"invocationId": invocation, "operationId": key}),
+        )
+        .await
+    }
+
     /// `create discovery?key=<key>` with a short hold, as a bot sends it.
     async fn create(&self, key: &str) -> AppResult<Value> {
         let guard = agent_access::operation_guard(&self.state, self.grant.id).await?;
@@ -751,6 +764,178 @@ impl Startup {
             .cloned()
             .collect()
     }
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_cancel_withdraw_wins_between_dispatch_pick_and_claim() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("cancel_pick_claim", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let setup = startup(&pool).await?;
+        let asked = accepted(setup.create("withdraw-race").await);
+        let id = asked["invocationId"].as_str().unwrap().parse::<Uuid>()?;
+
+        // Hold the selection lock as dispatch_one does, then let withdrawal commit in
+        // the gap before begin_admission claims it. This interleaving is deterministic.
+        let mut pick = pool.begin().await?;
+        let row = sqlx::query("SELECT operation_id,request FROM backend_operations WHERE resource_id=$1 AND action='agent_message' AND state='pending' AND request->>'browserAdmission'='true' FOR UPDATE")
+            .bind(id).fetch_one(&mut *pick).await?;
+        let operation: String = row.get("operation_id");
+        let mut payload: Value = row.get("request");
+        for field in ["queuedAt", "browserAdmission", "eventDeliveryId", "unreceivedAt", "grantId"] {
+            payload.as_object_mut().unwrap().remove(field);
+        }
+        let cancel = setup.cancel(&asked["invocationId"], "stop-race");
+        let release = async {
+            pick.commit().await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (cancelled, released) = tokio::join!(cancel, release);
+        released?;
+        assert_eq!(cancelled?["status"], "cancelled");
+        let claim = crate::integrations::operations::begin_admission(
+            &setup.state, setup.grant.org_id, id, setup.grant.actor_id, &operation, &payload,
+        ).await;
+        assert!(matches!(claim, Err(AppError::Unavailable(_))), "withdrawn ask was reclaimed: {claim:?}");
+        setup.up().await?;
+        assert!(!crate::integrations::conversations::admission::dispatch_one(&setup.state).await?);
+        assert!(setup.sent().is_empty(), "a withdrawn ask reached Chief");
+        let state: String = sqlx::query_scalar("SELECT state FROM backend_operations WHERE resource_id=$1 AND operation_id=$2")
+            .bind(id).bind(operation).fetch_one(&pool).await?;
+        assert_eq!(state, "rejected");
+        setup.server.abort();
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_cancel_key_can_be_reused_for_a_follow_up_ask() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("cancel_follow_up", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let setup = startup(&pool).await?;
+        let first = accepted(setup.create("first-ask").await);
+        assert_eq!(setup.cancel(&first["invocationId"], "stop").await?["status"], "cancelled");
+        setup.up().await?;
+        setup.harness.scripted.store(true, std::sync::atomic::Ordering::SeqCst);
+        let guard = agent_access::operation_guard(&setup.state, setup.grant.id).await?;
+        let second = call(
+            &setup.state, guard, &setup.grant, "chief.start",
+            &json!({"message":STARTUP_ASK,"idempotencyKey":"second-ask","continueInvocationId":first["invocationId"]}),
+            Duration::from_millis(1500), |_, _| async {},
+        ).await?;
+        assert_eq!(second["status"], "working", "{second}");
+        assert_eq!(second["invocationId"], first["invocationId"]);
+        let cancelled = setup.cancel(&second["invocationId"], "stop").await?;
+        assert_eq!(cancelled["status"], "cancelled", "same key must cancel the later ask: {cancelled}");
+        assert_eq!(setup.cancel(&second["invocationId"], "stop").await?["cancellation"], cancelled["cancellation"]);
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM conversation_ask_cancellations WHERE conversation_id=$1")
+            .bind(first["invocationId"].as_str().unwrap().parse::<Uuid>()?).fetch_one(&pool).await?;
+        assert_eq!(count, 2, "one cancellation per ask, including a retried cancel");
+        setup.server.abort();
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real cancel through HTTP aborts a running fake agent task"]
+async fn postgres_cancel_stops_a_running_turn_and_no_steps_follow() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("cancel_running_turn", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let setup = startup(&pool).await?;
+        setup.up().await?;
+        setup
+            .harness
+            .scripted
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        setup
+            .harness
+            .run_until_cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let asked = accepted(setup.create("running-turn").await);
+        let session =
+            tokio::time::timeout(Duration::from_secs(5), received(&setup.harness, 1)).await?;
+        let steps = |session: &str| {
+            setup
+                .harness
+                .events(session)
+                .iter()
+                .filter(|e| e["type"] == "step.completed")
+                .count()
+        };
+        assert!(
+            steps(&session) > 0,
+            "the turn must actually run before cancellation"
+        );
+        let result = setup.cancel(&asked["invocationId"], "stop-running").await?;
+        assert_eq!(result["status"], "cancelled", "{result}");
+        assert!(
+            setup.harness.running_turns.lock().unwrap().is_empty(),
+            "cancel must abort the task, not just change the ask's status"
+        );
+        assert!(
+            setup
+                .harness
+                .events(&session)
+                .iter()
+                .any(|e| e["type"] == "turn.cancelled"),
+            "the runtime must confirm the stop"
+        );
+        let stopped_at = steps(&session);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            steps(&session),
+            stopped_at,
+            "no further steps after cancel returned"
+        );
+        assert_eq!(
+            setup.read(&asked["invocationId"]).await?["cancellation"]["stopped"],
+            true
+        );
+        setup.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real Studio Stop route and browser authentication"]
+async fn postgres_cancel_studio_stop_hides_another_members_ask() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("cancel_studio_permission", |pool| async move {
+        use sha2::{Digest, Sha256};
+        use tower::ServiceExt;
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let mut setup = startup(&pool).await?;
+        Arc::make_mut(&mut setup.state.config).smoke_token = Some("synthetic-isolated-token".into());
+        let asked = accepted(setup.create("private-ask").await);
+        let teammate = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Teammate')").bind(teammate).execute(&pool).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+            .bind(setup.grant.org_id).bind(teammate).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
+            .bind(Uuid::new_v4()).bind(setup.grant.org_id).bind(setup.grant.project_id).bind(teammate).execute(&pool).await?;
+        let token = "c".repeat(43);
+        sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'synthetic-csrf','smoke',now()+interval '1 hour')")
+            .bind(Uuid::new_v4()).bind(teammate).bind(hex::encode(Sha256::digest(token.as_bytes()))).execute(&pool).await?;
+        let origin_hash = hex::encode(Sha256::digest("http://localhost"));
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/conversations/{}/cancellation", asked["invocationId"].as_str().unwrap()))
+            .header("Content-Type", "application/json")
+            .header("Origin", "http://localhost")
+            .header("X-Studio-CSRF", "synthetic-csrf")
+            .header("Cookie", format!("studio-session-{}={token}", &origin_hash[..12]))
+            .body(axum::body::Body::from(r#"{"operationId":"stop-foreign"}"#))?;
+        let response = crate::router(setup.state.clone()).oneshot(request).await?;
+        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(setup.read(&asked["invocationId"]).await?["status"], "working");
+        setup.server.abort();
+        Ok(())
+    }).await
 }
 
 /// The create a bot sends right after the instance is Ready must be accepted, not refused.

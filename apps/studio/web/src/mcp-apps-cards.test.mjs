@@ -33,6 +33,17 @@ test("on the old tool list, show_message still draws the message card when its r
   assert.equal(card.yourState, "pending");
 });
 
+test("a cancelled capture stays cancelled in its card and model context", () => {
+  const result = ok({ invocationId: DOC, status: "cancelled", published: [{ documentId: OTHER, studioUrl: docUrl(OTHER) }] });
+  const card = cardModel("capture", result);
+  assert.equal(card.status, "cancelled");
+  assert.equal(pollStep(result), "settled");
+  assert.match(captureContext(card), /was cancelled/);
+  assert.doesNotMatch(captureContext(card), /waiting to start/);
+  assert.match(captureContext(card), /Those documents are kept/);
+  assert.equal(captureStudioUrl(card), docUrl(OTHER));
+});
+
 test("decisions keep the server's order", () => {
   const card = cardModel("decisions", ok({
     revision: "r1",

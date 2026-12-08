@@ -35,6 +35,9 @@ pub(crate) struct Harness {
     /// When set, a message only records `message.received`; the test emits the rest of the
     /// turn with `emit`. Otherwise every message is answered at once with an echo.
     pub scripted: Arc<AtomicBool>,
+    /// Run a task that keeps taking steps until the real cancel request aborts it.
+    pub run_until_cancelled: Arc<AtomicBool>,
+    pub running_turns: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
     /// Lose one accepted message response while retaining its delivery receipt.
     pub lose_next_response: Arc<AtomicBool>,
     /// Accept one message and never run it, as a session does whose run no worker claims.
@@ -98,6 +101,7 @@ impl Harness {
         let routes = Router::new()
             .route("/eve/v1/session", post(prewarm))
             .route("/eve/v1/session/{id}", post(message))
+            .route("/eve/v1/session/{id}/cancel", post(cancel))
             .route("/eve/v1/session/{id}/stream", get(stream))
             .with_state(self.clone());
         let router = Router::new()
@@ -176,6 +180,21 @@ async fn message(
         events.push(json!({"type":"message.completed","data":{"message":format!("Echo: {text}"),"turnId":turn}}));
     }
     messages.push(body);
+    if harness.run_until_cancelled.load(Ordering::SeqCst) {
+        let agent = harness.clone();
+        let id = session.clone();
+        let running = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                agent.emit(&id, json!({"type":"step.completed","data":{"turnId":turn}}));
+            }
+        });
+        harness
+            .running_turns
+            .lock()
+            .unwrap()
+            .insert(session.clone(), running);
+    }
     if harness.lose_next_response.swap(false, Ordering::SeqCst) {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -184,6 +203,28 @@ async fn message(
             .into_response();
     }
     Json(json!({"sessionId":session,"accepted":true})).into_response()
+}
+
+async fn cancel(
+    State(harness): State<Harness>,
+    Path(session): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if !revision_matches(&harness, &headers) || body["tasks"] != true {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let turn = harness.running_turns.lock().unwrap().remove(&session);
+    let Some(turn) = turn else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    turn.abort();
+    assert!(
+        turn.await.unwrap_err().is_cancelled(),
+        "the running turn was aborted"
+    );
+    harness.emit(&session, json!({"type":"turn.cancelled"}));
+    Json(json!({"cancelled":true})).into_response()
 }
 
 fn claims(headers: &HeaderMap) -> Option<Value> {

@@ -98,6 +98,12 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
         <h2 className="mcp-apps-title">Chief has a question</h2>
         <Answer key={card.requests[0]?.requestId} card={card} />
       </>;
+    case "cancelled":
+      return <>
+        <h2 className="mcp-apps-title">Ask cancelled</h2>
+        {card.proposed?.length ? <p className="mcp-apps-muted">Documents already saved are kept.</p> : null}
+        {!full && <Actions actions={[studioAction(captureStudioUrl(card))]} />}
+      </>;
     // A listed document is one Studio's receipt says Chief saved. The card says only that, and that agents follow it
     // once it is accepted: the turn may also have recorded a decision on it, and a person may decide later.
     // An empty list proves only that this turn saved nothing, not that nothing waits: Chief may have found
