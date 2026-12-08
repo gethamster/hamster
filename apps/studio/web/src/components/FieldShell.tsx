@@ -26,7 +26,8 @@ export function useFieldError(error: string | undefined, className = "") {
 export function FieldSubmit({ label, disabled = false, stop, ref }: {
   label: string;
   disabled?: boolean;
-  stop?: { expanded: boolean; onSelect: () => void };
+  /** `expanded` when the stop opens a confirmation; without it the stop acts at once. */
+  stop?: { expanded?: boolean; onSelect: () => void };
   ref?: Ref<HTMLButtonElement>;
 }) {
   // A pointer press does what the button was when the press began. The button can turn between
@@ -36,7 +37,7 @@ export function FieldSubmit({ label, disabled = false, stop, ref }: {
   const pressedAs = useRef<"stop" | "submit" | null>(null);
   const role = stop ? "stop" : "submit";
   return <Button ref={ref} className="field-submit disabled:bg-hover-solid disabled:text-muted-foreground disabled:opacity-100" size="icon" type={stop ? "button" : "submit"} aria-label={label} title={stop ? label : undefined}
-    disabled={disabled} {...(stop && confirmButtonProps(stop.expanded, stop.onSelect))}
+    disabled={disabled} {...(stop?.expanded !== undefined && confirmButtonProps(stop.expanded, stop.onSelect))}
     onPointerDown={() => { pressedAs.current = role; }}
     onClick={event => {
       const began = pressedAs.current;

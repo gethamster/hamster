@@ -52,6 +52,7 @@ pub mod addressee;
 pub mod ambient;
 pub mod app;
 pub mod audience;
+pub mod card_render;
 pub mod channel_context;
 pub mod channels;
 pub mod command;
@@ -580,6 +581,91 @@ impl Provider {
                 let (text, blocks) = slack::outcome_blocks(question, detail);
                 // A message that can no longer be edited keeps its old look; the answer is
                 // already recorded, so nothing is posted in its place.
+                slack::api::update_blocks(&install.token, conversation, ts, &text, blocks)
+                    .await
+                    .map(drop)
+            }
+        }
+    }
+
+    /// Prompt set: posts a multi-question `radio_buttons` card to `channel_or_user` (either a DM
+    /// user id or a channel id with `thread`). Returns `(conversation, card_ts)`.
+    async fn post_prompt_set(
+        self,
+        install: &Install,
+        channel_or_user: &str,
+        thread: Option<&str>,
+        questions: &[slack::SetQuestion<'_>],
+        link: &str,
+    ) -> AppResult<(String, String)> {
+        match self {
+            Provider::Slack => {
+                let fallback = slack::prompt_set_fallback_text(questions);
+                let blocks = slack::prompt_set_blocks(questions, link);
+                slack::api::post_blocks(&install.token, channel_or_user, thread, &fallback, blocks)
+                    .await
+            }
+        }
+    }
+
+    /// Prompt set: restores a multi-question card's radios and buttons after a failed submit or
+    /// partial external settlement, preserving any `selected` option ids.
+    async fn restore_prompt_set(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        questions: &[slack::SetQuestion<'_>],
+        link: &str,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let fallback = slack::prompt_set_fallback_text(questions);
+                let blocks = slack::prompt_set_blocks(questions, link);
+                slack::api::update_blocks(&install.token, conversation, ts, &fallback, blocks)
+                    .await
+                    .map(drop)
+            }
+        }
+    }
+
+    /// Prompt set: replaces a multi-question card with a transient progress state while recording
+    /// answers or waking Chief's workspace.
+    async fn show_set_progress(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        questions: &[&str],
+        link: &str,
+        status_line: &str,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let (text, blocks) = slack::prompt_set_progress_blocks(questions, link, status_line);
+                slack::api::update_blocks(&install.token, conversation, ts, &text, blocks)
+                    .await
+                    .map(drop)
+            }
+        }
+    }
+
+    /// Prompt set: replaces a multi-question card with the settled answers summary.
+    #[allow(clippy::too_many_arguments)]
+    async fn show_set_outcome(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        questions: &[slack::SetQuestionOutcome<'_>],
+        by_user: Option<&str>,
+        at: Option<i64>,
+        link: &str,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let (text, blocks) =
+                    slack::prompt_set_outcome_blocks(questions, by_user, at, link);
                 slack::api::update_blocks(&install.token, conversation, ts, &text, blocks)
                     .await
                     .map(drop)

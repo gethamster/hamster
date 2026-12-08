@@ -50,6 +50,43 @@ pub fn router() -> Router<AppState> {
             get(admission::observe),
         )
         .route("/api/v1/conversations/{id}/stream", get(stream))
+        .route("/api/v1/conversations/{id}/cancellation", post(cancel))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Cancel {
+    operation_id: String,
+}
+
+/// Stop in the Chief view: cancels the person's running ask in their own Chief conversation,
+/// as `update discovery/<invocationId>/cancellation` does over MCP. A thread's conversation
+/// has its own stop.
+async fn cancel(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Cancel>,
+) -> AppResult<Json<Value>> {
+    let conversation = authorized(&state, user.user_id, id, "comment").await?;
+    let chief: bool = sqlx::query_scalar("SELECT creator_id=$2 AND NOT isolated AND creation_operation NOT LIKE 'team:%' FROM agent_conversations WHERE id=$1")
+        .bind(id)
+        .bind(user.user_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if conversation.thread.is_some() || !chief {
+        return Err(AppError::NotFound);
+    }
+    let asker = crate::agent_access::Grant {
+        id: Uuid::nil(),
+        actor_id: user.user_id,
+        org_id: conversation.org,
+        project_id: conversation.project.unwrap_or(conversation.org),
+        client_id: "studio".into(),
+    };
+    super::external_agents::cancel_ask(&state, &asker, user.user_id, id, Some(&input.operation_id))
+        .await
+        .map(Json)
 }
 
 #[derive(Clone, Copy, Deserialize)]

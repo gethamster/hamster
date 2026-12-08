@@ -18,6 +18,7 @@ fn claims(org: Uuid, conversation: Uuid, actor: Uuid, session: &str) -> Claims {
         organization_id: org,
         conversation_id: conversation,
         actor_id: actor,
+        turn_id: None,
         session_id: session.into(),
         external_grant_id: None,
         root_session_id: None,

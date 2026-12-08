@@ -177,8 +177,8 @@ pub fn definitions() -> Value {
                 "properties": {
                     "invocationId": {"type": "string", "format": "uuid"},
                     "project": project_payload(),
-                    "change": {"type": "string", "enum": ["completed", "input_required", "answered", "failed", "progress"]},
-                    "status": {"type": "string", "enum": ["completed", "input_required", "answered", "failed", "working"]},
+                    "change": {"type": "string", "enum": ["completed", "input_required", "answered", "failed", "cancelled", "progress"]},
+                    "status": {"type": "string", "enum": ["completed", "input_required", "answered", "failed", "cancelled", "working"]},
                     "summary": {"type": "string", "description": SUMMARY},
                     "readWith": call(READ_WITH),
                     "answerWith": call("The System MCP call that answers the open question (input_required), with the answer as body."),
@@ -293,7 +293,7 @@ pub fn definitions() -> Value {
                     "thread": {"type": ["object", "null"], "description": "The thread the message is about {threadId, title}: the exchange shows on it to everyone who can read it."},
                     "media": {"type": ["array", "null"], "description": "Images or videos the message shows {id, kind, caption, url, previewUrl, linksExpireAt}, with links issued to you: show the previews inline. A link acts as you only and expires within 24 hours."},
                     "yourState": {"type": "string", "enum": ["pending", "replied", "acknowledged"], "description": "Present when you are a recipient."},
-                    "mcpApp": call("On received, for a client that renders MCP Apps: the card that shows the message, where the person can mark it Got it."),
+                    "mcpApp": call("On received, for a client that renders MCP Apps: the show_message call that opens the message."),
                     "untrusted": {"type": "array", "items": {"type": "string"}, "description": UNTRUSTED}
                 }
             }

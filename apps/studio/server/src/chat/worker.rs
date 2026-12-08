@@ -552,6 +552,13 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
         tracing::warn!(%install_id, %event_id, %error, "chat prompt click failure recovery not sent");
     }
     if next == "failed"
+        && let Some(click) = super::prompts::SetClick::of(&envelope)
+        && let Err(error) =
+            super::prompts::fail_click_set(state, install_id, &click, starting).await
+    {
+        tracing::warn!(%install_id, %event_id, %error, "chat prompt set click failure recovery not sent");
+    }
+    if next == "failed"
         && let Err(failure) = &outcome
         && let Err(error) = fail_message(state, install_id, &envelope, failure).await
     {
@@ -625,6 +632,10 @@ async fn act(
     // A button click on a prompt is not a message.
     if let Some(click) = super::prompts::Click::of(envelope) {
         return super::prompts::click(state, &install, click, event_id).await;
+    }
+    // A Submit or Skip click on a multi-question prompt set card.
+    if let Some(click) = super::prompts::SetClick::of(envelope) {
+        return super::prompts::click_set(state, &install, click, event_id).await;
     }
     // A negative Slack reaction (👎 / 🔇) on an offer card records calibration feedback.
     if let Some((conversation, message_ts, reaction)) = super::slack::reaction_added(envelope) {
@@ -2130,33 +2141,81 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             )
             .await?;
         }
+        // The asker stopped it in Studio or over MCP: said once, as an ended ask.
+        Some("cancelled") if matches!(ask.state, "working" | "waiting") => {
+            ask.post_once(
+                state,
+                &install,
+                ask.state,
+                "failed",
+                "This ask was cancelled. What Chief already saved and any threads it started stay. Reply in this thread to continue it.",
+            )
+            .await?;
+        }
         // The thread gets the questions once. One open request is asked there, and the
-        // starter's reply answers it (`prompts`); several are answered in Studio.
+        // starter's reply answers it (`prompts`); 2–5 radio-capable requests post an interactive
+        // set card when the app supports actions; otherwise numbered/bulleted text + link.
         Some("input_required") if ask.state == "working" => {
             let starter: Option<String> =
                 sqlx::query_scalar("SELECT external_user_id FROM chat_links WHERE id=$1")
                     .bind(link)
                     .fetch_optional(&state.pool)
                     .await?;
-            let here = match starter {
-                Some(starter) => {
-                    super::prompts::ask_in_thread(
-                        &state.pool,
-                        install.id,
-                        &ask.conversation,
-                        &ask.thread,
-                        &starter,
-                        invocation,
-                        &result,
-                        state.config.origin().trim_end_matches('/'),
-                    )
-                    .await?
+            let origin = state.config.origin().trim_end_matches('/');
+            let mut posted_set = false;
+            if let Some(ref starter) = starter
+                && install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS
+                && result["inputRequests"]
+                    .as_object()
+                    .is_some_and(|r| (2..=super::slack::SET_MAX).contains(&r.len()))
+                && ask.set(state, "working", "posting").await?
+            {
+                match super::prompts::ask_set_in_thread(
+                    &state.pool,
+                    &install,
+                    &ask.conversation,
+                    &ask.thread,
+                    starter,
+                    invocation,
+                    &result,
+                    origin,
+                )
+                .await
+                {
+                    Ok(true) => {
+                        ask.set(state, "posting", "waiting").await?;
+                        posted_set = true;
+                    }
+                    Ok(false) => {
+                        ask.set(state, "posting", "working").await?;
+                    }
+                    Err(error) => {
+                        ask.set(state, "posting", "working").await?;
+                        return Err(error);
+                    }
                 }
-                None => None,
-            };
-            let text = here.unwrap_or_else(|| questions(&result, state.config.origin()));
-            ask.post_once(state, &install, "working", "waiting", &text)
-                .await?;
+            }
+            if !posted_set {
+                let here = match starter {
+                    Some(starter) => {
+                        super::prompts::ask_in_thread(
+                            &state.pool,
+                            install.id,
+                            &ask.conversation,
+                            &ask.thread,
+                            &starter,
+                            invocation,
+                            &result,
+                            origin,
+                        )
+                        .await?
+                    }
+                    None => None,
+                };
+                let text = here.unwrap_or_else(|| questions(&result, state.config.origin()));
+                ask.post_once(state, &install, "working", "waiting", &text)
+                    .await?;
+            }
         }
         // Still working: refresh the status before the provider drops it.
         Some("working") if ask.state == "working" && stale_status => {
@@ -2256,17 +2315,23 @@ fn status_line(progress: &Value) -> String {
     adam_channel_slack::limits::truncate_typing_status(&line)
 }
 
-/// Builds a safe primary URL button when Chief's completed turn produced a GitHub source card
-/// (`card.kind == "github"`). Points only to the project's `#settings/projects/<projectId>/source`
-/// URL in Hamster — never any user-specific OAuth state or secret — so it is safe in both DMs and
-/// shared channels.
+/// Builds a safe primary URL button when Chief's completed turn produced a card:
+/// - For `source` (or its alias `github`), points to the project's `#settings/projects/<projectId>/source`
+///   URL in Hamster — never any user-specific OAuth state or secret — so it is safe in both DMs and
+///   shared channels.
+/// - For any other registered [`crate::cards::CardKind`], falls back to the card's safe `link`
+///   (`{ url, label }`) via [`super::card_render::fallback_action_from_json`].
 fn github_source_action(
     result: &Value,
     default_project_id: Uuid,
     origin: &str,
 ) -> Option<super::slack::AskActionButton> {
     let card = result.get("card")?;
-    if card["kind"].as_str() != Some("github") || card["provider"].as_str() == Some("our_git") {
+    let kind = card["kind"].as_str().and_then(crate::cards::CardKind::parse)?;
+    if kind != crate::cards::CardKind::Source {
+        return super::card_render::fallback_action_from_json(card);
+    }
+    if card["provider"].as_str() == Some("our_git") {
         return None;
     }
     let origin = origin.trim().trim_end_matches('/');
@@ -2307,14 +2372,15 @@ fn ask_reply_fallback(
     project_cue: Option<&str>,
 ) -> String {
     let mut out = text.to_owned();
-    if let Some(button) =
-        action.filter(|b| !b.label.trim().is_empty() && !b.url.trim().is_empty())
-    {
-        out.push_str(&format!(
-            "\n\n[{}]({})",
-            button.label.trim(),
-            button.url.trim()
-        ));
+    if let Some(button) = action {
+        let label = super::card_render::sanitize_markdown_link_label(&button.label);
+        let link = crate::cards::CardLink {
+            url: button.url.trim().to_owned(),
+            label,
+        };
+        if link.is_safe_http() {
+            out.push_str(&format!("\n\n[{}]({})", link.label, link.url));
+        }
     }
     if let Some(project) = project_cue.map(str::trim).filter(|s| !s.is_empty()) {
         out.push_str(&format!("\n\n_Project: {project}_"));
@@ -3818,6 +3884,44 @@ pub(in crate::chat) mod tests {
             .is_none()
         );
 
+        // Canonical `"source"` alias behaves identically to `"github"`.
+        let source_alias = super::github_source_action(
+            &json!({"card": {"kind": "source", "projectId": card_project, "githubConnected": false}}),
+            default_project,
+            origin,
+        )
+        .expect("source alias button");
+        assert_eq!(source_alias.action_id, "open_link");
+        assert_eq!(source_alias.label, format!("Connect GitHub in {PRODUCT_NAME}"));
+
+        // Any other registered card kind with a safe `link` falls back to an `open_link` button.
+        let generic_decision = super::github_source_action(
+            &json!({
+                "card": {
+                    "kind": "decision",
+                    "title": "Unified card descriptor",
+                    "summary": "Proposal waiting for a decision.",
+                    "link": {"url": "https://foundry.tryhamster.dev/knowledge/doc-1", "label": "Review in Hamster"}
+                }
+            }),
+            default_project,
+            origin,
+        )
+        .expect("generic fallback button");
+        assert_eq!(generic_decision.action_id, "open_link");
+        assert_eq!(generic_decision.label, "Review in Hamster");
+        assert_eq!(generic_decision.url, "https://foundry.tryhamster.dev/knowledge/doc-1");
+
+        // Generic fallback still rejects unsafe URLs.
+        assert!(
+            super::github_source_action(
+                &json!({"card": {"kind": "decision", "link": {"url": "javascript:alert(1)", "label": "Bad"}}}),
+                default_project,
+                origin,
+            )
+            .is_none()
+        );
+
         // Fallback text includes safe markdown link and optional project cue.
         let fallback = super::ask_reply_fallback(
             "Connect GitHub to share repositories.",
@@ -3833,6 +3937,33 @@ pub(in crate::chat) mod tests {
         assert_eq!(
             super::ask_reply_fallback("Plain reply.", None, None),
             "Plain reply."
+        );
+
+        // ask_reply_fallback escapes Slack/Markdown delimiters in labels and drops unsafe URLs.
+        let injected_label = crate::chat::slack::AskActionButton {
+            action_id: "open_link",
+            label: "Open [now] <!channel> | A & B\nNext".into(),
+            url: "https://foundry.tryhamster.dev/knowledge/doc-1".into(),
+        };
+        let sanitized = super::ask_reply_fallback("Summary.", Some(&injected_label), None);
+        assert!(!sanitized.contains("<!channel>"), "{sanitized}");
+        assert!(!sanitized.contains("[now]"), "{sanitized}");
+        assert!(!sanitized.contains('|'), "{sanitized}");
+        assert!(sanitized.contains("&amp;"), "{sanitized}");
+        assert!(sanitized.contains("\\[now\\]"), "{sanitized}");
+        assert!(
+            !sanitized.split("\n\n").nth(1).unwrap_or_default().contains('\n'),
+            "{sanitized}"
+        );
+
+        let unsafe_url = crate::chat::slack::AskActionButton {
+            action_id: "open_link",
+            label: "Open".into(),
+            url: "https://foundry.tryhamster.dev/doc(evil)".into(),
+        };
+        assert_eq!(
+            super::ask_reply_fallback("Summary.", Some(&unsafe_url), None),
+            "Summary."
         );
     }
 }

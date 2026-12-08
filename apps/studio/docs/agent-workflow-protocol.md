@@ -300,7 +300,7 @@ agent itself.
 ask, a Studio record returned as tool content, not an MCP protocol state: `invocationId`
 with the ask's own `status` of `completed` (`result.text`), `failed` (`error`) or
 `input_required` (`inputRequests`) as soon as the turn settles, or `working` (with
-`pollAfterMs`) after about 50 seconds. Studio reads the agent's session as it runs, so the
+`pollAfterMs`) after about 50 seconds; an ask its asker stopped reads `cancelled`. Studio reads the agent's session as it runs, so the
 answer returns the moment the turn ends. A request with `_meta.progressToken` receives
 `notifications/progress` while it waits, naming the tool the agent is running; progress does
 not lengthen the hold, because clients give up on a call within minutes however much progress
@@ -330,9 +330,18 @@ copies the session's latest events into Studio first.
 questions, with the answer as `body` or `?option=<optionId>`; use one call per request.
 The same ask continues; if the session that asked has ended, the answer is refused (`gone`)
 and not sent: ask again with a new key, the question and the answer in the body.
-`update discovery/<invocationId>/cancellation` is the cancel call, and today it
-stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for
-input is refused with `conflict`, because a running ask can't be cancelled yet.
+`update discovery/<invocationId>/cancellation[?key=<key>]` cancels the ask. An ask still
+working or waiting for input stops: Studio asks the agent harness to cancel the conversation's
+running turn and the tasks it owns (`POST /eve/v1/session/<sessionId>/cancel` with
+`{"tasks":true}`), so only that conversation stops and Chief's workspace and its other
+conversations run on. An ask still queued for a starting workspace is withdrawn and never sent.
+Studio records the cancel against the ask's delivery (`conversation_ask_cancellations`), ends the
+ask's open questions (`ask_cancelled`) and the ask reads `cancelled`, with `cancellation`
+(`cancelledAt`, `byAsker`, `stopped`), `progress`, `published` and `startedThreads`: what the turn
+published and the threads it started stay. A finished or cancelled ask comes back unchanged;
+the same `key` applies once. Only the asker, or an admin of the instance, can cancel; while the
+ask is being handed to Chief the cancel is refused as `unavailable` and is retried as it is.
+Studio's Chief view offers the same cancel as Stop (`POST /api/v1/conversations/<id>/cancellation`).
 
 An ask does not stay `working` forever. It fails with `error.reason` and
 `error.recovery` when its session ends before answering (`session_ended`), when

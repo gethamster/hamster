@@ -680,6 +680,9 @@ impl Scopes {
                     Err(error) => return Err(error),
                 },
             };
+            if scope.is_none() {
+                tracing::warn!(%project, actor = %self.home.actor_id, "MCP Events project no longer covered or readable; its changes are dropped");
+            }
             self.resolved.insert(project, scope);
         }
         Ok(self.resolved.get_mut(&project).and_then(Option::as_mut))

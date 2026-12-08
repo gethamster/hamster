@@ -14,7 +14,7 @@ export const VOCABULARY = [
   { buttons: ["Accepting…", "Rejecting…"], busy: true, meaning: "The decision is on its way" },
   { buttons: ["Open in Hamster"], meaning: "The card's Hamster page" },
   { buttons: ["Review in Hamster"], outline: true, meaning: "Decided in Hamster, not here" },
-  { buttons: ["Show more", "Show all"], outline: true, meaning: "More rows, or every row fullscreen" },
+  { buttons: ["Show more", "Show all", "Show less"], outline: true, meaning: "More rows, or every row: fullscreen, else in place" },
 ];
 
 /**
