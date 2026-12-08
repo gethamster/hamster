@@ -5,7 +5,7 @@ import { GitPullRequest, MessageCircleQuestion, Network, Play, Truck } from "luc
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { SubmitField } from "@/components/SubmitField";
-import { cardModel, changeEvidence, changeStep, commentPosted, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type MediaImage, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
+import { cardModel, changeEvidence, changeRows, changeStep, commentPosted, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type MediaImage, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
 import { Actions, CardFrame, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
@@ -168,11 +168,12 @@ function Evidence({ card }: { card: ThreadCard }) {
   </div>;
 }
 
-function SourceChangeLinks({ card }: { card: ThreadCard }) {
+/** A thread's changes when it has more than one: each by its own title, the first `limit` of them. */
+function SourceChangeLinks({ card, limit = card.changes.length }: { card: ThreadCard; limit?: number }) {
   if (card.changes.length < 2) return null;
   return <Section label={THREAD_WORDS.changes}>
-    <Rows>{card.changes.map(change => <ListRow key={change.id} icon={<GitPullRequest size={16} />} title={repositoryLabel(change.repository)}
-      trailing={<StatusPill>{change.label}</StatusPill>} onClick={change.studioUrl ? () => void bridge.open(change.studioUrl) : undefined} />)}</Rows>
+    <Rows>{changeRows(card.changes).slice(0, limit).map(change => <ListRow key={change.id} icon={<GitPullRequest size={16} />} title={change.title}
+      subtitle={change.subtitle || undefined} trailing={<StatusPill>{change.label}</StatusPill>} onClick={change.studioUrl ? () => void bridge.open(change.studioUrl) : undefined} />)}</Rows>
   </Section>;
 }
 
@@ -297,16 +298,18 @@ function Compact({ card }: { card: ThreadCard }) {
   const { note } = changeStep(card.change);
   const [first] = card.openQuestions;
   const delivered = card.work === "completed" || !!card.change;
+  const changes = useRowLimit(card.changes.length, true);
+  const overflow = actions.filter(Boolean).length < 2 && changes.action;
   return <CardFrame full={false}>
     <Heading title={card.title} pill={card.change?.label ?? card.state} href={delivered ? card.studioUrl || undefined : undefined} trailing={<ExpandButton />} />
     {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
     {first && first.question !== card.waiting && <p className="mcp-apps-prose" dir="auto">{first.question}</p>}
     {line && <p className="mcp-apps-muted">{line}</p>}
     <Strip card={card} />
-    <SourceChangeLinks card={card} />
+    <SourceChangeLinks card={card} limit={overflow ? changes.limit : undefined} />
     {note && <p className="mcp-apps-muted">{note}</p>}
     {notice}
-    <Actions actions={actions} />
+    <Actions actions={[...actions, overflow]} />
   </CardFrame>;
 }
 

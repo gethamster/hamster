@@ -6,7 +6,7 @@ import {
   cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, expandsInPlace, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
-  changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
+  changeAct, changeRows, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
   captureStudioUrl, settleChangeOutcome, commentPosted, changeEvidence, mediaFromMeta, memberVideoUrl,
 } from "./mcp-apps-cards.mjs";
 
@@ -614,6 +614,22 @@ test("a thread stopped by its change's merge says the change merged; one a membe
   assert.deepEqual(at([change("pending")]), stopped);
   assert.deepEqual(at([change("merged"), change("pending", { id: "submission:other" })]), stopped);
   assert.deepEqual(at([]), stopped);
+});
+
+test("a thread's change rows name each change by its title, and its repository only when the changes span more than one", () => {
+  const rows = changes => changeRows(delivered(null, { sourceChanges: changes }).changes).map(row => [row.title, row.subtitle, row.label]);
+  const one = [
+    change("merged", { id: "submission:a", title: "Name each change" }),
+    change("merged", { id: "submission:b", title: "", branch: "fix/rows" }),
+    change("merged", { id: "submission:c", title: "", branch: "" }),
+  ];
+  assert.deepEqual(rows(one), [["Name each change", "", "Merged"], ["fix/rows", "", "Merged"], ["acme/app", "", "Merged"]]);
+  const two = [...one, change("pending", { id: "submission:d", title: "Bound the list", repository: `system-${"a".repeat(32)}/web` })];
+  assert.deepEqual(rows(two), [
+    ["Name each change", "acme/app", "Merged"], ["fix/rows", "acme/app", "Merged"],
+    // Named by its repository already: no second line repeats it.
+    ["acme/app", "", "Merged"], ["Bound the list", "web", "Awaiting approval"],
+  ]);
 });
 
 test("a change action's refusal reads in the thread card's words", () => {
