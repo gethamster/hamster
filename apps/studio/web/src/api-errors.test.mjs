@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { NetworkError, failedReadOutcome, isAccessRefusal, isTransientError } from "./api-errors.mjs";
 import { PRODUCT_NAME } from "./product-name.mjs";
 
-test("only a dropped network or a gateway timeout counts as transient", () => {
+test("only a dropped network, a rate limit, or a gateway timeout counts as transient", () => {
   const status = (value) => Object.assign(new Error("x"), { status: value });
   assert.equal(isTransientError(new NetworkError()), true);
-  for (const value of [502, 503, 504]) assert.equal(isTransientError(status(value)), true);
+  for (const value of [429, 502, 503, 504]) assert.equal(isTransientError(status(value)), true);
   for (const value of [400, 401, 403, 404, 409, 500]) assert.equal(isTransientError(status(value)), false);
   assert.equal(isTransientError(new TypeError("Failed to fetch")), false); // already mapped to NetworkError by request()
   assert.equal(isTransientError(undefined), false);
