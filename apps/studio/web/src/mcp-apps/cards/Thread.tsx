@@ -277,8 +277,7 @@ function Composer({ card }: { card: ThreadCard }) {
 }
 
 /** The thread's full page: title and pill, and the meta line; the media, the change with its evidence, the agent's progress,
- * questions and any delivery that hasn't landed; then, below the scrolling page, the composer and the change's
- * actions. */
+ * questions and any delivery that hasn't landed; then, at the page's end, the composer and the change's actions. */
 function ThreadDetail({ card }: { card: ThreadCard }) {
   const { actions, notice } = useThreadActions(card);
   const line = threadMeta(card);

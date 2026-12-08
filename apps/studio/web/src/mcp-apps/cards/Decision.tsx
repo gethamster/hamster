@@ -170,8 +170,7 @@ function Activity({ card }: { card: DecisionCard }) {
 
 /** A decision's full record in one column: title and pill, the labelled facts, Why, the document body, then every
  * relation and the activity. Opened from an inline chip that folds in more relations (`landing`), it starts at
- * Links. Accept and Reject sit in the footer below the scrolling record, so a long document never scrolls them
- * out of reach. */
+ * Links. Accept and Reject sit in the footer at the record's end; the record and footer scroll as one page. */
 export function DecisionDetail({ card, onDecided, landing }: { card: DecisionCard; onDecided?: (result: ToolResultLike) => void; landing?: Landing }) {
   const { document } = card;
   const { actions, notice } = useDecide(card, onDecided);
