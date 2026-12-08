@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { agentMessages, projectAgentConversation, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, toolProgressLabel, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
+import { agentMessages, projectAgentConversation, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, CANCELLED_TURN_LABEL, EMPTY_TURN_LABEL, toolProgressLabel, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
 
 const step=(modelId,stepIndex=0)=>({type:"step.started",data:{turnId:"turn_0",stepIndex,modelId}});
 const reply=(text,stepIndex=0)=>({type:"message.completed",data:{turnId:"turn_0",stepIndex,message:text}});
@@ -706,4 +706,77 @@ test("card receipts deduplicate same-anchor orphan or replyless turns and preser
   assert.deepEqual(replylessMoved.previousInlineCards,[
     {kind:"github",provider:"our_git",assistantId:undefined,precedingId:"u1:user"},
   ]);
+});
+
+test("cancelled and empty completed turns surface explicit status lines without counting as replies",()=>{
+  const cancelled=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Audit logs"}},
+    {type:"turn.cancelled",meta:{id:"c1"},data:{turnId:"turn_1"}},
+    {type:"message.received",meta:{id:"u2"},data:{turnId:"turn_2",message:"Try again"}},
+    {type:"message.completed",meta:{id:"m2"},data:{turnId:"turn_2",message:"   "}},
+    {type:"turn.completed",meta:{id:"t2"},data:{turnId:"turn_2"}},
+  ]);
+  assert.deepEqual(cancelled.messages.map(message=>[message.role,message.text]),[
+    ["user","Audit logs"],
+    ["status",CANCELLED_TURN_LABEL],
+    ["user","Try again"],
+    ["status",EMPTY_TURN_LABEL],
+  ]);
+  assert.equal(chiefReplyCount(cancelled.messages),0);
+  // Turns with a visible reply, inline card, created thread, or turn failure do not add an empty-turn line.
+  const withReply=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Hello"}},
+    {type:"message.completed",meta:{id:"m1"},data:{turnId:"turn_1",message:"Hi!"}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(withReply.messages.map(message=>[message.role,message.text]),[["user","Hello"],["assistant","Hi!"]]);
+  const withCard=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Connect repo"}},
+    {type:"action.result",meta:{id:"a1"},data:{turnId:"turn_1",result:{toolName:"source_readiness",output:{projectId:"p1",card:{kind:"github",projectId:"p1"}}}}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(withCard.messages.map(message=>[message.role,message.text]),[["user","Connect repo"]]);
+  const withFailed=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Fail"}},
+    {type:"turn.failed",meta:{id:"f1"},data:{turnId:"turn_1"}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(withFailed.messages.map(message=>[message.role,message.text]),[["user","Fail"]]);
+  // A turn that requested input or authorization, or was already cancelled, never adds an empty-turn line on turn.completed.
+  const withInput=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Deploy?"}},
+    {type:"input.requested",meta:{id:"q1"},data:{turnId:"turn_1",requests:[{requestId:"req-1"}]}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(withInput.messages.map(message=>[message.role,message.text]),[["user","Deploy?"]]);
+  const withAuth=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Connect"}},
+    {type:"authorization.required",meta:{id:"a1"},data:{turnId:"turn_1"}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(withAuth.messages.map(message=>[message.role,message.text]),[["user","Connect"]]);
+  const cancelledThenCompleted=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Stop me"}},
+    {type:"turn.cancelled",meta:{id:"c1"},data:{turnId:"turn_1"}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(cancelledThenCompleted.messages.map(message=>[message.role,message.text]),[
+    ["user","Stop me"],
+    ["status",CANCELLED_TURN_LABEL],
+  ]);
+});
+
+test("same-turn follow-up source card preserves named newRepository, while a later turn does not inherit it",()=>{
+  const projected=projectAgentConversation([
+    {type:"action.result",meta:{id:"a1"},data:{turnId:"turn_1",result:{toolName:"source_repositories_new",output:{projectId:"p1",provider:"github",card:{kind:"github",projectId:"p1",newRepository:{name:"chief-qa-demo"}}}}}},
+    {type:"action.result",meta:{id:"a2"},data:{turnId:"turn_1",result:{toolName:"source_repositories_list",output:{projectId:"p1",provider:"github",card:{kind:"github",projectId:"p1",openPicker:true}}}}},
+  ]);
+  assert.deepEqual(projected.inlineCard?.newRepository,{name:"chief-qa-demo"});
+  assert.equal(projected.inlineCard?.openPicker,true);
+  const nextTurn=projectAgentConversation([
+    {type:"action.result",meta:{id:"a1"},data:{turnId:"turn_1",result:{toolName:"source_repositories_new",output:{projectId:"p1",provider:"github",card:{kind:"github",projectId:"p1",newRepository:{name:"chief-qa-demo"}}}}}},
+    {type:"action.result",meta:{id:"a2"},data:{turnId:"turn_2",result:{toolName:"source_repositories_list",output:{projectId:"p1",provider:"github",card:{kind:"github",projectId:"p1",openPicker:true}}}}},
+  ]);
+  assert.equal(nextTurn.inlineCard?.newRepository,undefined);
+  assert.equal(nextTurn.inlineCard?.openPicker,true);
 });
