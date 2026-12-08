@@ -72,8 +72,7 @@ export type ThreadCard = {
   previewUrl: string;
   change: SourceChange | null;
   changes: SourceChange[];
-  /** The card's one-time approvals, from widget-only `_meta`: for the change's step, and for asking on a finished
-   * thread; "" when none was given. */
+  /** The card's one-time approvals for the change's step, from widget-only `_meta`; "" when none was given. */
   approvals: { submit: string; approve: string };
   /** The thread's media from widget-only `_meta`: images as inline data, videos as member links on Studio's origin. */
   media: ThreadMedia;
