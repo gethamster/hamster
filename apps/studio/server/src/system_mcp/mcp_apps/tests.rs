@@ -1871,6 +1871,10 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
                             content[image]["data"].as_str().unwrap()
                         )
                     );
+                    // Beside it, the same item's member preview link, which the card draws once
+                    // it loads.
+                    let listed = media.iter().find(|item| item["id"] == shot["id"]).unwrap();
+                    assert_eq!(shot["preview"], listed["previewUrl"], "{shot}");
                 }
             }
             None => assert!(delivered.get("_meta").is_none(), "a read has no card"),
