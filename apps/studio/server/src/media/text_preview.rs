@@ -384,6 +384,8 @@ fn extract_structured_lines(html: &str) -> (Vec<String>, usize) {
     let mut i = 0usize;
     let mut pre_depth = 0usize;
     let mut no_more_gt = false;
+    let mut next_gt: Option<usize> = None;
+    let mut tag_scan_budget = bytes.len().saturating_mul(2).saturating_add(MAX_TAG_BYTES);
 
     while i < bytes.len() {
         let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else {
@@ -417,10 +419,26 @@ fn extract_structured_lines(html: &str) -> (Vec<String>, usize) {
             continue;
         }
 
-        let Some(tag_end) = find_tag_end(bytes, after_lt) else {
-            if after_lt + MAX_TAG_BYTES >= bytes.len() {
-                no_more_gt = true;
+        // Advance cached `next_gt` monotonically so finding the next `>` is O(N) across the file.
+        if next_gt.is_none_or(|gt| gt < after_lt) {
+            match bytes[after_lt..].iter().position(|&b| b == b'>') {
+                Some(gt_rel) => next_gt = Some(after_lt + gt_rel),
+                None => {
+                    no_more_gt = true;
+                    collector.push_raw_slice("<", pre_depth > 0);
+                    i = after_lt;
+                    continue;
+                }
             }
+        }
+        let first_gt = next_gt.expect("next_gt populated above");
+        if first_gt >= after_lt + MAX_TAG_BYTES {
+            collector.push_raw_slice("<", pre_depth > 0);
+            i = after_lt;
+            continue;
+        }
+
+        let Some(tag_end) = find_tag_end(bytes, after_lt, first_gt, &mut tag_scan_budget) else {
             collector.push_raw_slice("<", pre_depth > 0);
             i = after_lt;
             continue;
@@ -506,24 +524,35 @@ fn extract_structured_lines(html: &str) -> (Vec<String>, usize) {
 }
 
 /// Finds the byte offset of the closing `>` of a tag starting at `after_lt`, respecting quoted
-/// attribute values within [`MAX_TAG_BYTES`].
-fn find_tag_end(bytes: &[u8], after_lt: usize) -> Option<usize> {
+/// attribute values within [`MAX_TAG_BYTES`]. Stops immediately on an unquoted `<` and enforces
+/// the caller's global `scan_budget` so adversarial inputs stay strictly O(N).
+fn find_tag_end(
+    bytes: &[u8],
+    after_lt: usize,
+    first_gt: usize,
+    scan_budget: &mut usize,
+) -> Option<usize> {
     let limit = (after_lt + MAX_TAG_BYTES).min(bytes.len());
+    if *scan_budget == 0 {
+        return None;
+    }
     let mut quote: Option<u8> = None;
     for (idx, &b) in bytes[after_lt..limit].iter().enumerate() {
+        if *scan_budget == 0 {
+            return None;
+        }
+        *scan_budget -= 1;
         match quote {
             Some(q) if b == q => quote = None,
             Some(_) => {}
             None if b == b'"' || b == b'\'' => quote = Some(b),
             None if b == b'>' => return Some(after_lt + idx),
+            None if b == b'<' => return None,
             None => {}
         }
     }
-    // Fallback for malformed unclosed quotes within the same bounded window.
-    bytes[after_lt..limit]
-        .iter()
-        .position(|&b| b == b'>')
-        .map(|rel| after_lt + rel)
+    // Malformed unclosed quote within the bounded window: fall back to the cached `first_gt`.
+    (first_gt < limit).then_some(first_gt)
 }
 
 /// Scans linearly from `start` for a matching `</tag>` (ASCII case-insensitive) and returns the
@@ -1399,5 +1428,68 @@ mod tests {
             "adversarial unclosed tags took {}ms",
             start.elapsed().as_millis()
         );
+    }
+
+    #[test]
+    fn structured_html_adversarial_unclosed_tags_and_quotes_stay_linear_time() {
+        // 1. No closing `>` anywhere after `<!doctype html>`: cached `next_gt` flips `no_more_gt`
+        //    on the first `<a` instead of rescanning MAX_TAG_BYTES per tag.
+        let no_gt = format!("<!doctype html>{}", "<a".repeat(200_000));
+        let start = Instant::now();
+        let (lines, _) = extract_structured_lines(&no_gt);
+        assert!(lines.len() <= MAX_LINES);
+        assert!(
+            start.elapsed().as_millis() < 100,
+            "no-gt structured HTML took {}ms",
+            start.elapsed().as_millis()
+        );
+
+        // 2. Repeated `<a<a...>` windows: stopping on unquoted `<` keeps each `<a` O(1).
+        let window = format!("{}>", "<a".repeat(2_000));
+        let repeated_windows = format!("<!doctype html><div>{}</div>", window.repeat(50));
+        let start = Instant::now();
+        let (lines, _) = extract_structured_lines(&repeated_windows);
+        assert!(lines.len() <= MAX_LINES);
+        assert!(
+            start.elapsed().as_millis() < 100,
+            "repeated <a windows took {}ms",
+            start.elapsed().as_millis()
+        );
+
+        // 3. Repeated unclosed attribute quotes: global `tag_scan_budget` keeps total work O(N).
+        let quoted_window = format!("{}>", "<a x=\"".repeat(2_000));
+        let repeated_quotes = format!("<!doctype html><div>{}</div>", quoted_window.repeat(50));
+        let start = Instant::now();
+        let (lines, _) = extract_structured_lines(&repeated_quotes);
+        assert!(lines.len() <= MAX_LINES);
+        assert!(
+            start.elapsed().as_millis() < 200,
+            "repeated unclosed quotes took {}ms",
+            start.elapsed().as_millis()
+        );
+    }
+
+    #[test]
+    fn structured_html_handles_multibyte_utf8_adjacent_to_tags_comments_and_entities() {
+        let html = "<!doctype html><html><body>\
+            <h1>🚀中文“Report”</h1>\
+            <p>日本語<span>🔥</span>“smart”&amp;&amp;ok&#x&#x2713;结束</p>\
+            <p>Emoji🎉<!--隐藏注释-->中文</p>\
+            <p>Before🚀<script>const x = '🧪秘密';</script>After“✓”</p>\
+            <p>Truncated🎉<script>unclosed_secret_日本語</p>\
+            </body></html>";
+        let extracted = extract(html.as_bytes(), "UTF-8 report").expect("should extract UTF-8");
+        let joined = extracted.lines.join("\n");
+        assert!(joined.contains("🚀中文“Report”"), "{joined}");
+        assert!(joined.contains("日本語🔥“smart”&&ok&#x✓结束"), "{joined}");
+        assert!(joined.contains("Emoji🎉中文"), "{joined}");
+        assert!(joined.contains("Before🚀After“✓”"), "{joined}");
+        assert!(joined.contains("Truncated🎉"), "{joined}");
+        assert!(!joined.contains("隐藏注释"), "comment leaked: {joined}");
+        assert!(!joined.contains("秘密"), "script leaked: {joined}");
+        assert!(!joined.contains("unclosed_secret"), "unclosed script leaked: {joined}");
+
+        let jpeg = render(html.as_bytes(), "UTF-8 report").expect("should render UTF-8 JPEG");
+        assert!(jpeg.starts_with(&[0xFF, 0xD8]));
     }
 }
