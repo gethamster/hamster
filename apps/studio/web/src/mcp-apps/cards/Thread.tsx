@@ -5,7 +5,7 @@ import { GitPullRequest, MessageCircleQuestion, Network, Play, Truck } from "luc
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { SubmitField } from "@/components/SubmitField";
-import { cardModel, changeEvidence, changeRows, changesSaidMerged, changeStep, commentPosted, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type MediaImage, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
+import { cardModel, changeEvidence, changeRows, changesSaidMerged, changeStep, commentPosted, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, pictureSource, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type MediaImage, type PictureLoad, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
 import { Actions, CardFrame, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
@@ -105,12 +105,31 @@ function useThreadActions(card: ThreadCard) {
   return { actions, notice };
 }
 
+/** An image from its inline data, sharpened to its member preview once that loads, at the same size. */
+function Picture({ image, className, alt = "" }: { image: MediaImage; className?: string; alt?: string }) {
+  const inline = useRef<HTMLImageElement>(null);
+  const [loaded, setLoaded] = useState<PictureLoad | null>(null);
+  useEffect(() => {
+    const url = image.preview;
+    if (!url) return;
+    let live = true;
+    const probe = new Image();
+    probe.src = url;
+    Promise.all([probe.decode(), inline.current?.decode()]).then(() => {
+      const width = inline.current?.naturalWidth;
+      if (live && width) setLoaded({ url, preview: probe.naturalWidth, inline: width });
+    }, () => {});
+    return () => { live = false; };
+  }, [image.preview]);
+  return <img ref={inline} className={className} {...pictureSource(image, loaded)} alt={alt} />;
+}
+
 /** One tile of the inline strip: an image's thumbnail, or a video's poster (or a play tile without one) with a play
  * mark. */
 function Thumb({ image }: { image: MediaImage }) {
-  if (!image.video) return <img className="mcp-apps-thumb" src={image.src} alt={image.name} />;
+  if (!image.video) return <Picture className="mcp-apps-thumb" image={image} alt={image.name} />;
   return <span className="mcp-apps-thumb mcp-apps-thumb-video" role="img" aria-label={image.name}>
-    {image.src && <img src={image.src} alt="" />}
+    {image.src && <Picture image={image} />}
     <Play size={20} aria-hidden="true" />
   </span>;
 }
@@ -137,7 +156,7 @@ function Figure({ image, note }: { image: MediaImage; note?: string }) {
   return <figure>
     {image.video
       ? <video controls preload="metadata" playsInline poster={image.src || undefined} src={videoPreviewSrc(image.video, image.src)} aria-label={image.name} />
-      : <img src={image.src} alt="" />}
+      : <Picture image={image} />}
     <figcaption dir="auto">{image.name}{note && <span className="mcp-apps-muted"> · {note}</span>}</figcaption>
   </figure>;
 }

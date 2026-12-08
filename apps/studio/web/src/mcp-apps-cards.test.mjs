@@ -7,7 +7,7 @@ import {
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeRows, changeStep, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
-  captureStudioUrl, settleChangeOutcome, commentPosted, changeEvidence, mediaFromMeta, memberVideoUrl,
+  captureStudioUrl, settleChangeOutcome, commentPosted, changeEvidence, mediaFromMeta, memberVideoUrl, pictureSource,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -491,6 +491,26 @@ test("a video plays from its member link on Studio's origin only, and evidence o
   assert.deepEqual(changeEvidence(media, null), []);
   assert.equal(memberVideoUrl(link, ORIGIN), link);
   assert.equal(memberVideoUrl(link, ""), "");
+});
+
+test("a picture draws its inline data until its member preview loads, and keeps the data when the link fails", () => {
+  const preview = `${ORIGIN}/m/${DOC}/preview/1790000000/abc_DEF-123`;
+  const media = mediaFromMeta({ "supabuild/media": [
+    { kind: "image", caption: "Home page", src: JPEG, preview },
+    { kind: "image", caption: "Elsewhere", src: JPEG, preview: `https://evil.example/m/${DOC}/preview/1790000000/abc` },
+    { kind: "image", caption: "The original", src: JPEG, preview: `${ORIGIN}/m/${DOC}/original/1790000000/abc` },
+    { kind: "video", caption: "Sign-in flow", video: `${ORIGIN}/m/${DOC}/original/1790000000/abc`, src: JPEG, preview },
+    { kind: "video", caption: "No poster", video: `${ORIGIN}/m/${DOC}/original/1790000000/abc`, preview },
+  ] }, ORIGIN);
+  assert.deepEqual(media.images.map(image => image.preview), [preview, "", "", preview, ""]);
+  const [image] = media.images;
+  // Before it loads, and when it never does (expired, access gone, or blocked by the host), the inline data shows.
+  assert.deepEqual(pictureSource(image, null), { src: JPEG });
+  // Loaded, the preview takes the inline image's size: four times as wide, so drawn at 4x.
+  assert.deepEqual(pictureSource(image, { url: preview, preview: 1600, inline: 400 }), { srcSet: `${preview} 4x` });
+  // A host without links gets exactly the inline data.
+  assert.deepEqual(pictureSource(mediaFromMeta({ "supabuild/media": [{ kind: "image", caption: "Home page", src: JPEG }] }, ORIGIN).images[0], null),
+    { src: JPEG });
 });
 
 test("each change state offers its next step and the preview, never two primaries and never a button the person can't use", () => {
