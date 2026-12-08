@@ -680,7 +680,11 @@ fn card_results_follow_the_contract() {
         threads["structuredContent"],
         json!({"total":1,"threads":[{"id":id,"title":"CSV export","state":null,"stage":null,"creator":null,"studioUrl":null}],"studioUrl":page,"untrusted":["threads"]})
     );
-    assert_eq!(threads["_meta"][CARD_META]["kind"], "threads");
+    assert_eq!(
+        threads["_meta"][CARD_META],
+        json!({"kind":"threads","title":"Threads"}),
+        "the thread list is headed as a list"
+    );
     assert_eq!(
         tools::for_era(threads.clone(), false),
         threads,
@@ -819,8 +823,13 @@ fn index_fixtures_fit_their_card_schemas() {
             .unwrap_or_else(|| panic!("{name}: names no card"));
         let card = Card::ALL
             .into_iter()
-            .find(|card| card.title() == title)
-            .unwrap_or_else(|| panic!("{}: no card titled {title}", path.display()));
+            .find(|card| {
+                card.kinds().iter().any(|kind| {
+                    kind.name() == result["_meta"][CARD_META]["kind"]
+                        && card.heading(*kind) == title
+                })
+            })
+            .unwrap_or_else(|| panic!("{}: no card of its kind headed {title}", path.display()));
         conforms(card, &result).unwrap_or_else(|issues| panic!("{}: {issues}", path.display()));
         checked += 1;
     }
