@@ -3833,7 +3833,8 @@ CREATE TABLE public.source_submissions (
     rejected_at timestamp with time zone,
     file_stats jsonb,
     source_branch text,
-    description text
+    description text,
+    head_pushed_at timestamp with time zone
 );
 
 --

@@ -6,6 +6,181 @@ use crate::{agent_access::Grant, integrations::external_agents};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; crate, test and skill scope boundaries"]
+async fn postgres_scope_containers_keep_unrelated_work_quiet() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("scope_containers", 8).await?;
+    let result = container_matches(scratch.pool().clone()).await;
+    scratch.drop().await?;
+    result
+}
+
+async fn container_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    studio_db::migrate(&pool).await?;
+    let state = super::join_smoke::state(pool.clone()).await?;
+    let owner = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Scope owner')")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+    tx.commit().await?;
+    let cases = [
+        (
+            "different crates",
+            "apps/studio/server/crates/studio-db/src/lib.rs",
+            "apps/studio/server/crates/studio-identity/src/lib.rs",
+            false,
+        ),
+        (
+            "different test files",
+            "apps/studio/web/tests/chat.test.ts",
+            "apps/studio/web/tests/billing.test.ts",
+            false,
+        ),
+        (
+            "different skills",
+            ".agents/skills/rust-best-practices/SKILL.md",
+            ".agents/skills/workspace-cleanup/SKILL.md",
+            false,
+        ),
+        (
+            "same crate",
+            "apps/studio/server/crates/studio-db/src/lib.rs",
+            "apps/studio/server/crates/studio-db/src/test_util.rs",
+            true,
+        ),
+        (
+            "same test file",
+            "apps/studio/web/tests/chat.test.ts",
+            "apps/studio/web/tests/chat.test.ts",
+            true,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (index, (name, mine_path, other_path, expected)) in cases.into_iter().enumerate() {
+        let repository = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        let project = project_with(
+            &mut tx,
+            (org, owner),
+            &format!("containers-{index}"),
+            &[(repository, &format!("scope/repo-{index}"))],
+        )
+        .await?;
+        let mine = thread(&state, &mut tx, (org, project, owner), "First task", false).await?;
+        let other = thread(&state, &mut tx, (org, project, owner), "Second task", false).await?;
+        tx.commit().await?;
+        let raised = change(
+            &pool,
+            (project, mine, repository, owner),
+            "pending",
+            &[mine_path],
+        )
+        .await?;
+        change(
+            &pool,
+            (project, other, repository, owner),
+            "pending",
+            &[other_path],
+        )
+        .await?;
+        for (action, result) in [
+            (
+                "raise",
+                scope::on_raise(&state, owner, org, project, mine, raised).await,
+            ),
+            (
+                "join",
+                scope::on_join(
+                    &state,
+                    owner,
+                    org,
+                    mine,
+                    Some(&format!("scope/repo-{index}")),
+                )
+                .await,
+            ),
+        ] {
+            let result = result.expect("shared app roots remain quiet context");
+            let actual = result["links"][0]["linked"] == true;
+            println!(
+                "{name}, {action}: expected linked={expected}, actual linked={actual}; {result}"
+            );
+            if actual != expected {
+                failures.push(format!("{name}, {action}"));
+            }
+            if !actual {
+                assert_eq!(result["links"][0]["quietBecause"], "broad", "{result}");
+            } else {
+                assert!(result["links"][0].get("quietBecause").is_none(), "{result}");
+            }
+        }
+        if name == "same crate" {
+            sqlx::query("UPDATE source_submissions SET head_pushed_at=now()-interval '8 days',state='approved' WHERE thread_id=$1")
+                .bind(other).execute(&pool).await?;
+            // Approval retries, edits and a same-head write must not refresh old work.
+            sqlx::query("UPDATE source_submissions SET updated_at=now(),description='Edited',head_sha=head_sha WHERE thread_id=$1")
+                .bind(other).execute(&pool).await?;
+            let stale = scope::on_raise(&state, owner, org, project, mine, raised)
+                .await
+                .unwrap();
+            println!("Old approved head after merge retry and same-head write: {stale}");
+            assert_eq!(stale["links"][0]["quietBecause"], "stale");
+            assert_eq!(stale["links"][0]["linked"], false);
+            sqlx::query(
+                "UPDATE source_submissions SET head_sha=head_sha||'-new',head_pushed_at=now() WHERE thread_id=$1",
+            )
+            .bind(other)
+            .execute(&pool)
+            .await?;
+            let fresh = scope::on_raise(&state, owner, org, project, mine, raised)
+                .await
+                .unwrap();
+            println!("New head restores recent work: {fresh}");
+            assert_eq!(fresh["links"][0]["linked"], true);
+            assert_eq!(fresh["links"][0]["firstLinked"], false);
+        }
+        if name == "same test file" {
+            // The exact file must rank ahead of more than the shortlist's worth of newer
+            // unrelated tests; a directory-prefix-only shortlist would drop it.
+            for n in 0..14 {
+                let mut tx = pool.begin().await?;
+                let unrelated = thread(
+                    &state,
+                    &mut tx,
+                    (org, project, owner),
+                    &format!("Unrelated test {n}"),
+                    false,
+                )
+                .await?;
+                tx.commit().await?;
+                change(
+                    &pool,
+                    (project, unrelated, repository, owner),
+                    "pending",
+                    &[&format!("apps/studio/web/tests/unrelated-{n}.test.ts")],
+                )
+                .await?;
+            }
+            let ranked = scope::on_raise(&state, owner, org, project, mine, raised)
+                .await
+                .unwrap();
+            println!("Same test file ranks ahead of fourteen newer unrelated tests: {ranked}");
+            assert_eq!(ranked["links"][0]["threadId"], json!(other));
+            assert_eq!(ranked["links"][0]["linked"], true);
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "wrong scope links: {}",
+        failures.join(", ")
+    );
+    Ok(())
+}
+
 /// The December 7 notice storm: one app-level match reached many unrelated threads.
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; app-root regression and bounded recent links"]
@@ -165,7 +340,7 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .iter()
             .filter(|link| link["linked"] == true)
             .count(),
-        scope::MAX_LINKS
+        scope::MAX_LINKS_PER_RAISE
     );
     assert_eq!(narrow["links"].as_array().unwrap().len(), 5);
     assert_eq!(narrow["more"], 2);
@@ -173,7 +348,7 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
         sqlx::query_scalar("SELECT count(*) FROM thread_activity WHERE kind='overlap'")
             .fetch_one(&pool)
             .await?;
-    assert_eq!(entries, 2 * scope::MAX_LINKS as i64);
+    assert_eq!(entries, 2 * scope::MAX_LINKS_PER_RAISE as i64);
 
     // A recent join and more-coming line must not reactivate merged code for notifications.
     sqlx::query("INSERT INTO thread_closeouts(thread_id,kind,reason) SELECT unnest($1::uuid[]),'more_coming','Another part follows'")
@@ -181,7 +356,7 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO thread_activity(org_id,project_id,thread_id,actor_id,kind,operation_id) SELECT $1,$2,unnest($3::uuid[]),$4,'joined','recent-join-'||gen_random_uuid()::text")
         .bind(org).bind(project).bind(&others).bind(owner).execute(&pool).await?;
     for (state_name, age) in [("merged", 0), ("pending", 8)] {
-        sqlx::query("UPDATE source_submissions SET state=$1,updated_at=now()-make_interval(days=>$2) WHERE thread_id=ANY($3)")
+        sqlx::query("UPDATE source_submissions SET state=$1,head_pushed_at=now()-make_interval(days=>$2),updated_at=now() WHERE thread_id=ANY($3)")
             .bind(state_name).bind(age).bind(&others).execute(&pool).await?;
         let quiet = scope::on_raise(&state, owner, org, project, mine, raised)
             .await
@@ -195,7 +370,7 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|link| link["linked"] == false)
+                .all(|link| link["linked"] == false && link["quietBecause"] == "stale")
         );
         let after: i64 =
             sqlx::query_scalar("SELECT count(*) FROM thread_activity WHERE kind='overlap'")
@@ -210,7 +385,7 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let already_linked: Uuid = narrow["links"][0]["threadId"].as_str().unwrap().parse()?;
     // One recent open change qualifies again; older changes on the same thread do not.
     sqlx::query(
-        "UPDATE source_submissions SET updated_at=now()-interval '2 days' WHERE thread_id=$1",
+        "UPDATE source_submissions SET head_pushed_at=now()-interval '2 days' WHERE thread_id=$1",
     )
     .bind(already_linked)
     .execute(&pool)
@@ -231,7 +406,7 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     // A newer neighbour cannot make a second raise exceed the raising thread's daily cap.
     let new_neighbour: Uuid = narrow["links"][3]["threadId"].as_str().unwrap().parse()?;
-    sqlx::query("UPDATE source_submissions SET updated_at=now() WHERE thread_id=$1")
+    sqlx::query("UPDATE source_submissions SET head_sha=head_sha||'-new-push',head_pushed_at=now(),updated_at=now() WHERE thread_id=$1")
         .bind(new_neighbour)
         .execute(&pool)
         .await?;
@@ -245,6 +420,7 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .find(|link| link["threadId"] == json!(new_neighbour))
         .unwrap();
     assert_eq!(blocked["linked"], false);
+    assert_eq!(blocked["quietBecause"], "daily-cap");
     assert_eq!(overlap_entries(&pool, mine).await?.len(), 3);
 
     // Seven independent raises race to notify one target, each in a distinct module.
@@ -859,6 +1035,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // The areas SQL works out are the areas the rule gives for each path.
     let paths = [
         "apps/studio/server/src/lib.rs",
+        "apps/studio/server/crates/studio-db/src/lib.rs",
+        "apps/studio/web/tests/chat.test.ts",
+        "apps/studio/web/tests/chat/render.test.ts",
+        "apps/studio/web/tests",
+        ".agents/skills/rust-best-practices/SKILL.md",
         "apps/studio/web/package-lock.json",
         "apps/agent/Cargo.lock",
         "apps/agent/src/main.rs",
