@@ -164,6 +164,16 @@ pub enum ContextQuery {
     },
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetupHelpQuery {
+    /// Optional setup topic: `slack`, `agent_kit` (or `claude_code`, `codex`, `cursor`,
+    /// `antigravity`), `invite` (or `members`, `access`), `models`, `webhooks`, or `source`.
+    /// Omit for an overview of all workspace setup links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentRead {
