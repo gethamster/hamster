@@ -634,6 +634,12 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
         assert_eq!(jev_calls.load(Ordering::SeqCst), 5);
         set_reasoning(roles, true, "discovery", None).await?;
 
+        // Delivery stays fixed at medium and skips Jev completely.
+        let delivery = handed(roles, &roles.delivery).await?;
+        assert_eq!(delivery["reasoningEffort"], "medium");
+        assert_eq!(delivery["maxOutputTokens"], 16_384);
+        assert_eq!(jev_calls.load(Ordering::SeqCst), 5);
+
         // Packaged Vertex default (`selection: null`): opt-in `packagedReasoningCapable`
         // returns top-level reasoningEffort & maxOutputTokens; legacy callers omit them.
         sqlx::query("DELETE FROM provider_model_defaults")

@@ -102,14 +102,16 @@ impl TurnEffortCache {
     pub(crate) fn insert(&self, key: TurnCacheKey, tier: Option<AutoEffort>) {
         let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        map.retain(|_, entry| now < entry.expires_at);
-        if !map.contains_key(&key) && map.len() >= self.max_entries
-            && let Some(oldest_key) = map
-                .iter()
-                .min_by_key(|(_, entry)| entry.inserted_at)
-                .map(|(k, _)| k.clone())
-        {
-            map.remove(&oldest_key);
+        if !map.contains_key(&key) && map.len() >= self.max_entries {
+            map.retain(|_, entry| now < entry.expires_at);
+            if map.len() >= self.max_entries
+                && let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.inserted_at)
+                    .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
         }
         let ttl = if tier.is_some() {
             self.hit_ttl
@@ -442,6 +444,19 @@ where
     tier
 }
 
+/// Builds the model-broker decision attribution payload using only broker-permitted tags
+/// (`organization`, `project`, `channel`, `tier`).
+pub(crate) fn decision_attribution(org: Uuid, project: Option<Uuid>) -> Value {
+    let mut attribution = json!({
+        "organization": org,
+        "tier": "chief_reasoning_effort",
+    });
+    if let Some(project) = project {
+        attribution["project"] = json!(project);
+    }
+    attribution
+}
+
 /// Classifies `turn` for Chief using the instance's configured Decisions model (Jev) with
 /// per-turn caching keyed by `(conversation_id, turn.operation_id)`.
 pub(crate) async fn classify_turn(
@@ -457,14 +472,7 @@ pub(crate) async fn classify_turn(
     } else {
         &context.capabilities
     };
-    let mut attribution = json!({
-        "organization": context.organization_id,
-        "conversation": conversation_id,
-        "tier": "chief_reasoning_effort",
-    });
-    if let Some(project) = context.project_id {
-        attribution["project"] = json!(project);
-    }
+    let attribution = decision_attribution(context.organization_id, context.project_id);
     let pool = state.pool.clone();
     let org = context.organization_id;
     let project = context.project_id;
@@ -502,12 +510,21 @@ pub(crate) async fn classify_turn(
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        text.to_owned()
-    } else {
-        let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-        out.push('…');
-        out
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut chars = text.chars();
+    let mut out: String = chars.by_ref().take(max_chars - 1).collect();
+    match chars.next() {
+        None => out,
+        Some(last) if chars.next().is_none() => {
+            out.push(last);
+            out
+        }
+        Some(_) => {
+            out.push('…');
+            out
+        }
     }
 }
 
@@ -1029,5 +1046,45 @@ mod tests {
         let short_ttl = TurnEffortCache::new(4, Duration::ZERO, Duration::ZERO);
         short_ttl.insert((conv, "op-exp".into()), Some(AutoEffort::Low));
         assert_eq!(short_ttl.get(&(conv, "op-exp".into())), None);
+    }
+
+    #[test]
+    fn decision_attribution_only_emits_broker_allowed_tags() {
+        const ALLOWED: [&str; 4] = ["organization", "project", "channel", "tier"];
+        let org = Uuid::new_v4();
+        let project = Uuid::new_v4();
+
+        for attr in [
+            decision_attribution(org, None),
+            decision_attribution(org, Some(project)),
+        ] {
+            let map = attr.as_object().expect("attribution must be a JSON object");
+            assert!(
+                map.keys().all(|k| ALLOWED.contains(&k.as_str())),
+                "unexpected attribution keys: {:?}",
+                map.keys().collect::<Vec<_>>()
+            );
+            for (k, v) in map {
+                let s = v.as_str().unwrap_or_else(|| panic!("tag {k} must be a string"));
+                assert!((1..=512).contains(&s.len()), "tag {k} length out of range");
+            }
+            assert_eq!(map["organization"], org.to_string());
+            assert_eq!(map["tier"], "chief_reasoning_effort");
+        }
+        assert!(decision_attribution(org, None).get("project").is_none());
+        assert_eq!(
+            decision_attribution(org, Some(project))["project"],
+            project.to_string()
+        );
+    }
+
+    #[test]
+    fn truncate_chars_bounds_input_without_overreading() {
+        assert_eq!(truncate_chars("hello", 0), "");
+        assert_eq!(truncate_chars("hello", 5), "hello");
+        assert_eq!(truncate_chars("hello", 10), "hello");
+        assert_eq!(truncate_chars("hello world", 5), "hell…");
+        assert_eq!(truncate_chars("a", 1), "a");
+        assert_eq!(truncate_chars("ab", 1), "…");
     }
 }
