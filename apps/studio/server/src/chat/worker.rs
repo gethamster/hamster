@@ -2123,8 +2123,15 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             } else {
                 None
             };
+            let read_card = if buttons(&install) && picker.is_none() {
+                result
+                    .get("card")
+                    .and_then(super::card_render::read_card_blocks)
+            } else {
+                None
+            };
             let text = format!("{}{}", answer(&result), media.text);
-            let reply_action = if picker.is_some() {
+            let reply_action = if picker.is_some() || read_card.is_some() {
                 None
             } else {
                 action.as_ref()
@@ -2158,6 +2165,25 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                 .await
                 {
                     tracing::warn!(%error, install = %install.id, "slack inline source picker not posted");
+                }
+            } else if let Some(blocks) = read_card {
+                let fallback_text = result
+                    .get("card")
+                    .and_then(|c| c["summary"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Open in Hamster")
+                    .to_owned();
+                if let Err(error) = super::slack::api::post_in_thread(
+                    &install.token,
+                    &ask.conversation,
+                    &ask.thread,
+                    &fallback_text,
+                    blocks,
+                )
+                .await
+                {
+                    tracing::warn!(%error, install = %install.id, "slack read card not posted");
                 }
             }
         }

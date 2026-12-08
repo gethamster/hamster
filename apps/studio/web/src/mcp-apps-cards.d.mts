@@ -125,9 +125,21 @@ export type GuidanceCard = {
   complete: boolean;
   studioUrl: string;
 };
+export type SourceRepository = { fullName: string; baseBranch: string; private: boolean };
+export type SourceCard = {
+  kind: "source";
+  provider: string;
+  connected: boolean;
+  ready: boolean;
+  statusLabel: string;
+  summary: string;
+  repositories: SourceRepository[];
+  actionLabel: string;
+  studioUrl: string;
+};
 /** `title` is set only for a card whose tool starts a Chief ask (capture), whose outcome a cancelled call can't tell. */
 export type CancelledCard = { kind: "cancelled"; message: string; studioUrl: string; title?: string };
-export type Card = { kind: "loading" } | ErrorCard | CancelledCard | DecisionsCard | DecisionCard | CaptureCard | MessageCard | ThreadCard | ThreadsCard | GuidanceCard;
+export type Card = { kind: "loading" } | ErrorCard | CancelledCard | DecisionsCard | DecisionCard | CaptureCard | MessageCard | ThreadCard | ThreadsCard | GuidanceCard | SourceCard;
 
 export function cardMeta(result: ToolResultLike | null | undefined): { kind: string; title: string };
 export function cardProject(result: ToolResultLike | null | undefined): string;
@@ -173,6 +185,7 @@ export function threadsCard(data: unknown): ThreadsCard;
 export function whyText(item: unknown): string;
 export function inlineText(value: unknown): string;
 export function guidanceCard(data: unknown): GuidanceCard;
+export function sourceCard(data: unknown): SourceCard;
 export function cardKind(result: ToolResultLike | null | undefined, tool: string): string;
 export function isChatGPTHost(openai: unknown): boolean;
 export function expandsInPlace(hostContext: unknown): boolean;
