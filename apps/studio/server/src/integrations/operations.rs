@@ -105,7 +105,12 @@ async fn begin_for(
         ));
     }
     let was_pending = row.get::<&str, _>("state") == "pending";
-    let until=sqlx::query_scalar("UPDATE backend_operations SET state='dispatching',lease_until=now()+interval '80 seconds',updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 RETURNING lease_until").bind(org).bind(actor).bind(operation).fetch_one(&mut *tx).await?;
+    // Selection releases its lock before this claim. A queued withdrawal that won
+    // that gap must remain rejected; direct operations retain their retry behavior.
+    let until = sqlx::query_scalar("UPDATE backend_operations SET state='dispatching',lease_until=now()+interval '80 seconds',updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND (state<>'rejected' OR $4) RETURNING lease_until")
+        .bind(org).bind(actor).bind(operation).bind(dispatch == Dispatch::Direct)
+        .fetch_optional(&mut *tx).await?
+        .ok_or_else(|| AppError::Unavailable("This queued message is no longer waiting for delivery.".into()))?;
     tx.commit().await?;
     Ok(Reservation::Held(Lease { until, was_pending }))
 }

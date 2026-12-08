@@ -31,7 +31,7 @@ export type CaptureCard = {
   title: string;
   invocationId: string;
   createdAt: string;
-  status: "pending" | "completed" | "failed" | "input_required" | "working";
+  status: "pending" | "completed" | "failed" | "cancelled" | "input_required" | "working";
   resultText: string;
   errorMessage: string;
   errorTyped: boolean;

@@ -343,7 +343,7 @@ pub(super) async fn submit_as(
             let next_state = if keep_approval { "approved" } else { submitted };
             sqlx::query(
                 "UPDATE source_submissions \
-                 SET base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,merge_sha=NULL,\
+                 SET head_pushed_at=CASE WHEN head_sha<>$3 THEN now() ELSE head_pushed_at END,base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,merge_sha=NULL,\
                      approved_by=CASE WHEN $6 THEN approved_by END,\
                      approved_at=CASE WHEN $6 THEN approved_at END,\
                      file_stats=COALESCE($7,file_stats),\
