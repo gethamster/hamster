@@ -78,7 +78,10 @@
   window.addEventListener('DOMContentLoaded', () => {
     if (!window.Chart) return;
     const rows = [...document.querySelectorAll('#metrics tbody tr')];
-    const columns = [1, 2].map(i => rows.map(row => Number(row.cells[i].textContent.trim())));
+    if (!rows.length || !rows.every(row => row.cells.length >= 3)) return;
+    const values = [1, 2].map(i => rows.map(row => row.cells[i].textContent.trim()));
+    if (values.flat().some(text => text === '')) return;
+    const columns = values.map(series => series.map(Number));
     if (!columns.flat().every(Number.isFinite)) return;
     const color = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
     document.querySelector('.chart').hidden = false;
@@ -91,7 +94,7 @@
       options: { responsive: true, maintainAspectRatio: false, animation: false,
         plugins: { legend: { labels: { color: color('--foreground') } } },
         scales: { x: { ticks: { color: color('--muted') }, grid: { display: false } },
-          y: { beginAtZero: true, ticks: { color: color('--muted'), precision: 0 }, grid: { color: color('--border') } } }
+          y: { beginAtZero: true, ticks: { color: color('--muted') }, grid: { color: color('--border') } } }
       }
     });
     const theme = () => {
