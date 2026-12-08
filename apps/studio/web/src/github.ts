@@ -100,7 +100,7 @@ export async function loadChiefSourceHint(org: string, project: string, text: st
 const installationsStartedHereKey = 'studio.githubInstallationsStartedHere';
 export async function connectGitHubInstallations(org: string) {
   clearInFlightGitHubOverviews();
-  const started = await request<{ redirectUrl: string; connectUrl?: string }>(`${admin(org)}/github/installations`, { method: 'POST' });
+  const started = await request<{ redirectUrl: string; connectUrl?: string; installUrl?: string }>(`${admin(org)}/github/installations`, { method: 'POST' });
   sessionStorage.setItem(installationsStartedHereKey, '1');
   return started;
 }

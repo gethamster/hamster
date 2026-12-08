@@ -102,3 +102,13 @@ test('a popup landing on githubConnectionError broadcasts the error code and sco
   await delivered();
   assert.deepEqual(received, { type: 'error', code: 'not-installed', scope: 'organization' });
 });
+
+test('a popup closed while the url is still resolving attaches no focus listener', async () => {
+  const page = opener();
+  let resolveUrl;
+  const pending = authorizeInPopup(new Promise(resolve => { resolveUrl = resolve; }), () => assert.fail('closed popup should not notify'), page);
+  page.popup.close();
+  resolveUrl('https://provider.test/auth');
+  assert.equal(await pending, null);
+  assert.equal(page.focusListeners.size, 0);
+});

@@ -20,7 +20,10 @@ export function openAuthorizationWindow(view = window) {
   let popup;
   try { popup = view.open('', name, `popup,width=${width},height=${height},left=${left},top=${top}`); }
   finally { view.sessionStorage.removeItem(marker); }
-  if (popup) popup.opener = null;
+  if (popup) {
+    popup.opener = null;
+    try { if (popup.document) popup.document.title = 'Connecting…'; } catch { /* ignore cross-origin or synthetic popups */ }
+  }
   return popup;
 }
 
@@ -46,6 +49,7 @@ export async function authorizeInPopup(url, onDone, view = window) {
     view.location.assign(target);
     return null;
   }
+  if (popup.closed) return null;
   popup.location.href = target;
   // ponytail: the focus refresh stays until the landing reports; an abandoned popup leaves it for the page's life.
   const onFocus = () => onDone();
