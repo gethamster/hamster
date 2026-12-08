@@ -79,8 +79,6 @@ export function ChiefGitHubCard({
   const [refreshing, setRefreshing] = useState(false);
   // `null`: follow `openPicker` default; `true`/`false`: explicitly opened/dismissed by the viewer.
   const [picking, setPicking] = useState<boolean | null>(null);
-  // `null`: follow the default (open automatically when the picker has no unselected repos left on the project's account).
-  const [adding, setAdding] = useState<boolean | null>(null);
   const [unfinished, setUnfinished] = useState(false);
   const [creatingOurGit, setCreatingOurGit] = useState(false);
   const [repoName, setRepoName] = useNamedRepository(named?.name);
@@ -202,15 +200,10 @@ export function ChiefGitHubCard({
     authorize(connectGitHubInstallations(orgId).then(r => r.connectUrl ?? r.redirectUrl), "chief-github:connect", () => {
       void refresh().then(next => {
         if (!mounted.current || next?.kind !== "project") return;
-        const stillNeedsInstallation = next.data.installations.length === 0
-          || next.data.projectRepositories.some(r => r.projectId === projectId && (r.waiting === "installation_not_connected" || r.waiting === "installation_gone"));
         if (next.data.installations.length > connected || next.data.repositories.length > prevReposCount) {
           setUnfinished(false);
-          setAdding(false);
-        } else if (stillNeedsInstallation || adding) {
-          setUnfinished(true);
         } else {
-          setUnfinished(false);
+          setUnfinished(true);
         }
       });
     });
@@ -228,7 +221,6 @@ export function ChiefGitHubCard({
           && (next.data.installations.length > connected || next.data.repositories.length > prevReposCount)
         ) {
           setUnfinished(false);
-          setAdding(false);
         }
       });
     });
@@ -377,11 +369,6 @@ export function ChiefGitHubCard({
   const noneShared = !needsInstallation && !data.linkToListRepositories && !data.repositoriesUnavailable && !choices.length;
   // Another account's install and connect, offered from the picker while no other GitHub step is on screen.
   const canAdd = !needsInstallation && !approvals.length;
-  // Project already has connected repos on a GitHub account, and 0 other unselected repos remain on that same account.
-  const noMoreOnAccount = current.length > 0 && !choices.some(
-    r => !current.some(item => item.id === r.id) && current.some(item => item.installationId === r.installationId),
-  );
-  const showAddAccount = adding ?? (picker && canPick && canAdd && noMoreOnAccount);
   const accounts = data.installations.filter((item, index, all) => item.newRepositoryUrl && all.findIndex(other => other.account === item.account) === index);
   // The account the person named, when it is connected; otherwise the project's active installation when repos are already connected; otherwise every connected account.
   const owned = accounts.filter(item => item.account.toLowerCase() === named?.owner?.toLowerCase());
@@ -390,8 +377,8 @@ export function ChiefGitHubCard({
     ? accounts.filter(item => activeInstallationIds.has(item.id))
     : [];
   const newRepositoryAccounts = owned.length ? owned : activeAccounts.length ? activeAccounts : accounts;
-  const offerNew = (adding !== true || !!named) && !fresh && newRepositoryAccounts.length > 0
-    && (named ? !needsInstallation : picker || (!ready && !needsInstallation && !data.linkToListRepositories));
+  const needsMemberRelink = current.some(r => r.waiting === "binder_must_reconnect" || r.waiting === "binder_not_linked");
+  const reconnectAction = canConnect && !needsMemberRelink ? connectInstallations : linkAccount;
 
   async function save(chosen: PickedRepository[]) {
     const installationId = chosen.length ? owner(chosen[0].key) : undefined;
@@ -402,7 +389,7 @@ export function ChiefGitHubCard({
     });
     const saved = await selectProjectRepositories(orgId, projectId, repositories);
     await refresh();
-    if (mounted.current) { setPicking(false); setAdding(null); setSavedRepos(saved.repositories); }
+    if (mounted.current) { setPicking(false); setSavedRepos(saved.repositories); }
     return saved.repositories.length ? `Saved ${saved.repositories.join(", ")}.` : "No repositories selected.";
   }
 
@@ -417,7 +404,8 @@ export function ChiefGitHubCard({
     : ready ? current.map(r => `${r.fullName} · ${r.baseBranch ?? r.defaultBranch}`).join(", ")
     : noneShared ? "No repositories are shared with the GitHub app yet. Share some on GitHub, or install the app on another account."
     : null;
-  const status = ready ? (picker ? undefined : <><Connected />{canPick && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setError(""); setNotice(""); setSavedRepos([]); setPicking(true); }}>Change</Button>}</>)
+  const status = ready
+    ? <><Connected />{!picker && canPick && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setError(""); setNotice(""); setSavedRepos([]); setPicking(true); }}>Change</Button>}</>
     : data.linkToListRepositories ? <Button type="button" size="sm" disabled={busy} onClick={linkAccount}>Connect</Button>
     : undefined;
 
@@ -438,28 +426,23 @@ export function ChiefGitHubCard({
       <span className="text-xs text-muted-foreground">An organization admin connects GitHub installations.</span>
     </div>}
   </Section>;
-  // Under the picker, Save stays the card's one primary action: Connect is secondary.
-  const addAccount = <Section className="grid gap-2 bg-muted/40">
-    <div className="flex items-center justify-between gap-2">
-      <p className="m-0 text-xs font-medium text-foreground">Share more repositories or add another GitHub account</p>
-      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setAdding(false)}>Close</Button>
-    </div>
-    {canConnect ? <>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={connectGitHub}>Add account or repositories</Button>
-        {unfinished && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={connectInstallations}>Installed the app? Finish connecting</Button>}
-      </div>
-      {!unfinished && <p className="m-0 text-xs text-muted-foreground">
-        Already installed?{" "}
-        <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={connectInstallations}>Reconnect</Button>
-      </p>}
-    </> : <div className="flex flex-wrap items-center gap-2">
-      {data.installUrl && <Button type="button" size="sm" variant="outline" nativeButton={false} role="link" disabled={busy}
-        onClick={() => sendOnboardingEvent("github_setup_started", { orgId, projectId })}
-        render={<a href={data.installUrl} target="_blank" rel="noopener noreferrer" />}>Install or configure on GitHub<ExternalLink aria-hidden /></Button>}
-      <span className="text-xs text-muted-foreground">An organization admin connects GitHub installations.</span>
-    </div>}
-  </Section>;
+
+  const pickerFooterStart = <>
+    {canAdd && (canConnect
+      ? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy} onClick={connectGitHub}>+ Add repos</Button>
+      : data.installUrl && <a href={data.installUrl} target="_blank" rel="noopener noreferrer"
+          onClick={() => sendOnboardingEvent("github_setup_started", { orgId, projectId })}
+          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">+ Add repos<ExternalLink className="size-3" aria-hidden /></a>)}
+    {!named && newRepositoryAccounts.length === 1 && <a href={newRepositoryUrl(newRepositoryAccounts[0].newRepositoryUrl!)} target="_blank" rel="noopener noreferrer"
+      onClick={() => { pendingNewRepo.current = true; }}
+      className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">New repo<ExternalLink className="size-3" aria-hidden /></a>}
+    {!named && newRepositoryAccounts.length > 1 && newRepositoryAccounts.map(item => <a key={item.id} href={newRepositoryUrl(item.newRepositoryUrl!)} target="_blank" rel="noopener noreferrer"
+      onClick={() => { pendingNewRepo.current = true; }}
+      className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">New on {item.account}<ExternalLink className="size-3" aria-hidden /></a>)}
+    {canConnect && unfinished
+      ? <Button type="button" size="xs" variant="secondary" disabled={busy} onClick={connectInstallations}>Installed the app? Finish connecting</Button>
+      : <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy} onClick={reconnectAction}>Reconnect</Button>}
+  </>;
 
   return <Card busy={busy || refreshing} title={title} description={description} status={status}>
     {approvals.map(item => <Section key={item.organizationId}><p role="status" className="m-0 text-xs">{item.githubNextStepAdvice}</p></Section>)}
@@ -471,26 +454,36 @@ export function ChiefGitHubCard({
       </div>}
       {waitingWarnings.map(line => <p key={line} role="alert" className="m-0 text-xs text-destructive">{line}</p>)}
     </Section>}
-    {picker && canPick && <Section>
-      <RepositoryPicker key={fresh ? fresh.id : "current"} legend="GitHub repositories for this project" busy={busy}
-        repositories={choices.map(r => ({ key: String(r.id), fullName: r.fullName, defaultBranch: r.defaultBranch, locked: r.locked }))}
-        initial={[...current.map(r => ({ key: String(r.id), branch: r.baseBranch ?? r.defaultBranch })), ...(fresh ? [{ key: String(fresh.id), branch: fresh.defaultBranch }] : [])]}
-        compatible={(chosen, next) => owner(chosen) === owner(next)}
-        notes={<p className="m-0 text-xs text-muted-foreground">Repositories for one project come from one GitHub account. Don’t see a repository?{" "}
-          <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={linkAccount}>Reconnect GitHub</Button>
-          {canAdd && <>, or{" "}<Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" aria-expanded={showAddAccount} disabled={busy} onClick={() => setAdding(!showAddAccount)}>share more repositories or add an account</Button></>}.</p>}
-        onSave={chosen => void act(() => save(chosen), "chief-github:select")}
-        onCancel={current.length > 0 && ready && !fresh ? () => { setPicking(false); setAdding(null); setError(""); } : undefined} />
+    {named && !fresh && !needsInstallation && newRepositoryAccounts.length > 0 && <Section className="grid gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="m-0 text-xs font-medium text-foreground">
+            {named.name ? <>Create <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{named.name}</code> on GitHub</> : "Create a new repository on GitHub"}
+          </p>
+          <p className="m-0 text-xs text-muted-foreground">Create it on GitHub, then choose it here. {PRODUCT_NAME} adds a first commit to an empty repository.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {newRepositoryAccounts.map(item => <Button key={item.id} type="button" size="sm" variant={picker ? "outline" : "default"} nativeButton={false} role="link"
+            render={<a href={newRepositoryUrl(item.newRepositoryUrl!, named.name)} target="_blank" rel="noopener noreferrer" onClick={() => { pendingNewRepo.current = true; }} />}>
+            {named.name ? `Create ${named.name} on ${item.account}` : `New repository on ${item.account}`}<ExternalLink aria-hidden /></Button>)}
+        </div>
+      </div>
+      {(canAdd || (canConnect && unfinished)) && <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+        {canAdd && (canConnect
+          ? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy} onClick={connectGitHub}>Don’t see it? Share with app</Button>
+          : data.installUrl && <a href={data.installUrl} target="_blank" rel="noopener noreferrer"
+              onClick={() => sendOnboardingEvent("github_setup_started", { orgId, projectId })}
+              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">Don’t see it? Share with app<ExternalLink className="size-3" aria-hidden /></a>)}
+        {canConnect && unfinished && <Button type="button" size="xs" variant="secondary" disabled={busy} onClick={connectInstallations}>Installed the app? Finish connecting</Button>}
+      </div>}
     </Section>}
-    {((picker && canPick && showAddAccount) || adding === true) && canAdd && addAccount}
-    {offerNew && <Section className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-      <span>{named ? "New repository:" : "Starting fresh?"}</span>
-      {newRepositoryAccounts.map(item => <Button key={item.id} type="button" size="sm" variant="outline" nativeButton={false} role="link"
-        render={<a href={newRepositoryUrl(item.newRepositoryUrl!, named?.name)} target="_blank" rel="noopener noreferrer" onClick={() => { pendingNewRepo.current = true; }} />}>
-        {named?.name ? `Create ${named.name} on ${item.account}` : `New repository on ${item.account}`}<ExternalLink aria-hidden /></Button>)}
-      <span>{named && "Create it on GitHub, then choose it here. "}{PRODUCT_NAME} adds a first commit to an empty repository.</span>
-      {named && canAdd && <span>Don’t see it after creating?{" "}<Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => setAdding(true)}>Share it with the app</Button></span>}
-    </Section>}
+    {picker && canPick && <RepositoryPicker embedded key={fresh ? fresh.id : "current"} legend="GitHub repositories for this project" busy={busy}
+      repositories={choices.map(r => ({ key: String(r.id), fullName: r.fullName, defaultBranch: r.defaultBranch, locked: r.locked }))}
+      initial={[...current.map(r => ({ key: String(r.id), branch: r.baseBranch ?? r.defaultBranch })), ...(fresh ? [{ key: String(fresh.id), branch: fresh.defaultBranch }] : [])]}
+      compatible={(chosen, next) => owner(chosen) === owner(next)}
+      footerStart={pickerFooterStart}
+      onSave={chosen => void act(() => save(chosen), "chief-github:select")}
+      onCancel={current.length > 0 && ready && !fresh ? () => { setPicking(false); setError(""); } : undefined} />}
     {!ready && current.length === 0 && builtInGitSection}
     {feedback}
   </Card>;
