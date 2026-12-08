@@ -47,11 +47,12 @@ pins), then its configured provider, then its registered name (`registered_kind`
   Unpinned hosts get no routing paragraph and no card actions (`decides`). Grok Bot's desktop app has an MCP Apps
   host behind its own feature gate, and its backend decides per chat whether a connector's view is shown; when it
   is not, the model reads the tool result (JSON text, plus a plain next-step line for a thread, `server.rs`
-  `with_walkthrough`) and writes its own reply. Its frames are inline only (`availableDisplayModes: ["inline"]`), grow
-  to the reported height, and carry a `window.openai` shim for Apps SDK views (with `setWidgetState` and
-  `sendFollowUpMessage`), so the view tells ChatGPT by its `requestModal`, which the shim lacks, or `setOpenInAppUrl`
-  (`../mcp-apps-cards.mjs` `isChatGPTHost`), never by `window.openai` alone. A write the view makes
-  needs a recent click in the card, and a read is documented to run without one
+  `with_walkthrough`) and writes its own reply. Its frames are inline only (`availableDisplayModes: ["inline"]`), so a
+  list's Show all expands in place (`cards/shared.tsx` `useShowAll`); they run the chat's full width, so the card keeps
+  ChatGPT's 48rem measure (`view.css`); they grow to the reported height, and carry a `window.openai` shim for Apps SDK
+  views (with `setWidgetState` and `sendFollowUpMessage`), so the view tells ChatGPT by its `requestModal`, which the
+  shim lacks, or `setOpenInAppUrl` (`../mcp-apps-cards.mjs` `isChatGPTHost`), never by `window.openai` alone.
+  A write the view makes needs a recent click in the card, and a read is documented to run without one
   ([Grok Bot's MCP page](https://docs.grok.com/grok-bot/mcp), MCP Apps); the fullscreen decisions page's own
   `show_thread` read was observed refused there while it still drew that page inline. It no longer does
   (`isFullLayout`), and the page keeps its Threads section on every host, showing a refusal as an error.
@@ -103,7 +104,8 @@ Every card follows these. `#dev/components` shows every card state and the real 
 - Buttons are pills; chips and tags are not.
 - One relation chip inline; the rest fold into +N.
 - The person is a byline at the end of the action row, not a chip.
-- Inline holds four or five data points in three blocks, with no nested scroll and no drill-in; more is fullscreen.
+- Inline holds four or five data points in three blocks, with no nested scroll and no drill-in; more is fullscreen,
+  or in place where the host has no fullscreen (`useShowAll`).
 - One block gap (`--space-3`) between stacked blocks and `--space-4` card padding.
 - The title follows the host's type; two weights inline; no underline at rest.
 - One text scale on tokens and a 4px grid, no raw px for type or spacing, text at least 12px.
