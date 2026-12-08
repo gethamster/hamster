@@ -124,12 +124,21 @@ example Claude in Chrome), in a new tab.
 
 ### Lightweight HTML surface mockups
 
-When showing before/after evidence for a surface change — such as a Slack card or thread
-layout, an MCP client card, or a static/copy UI change — where booting the full app or
-capturing a live external surface is not necessary, you can render a **basic self-contained
-HTML mockup** that faithfully represents the surface (for example, side-by-side before vs.
-after, or separate before/after views) and capture it to a **PNG** via headless Chrome or
-Playwright.
+Mockups illustrate an idea; they are not evidence that a changed component renders.
+For before/after evidence, use the repository's existing browser-fixture pattern:
+headless Chromium mounts the real component and intercepts API requests with fixture
+replies. This needs no running backend stack. Find the runner with
+`rg --files -g '*.browser.mjs' -g '*playwright*'`, read its documented launch command,
+browser executable and screenshot-output options, then run the matching scenario on the
+base revision and the change head. Inspect and attach both captures. Do not pick an
+unrelated fixture merely because it runs; adapt the nearest existing fixture when needed.
+
+For Slack Block Kit, exercise the real payload builder and attach the rendered payload
+JSON with `media.py text`. Add a Block Kit preview image if the repository has a renderer;
+otherwise the payload is the evidence. Live workspace delivery is a separate external
+check, not a reason to skip capturing the local payload.
+
+If a mockup is also useful for illustrating an idea:
 
 - **Upload the mockup itself with its picture, or a PNG of it:** where the instance takes
   `.html` media (above), the mockup can go up as it is, with its picture; otherwise capture it
@@ -155,12 +164,14 @@ Match the validation and evidence to what changed:
 - Always attach a **before/after screenshot pair** (`&side=before` / `&side=after`, one
   `&pair=<pair>`) and the **final state**, so wrapping, truncation and surrounding context
   are visible. Take the before shot from the base branch if you did not keep one.
-- **Copy or static visual only:** a lightweight render is enough (frontend dev server,
-  component harness/Storybook, mocked state, an already-running slot, or a basic
-  self-contained HTML surface mockup captured to PNG — see
-  [Lightweight HTML surface mockups](#lightweight-html-surface-mockups)) — no need to boot
-  the full backend stack.
-- **Wired or interactive UI:** validate against the running stack.
+- **Copy or static visual only:** capture the real component in the existing browser
+  fixture with fixture API replies, component harness/Storybook or an already-running
+  slot. Headless Chromium needs no full backend stack. A hand-written HTML mockup is not
+  a substitute for the real component.
+- **Wired or interactive UI:** use the browser fixture for captures and exercise the
+  changed local runtime boundary as below.
+- **Slack Block Kit:** attach the rendered payload JSON and a Block Kit preview image
+  when the repository has a renderer; otherwise attach the payload.
 
 Attach screenshots already on the thread to the raised change without uploading again:
 
@@ -204,7 +215,9 @@ session (`media: no`, or nothing was shared yet), create the items directly with
   visible (web UI, Slack message, MCP client, Signals trace), otherwise captured JSON log
   lines, HTTP response headers/body, DB query/state, live proxy output, or event payload,
   attached to the change as the text item above (a [Result note](notes.md#result) on the
-  thread as well for heavy runs). A description or a comment alone does not count: the
+  thread as well for heavy runs). Include the exact command and tested commit in the raw
+  output, and attach it at the change's head. If the head changes, rerun the affected
+  check and attach fresh output. A description or a comment alone does not count: the
   evidence check counts items on the change.
   - **Not valid blockers:** "I didn't start Postgres/Docker", "the local stack wasn't
     already running", or "unit tests already cover this" are never valid reasons to skip
@@ -258,6 +271,13 @@ a before-and-after multi-agent behavioral eval** as its verification:
 
 Mark the work file's close-out item "Evidence attached to the change" done once the
 required screenshots or text evidence are on the change.
+
+When the raise returns `evidenceCheck.state: blocked`, finish the local captures and raw
+output first. Only a check that truly needs live third-party access may remain under
+`Not checked here:`: name the live Slack workspace, GitHub.com, hosted tenant or other
+service and explain why it is unreachable. Record the same explicit declaration as
+`live-check-blocked: external: <service>; <unreachable check and why>` in the work file.
+The kit reminds and attaches; this rule adds no Studio enforcement.
 
 Raising the branch again at a new head keeps the evidence; reviewers see it labelled
 with the head it was taken at. Attach a new final state when the UI changed since.

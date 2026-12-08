@@ -551,7 +551,7 @@ class WorkFileTest(Base):
         self.assertIn("no before and after is recorded", reason)
         self.assertIn("A comment or a ticked checkbox is not evidence", reason)
         self.assertIn("target=change:<changeId>", reason)
-        self.assertIn("live-check-blocked: <why>", reason)
+        self.assertIn("live-check-blocked: external: <service>", reason)
         self.assertIsNone(self.run_hook("stop"))
         self.assertIsNotNone(self.run_hook("stop", session="s2"))
 
@@ -569,7 +569,7 @@ class WorkFileTest(Base):
             evidence="- [x] Evidence attached to the change\n",
             media="media-before: yes\nmedia-after: yes\nevidence-on-change: yes")
         self.assertIsNone(self.run_hook("stop", session="s3"))
-        self.raised_work_file(media="live-check-blocked: the page needs a Slack workspace")
+        self.raised_work_file(media="live-check-blocked: external: live Slack workspace; delivery needs workspace access, local payload attached")
         self.assertIsNone(self.run_hook("stop", session="s4"))
         # Not committed, pushed or raised yet: nothing to ask for.
         self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
@@ -599,7 +599,7 @@ class WorkFileTest(Base):
         reason = self.run_hook("stop")["reason"]
         self.assertIn("is committed, but no before and after is recorded", reason)
         self.write(".hamster-oss/work.md", "# Fix\nscale: small\nlive-check-blocked: needs a phone\n")
-        self.assertIsNone(self.run_hook("stop", session="s2"))
+        self.assertIn("headless Chromium", self.run_hook("stop", session="s2")["reason"])
 
     def test_a_ui_fix_with_no_work_file_gets_the_evidence_reminder(self):
         self.commit_ui()
@@ -654,7 +654,7 @@ class WorkFileTest(Base):
         # Evidence on the change, or a stated reason, answers it; so does not being raised.
         self.raised_work_file(media="evidence-on-change: yes")
         self.assertIsNone(self.run_hook("stop", session="s2"))
-        self.raised_work_file(media="live-check-blocked: needs the release host")
+        self.raised_work_file(media="live-check-blocked: external: hosted tenant; credentials unavailable, local smoke attached")
         self.assertIsNone(self.run_hook("stop", session="s3"))
         self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
         self.assertIsNone(self.run_hook("stop", session="s4"))
@@ -694,6 +694,38 @@ class WorkFileTest(Base):
         (self.repo / "server/src/lib.rs").unlink()
         self.write("docs/guide.md")
         self.assertIsNone(self.raise_call())
+
+    def test_blocked_raise_reminds_for_real_ui_and_output_even_with_media(self):
+        self.raised_work_file(media="live-check-blocked: no running local Studio stack\nevidence-on-change: yes")
+        self.write("web/src/WebSearchSettings.tsx")
+        self.write("web/tests/web-search-settings.browser.mjs")
+        reply = {"changeId": "submission:15039ed0-58f1-8691-94fa-9a67d61b7687",
+                 "evidenceCheck": {"reason": "missing {local stack}", "state": "blocked"}}
+        # MCP text blocks contain escaped JSON, as real clients send it to the hook.
+        wrapped = {"content": [{"type": "text", "text": json.dumps(reply)}]}
+        out = self.raise_call("&media=mockup", reply=wrapped)
+        self.assertNotIn("decision", out)  # Remind, never add a product/raise gate.
+        text = out["hookSpecificOutput"]["additionalContext"]
+        for expected in ("evidence check is blocked", "headless Chromium",
+                         "cd web && node tests/web-search-settings.browser.mjs",
+                         "rendered payload JSON", "Block Kit preview", "raw output",
+                         "media.py text <file>", "GitHub.com", "hosted tenant"):
+            self.assertIn(expected, text)
+        self.assertIsNone(self.raise_call("&media=mockup", reply=wrapped))
+
+    def test_blocked_backend_raise_and_local_excuses_still_prompt(self):
+        self.raised_work_file(media="live-check-blocked: no running local Studio stack")
+        self.write("server/src/lib.rs")
+        self.assertIn("raw output", self.run_hook("stop")["reason"])
+        out = self.raise_call(reply={"evidenceCheck": {"state": "blocked"}})
+        self.assertIn("raw output", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_named_external_exception_preserves_developer_media_opt_out(self):
+        self.raised_work_file(media="media: no")
+        self.write("server/src/lib.rs")
+        self.assertIsNone(self.run_hook("stop"))
+        self.assertIsNone(self.raise_call())
+        self.assertIsNone(self.raise_call(reply={"evidenceCheck": {"state": "blocked"}}))
 
     def test_media_calls_record_the_evidence_in_the_work_file(self):
         self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")

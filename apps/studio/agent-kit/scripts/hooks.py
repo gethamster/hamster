@@ -68,6 +68,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import urllib.parse
@@ -640,9 +641,53 @@ def on_change(work):
 
 
 def blocked_reason(work):
-    """The developer's stated reason a live check could not run, or their choice not to
-    share media."""
-    return has_field(work, "live-check-blocked") or is_no(work["fields"].get("media"))
+    """A named external-only check, or the developer's choice not to share media.
+
+    This declaration is a reminder convention, not proof or a product gate. A bare
+    local-stack excuse must not silence the kit's evidence reminder.
+    """
+    reason = work["fields"].get("live-check-blocked", "").strip()
+    return bool(re.fullmatch(r"external: [^;\n]+; \S[^\n]*", reason)) or is_no(
+        work["fields"].get("media"))
+
+
+def external_evidence_line(root):
+    return (
+        "'Not checked here' is only for a check that truly needs live third-party access "
+        "(a live Slack workspace, GitHub.com, or a hosted tenant): name which service and "
+        "why it cannot be checked locally, after attaching the local evidence. No running "
+        "local stack is not a blocker. Only then record "
+        f"'live-check-blocked: external: <service>; <unreachable check and why>' in {work_label(root)} "
+        "and the same reason under 'Not checked here:' in the change description."
+    )
+
+
+def fixture_evidence_line(root, names):
+    # Prefer an existing fixture for the changed component; do not prescribe another
+    # repository's test or require a full application stack to take screenshots.
+    commands = []
+    for name in names:
+        source = root / name
+        for parent in source.parents:
+            if parent == root.parent:
+                break
+            for fixture in sorted((parent / "tests").glob("*.browser.mjs")):
+                stem = re.sub(r"[^a-z0-9]", "", source.stem.lower())
+                if stem and stem == re.sub(r"[^a-z0-9]", "", fixture.name.removesuffix(".browser.mjs").lower()):
+                    commands.append(f"cd {shlex.quote(str(parent.relative_to(root)))} && node {shlex.quote(str(fixture.relative_to(parent)))}")
+    run = "; ".join(f"`{command}`" for command in dict.fromkeys(commands))
+    if not run:
+        run = "`rg --files -g '*.browser.mjs' -g '*playwright*'` to find the existing runner, then run its documented command"
+    return (
+        "Capture before/after screenshots of the real component using the repository's "
+        "browser fixture with fixture API replies and headless Chromium; no running stack "
+        f"is needed. Use {run}, enable its screenshot output, and run the same scenario "
+        "on the base and change head. Attach both with side=before/after and "
+        "target=change:<changeId> (or pass &media=<beforeId>,<afterId> when raising). "
+        "For Slack Block Kit, attach the rendered payload JSON and a Block Kit preview "
+        "image if the repo has a renderer; otherwise attach the payload. A hand-written "
+        "mockup does not show the changed component. "
+    )
 
 
 def evidence_reason(root, work, names):
@@ -652,7 +697,6 @@ def evidence_reason(root, work, names):
     ui = ui_files(names)
     if not ui:
         return code_evidence_reason(root, work, names)
-    label = work_label(root)
     if work is not None and blocked_reason(work):
         return None
     is_raised = work is not None and raised(work)
@@ -668,16 +712,12 @@ def evidence_reason(root, work, names):
                 "there (create media/<mediaId>/attachments?key=<key>&target=change:<changeId>"
                 "&side=before, then side=after).")
     else:
-        need = ("Take a screenshot before the change and one after on the running app, and "
-                "add them (create media?key=<key>&type=<type>&size=<bytes>&sha256=<hex>"
-                "&target=thread:<threadId>&side=before, then side=after; once the change is "
-                "raised, also target=change:<changeId>, or raise with &media=<beforeId>,<afterId>).")
+        need = fixture_evidence_line(root, ui)
     return (
         "no-evidence:" + digest(ui + [stage, str(paired)]),
         f"This branch changes what people see ({shown}) and is {stage}, but no before "
         f"and after is recorded for it. A comment or a ticked checkbox is not evidence. "
-        f"{need} If a live check truly could not run, write 'live-check-blocked: <why>' in "
-        f"{label} and put a 'Not checked here: <why>' line in the change's description.",
+        f"{need} {external_evidence_line(root)}",
     )
 
 
@@ -685,20 +725,23 @@ def shown(files):
     return ", ".join(files[:3]) + (f" and {len(files) - 3} more" if len(files) > 3 else "")
 
 
-def code_evidence_line(root, code, change="<changeId>"):
+def code_evidence_line(root, code, change="<changeId>", missing=True):
     """The one reminder for a raised change to code with no output attached. It asks; it
     never refuses the raise or holds the session."""
     helper = KIT_ROOT / "skills" / SKILL / "scripts" / "media.py"
-    return (
+    context = (
         f"This branch changes code ({shown(code)}) and is raised as a change, but no output "
-        "of running it is attached. Numbers or a pass count in the description are not "
+        "of running it is attached. "
+    ) if missing else ""
+    return context + (
+        "Numbers or a pass count in the description are not "
         "evidence: attach the output they came from (the test run, the benchmark, the log or "
-        f"the response). Save it to a file under {WORK_DIR}/{MEDIA_DIR}/ (never committed), run "
-        f"`python3 {helper} text <file> --caption "
+        "the response). For a runtime boundary, exercise the real local path with the "
+        "existing test or smoke fixture, and attach the raw output at the change's head. "
+        f"Save it to a file under {WORK_DIR}/{MEDIA_DIR}/ (never committed), run "
+        f"`python3 {shlex.quote(str(helper))} text <file> --caption "
         "\"<the command>\"`, and create the item it describes with "
-        f"target=change:{change}. If it truly could not be run, write "
-        f"'live-check-blocked: <why>' in {work_label(root)} and a 'Not checked here: <why>' "
-        "line in the change's description."
+        f"target=change:{change}. {external_evidence_line(root)}"
     )
 
 
@@ -718,34 +761,60 @@ def code_evidence_reason(root, work, names):
 
 
 def raise_nudge(client, root, home, payload, event, project_hook):
-    """After a raise that brought no media: one line asking for the output of the changed
-    code, whatever the work's scale. It marks the reminder as given, so the end-of-session
-    check does not repeat it."""
+    """Remind once after a blocked evidence check or a code raise with no output.
+    This adds context only; it never refuses a raise.
+    """
     if event[0] != "posted" or refused(event[2]):
         return None
     route, _, query = event[1].lstrip("/").partition("?")
     if not re.fullmatch(r"threads/[^/]+/changes", route):
         return None
-    if (urllib.parse.parse_qs(query).get("media") or [""])[0]:
+    evidence_blocked = blocked_evidence_reply(event[2])
+    if not evidence_blocked and (urllib.parse.parse_qs(query).get("media") or [""])[0]:
         return None
     on, want, _ = switched_on(root, home, project_hook)
     if not on or (project_hook and client in installed_clients(home)):
         return None
     if find_instance(client, root, home, want) is None:
         return None
+    work = read_work(root)
+    if work is not None and is_no(work["fields"].get("media")):
+        return None
     names = changed_files(root)
+    found = re.search(r"submission:[0-9a-f-]{36}", event[2] or "")
+    change = found.group(0) if found else "<changeId>"
+    session = str(payload.get("session_id") or payload.get("conversationId") or "unknown")
+    if evidence_blocked:
+        key = "blocked-evidence:" + digest([event[1].split("?")[0], git(root, "rev-parse", "HEAD") or ""])
+        if not unseen(root, session, [(key, "")]):
+            return None
+        return (f"({SKILL} skill) The change's evidence check is blocked. "
+                + fixture_evidence_line(root, ui_files(names))
+                + code_evidence_line(root, code_files(names), change, missing=False))
     code = code_files(names)
     if not code or ui_files(names):
         return None
-    work = read_work(root)
     if work is not None and (blocked_reason(work) or on_change(work)):
         return None
-    found = re.search(r"submission:[0-9a-f-]{36}", event[2] or "")
-    session = str(payload.get("session_id") or payload.get("conversationId") or "unknown")
     if not unseen(root, session, [(code_evidence_key(code), "")]):
         return None  # already said in this session: a second raise does not repeat it
     return f"({SKILL} skill) " + code_evidence_line(
-        root, code, found.group(0) if found else "<changeId>")
+        root, code, change)
+
+
+def blocked_evidence_reply(value):
+    """Read the evidence state through clients' JSON and MCP text wrappers."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return False
+    if isinstance(value, dict):
+        check = value.get("evidenceCheck")
+        if isinstance(check, dict) and check.get("state") == "blocked":
+            return True
+        value = list(value.values())
+    return isinstance(value, list) and any(map(blocked_evidence_reply, value))
 
 
 def studio_web_files(names):

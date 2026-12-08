@@ -106,8 +106,11 @@ document (`create knowledge/<documentId>/revisions`), and `media-before`, `media
 `evidence-on-change` when it adds media on that side or shows media on the change. For a
 branch that changes what people see, the end-of-session check needs those (a before and an
 after, on the change once raised); a comment or a ticked checkbox does not count. When a
-live check truly could not run, write `live-check-blocked: <why>` instead, and put the same
-reason in the change's description as a `Not checked here: <why>` line. Small fixes get
+check truly needs live third-party access, first attach the local evidence, then write
+`live-check-blocked: external: <service>; <unreachable check and why>` and put the same
+reason under `Not checked here:` in the change description. Name the live Slack workspace,
+GitHub.com, hosted tenant or other external service. No running local stack is not a
+blocker: use the repository's browser fixtures and local test/smoke commands. Small fixes get
 this check too. Add
 `progress: no` only if the developer asks you not to post progress, and `decision: none`
 when a design choice the hooks point out was already settled.
@@ -337,8 +340,12 @@ Follow up in the same conversation to carry on; do not open a second ask for the
   page, upload a screenshot image first and pass `&poster=<imageMediaId>` on `create media`;
   without a poster at creation time, Slack shows only a link. For layout, copy, or
   message-format changes (such as Slack cards/threads, MCP client cards, or static UI copy)
-  where booting the full app or capturing a live external surface is not needed, you can
-  send a basic self-contained HTML mockup as a page, or render it to PNG
+  use the repository's existing browser-fixture pattern: headless Chromium mounting the
+  real component with fixture API replies, without a running backend stack. Capture the
+  same scenario on the base and change head and attach the before/after screenshots.
+  For Slack Block Kit, attach the rendered payload JSON plus a Block Kit preview image
+  when the repository has a renderer; otherwise attach the payload. A hand-written mockup
+  may illustrate an idea but does not prove the changed component rendered
   ([media](references/media.md#lightweight-html-surface-mockups)).
   Never screenshot test runner output (such as `cargo test` PNGs): keep test results as
   text in the change description or a change comment (`changes/<changeId>/comments`), and
@@ -416,6 +423,15 @@ Follow up in the same conversation to carry on; do not open a second ask for the
    observed output for code that crosses a runtime boundary). When it reads `missing`, add
    what its `howToAdd` says before you report the change: reviewers see "No evidence" on it.
 
+   When it reads `blocked`, finish the local evidence first. Find the existing browser
+   fixture with `rg --files -g '*.browser.mjs' -g '*playwright*'`, read its launch and
+   screenshot options, and run the matching test against the real component with fixture
+   API replies in headless Chromium. A missing local stack does not prevent this. Attach
+   before/after images; for runtime boundaries, attach the raw local test or smoke output
+   at the change's head with `media.py text` as the reference shows. Only the remaining
+   check that truly requires a named live external service belongs under `Not checked here:`.
+   These are kit instructions and hook reminders, not new Studio enforcement.
+
    **This kit asks for more than the instance checks: every change that touches code or
    configuration carries the real output of running it, as an item on the change.**
    Screenshots for screens; for everything else the raw output of the test run, benchmark
@@ -443,9 +459,12 @@ Follow up in the same conversation to carry on; do not open a second ask for the
      screenshot pair and the final state with
      `create media/<mediaId>/attachments?key=<key>&target=change:<changeId>` (reusing
      items already on the thread). Copy or static visual changes only need a lightweight
-     render (dev server, component harness, mocked state, an already-running slot, or a
-     basic self-contained HTML surface mockup captured to PNG); wired or interactive UI
-     changes validate against the running stack.
+     render of the real component (the existing browser fixture with fixture API replies
+     and headless Chromium, a component harness, or an already-running slot). Run the same
+     scenario on base and head, enable screenshot output and inspect both captures. Wired
+     UI also exercises its local runtime boundary. Slack Block Kit changes attach the
+     rendered payload JSON and the repository's preview image when available, otherwise
+     the payload; do not substitute a hand-written mockup.
    - **Backend or non-UI changes:**
      - *Pure logic, human docs, comments, or internal refactors (not agent-facing skills or
        prompts):* targeted unit or integration tests are enough. Put the exact command and
@@ -458,6 +477,8 @@ Follow up in the same conversation to carry on; do not open a second ask for the
        changed path (real HTTP/MCP/DB/proxy calls), and include the real observed output
        (captured JSON log lines, HTTP response headers/body, DB query/state, live proxy
        output, or a downstream surface screenshot) on the thread/change before raising.
+       Attach the raw test or smoke output with `media.py text` at the change's head;
+       rerun the affected check and attach fresh output when that head changes.
        - **Not valid blockers:** "I didn't start Postgres/Docker", "the local stack wasn't
          already running", or "unit tests already cover this" do **not** excuse skipping
          the live check.
