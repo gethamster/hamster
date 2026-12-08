@@ -125,6 +125,8 @@ async fn postgres_an_html_page_is_served_in_its_shell_with_its_picture() -> anyh
 }
 
 const TEXT_PAGE: &[u8] = b"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>cargo gc test</title><style>body{margin:0;padding:12px;font:12px/1.5 monospace}</style></head><body><pre>running 2 tests\ntest alpha ... ok\ntest beta &lt;html&gt; ... ok\n\ntest result: ok. 2 passed; 0 failed</pre></body></html>\n";
+const STYLED_REPORT_PAGE: &[u8] = b"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Validation Report</title><style>body{font-family:system-ui}.card{padding:8px}</style></head><body><h1>Validation Report</h1><div class=\"card\">All 12 checks passed</div><table><tr><th>Check</th><th>Status</th></tr><tr><td>media::text_preview</td><td>PASS</td></tr></table><script>console.log('ignored')</script></body></html>\n";
+const EMPTY_PAGE: &[u8] = b"<!doctype html><html><body><canvas id=\"c\"></canvas><script>draw()</script></body></html>";
 
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL and S3 endpoint"]
@@ -191,13 +193,27 @@ async fn postgres_text_html_generates_server_preview_and_respects_explicit_poste
         let expected_poster = read(&state, owner, poster.id, Rendition::Preview).await?;
         assert_eq!(poster_served.bytes, expected_poster.bytes);
 
-        // 3. Non-text interactive chart HTML without poster leaves preview_object as None.
-        let chart = create(&state, new(org, project, owner, PAGE, "text/html", None, vec![on])).await?;
-        let chart = finish(&state, chart.id, owner, PAGE.to_vec()).await?;
-        assert!(chart.preview_object.is_none(), "interactive chart HTML must not auto-render");
-        assert!(matches!(read(&state, reader, chart.id, Rendition::Preview).await, Err(AppError::NotFound)));
+        // 3. Poster-less styled HTML report (table, heading, cards, style, script, no <pre>)
+        //    also populates preview_object and streams a valid JPEG via stream_slack_image.
+        let report = create(&state, new(org, project, owner, STYLED_REPORT_PAGE, "text/html", None, vec![on.clone()])).await?;
+        let report = finish(&state, report.id, owner, STYLED_REPORT_PAGE.to_vec()).await?;
+        assert!(report.preview_object.is_some(), "styled HTML report should populate preview_object");
+        let report_preview = read(&state, reader, report.id, Rendition::Preview).await?;
+        assert_eq!(report_preview.media_type, "image/jpeg");
+        assert!(report_preview.bytes.starts_with(&[0xFF, 0xD8]));
+        let report_slack = stream_slack_image(&state, &report).await?;
+        assert_eq!(report_slack.media_type, MediaType::Jpeg);
+        assert_eq!(report_slack.size as usize, report_preview.bytes.len());
 
-        // 4. Sweeper cleans up preview_object when the text-output HTML is deleted.
+        // 4. Completely empty poster-less HTML with no text and empty caption leaves preview_object as None.
+        let mut empty_new = new(org, project, owner, EMPTY_PAGE, "text/html", None, vec![on]);
+        empty_new.caption = String::new();
+        let empty_item = create(&state, empty_new).await?;
+        let empty_item = finish(&state, empty_item.id, owner, EMPTY_PAGE.to_vec()).await?;
+        assert!(empty_item.preview_object.is_none(), "empty HTML with no caption must not auto-render");
+        assert!(matches!(read(&state, reader, empty_item.id, Rendition::Preview).await, Err(AppError::NotFound)));
+
+        // 5. Sweeper cleans up preview_object when the text-output HTML is deleted.
         let preview_ref = text_item.preview_object.clone().unwrap();
         let attachment = attachments(&state, text_item.id).await?.remove(0);
         assert!(detach(&state, owner, attachment.id).await?.media_deleted);

@@ -357,7 +357,7 @@ export function captureActivity(progress) {
 
 export function captureCard(data, input) {
   const source = object(data);
-  const status = ["completed", "failed", "input_required", "working"].includes(source.status) ? source.status : "pending";
+  const status = ["completed", "failed", "cancelled", "input_required", "working"].includes(source.status) ? source.status : "pending";
   const requests = Object.entries(object(source.inputRequests)).map(([key, value]) => {
     const request = object(value);
     return {
@@ -862,6 +862,21 @@ export function isChatGPTHost(openai) {
   return typeof host.requestModal === "function" || typeof host.setOpenInAppUrl === "function";
 }
 
+/** Whether an inline list's Show all grows the card in place: only on a host that lists its display modes without
+ * fullscreen (Grok's desktop app). A host that lists fullscreen (ChatGPT, Claude), or lists none, keeps its Show all fullscreen
+ * when it can expand, and otherwise shows none. */
+export function expandsInPlace(hostContext) {
+  const modes = object(hostContext).availableDisplayModes;
+  return Array.isArray(modes) && modes.length > 0 && !modes.includes("fullscreen");
+}
+
+/** Whether the inline card keeps ChatGPT's conversation measure itself: only on a host that grows lists in place and
+ * sends no container width of its own, as the full-width frames of Grok's desktop app do. Any other host sizes the card as before. */
+export function keepsChatMeasure(hostContext) {
+  const container = object(object(hostContext).containerDimensions);
+  return expandsInPlace(hostContext) && container.width === undefined && container.maxWidth === undefined;
+}
+
 /** Whether to lay the card out as a page: fullscreen, an entrypoint open, or (in ChatGPT) an inline panel that
  * offers no way to expand: ChatGPT's thread entrypoint opens a side panel that reports itself as inline. */
 export function isFullLayout(hostContext, entrypoint, chatgpt) {
@@ -1175,6 +1190,8 @@ export function captureContext(card) {
     case "failed":
       if (!card.proposed?.length) return `${capture} failed: ${fence(card.errorMessage)}. No question is open.`;
       return `${capture} ${savedDocuments(card.proposed)}. Its turn then failed: ${fence(card.errorMessage)}. Do not capture it again; a new capture would save it a second time. No question is open.`;
+    case "cancelled":
+      return `${capture} was cancelled. No question is open.${card.proposed?.length ? ` It ${savedDocuments(card.proposed)}. Those documents are kept.` : ""}`;
     case "working": return `${capture} is working. Chief is drafting the document; no question is open.`;
     default: return `${capture} is waiting to start. No question is open.`;
   }

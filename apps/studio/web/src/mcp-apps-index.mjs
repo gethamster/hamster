@@ -14,7 +14,7 @@ export const VOCABULARY = [
   { buttons: ["Accepting…", "Rejecting…"], busy: true, meaning: "The decision is on its way" },
   { buttons: ["Open in Hamster"], meaning: "The card's Hamster page" },
   { buttons: ["Review in Hamster"], outline: true, meaning: "Decided in Hamster, not here" },
-  { buttons: ["Show more", "Show all"], outline: true, meaning: "More rows, or every row fullscreen" },
+  { buttons: ["Show more", "Show all", "Show less"], outline: true, meaning: "More rows, or every row: fullscreen, else in place" },
 ];
 
 /**
@@ -60,6 +60,7 @@ export const SURFACES = [
       { id: "completed", label: "Completed", result: "capture-completed.shaped", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" } },
       { id: "nothing-proposed", label: "Nothing proposed", result: "capture-completed-nothing.shaped", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" } },
       { id: "failed", label: "Failed", result: "capture-failed.shaped" },
+      { id: "ask-cancelled", label: "Ask cancelled", result: "capture-cancelled.shaped" },
       { id: "failed-proposed", label: "Failed after proposing", result: "capture-failed-proposed.shaped", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" } },
       { id: "cancelled", label: "Cancelled", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" }, cancel: true },
     ],

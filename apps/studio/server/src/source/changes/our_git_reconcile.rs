@@ -759,7 +759,7 @@ impl Latest {
     ) -> AppResult<bool> {
         let approved = self.state == "held" && self.approved && self.head == thread_head;
         let state = if approved { "approved" } else { "pending" };
-        sqlx::query("UPDATE source_submissions SET base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,merge_sha=NULL,approved_by=CASE WHEN $6 THEN approved_by END,approved_at=CASE WHEN $6 THEN approved_at END,updated_at=now() WHERE id=$1")
+        sqlx::query("UPDATE source_submissions SET head_pushed_at=CASE WHEN head_sha<>$3 THEN now() ELSE head_pushed_at END,base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,merge_sha=NULL,approved_by=CASE WHEN $6 THEN approved_by END,approved_at=CASE WHEN $6 THEN approved_at END,updated_at=now() WHERE id=$1")
             .bind(self.id).bind(base).bind(head).bind(tree).bind(state).bind(approved)
             .execute(&mut **tx).await?;
         if landed {
@@ -1014,7 +1014,7 @@ pub(super) async fn record_pushed(
                 if deleted {
                     studio_identity::auth::bump_our_git_refs(&state.pool, &binding.full_name).await;
                 } else {
-                    sqlx::query("UPDATE source_submissions SET base_sha=$2,head_sha=$3,tree_sha=$4,updated_at=now() WHERE id=$1 AND state='rejected' AND head_sha=$5")
+                    sqlx::query("UPDATE source_submissions SET head_pushed_at=CASE WHEN head_sha<>$3 THEN now() ELSE head_pushed_at END,base_sha=$2,head_sha=$3,tree_sha=$4,updated_at=now() WHERE id=$1 AND state='rejected' AND head_sha=$5")
                         .bind(now.id).bind(base).bind(commit).bind(tree).bind(head)
                         .execute(&state.pool).await?;
                 }
