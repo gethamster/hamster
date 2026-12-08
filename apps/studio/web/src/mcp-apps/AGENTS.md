@@ -62,8 +62,11 @@ pins), then its configured provider, then its registered name (`registered_kind`
 
 - **Images go to the card as widget-only data; the model gets image blocks and member links.** A thread's media
   reach the card as JPEG `data:` URLs in widget-only `_meta` (`mcp_apps.rs` `MEDIA_META`, filled in
-  `media_reads.rs` `with_images`); a video plays in the card from its member-scoped link on Studio's origin, which the
-  view's resource domains allow (`view_meta`). The model gets the same previews as image blocks after their captions,
+  `media_reads.rs` `with_images`), each with its preview's member-scoped link (`preview`). Those `data:` URLs share the
+  model's budget, so with several items each is small; the card draws one first, then the preview from its link once it
+  loads, at the same size (`pictureSource`), and keeps the `data:` URL where the link doesn't load. A video plays in the
+  card from its member-scoped link. Both links are on Studio's origin, which the view's resource domains allow
+  (`view_meta`). The model gets the same previews as image blocks after their captions,
   within claude.ai's tool result limit ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md)), and since
   decision 622a0587 (section 5.4) the read's `media` list carries a member-scoped `url` and `previewUrl` for each item:
   a link acts only as the reading member, lasts at most 24 hours and stops when their access ends. ChatGPT is observed
@@ -110,7 +113,8 @@ Every card follows these. `#dev/components` shows every card state and the real 
 - The title follows the host's type; two weights inline; no underline at rest.
 - One text scale on tokens and a 4px grid, no raw px for type or spacing, text at least 12px.
 - Sentence case, plain words, one vocabulary (`CARD_WORDS`, `THREAD_WORDS`).
-- Images live in the card as widget-only data; a video plays from its member link.
+- Images live in the card as widget-only data, sharpened from their member preview link when it loads; a video plays
+  from its member link.
 - No fake affordances, empty containers or helper text that repeats the heading.
 - Targets at least 24px for a pointer and 44px on touch.
 

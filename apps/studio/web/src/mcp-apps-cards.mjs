@@ -467,15 +467,37 @@ const PULL_REQUEST = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 const SIDE_LABELS = { before: "Before", after: "After" };
 const IMAGE_DATA = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 
-/** A video's member-scoped link (`/m/<mediaId>/original/<expires>/<signature>`), only on Studio's own origin. */
-export function memberVideoUrl(value, studioOrigin) {
+/** A member-scoped link to one rendition of a media item (`/m/<mediaId>/<rendition>/<expires>/<signature>`), only on
+ * Studio's own origin. */
+function memberLink(value, studioOrigin, rendition) {
   const url = text(value);
   if (!studioOrigin || !isStudioUrl(url, studioOrigin)) return "";
   try {
-    return /^\/m\/[0-9a-f-]{36}\/original\/\d+\/[A-Za-z0-9_-]+$/.test(new URL(url).pathname) ? url : "";
+    const [, linked] = new URL(url).pathname.match(/^\/m\/[0-9a-f-]{36}\/(\w+)\/\d+\/[A-Za-z0-9_-]+$/) ?? [];
+    return linked === rendition ? url : "";
   } catch {
     return "";
   }
+}
+
+/** A video's member-scoped link to its original, only on Studio's own origin. */
+export function memberVideoUrl(value, studioOrigin) {
+  return memberLink(value, studioOrigin, "original");
+}
+
+/** What a picture draws: its inline data, or once a member preview link of the same item has loaded (`loaded`: the
+ * item's `id`, the link's `url` and the preview's and the inline image's natural widths), that preview at the inline
+ * image's size, so nothing moves. A link that never loads (expired, access gone, or a host that blocks it) leaves the
+ * inline data. */
+export function pictureSource(image, loaded) {
+  if (!loaded?.url || loaded.id !== image.id || !loaded.preview || !loaded.inline) return { src: image.src };
+  return { srcSet: `${loaded.url} ${loaded.preview / loaded.inline}x` };
+}
+
+/** The preview link a picture still has to load: its link until the item's preview has loaded once, then none. A
+ * polling card hands out a new link on every read; the loaded preview stays and is not fetched again. */
+export function previewToLoad(image, loaded) {
+  return loaded?.id === image.id ? "" : image.preview;
 }
 
 /** In order, a Before and an After with the same pair key are one row, Before first (a walkthrough's Before directly
@@ -502,9 +524,10 @@ export function mediaRows(items) {
 }
 
 /** The widget-only media Studio puts beside a thread's card (`_meta["supabuild/media"]`): rows in Studio's order, a
- * Before / After pair side by side, each named by its caption. An image is drawn only from inline data, never a URL; a
- * video plays from its member-scoped link on Studio's origin, with its poster when it has one. `changes` names the
- * changes an item is evidence on, each with the head it was taken at. */
+ * Before / After pair side by side, each named by its caption. An image (or a video's poster) is drawn from inline data
+ * first, then from its member-scoped preview link on Studio's origin once that loads (`pictureSource`); a video plays
+ * from its member-scoped link there. `changes` names the changes an item is evidence on, each with the head it was
+ * taken at. */
 export function mediaFromMeta(meta, studioOrigin = "") {
   const items = list(object(meta)["supabuild/media"]).map(object)
     // Studio sends each caption as shown ("Before · …"), so `side` only pairs the items.
@@ -516,7 +539,8 @@ export function mediaFromMeta(meta, studioOrigin = "") {
       if (!shown) return null;
       const changes = list(item.changes).map(object).map(change => ({ changeId: text(change.changeId), headSha: text(change.headSha) }))
         .filter(change => change.changeId);
-      return { side: SIDE_LABELS[text(item.side)], pair: text(item.pair), image: { ...shown.image, video, changes } };
+      const preview = src ? memberLink(item.preview, studioOrigin, "preview") : "";
+      return { side: SIDE_LABELS[text(item.side)], pair: text(item.pair), image: { ...shown.image, id: text(item.id), preview, video, changes } };
     })
     .filter(Boolean);
   return { rows: mediaRows(items), images: items.map(item => item.image) };
