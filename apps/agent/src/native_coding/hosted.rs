@@ -170,6 +170,7 @@ const GATEWAY_CALL: std::time::Duration = std::time::Duration::from_secs(600);
 // here; reserve `class: "coding"` when they get native budgets.
 pub(crate) struct Gateway {
     model: SharedModel,
+    web_search: Option<adam::model::ToolSpec>,
 }
 
 impl Gateway {
@@ -183,13 +184,20 @@ impl Gateway {
             std::env::var("SYSTEM_AGENT_MODEL_ID").context("No hosted model is named")?;
         let model =
             crate::vertex::gateway_model(&model_id).map_err(|error| anyhow::anyhow!("{error}"))?;
-        Ok(Self { model })
+        Ok(Self {
+            model,
+            web_search: None,
+        })
     }
 
     /// The thread's Delivery model, as Studio's `model.selection` names it.
     pub(crate) fn delivery(selection: &Value) -> anyhow::Result<Self> {
         Ok(Self {
             model: crate::model_selection::coding_model(selection)?,
+            web_search: crate::web_research::native_tool(
+                selection["provider"].as_str().unwrap_or(""),
+                selection["webSearch"] == true,
+            ),
         })
     }
 }
@@ -200,7 +208,11 @@ impl Hosted for Gateway {
         self.model.model_id()
     }
 
-    async fn generate(&self, request: ModelRequest) -> Result<GenerateResult, Failure> {
+    async fn generate(&self, mut request: ModelRequest) -> Result<GenerateResult, Failure> {
+        if let Some(tool) = &self.web_search {
+            request.tools.retain(|tool| !matches!(tool, adam::model::ToolSpec::Function { name, .. } if name == "search_web"));
+            request.tools.push(tool.clone());
+        }
         let call = async {
             let stream = self.model.stream(request).await?;
             adam::model::collect_stream(stream).await
