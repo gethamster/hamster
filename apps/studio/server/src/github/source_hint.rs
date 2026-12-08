@@ -184,25 +184,32 @@ pub(crate) async fn card_decision(
     if !exists {
         return Err(AppError::NotFound);
     }
-    if crate::source::readiness::has_source(&state.pool, org, project).await? {
-        return Ok(is_repo_management_phrase(text).then_some(HintDecision {
-            reason: "phrase",
-            open_picker: true,
-        }));
-    }
-    Ok(match intent(text) {
-        Intent::None => None,
-        Intent::Clear => Some(HintDecision {
-            reason: "phrase",
-            open_picker: is_repo_management_phrase(text),
-        }),
-        Intent::Unclear => within_limit(DECISION_LIMIT, ask_jev(state, org, project, text))
-            .await
-            .then_some(HintDecision {
-                reason: "decision",
-                open_picker: false,
-            }),
-    })
+    Ok(
+        match crate::source::readiness::source_kind(&state.pool, org, project).await? {
+            // A project on Built-in Git gets no GitHub card: saving a GitHub repository from it
+            // would switch the project off Built-in Git, which Chief's own Source tools refuse to do.
+            Some(crate::source::Provider::OurGit) => None,
+            Some(crate::source::Provider::Github) => {
+                is_repo_management_phrase(text).then_some(HintDecision {
+                    reason: "phrase",
+                    open_picker: true,
+                })
+            }
+            None => match intent(text) {
+                Intent::None => None,
+                Intent::Clear => Some(HintDecision {
+                    reason: "phrase",
+                    open_picker: is_repo_management_phrase(text),
+                }),
+                Intent::Unclear => within_limit(DECISION_LIMIT, ask_jev(state, org, project, text))
+                    .await
+                    .then_some(HintDecision {
+                        reason: "decision",
+                        open_picker: false,
+                    }),
+            },
+        },
+    )
 }
 
 /// Whether `decision` answers yes at or above the threshold before `limit`. A late answer, an
@@ -420,6 +427,15 @@ mod tests {
                 card_decision(&state, owner, org, project, "connect github").await?,
                 Some(HintDecision { reason: "phrase", open_picker: false })
             );
+            // A project on Built-in Git gets no GitHub card, whatever the message asks.
+            let built_in = Uuid::new_v4();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$4,'organization',$2,$3,'Hint fixture',$1::text,'fixture','{}','active')")
+                .bind(built_in).bind(org).bind(owner).bind(format!("source-create-{built_in}")).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'acme/web','main',true)")
+                .bind(built_in).bind(project).execute(&pool).await?;
+            for ask in ["connect github", "add another repo", "create a new repo"] {
+                assert_eq!(card_decision(&state, owner, org, project, ask).await?, None, "{ask}");
+            }
             Ok(())
         })
         .await
