@@ -130,7 +130,7 @@ Set up Hamster: https://tryhamster.dev/start.md
 
 Your agent walks you through sign-up, creates your team's instance and connects itself to it. You can also [sign up in the browser](https://tryhamster.dev/signup).
 
-Creating an account is free, and saving and verifying your first card adds starter credit without a charge. From the dashboard you create an instance for each project, choose its size and watch every setup step while it starts. Micro, the default size, has no previews or Our Git, and its code connects through GitHub. Small and larger sizes have both.
+Creating an account is free. From the dashboard you create an instance for each project, choose its size and watch every setup step while it starts. Micro, the default size, has no previews or Our Git, and its code connects through GitHub. Small and larger sizes have both.
 
 ## What Hamster is made of
 
