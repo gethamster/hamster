@@ -69,7 +69,7 @@ export function HtmlFrame({ src, title, className }: { src: string; title: strin
     return () => window.removeEventListener("message", message);
   }, [running, theme]);
 
-  return <><div ref={box} data-html-frame={stopped ? "stopped" : running ? "running" : "paused"}
+  return <div className="flex min-w-0 flex-col gap-1.5"><div ref={box} data-html-frame={stopped ? "stopped" : running ? "running" : "paused"}
     className={cn("html-frame w-full overflow-hidden rounded-md border bg-background", className)}
     style={stopped ? undefined : { height: long && !open ? FOLDED_HEIGHT : height }}>
     {running && <iframe key={theme} ref={frame} src={themed} title={title} sandbox="allow-scripts" referrerPolicy="no-referrer"
@@ -84,6 +84,6 @@ export function HtmlFrame({ src, title, className }: { src: string; title: strin
     </p>}
   </div>
   {long && <Button type="button" variant="link" size="xs" className="html-frame-toggle h-auto self-start px-0 text-muted-foreground"
-    onClick={() => setOpen(!open)}>{open ? "Show less" : "Show more"}</Button>}
-  </>;
+    aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show less" : "Show more"}</Button>}
+  </div>;
 }

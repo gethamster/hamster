@@ -176,8 +176,10 @@ try {
   await tall.getByRole('button', { name: 'Show more' }).waitFor();
   assert.equal(await boxHeight(), 400);
   assert.equal(await tall.locator('iframe').evaluate(element => element.getBoundingClientRect().height), 1200, 'the page keeps its height and never scrolls inside');
+  assert.equal(await tall.getByRole('button', { name: 'Show more' }).getAttribute('aria-expanded'), 'false');
   await tall.getByRole('button', { name: 'Show more' }).click();
   assert.equal(await boxHeight(), 1200);
+  assert.equal(await tall.getByRole('button', { name: 'Show less' }).getAttribute('aria-expanded'), 'true');
   await tall.getByRole('button', { name: 'Show less' }).click();
   assert.equal(await boxHeight(), 400);
 
