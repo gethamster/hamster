@@ -58,12 +58,13 @@ pub async fn capture(
             ids.len()
         )));
     }
+    let ids: Vec<Uuid> = ids.into_iter().collect();
+    let delegated = delegated_contexts(state, context, &ids).await?;
     let mut tx = state.pool.begin().await?;
     // One read of every cited record and one batched access check per person for the plain
     // ones; only knowledge records walk their provenance one at a time. Checking each record
     // alone re-proved a linked admin grant per record: seconds per call for a member whose
     // role another admin granted (Foundry, 2026-11-30).
-    let ids: Vec<Uuid> = ids.into_iter().collect();
     let rows = sqlx::query("SELECT r.id,r.org_id,r.version,EXISTS(SELECT 1 FROM intelligence_records k WHERE k.resource_id=r.id) AS derived FROM resources r WHERE r.id=ANY($1)")
         .bind(&ids)
         .fetch_all(&mut *tx)
@@ -79,7 +80,7 @@ pub async fn capture(
         .filter(|row| !row.get::<bool, _>("derived"))
         .map(|row| row.get("id"))
         .collect();
-    if !knowledge::all_accessible(state, &mut tx, context, &plain).await? {
+    if !all_accessible(state, &mut tx, context, &plain, &delegated).await? {
         return Err(AppError::Forbidden);
     }
     for row in &rows {
@@ -87,7 +88,13 @@ pub async fn capture(
         if row.get::<bool, _>("derived")
             && !knowledge::source_visible(state, &mut tx, context, resource).await?
         {
-            return Err(AppError::Forbidden);
+            let Some(scoped) = delegated.get(&resource) else {
+                return Err(AppError::Forbidden);
+            };
+            let (routed, ctx) = scoped.as_ref();
+            if !knowledge::source_visible(routed, &mut tx, ctx, resource).await? {
+                return Err(AppError::Forbidden);
+            }
         }
         sqlx::query("INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(conversation_id,source_id) DO UPDATE SET source_version=excluded.source_version,actor_id=excluded.actor_id,policy_revision=excluded.policy_revision,observed_at=now()").bind(context.organization_id).bind(conversation).bind(resource).bind(row.get::<i64,_>("version")).bind(context.actor_id).bind(context.policy_revision).execute(&mut *tx).await?;
     }
@@ -124,6 +131,7 @@ pub async fn revalidate(state: &AppState, context: &ExecutionContext) -> AppResu
         return Ok(());
     }
     let ordinary = retained::ordinary(state, context).await?;
+    let delegated = delegated_contexts(state, context, &ids).await?;
     let mut tx = state.pool.begin().await?;
     super::research::revalidate(state, &mut tx, context, conversation).await?;
     // Batch the common case (non-derived resources with no provenance ancestry) into
@@ -174,7 +182,7 @@ pub async fn revalidate(state: &AppState, context: &ExecutionContext) -> AppResu
             plain.push(resource);
         }
     }
-    if !knowledge::all_accessible(state, &mut tx, context, &plain).await? {
+    if !all_accessible(state, &mut tx, context, &plain, &delegated).await? {
         return Err(AppError::Forbidden);
     }
     for resource in derived {
@@ -184,11 +192,98 @@ pub async fn revalidate(state: &AppState, context: &ExecutionContext) -> AppResu
             knowledge::valid_source(state, &mut tx, context, resource).await?
         };
         if !visible {
-            return Err(AppError::Forbidden);
+            let Some(scoped) = delegated.get(&resource) else {
+                return Err(AppError::Forbidden);
+            };
+            let (routed, ctx) = scoped.as_ref();
+            let visible = if ordinary {
+                retained::readable(routed, &mut tx, ctx, resource).await?
+            } else {
+                knowledge::valid_source(routed, &mut tx, ctx, resource).await?
+            };
+            if !visible {
+                return Err(AppError::Forbidden);
+            }
         }
     }
     tx.commit().await?;
     Ok(())
+}
+
+type DelegatedContexts =
+    std::collections::HashMap<Uuid, std::sync::Arc<(AppState, ExecutionContext)>>;
+
+// Resolve live delivery scopes before opening the source transaction: grant refresh and
+// audience checks acquire their own connections. Source checks below use only that transaction.
+// The prepared authorization views still enforce live grants and permissions on each query.
+async fn delegated_contexts(
+    state: &AppState,
+    context: &ExecutionContext,
+    resources: &[Uuid],
+) -> AppResult<DelegatedContexts> {
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT DISTINCT source.id,source.project_id FROM resources source \
+         JOIN resources thread ON thread.project_id=source.project_id AND thread.org_id=source.org_id \
+         JOIN team_delegations d ON d.thread_id=thread.id \
+         WHERE source.id=ANY($1) AND source.org_id=$2 AND d.conversation_id=$3 \
+         AND source.project_id IS DISTINCT FROM $4"
+    ).bind(resources).bind(context.organization_id).bind(context.conversation_id).bind(context.project_id)
+        .fetch_all(&state.pool).await?;
+    let mut projects = std::collections::BTreeMap::<Uuid, Vec<Uuid>>::new();
+    for (resource, project) in rows {
+        projects.entry(project).or_default().push(resource);
+    }
+    let mut scopes = DelegatedContexts::new();
+    for resources in projects.values() {
+        let scoped =
+            match crate::team_work::delegated_source_context(state, context, resources[0]).await {
+                Ok(scoped) => std::sync::Arc::new(scoped),
+                Err(AppError::Forbidden | AppError::NotFound | AppError::Unauthorized) => continue,
+                Err(error) => return Err(error),
+            };
+        for resource in resources {
+            scopes.insert(*resource, scoped.clone());
+        }
+    }
+    Ok(scopes)
+}
+
+async fn all_accessible(
+    state: &AppState,
+    tx: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+    resources: &[Uuid],
+    delegated: &DelegatedContexts,
+) -> AppResult<bool> {
+    if knowledge::all_accessible(state, tx, context, resources).await? {
+        return Ok(true);
+    }
+    let rows: Vec<(Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT id,project_id FROM resources WHERE id=ANY($1) AND org_id=$2")
+            .bind(resources)
+            .bind(context.organization_id)
+            .fetch_all(&mut *tx)
+            .await?;
+    if rows.len() != resources.len() {
+        return Ok(false);
+    }
+    let mut projects = std::collections::BTreeMap::<Option<Uuid>, Vec<Uuid>>::new();
+    for (id, project) in rows {
+        projects.entry(project).or_default().push(id);
+    }
+    for resources in projects.values() {
+        if knowledge::all_accessible(state, tx, context, resources).await? {
+            continue;
+        }
+        let Some(scoped) = delegated.get(&resources[0]) else {
+            return Ok(false);
+        };
+        let (routed, ctx) = scoped.as_ref();
+        if !knowledge::all_accessible(routed, tx, ctx, resources).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub async fn revalidate_conversation(

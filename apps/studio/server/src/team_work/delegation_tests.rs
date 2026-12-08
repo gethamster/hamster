@@ -6,6 +6,306 @@ use crate::knowledge_files::{self, okf};
 use sqlx::PgPool;
 
 #[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; run alone"]
+async fn postgres_slack_delivery_uses_required_repositories_not_answer_project()
+-> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("delivery_project", move |pool| routing(pool, url)).await
+}
+
+async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
+    use axum::{Json, Router, routing::post};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    identity.enable_management();
+    let state = state(
+        &pool,
+        url,
+        crate::authz::Authorization::new(pool.clone()).await?,
+    );
+    let actor = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Delivery requester')")
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+    let org = state.authz.bootstrap_org(actor).await?;
+    let (platform, system) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, name) in [(platform, "Platform"), (system, "System")] {
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+            .bind(id)
+            .bind(org)
+            .bind(name)
+            .bind(name.to_lowercase())
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(id).bind(org).bind(actor).execute(&pool).await?;
+    }
+    for (project, repository) in [
+        (platform, "gethamster/oss-sre"),
+        (platform, "gethamster/oss-dashboard"),
+        (system, "gethamster/oss-sre"),
+        (system, "gethamster/oss-system"),
+    ] {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state,public_config) VALUES($1,'routing-test','our-git','token',$2,'organization',$3,'Our Git',$2,'default','active','{\"remote\":\"http://127.0.0.1:1/fixture.git\"}')")
+            .bind(id).bind(format!("source-{id}")).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,$3,'main',true)")
+            .bind(id).bind(project).bind(repository).execute(&pool).await?;
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let model_calls = calls.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let broker = format!("http://{}", listener.local_addr()?);
+    let app = Router::new().route(
+        "/sessions/decision",
+        post(
+            move |headers: axum::http::HeaderMap, Json(request): Json<Value>| {
+                let calls = model_calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let attribution: Value = serde_json::from_str(
+                        headers["x-decision-attribution"]
+                            .to_str()
+                            .expect("attribution header"),
+                    )
+                    .expect("attribution JSON");
+                    assert!(
+                        attribution
+                            .as_object()
+                            .expect("attribution object")
+                            .iter()
+                            .all(
+                                |(key, value)| ["organization", "project", "channel", "tier"]
+                                    .contains(&key.as_str())
+                                    && value.as_str().is_some_and(|v| (1..=512).contains(&v.len()))
+                            )
+                    );
+                    assert_eq!(attribution["organization"], json!(org));
+                    assert_eq!(attribution["project"], json!(platform));
+                    assert_eq!(attribution["tier"], "delivery_project");
+                    println!("MODEL_ATTRIBUTION={attribution}");
+                    println!("MODEL_REQUEST={request}");
+                    let questions = request["questions"]
+                        .as_object()
+                        .expect("decision questions");
+                    let complete = questions.values().any(|q| {
+                        q["instructions"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("in gethamster/oss-system?"))
+                    });
+                    let answers: serde_json::Map<String, Value> = questions
+                        .iter()
+                        .map(|(key, question)| {
+                            let instruction = question["instructions"].as_str().unwrap_or_default();
+                            let yes = key == "source"
+                                || (key == "complete" && complete)
+                                || instruction.contains("in gethamster/oss-system?")
+                                || instruction.contains("in gethamster/oss-sre?");
+                            (key.clone(), json!({"noul":if yes {1.0} else {0.0}}))
+                        })
+                        .collect();
+                    Json(json!({"answers":answers}))
+                }
+            },
+        ),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    // SAFETY: this ignored database test runs alone, with a loopback decision fixture.
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "routing-test");
+        std::env::set_var("STUDIO_VERTEX_BROKER_URL", broker);
+        std::env::set_var("STUDIO_VERTEX_BROKER_AUTHORITY", "isolated-routing-fixture");
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"auto-scope","projectId":"chief","runtimeUrl":"http://127.0.0.1:1/","applicationId":"system-agent","revision":"auto-scope"}}).to_string());
+    }
+    let chief = member(&state, actor, org, platform).await?;
+    let conversation = chief.context.conversation_id.unwrap();
+    let request = json!({"separate":true,"title":"OpenAI-compatible endpoints as an instance provider","message":"@Hamster Foundry whats the status of openai compatible endpoints - I tried connecting mine to the pianolabs instance (for a test) and I could not use it or select it in the models selection. Is there any pending or ongoing work or thread that's working on end to end support for local ai endpoints within an instance? Last I checked there was a hard coded list of supported providers\nHamster: Want a delivery thread to scope end-to-end OpenAI-compatible endpoints on an instance? 1. Yes, open the thread 2. No, status is enough\nEyal: 1. Yes\nEyal: 1\nImplement end-to-end support. Provider screens, model selection and broker are in oss-system; tenant blueprint and provisioning are in oss-sre. Platform lists oss-dashboard and oss-sre."});
+    // Ordinary connections cannot silently extend their consent to another project.
+    let refusal = delegate_as(&state, &chief, request.clone()).await?;
+    assert_eq!(refusal["started"], false, "{refusal}");
+    assert!(!agent_access::covers(&pool, chief.grant.id, system).await?);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM team_work")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(count, 0);
+    println!("UNCOVERED_CONNECTION={refusal}");
+    let install = Uuid::new_v4();
+    let link = Uuid::new_v4();
+    sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) VALUES($1,$2,'slack','T_ROUTE','U_BOT','fixture',9,$3,'C_EYAL')")
+        .bind(install).bind(org).bind(platform).execute(&pool).await?;
+    sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_REQUESTER',$3,$4)")
+        .bind(link).bind(install).bind(actor).bind(chief.grant.id).execute(&pool).await?;
+    sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state) VALUES($1,'C_EYAL','1.0',$2,$3,'event','working')")
+        .bind(install).bind(link).bind(conversation).execute(&pool).await?;
+    sqlx::query("INSERT INTO slack_thread_list_project_channels(install_id,project_id,channel_id) VALUES($1,$2,'C_SYSTEM')")
+        .bind(install).bind(system).execute(&pool).await?;
+    // Ingress still maps the status ask to Platform. Delivery checks ownership separately.
+    assert_eq!(
+        crate::chat::project_routing::mapped_projects_for_channel(&pool, install, org, "C_EYAL")
+            .await?,
+        vec![platform]
+    );
+    let started = delegate_as(&state, &chief, request.clone()).await?;
+    println!("DELIVERY_RESULT={started}");
+    assert_eq!(started["project"], json!({"id":system,"name":"System"}));
+    let thread: Uuid = serde_json::from_value(started["threadId"].clone())?;
+    let target: Uuid = sqlx::query_scalar("SELECT project_id FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(target, system);
+    let answer_project: Uuid =
+        sqlx::query_scalar("SELECT project_id FROM agent_conversations WHERE id=$1")
+            .bind(conversation)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(answer_project, platform);
+    assert!(agent_access::covers(&pool, chief.grant.id, system).await?);
+    let before = calls.load(Ordering::SeqCst);
+    assert_eq!(
+        delegate_as(&state, &chief, request.clone()).await?["threadId"],
+        started["threadId"]
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        before,
+        "a replay does not reroute"
+    );
+    // Chief keeps following the delivery from its original Platform conversation.
+    let home_state = AppState {
+        authz: Arc::new(state.authz.within_project(org, platform, chief.grant.id)),
+        ..state.clone()
+    };
+    let followed = native(&home_state, &chief.context, "team.get", json!({})).await?;
+    assert_eq!(followed["threads"][0]["threadId"], json!(thread));
+    crate::intelligence::sources::capture(&home_state, &chief.context, &followed).await?;
+    crate::intelligence::sources::revalidate(&home_state, &chief.context).await?;
+
+    let unrelated = invocation(&state, &chief, "unrelated-conversation").await?;
+    assert!(
+        crate::intelligence::sources::capture(&home_state, &unrelated.context, &followed)
+            .await
+            .is_err()
+    );
+    let follow_up = json!({"threadId":thread,"operationId":"follow-up","message":"Keep the original endpoint scope."});
+    assert!(matches!(
+        message_native(&home_state, &unrelated.context, &follow_up).await,
+        Err(AppError::NotFound)
+    ));
+    let queued = message_native(&home_state, &chief.context, &follow_up).await?;
+    assert_eq!(queued["queued"], true);
+    // Routing never recreates coverage that a member has withdrawn.
+    sqlx::query("DELETE FROM agent_connection_projects WHERE connection_id=$1 AND project_id=$2")
+        .bind(chief.grant.id)
+        .bind(system)
+        .execute(&pool)
+        .await?;
+    assert!(
+        project_routing::for_thread(&home_state, &chief.context, thread)
+            .await
+            .is_err()
+    );
+    assert!(
+        crate::intelligence::sources::revalidate(&home_state, &chief.context)
+            .await
+            .is_err()
+    );
+    sqlx::query(
+        "INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)",
+    )
+    .bind(chief.grant.id)
+    .bind(org)
+    .bind(system)
+    .execute(&pool)
+    .await?;
+    stop_native(&home_state, &chief.context, &json!({"threadId":thread,"operationId":"stop-routing-fixture","reason":"Routing fixture complete."})).await?;
+    let stopped: String = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(stopped, "stopped");
+    println!(
+        "FOLLOW_UP={}",
+        json!({"listedThread":followed["threads"][0]["threadId"],"message":queued,"stoppedState":stopped})
+    );
+    let reader = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Platform reader')")
+        .bind(reader)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org)
+        .bind(reader)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
+        .bind(Uuid::new_v4()).bind(org).bind(platform).bind(reader).execute(&pool).await?;
+    let mut wider_audience = chief.context.clone();
+    wider_audience.audience.push(reader);
+    assert!(
+        crate::intelligence::sources::revalidate(&home_state, &wider_audience)
+            .await
+            .is_err()
+    );
+    let mut shared = invocation(&state, &chief, "restricted-audience").await?;
+    shared.context.audience.push(reader);
+    let hidden = delegate_as(&state, &shared, request.clone()).await?;
+    assert_eq!(hidden["started"], false, "{hidden}");
+    assert_eq!(hidden["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(hidden["projects"][0]["name"], "Platform");
+    assert!(
+        started_by(&pool, org, shared.context.conversation_id.unwrap())
+            .await?
+            .is_empty()
+    );
+    println!("AUDIENCE_BOUNDARY={hidden}");
+    // An unselected required repository cannot pass admission, even with the same project name.
+    sqlx::query("UPDATE our_git_repositories SET selected=false WHERE project_id=$1 AND full_name='gethamster/oss-system'").bind(system).execute(&pool).await?;
+    let next = invocation(&state, &chief, "missing-source").await?;
+    let missing = delegate_as(&state, &next, request.clone()).await?;
+    assert_eq!(missing["started"], false, "{missing}");
+    assert!(
+        started_by(&pool, org, next.context.conversation_id.unwrap())
+            .await?
+            .is_empty()
+    );
+    println!("MISSING_SOURCE={missing}");
+    // A single remaining project is still not evidence that it holds the required source.
+    sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1")
+        .bind(system)
+        .execute(&pool)
+        .await?;
+    let single = invocation(&state, &chief, "single-project-missing-source").await?;
+    let missing = delegate_as(&state, &single, request.clone()).await?;
+    assert_eq!(missing["started"], false, "{missing}");
+    assert!(
+        started_by(&pool, org, single.context.conversation_id.unwrap())
+            .await?
+            .is_empty()
+    );
+    println!("SINGLE_PROJECT_MISSING_SOURCE={missing}");
+    server.abort();
+    let unavailable = invocation(&state, &chief, "decision-unavailable").await?;
+    let failure = delegate_as(&state, &unavailable, request).await;
+    assert!(
+        matches!(failure, Err(AppError::Unavailable(_))),
+        "{failure:?}"
+    );
+    assert!(
+        started_by(&pool, org, unavailable.context.conversation_id.unwrap())
+            .await?
+            .is_empty()
+    );
+    println!("DECISION_UNAVAILABLE={failure:?}");
+
+    println!(
+        "PASS: answer project=Platform; delivery project=System; replay retained one thread; unavailable source started no work"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
 async fn postgres_delegate_without_scope_drafts_and_accepts_request_scope() -> anyhow::Result<()> {
     let url = std::env::var("TEST_DATABASE_URL")?;
@@ -174,6 +474,28 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
     tx.commit().await?;
+    // Lifecycle assertions use a connected source and a deterministic ownership decision;
+    // semantic routing has its own cross-project fixture above.
+    let source = Uuid::new_v4();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state,public_config) VALUES($1,'auto-scope','our-git','token','source','organization',$2,'Our Git','source','default','active','{\"remote\":\"http://127.0.0.1:1/fixture.git\"}')")
+        .bind(source).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/product','main',true)")
+        .bind(source).bind(project).execute(&pool).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let broker = format!("http://{}", listener.local_addr()?);
+    let app = axum::Router::new().route("/sessions/decision", axum::routing::post(|| async {
+        axum::Json(json!({"answers":{"source":{"noul":1.0},"complete":{"noul":1.0},"r0":{"noul":1.0}}}))
+    }));
+    let decision_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    // SAFETY: ignored database tests run one per process.
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "auto-scope");
+        std::env::set_var("STUDIO_VERTEX_BROKER_URL", broker);
+        std::env::set_var(
+            "STUDIO_VERTEX_BROKER_AUTHORITY",
+            "isolated-lifecycle-fixture",
+        );
+    }
     // Conversations record the organization's Chief route; nothing is called.
     // SAFETY: database tests run one per process (scripts/database_tests.py).
     unsafe {
@@ -222,14 +544,14 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     };
     assert!(message.contains("Settings > Agents"), "{message}");
 
-    // The request becomes an accepted scope and a thread without a repository or coding subscription.
+    // The request becomes an accepted scope and a thread without a coding subscription.
     let started = delegate_as(&state, &approver, request.clone()).await?;
     let thread: Uuid = serde_json::from_value(started["threadId"].clone())?;
     assert_eq!(started["replayed"], json!(false), "{started}");
     // Chief gets the thread's real Studio link, so it never has to compose one.
     assert_eq!(
         started["studioUrl"],
-        json!(format!("{}/#thread={thread}", state.config.origin())),
+        json!(format!("{}/threads/{thread}", state.config.origin())),
         "{started}"
     );
     // The delivery is shared with the project, while its originating Chief ask is private.
@@ -405,7 +727,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         vec![json!({
             "threadId": thread,
             "state": work_state,
-            "studioUrl": format!("{}/#thread={thread}", state.config.origin()),
+            "studioUrl": format!("{}/threads/{thread}", state.config.origin()),
         })]
     );
 
@@ -932,6 +1254,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     .await?;
     assert_eq!(replayed["threadId"], retried["threadId"], "{replayed}");
     assert_eq!(replayed["replayed"], json!(true));
+    decision_server.abort();
     Ok(())
 }
 
@@ -1030,7 +1353,7 @@ async fn workless(pool: PgPool, url: String) -> anyhow::Result<()> {
         vec![json!({
             "threadId": thread,
             "state": "record",
-            "studioUrl": format!("{}/#thread={thread}", state.config.origin()),
+            "studioUrl": format!("{}/threads/{thread}", state.config.origin()),
         })]
     );
 
