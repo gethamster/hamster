@@ -1,6 +1,6 @@
-# Contributing to Hamster OSS
+# Contributing to Hamster
 
-Thanks for your interest in Hamster OSS. Bug reports, fixes, documentation and
+Thanks for your interest in Hamster. Bug reports, fixes, documentation and
 ideas are all welcome. This guide covers how to set up a development checkout,
 which checks to run, and how to send a change.
 
@@ -50,7 +50,7 @@ sandboxes. It is described in [the CLI guide](apps/cli/README.md#local-developme
 > Zitadel identity service. `.env.example` lists them.
 >
 > Until that changes, use the component checks above, or install a released
-> Hamster OSS with the [quickstart](README.md#quickstart) to try a change in the
+> Hamster with the [quickstart](README.md#any-cloud) to try a change in the
 > product.
 
 ## Making a change
@@ -76,7 +76,7 @@ what changed for the people who use it, not which files changed.
 ### Writing style
 
 User-facing text and documentation use plain, short sentences. Product names are
-Hamster OSS, Chief, thread and delivery sandbox.
+Hamster, Chief, thread and delivery sandbox.
 [docs/product-vocabulary.md](docs/product-vocabulary.md) explains how the team's
 terms are kept.
 
