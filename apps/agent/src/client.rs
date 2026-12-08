@@ -351,6 +351,8 @@ struct Assertion<'a> {
     session_id: &'a str,
     root_session_id: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    turn_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     external_grant_id: Option<&'a str>,
 }
 
@@ -645,7 +647,7 @@ impl StudioClient {
             conversation: scope.conversation_id.to_string(),
             actor: scope.actor_id.to_string(),
             session: scope.session_id.clone(),
-            turn: None,
+            turn: Some(scope.session_id.clone()),
             lineage: SessionLineage::derive(&scope.session_id, None)?,
             external_grant: Some(scope.external_grant_id.to_string()),
             allowed: Some(RUNTIME_CAPABILITIES),
@@ -781,6 +783,7 @@ impl StudioClient {
             actor_id: &self.actor,
             session_id: &self.session,
             root_session_id: &self.lineage.root_session_id,
+            turn_id: self.turn.as_deref(),
             external_grant_id: self.external_grant.as_deref(),
         };
         let token = signer.sign(&principal, "studio-tools", &assertion, now)?;

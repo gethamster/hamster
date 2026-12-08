@@ -213,6 +213,16 @@ pub(crate) fn router() -> Router {
                 crate::knowledge_fetch::REQUEST_LIMIT,
             )),
         )
+        .route(
+            "/_web/search",
+            post(|uri, headers, body| crate::web_research::relay("web.search", uri, headers, body))
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/_web/fetch",
+            post(|uri, headers, body| crate::web_research::relay("web.fetch", uri, headers, body))
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+        )
         .fallback(request)
         .layer(axum::extract::DefaultBodyLimit::max(LIMIT))
         .with_state(queue)
