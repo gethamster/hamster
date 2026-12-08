@@ -1239,6 +1239,15 @@ impl Card {
         }
     }
 
+    /// The heading a result of this card's `kind` carries for the view: the card's title, except
+    /// `show_thread`'s list of threads, which is headed as a list.
+    fn heading(self, kind: Kind) -> &'static str {
+        match kind {
+            Kind::Threads => "Threads",
+            _ => self.title(),
+        }
+    }
+
     #[cfg(test)]
     fn kinds(self) -> &'static [Kind] {
         match self {
@@ -1486,7 +1495,8 @@ impl Translated {
         }
         let mut result = tools::result(content, false);
         if let Some(kind) = kind {
-            result["_meta"] = json!({CARD_META: {"kind": kind.name(), "title": card.title()}});
+            result["_meta"] =
+                json!({CARD_META: {"kind": kind.name(), "title": card.heading(kind)}});
         }
         result
     }
