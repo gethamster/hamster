@@ -5,6 +5,24 @@
 use super::*;
 use crate::integrations::external_agents::{LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED};
 use axum::http::HeaderMap;
+use std::sync::LazyLock;
+use tokio::sync::Notify;
+
+/// Process-local wakeup for the Chief message dispatcher so a newly queued browser or bot
+/// message dispatches right away instead of waiting up to 1 s for the next polling tick.
+/// Multi-pod deployments still rely on the 1 s poll as a fallback.
+static DISPATCH_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+/// Process-local wakeup for `observe(?wait=true)` long-polls once `dispatch_one` settles a
+/// queued message, eliminating up to 1 s of post-delivery polling latency before streaming opens.
+static SETTLED_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+
+pub fn dispatch_wake() -> &'static Notify {
+    &DISPATCH_WAKE
+}
+
+fn settled_wake() -> &'static Notify {
+    &SETTLED_WAKE
+}
 
 const QUEUED_AT: &str = "queuedAt";
 const BROWSER: &str = "browserAdmission";
@@ -141,6 +159,7 @@ pub(super) async fn accept(
     sqlx::query("UPDATE backend_operations SET request=request||jsonb_build_object('browserAdmission',true,'queuedAt',clock_timestamp()) WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND NOT request ? 'queuedAt'")
         .bind(conversation.org).bind(actor).bind(&input.operation_id).execute(&mut *tx).await?;
     tx.commit().await?;
+    dispatch_wake().notify_one();
     Ok((StatusCode::ACCEPTED, [("preference-applied", "respond-async")], Json(json!({"conversationId":id,"operationId":input.operation_id,"state":status,"result":result}))).into_response())
 }
 
@@ -161,6 +180,11 @@ pub(super) async fn observe(
     operations::validate_operation(&operation)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(OBSERVE_SECONDS);
     loop {
+        // Register the wakeup before querying Postgres so a settlement that commits between
+        // our query and the select cannot be missed (`notify_waiters` only wakes enabled waiters).
+        let settled = settled_wake().notified();
+        tokio::pin!(settled);
+        settled.as_mut().enable();
         if !crate::auth::session_active(&state, user.session_id, user.user_id).await? {
             return Err(AppError::Unauthorized);
         }
@@ -181,7 +205,10 @@ pub(super) async fn observe(
                 json!({"conversationId":id,"operationId":operation,"deliveryId":delivery,"state":status,"result":result}),
             ));
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            _ = &mut settled => {}
+        }
     }
 }
 
@@ -274,6 +301,9 @@ pub(crate) async fn queue_ask(
         .bind(org).bind(conversation).bind(actor).bind(operation).bind(grant.to_string())
         .execute(&mut *tx).await?.rows_affected() == 1;
     tx.commit().await?;
+    if queued {
+        dispatch_wake().notify_one();
+    }
     Ok(queued)
 }
 
@@ -408,6 +438,7 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
                 Some(receipt),
             )
             .await?;
+            settled_wake().notify_waiters();
             // An ask the person's own agent relayed over MCP is their words too, for
             // vocabulary; memory takes only what they typed.
             let personal = matches!(source.as_str(), "human" | "external_agent");
@@ -477,6 +508,9 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             }
             operations::finish_as(state, org, actor, &operation, &lease, status, Some(&result))
                 .await?;
+            if status == "rejected" || matches!(error, AppError::WorkspaceStartFailed(_)) {
+                settled_wake().notify_waiters();
+            }
             if matches!(error, AppError::WorkspaceStartFailed(_)) {
                 // The same unavailable workspace blocks later, not-yet-sent input.
                 // Keep uncertain earlier sends distinct from confirmed non-delivery.
