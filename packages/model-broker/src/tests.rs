@@ -1533,6 +1533,77 @@ fn chat_requests_are_stateless_capped_and_meter_terminal_usage() {
 }
 
 #[tokio::test]
+async fn openrouter_search_with_an_instance_connection_reaches_the_provider() {
+    for enabled in [false, true] {
+        let mut fixture = Fixture::new().await;
+        let tenant = only_tenant(&mut fixture.broker);
+        let connection = &mut tenant.binding.connections[0];
+        connection.route = "openrouter.chat";
+        connection.models = vec!["particle-ai/particle-1".into()];
+        tenant.sources[0] = Arc::new(config::CredentialSource::Selected(
+            contract::ProviderCredential("test-provider-token".into()),
+        ));
+        let mut lease = fixture.lease();
+        lease["provider"] = json!("openrouter.chat");
+        lease["model_id"] = json!("particle-ai/particle-1");
+        lease["web_search"] = json!(enabled);
+        fixture.claim(lease).await;
+        fixture.completion().await;
+        let terminal = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"server_tool_use_details\":{\"web_search_requests\":1}}}\n\ndata: [DONE]\n\n";
+        fixture.upstream(terminal).await;
+        let tool = json!({"type":"openrouter:web_search","parameters":{"engine":"exa","max_results":10,"max_characters":1000,"max_uses":20}});
+        let body = json!({"model":"particle-ai/particle-1","messages":[{"role":"user","content":"Search the web for the latest stable Rust release"}],"tools":[tool],"stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":12});
+        let request = Request::post("/openrouter/v1/chat/completions")
+            .header("authorization", "Bearer opaque-permit")
+            .header(
+                "x-model-service-authorization",
+                format!("Bearer {}", "a".repeat(64)),
+            )
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = fixture
+            .broker
+            .clone()
+            .router()
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            if enabled {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+        let returned = to_bytes(response.into_body(), 4096).await.unwrap();
+        let receipt = fixture.receipt().await;
+        let upstream = fixture.upstream.received_requests().await.unwrap();
+        assert_eq!(upstream.len(), usize::from(enabled));
+        if enabled {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&upstream[0].body).unwrap(),
+                body
+            );
+            assert_eq!(returned.as_ref(), terminal.as_bytes());
+            assert_eq!(receipt["outcome"], "completed");
+        }
+        let requests = fixture.studio.received_requests().await.unwrap();
+        let claim = requests
+            .iter()
+            .find(|r| r.url.path() == "/internal/models/claim")
+            .unwrap();
+        let claim: serde_json::Value = serde_json::from_slice(&claim.body).unwrap();
+        assert_eq!(claim["web_search_capable"], true);
+        println!(
+            "OpenRouter instance connection: web_search={enabled}, provider requests={}, search declaration and response preserved",
+            upstream.len()
+        );
+    }
+}
+
+#[tokio::test]
 async fn chat_route_forwards_the_host_credential_and_settles_usage() {
     let mut fixture = Fixture::new().await;
     let tenant = only_tenant(&mut fixture.broker);

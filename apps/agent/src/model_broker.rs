@@ -465,7 +465,11 @@ fn take_selected_output(request: &mut ModelRequest) -> Option<u64> {
     ) && let Some(provider) = selected.get("webSearch").and_then(Value::as_str)
         && let Some(tool) = crate::web_research::native_tool(provider, true)
     {
-        request.tools.retain(|tool| !matches!(tool, adam::model::ToolSpec::Function { name, .. } if name == "search_web"));
+        // OpenRouter's server tool has a different name on the wire. Keep the
+        // ordinary function as an explicit, query-driven fallback for its models.
+        if provider != "openrouter" {
+            request.tools.retain(|tool| !matches!(tool, adam::model::ToolSpec::Function { name, .. } if name == "search_web"));
+        }
         request.tools.push(tool);
     }
     selected.get(OUTPUT_OPTION)?.as_u64()
@@ -1099,8 +1103,8 @@ mod tests {
             assert!(request.provider_options.is_none());
             assert_eq!(
                 request.tools.len(),
-                1,
-                "native search replaces the function"
+                if provider == "openrouter" { 2 } else { 1 },
+                "OpenRouter retains an executable function fallback"
             );
             let body = match provider {
                 "anthropic" => AnthropicModel::new("claude-test", "unused")
@@ -1113,10 +1117,12 @@ mod tests {
                     .build_body(&request)
                     .unwrap(),
             };
-            assert_eq!(body["tools"][0]["type"], wire_type);
+            let native_index = usize::from(provider == "openrouter");
+            assert_eq!(body["tools"][native_index]["type"], wire_type);
             if provider == "openrouter" {
+                assert_eq!(body["tools"][0]["function"]["name"], "search_web");
                 assert_eq!(
-                    body["tools"][0]["parameters"],
+                    body["tools"][native_index]["parameters"],
                     json!({"engine":"exa","max_results":10,"max_characters":1000,"max_uses":20})
                 );
             }
