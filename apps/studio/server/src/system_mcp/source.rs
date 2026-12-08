@@ -1436,7 +1436,7 @@ mod tests {
             let app = GitHubApp::fixture(&api);
             for (selections, expected) in [
                 (vec![Selected { installation_id: 1, repository_id: 2, base_branch: Some("missing-branch".into()) }],
-                    "That source base branch does not exist in the selected repository."),
+                    "Branch `missing-branch` does not exist on `acme/two`."),
                 (vec![
                     Selected { installation_id: 1, repository_id: 2, base_branch: None },
                     Selected { installation_id: 7, repository_id: 3, base_branch: None },
