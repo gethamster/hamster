@@ -328,7 +328,7 @@ struct ListChangesInput {
     #[serde(default)]
     project_id: Option<Uuid>,
     #[serde(default)]
-    states: Vec<String>,
+    states: Option<Vec<String>>,
     #[serde(default)]
     limit: Option<usize>,
 }
@@ -473,7 +473,7 @@ async fn list_changes(
         member.actor_id,
         member.org_id,
         member.project_id,
-        &input.states,
+        input.states.as_deref().unwrap_or(&[]),
         Some(limit),
     )
     .await?;
@@ -914,6 +914,10 @@ mod tests {
 
     #[test]
     fn source_changes_inputs_reject_unknown_fields() {
+        let null_states: ListChangesInput =
+            serde_json::from_value(json!({"states": null, "limit": 10})).unwrap();
+        assert!(null_states.states.is_none());
+        assert_eq!(null_states.limit, Some(10));
         assert!(serde_json::from_value::<ListChangesInput>(json!({"actorId": "forged"})).is_err());
         assert!(
             serde_json::from_value::<GetChangeInput>(

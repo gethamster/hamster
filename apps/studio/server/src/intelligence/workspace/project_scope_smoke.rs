@@ -63,6 +63,44 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         threads.push((project, thread));
     }
     let (home, home_thread) = threads[0];
+    let (_other_project, other_thread) = threads[1];
+
+    // A project-scoped Studio Chief conversation (without an external grant) must not close or
+    // reopen threads in another project of the same organization.
+    let mut project_chief = crate::intelligence::browser_context(&state, admin, org, None).await?;
+    project_chief.project_id = Some(home);
+    assert!(matches!(
+        close_thread(
+            &state,
+            &project_chief,
+            json!({"threadId": other_thread, "operationId": "cross-close", "reason": "dropped"}),
+        )
+        .await,
+        Err(AppError::NotFound)
+    ));
+    assert!(matches!(
+        close_thread(
+            &state,
+            &project_chief,
+            json!({
+                "threadId": home_thread,
+                "operationId": "cross-replace",
+                "reason": "replaced",
+                "replacedBy": other_thread
+            }),
+        )
+        .await,
+        Err(AppError::NotFound)
+    ));
+    assert!(matches!(
+        reopen_thread(
+            &state,
+            &project_chief,
+            json!({"threadId": other_thread, "operationId": "cross-reopen", "reason": "retry"}),
+        )
+        .await,
+        Err(AppError::NotFound)
+    ));
 
     // Unscoped, the admin lists both projects' threads.
     let context = crate::intelligence::browser_context(&state, admin, org, None).await?;

@@ -403,6 +403,26 @@ async fn reject_minion_conversation(state: &AppState, context: &ExecutionContext
     Ok(())
 }
 
+/// Confine thread mutations to the conversation's organization and project scope.
+async fn require_thread_in_scope(
+    state: &AppState,
+    context: &ExecutionContext,
+    thread_id: Uuid,
+) -> AppResult<()> {
+    let scoped: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND ($3::uuid IS NULL OR project_id=$3) AND kind='thread')",
+    )
+    .bind(thread_id)
+    .bind(context.organization_id)
+    .bind(context.project_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if !scoped {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
 fn lifecycle_summary(state: &AppState, thread_id: Uuid, projected: &Value) -> Value {
     let mut summary = thread_summary(projected);
     if let Some(map) = summary.as_object_mut() {
@@ -434,8 +454,10 @@ pub(crate) async fn close_thread(
         )
     })?;
     crate::integrations::operations::validate_operation(&input.operation_id)?;
+    require_thread_in_scope(state, context, input.thread_id).await?;
     audience_read(state, context, input.thread_id).await?;
     if let Some(replaced_by) = input.replaced_by {
+        require_thread_in_scope(state, context, replaced_by).await?;
         audience_read(state, context, replaced_by).await?;
     }
     let operation_id = match context.conversation_id {
@@ -477,6 +499,7 @@ pub(crate) async fn reopen_thread(
         AppError::Invalid("Provide threadId, operationId and the reason to reopen.".into())
     })?;
     crate::integrations::operations::validate_operation(&input.operation_id)?;
+    require_thread_in_scope(state, context, input.thread_id).await?;
     audience_read(state, context, input.thread_id).await?;
     let operation_id = match context.conversation_id {
         Some(conversation) => format!("chief:{conversation}:{}", input.operation_id),
