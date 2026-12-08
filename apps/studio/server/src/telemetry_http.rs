@@ -378,6 +378,89 @@ pub(crate) fn native_inference(
 
 /// The broker uses its existing lease authority. Ownership is taken from the
 /// committed call, so its shared process never selects a tenant's OTLP token.
+/// One attribute of a span the model broker relays: the accepted copy, `None` for an
+/// attribute Studio sets itself from the permit, or a refusal for anything else. The
+/// provider's generation id is copied only in a plain form; another form is left out.
+fn broker_attribute(key: &str, value: &Value) -> crate::error::AppResult<Option<Value>> {
+    use crate::error::AppError;
+    Ok(match key {
+        "model.admission.duration_ms"
+        | "model.credentials.duration_ms"
+        | "model.upstream_headers.duration_ms"
+        | "inference.first_byte_ms"
+        | "inference.first_token_ms"
+        | "inference.waiting_first_token_ms"
+        | "inference.max_chunk_gap_ms"
+        | "inference.downstream_wait_ms"
+        | "inference.output_bytes"
+        | "gen_ai.usage.input_tokens"
+        | "gen_ai.usage.output_tokens"
+        | "gen_ai.usage.cache_read_tokens"
+        | "gen_ai.usage.cache_write_tokens"
+        | "gen_ai.usage.reasoning_tokens"
+        | "gen_ai.usage.cost_usd"
+        | "http.response.status_code"
+        | "http.response.retry_after_ms" => {
+            let number = value["doubleValue"]
+                .as_f64()
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .ok_or(AppError::Forbidden)?;
+            Some(json!({"key":key,"value":{"doubleValue":number}}))
+        }
+        "inference.outcome" => {
+            let outcome = value["stringValue"].as_str().ok_or(AppError::Forbidden)?;
+            if !matches!(
+                outcome,
+                "completed" | "failed" | "cancelled" | "timed_out" | "unknown" | "rejected"
+            ) {
+                return Err(AppError::Forbidden);
+            }
+            Some(json!({"key":key,"value":{"stringValue":outcome}}))
+        }
+        "error.type" => {
+            let code = value["stringValue"].as_str().ok_or(AppError::Forbidden)?;
+            if !matches!(
+                code,
+                "provider_error"
+                    | "incomplete_stream"
+                    | "timeout"
+                    | "upstream_outcome_unknown"
+                    | "upstream_unavailable"
+                    | "invalid_stream"
+                    | "stream_decode"
+                    | "output_budget_exceeded"
+                    | "authorization"
+                    | "billing_rejected"
+                    | "billing_unavailable"
+                    | "provider_rate_limited"
+            ) {
+                return Err(AppError::Forbidden);
+            }
+            Some(json!({"key":key,"value":{"stringValue":code}}))
+        }
+        // These are authenticated below, rather than copied from a shared process.
+        "app.tenant_id"
+        | "app.organization_id"
+        | "conversation.id"
+        | "model.call_id"
+        | "model.connection_id"
+        | "agent.session.id"
+        | "agent.invocation.id"
+        | "gen_ai.provider.name"
+        | "gen_ai.request.model" => None,
+        "gen_ai.response.id" => value["stringValue"]
+            .as_str()
+            .filter(|id| {
+                (1..=128).contains(&id.len())
+                    && id.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':')
+                    })
+            })
+            .map(|id| json!({"key":key,"value":{"stringValue":id}})),
+        _ => return Err(AppError::Forbidden),
+    })
+}
+
 pub(crate) fn broker_inference(
     row: &sqlx::postgres::PgRow,
     spans: &[Value],
@@ -429,71 +512,8 @@ pub(crate) fn broker_inference(
         let mut attributes = Vec::new();
         for attr in span["attributes"].as_array().into_iter().flatten() {
             let key = attr["key"].as_str().ok_or(AppError::Forbidden)?;
-            let value = &attr["value"];
-            match key {
-                "model.admission.duration_ms"
-                | "model.credentials.duration_ms"
-                | "model.upstream_headers.duration_ms"
-                | "inference.first_byte_ms"
-                | "inference.first_token_ms"
-                | "inference.waiting_first_token_ms"
-                | "inference.max_chunk_gap_ms"
-                | "inference.downstream_wait_ms"
-                | "inference.output_bytes"
-                | "gen_ai.usage.input_tokens"
-                | "gen_ai.usage.output_tokens"
-                | "gen_ai.usage.cache_read_tokens"
-                | "gen_ai.usage.cache_write_tokens"
-                | "gen_ai.usage.reasoning_tokens"
-                | "gen_ai.usage.cost_usd"
-                | "http.response.status_code" => {
-                    let number = value["doubleValue"]
-                        .as_f64()
-                        .filter(|n| n.is_finite() && *n >= 0.0)
-                        .ok_or(AppError::Forbidden)?;
-                    attributes.push(json!({"key":key,"value":{"doubleValue":number}}));
-                }
-                "inference.outcome" => {
-                    let outcome = value["stringValue"].as_str().ok_or(AppError::Forbidden)?;
-                    if !matches!(
-                        outcome,
-                        "completed" | "failed" | "cancelled" | "timed_out" | "unknown" | "rejected"
-                    ) {
-                        return Err(AppError::Forbidden);
-                    }
-                    attributes.push(json!({"key":key,"value":{"stringValue":outcome}}));
-                }
-                "error.type" => {
-                    let code = value["stringValue"].as_str().ok_or(AppError::Forbidden)?;
-                    if !matches!(
-                        code,
-                        "provider_error"
-                            | "incomplete_stream"
-                            | "timeout"
-                            | "upstream_outcome_unknown"
-                            | "upstream_unavailable"
-                            | "invalid_stream"
-                            | "stream_decode"
-                            | "output_budget_exceeded"
-                            | "authorization"
-                            | "billing_rejected"
-                            | "billing_unavailable"
-                    ) {
-                        return Err(AppError::Forbidden);
-                    }
-                    attributes.push(json!({"key":key,"value":{"stringValue":code}}));
-                }
-                // These are authenticated below, rather than copied from a shared process.
-                "app.tenant_id"
-                | "app.organization_id"
-                | "conversation.id"
-                | "model.call_id"
-                | "model.connection_id"
-                | "agent.session.id"
-                | "agent.invocation.id"
-                | "gen_ai.provider.name"
-                | "gen_ai.request.model" => {}
-                _ => return Err(AppError::Forbidden),
+            if let Some(accepted) = broker_attribute(key, &attr["value"])? {
+                attributes.push(accepted);
             }
         }
         for (key, value) in [
@@ -744,5 +764,51 @@ mod native_tests {
             .map(|_| single.clone())
             .collect();
         assert!(unpack_spans(json!({"spans": oversized})).is_err());
+    }
+
+    #[test]
+    fn broker_spans_keep_the_generation_id_retry_wait_and_rate_limit_code() {
+        // The broker has sent these since it began logging each call's generation id; Studio
+        // refused the whole sample for them, so every relayed sample was dropped.
+        let string = |v: &str| json!({ "stringValue": v });
+        let number = |v: f64| json!({ "doubleValue": v });
+        assert_eq!(
+            broker_attribute(
+                "gen_ai.response.id",
+                &string("gen-1796767474-YalkjR6hoEXiQ2sjgMu0")
+            )
+            .unwrap(),
+            Some(
+                json!({"key":"gen_ai.response.id","value":{"stringValue":"gen-1796767474-YalkjR6hoEXiQ2sjgMu0"}})
+            )
+        );
+        assert_eq!(
+            broker_attribute("http.response.retry_after_ms", &number(3000.0)).unwrap(),
+            Some(json!({"key":"http.response.retry_after_ms","value":{"doubleValue":3000.0}}))
+        );
+        assert!(
+            broker_attribute("error.type", &string("provider_rate_limited"))
+                .unwrap()
+                .is_some()
+        );
+        // An id in another form is left out rather than refusing the sample.
+        for odd in ["", "has space", "line\nbreak", &"x".repeat(129)] {
+            assert_eq!(
+                broker_attribute("gen_ai.response.id", &string(odd)).unwrap(),
+                None
+            );
+        }
+        assert_eq!(
+            broker_attribute("gen_ai.response.id", &number(1.0)).unwrap(),
+            None
+        );
+        // Everything else stays as strict as before.
+        assert!(broker_attribute("http.response.retry_after_ms", &number(-1.0)).is_err());
+        assert!(broker_attribute("error.type", &string("anything_else")).is_err());
+        assert!(broker_attribute("gen_ai.input.messages", &string("hello")).is_err());
+        assert_eq!(
+            broker_attribute("model.call_id", &string("claimed")).unwrap(),
+            None
+        );
     }
 }
