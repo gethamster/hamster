@@ -48,8 +48,8 @@ pins), then its configured provider, then its registered name (`registered_kind`
   host behind its own feature gate, and its backend decides per chat whether a connector's view is shown; when it
   is not, the model reads the tool result (JSON text, plus a plain next-step line for a thread, `server.rs`
   `with_walkthrough`) and writes its own reply. Its frames are inline only (`availableDisplayModes: ["inline"]`), so a
-  list's Show all expands in place (`cards/shared.tsx` `useShowAll`); they run the chat's full width, so the card keeps
-  ChatGPT's 48rem measure (`view.css`); they grow to the reported height, and carry a `window.openai` shim for Apps SDK
+  list's Show all expands in place (`cards/shared.tsx` `useShowAll`), and the card fills the frame, so right-aligned
+  pills and names sit at the host's own edge; they grow to the reported height, and carry a `window.openai` shim for Apps SDK
   views (with `setWidgetState` and `sendFollowUpMessage`), so the view tells ChatGPT by its `requestModal`, which the
   shim lacks, or `setOpenInAppUrl` (`../mcp-apps-cards.mjs` `isChatGPTHost`), never by `window.openai` alone.
   A write the view makes needs a recent click in the card, and a read is documented to run without one
