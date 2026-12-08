@@ -299,16 +299,17 @@ function Compact({ card }: { card: ThreadCard }) {
   const [first] = card.openQuestions;
   const delivered = card.work === "completed" || !!card.change;
   const changes = useRowLimit(card.changes.length, true);
+  const overflow = actions.filter(Boolean).length < 2 && changes.action;
   return <CardFrame full={false}>
     <Heading title={card.title} pill={card.change?.label ?? card.state} href={delivered ? card.studioUrl || undefined : undefined} trailing={<ExpandButton />} />
     {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
     {first && first.question !== card.waiting && <p className="mcp-apps-prose" dir="auto">{first.question}</p>}
     {line && <p className="mcp-apps-muted">{line}</p>}
     <Strip card={card} />
-    <SourceChangeLinks card={card} limit={changes.limit} />
+    <SourceChangeLinks card={card} limit={overflow ? changes.limit : undefined} />
     {note && <p className="mcp-apps-muted">{note}</p>}
     {notice}
-    <Actions actions={[...actions, changes.action]} />
+    <Actions actions={[...actions, overflow]} />
   </CardFrame>;
 }
 

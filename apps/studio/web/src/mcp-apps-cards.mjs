@@ -575,7 +575,7 @@ export function sourceChange(value, studioOrigin) {
 /** The thread's changes as rows: each named by its own title, else its branch, else its repository; the repository
  * under it only when the changes span more than one. */
 export function changeRows(changes) {
-  const spread = new Set(changes.map(change => change.repository)).size > 1;
+  const spread = new Set(changes.map(change => repositoryLabel(change.repository))).size > 1;
   return changes.map(change => {
     const repository = repositoryLabel(change.repository);
     const title = change.title || change.branch || repository;
