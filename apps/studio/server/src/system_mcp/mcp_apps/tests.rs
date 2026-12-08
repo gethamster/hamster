@@ -634,6 +634,16 @@ fn card_results_follow_the_contract() {
         capture["_meta"][CARD_META],
         json!({"kind":"capture","title":"Capture"})
     );
+    // A saved capture links the document Chief saved, the link the model gives in words.
+    let saved = card_of(
+        Card::Capture,
+        json!({"kind":"decision","title":"T","statement":"S"}),
+        json!({"invocationId":id,"createdAt":"2026-11-04T00:00:00.000Z","status":"completed","result":{"text":"Saved."},"published":[{"documentId":"d1","revision":"r1","studioUrl":"https://studio.example/k/d1"}]}),
+    );
+    assert_eq!(
+        saved["structuredContent"]["studioUrl"],
+        "https://studio.example/k/d1"
+    );
 
     let status = json!({"threadId":id,"title":null,"attention":null,"questions":[],"deliveries":[],"recovery":null,"studioUrl":"https://studio.example/#thread=x","untrusted":["questions"]});
     let thread = card_of(Card::ShowThread, json!({"thread_id":id}), status.clone());

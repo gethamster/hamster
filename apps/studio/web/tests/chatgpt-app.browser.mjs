@@ -36,8 +36,8 @@ const seedOnly = process.argv.includes('--seed-only');
 // `touch` the touch-target check. `--hosts=claude,desktop` runs the grid in just those host shapes.
 const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7).split(',');
 const hosts = process.argv.find(arg => arg.startsWith('--hosts='))?.slice(8).split(',') ?? ['chatgpt', 'claude', 'desktop'];
-// `--capture=fixtures` skips recording a live capture (it needs the stack's model access): capture's completed state is
-// left out, and its other states draw from fixtures and a refused call.
+// `--capture=fixtures` skips the live capture check (it needs the stack's model access). capture draws no card, so the
+// grid has no capture cells.
 // `--capture=audit` renders the audit grid instead (see auditGrid) and records no live capture either.
 const audit = process.argv.includes('--capture=audit');
 const liveCapture = !process.argv.includes('--capture=fixtures') && !audit;
@@ -64,7 +64,7 @@ const MODEL_TOOLS = [...PATH_TOOLS, 'find_decisions', 'show_message', 'capture']
  * the tool itself as an action instead. */
 const CARD_TITLES = {
   open_decisions: 'Decisions', show_decision: 'Decision',
-  capture: 'Capture', show_thread: 'Thread', get_guidance: 'Guidance',
+  show_thread: 'Thread', get_guidance: 'Guidance',
 };
 const DECIDE_TOOL = 'decide_proposal';
 // The card's own actions: hidden from the model, callable only by the card.
@@ -800,7 +800,7 @@ async function runCell(browser, cell) {
   return { name, ok: !problems.length, problems, ...(layout && { layout }) };
 }
 
-function cells({ threadId, haveWorking, live }) {
+function cells({ threadId }) {
   const random = randomUUID();
   const variants = [
     // Proposals first: Tessera has six awaiting a decision, so the inline card shows only proposals.
@@ -848,13 +848,6 @@ function cells({ threadId, haveWorking, live }) {
     ] },
     { variant: 'retired', kind: 'decision', tool: 'show_decision', args: { document_id: doc('24') }, states: [
       { state: 'inline', expectText: /Archived[\s\S]*Archived by/ },
-    ] },
-    { variant: 'capture', kind: 'capture', tool: 'capture', args: {}, states: [
-      ...(haveWorking ? [{ state: 'working', result: 'capture-working', expectText: /Chief is working on it/, modelContext: / is working\. / }] : []),
-      ...(live ? [{ state: 'completed', expectText: /waiting for a person to review/, modelContext: /completed/ }] : []),
-      { state: 'input-required', result: 'capture-input-required.shaped', expectText: /Keep both/, modelContext: /<untrusted>.*<\/untrusted>/s },
-      { state: 'failed', result: 'capture-failed.shaped', expectText: /Hamster could not start the model call/ },
-      { state: 'error', args: { kind: 'opinion', title: 'x', statement: 'x' } },
     ] },
     { variant: 'thread', kind: 'thread', tool: 'show_thread', args: { thread_id: threadId }, states: [
       { state: 'inline', expectText: /Frankfurt cutover/i, expand: 'Expand' },
@@ -1485,10 +1478,9 @@ try {
       const results = await auditGrid(browser, context, token, { project: scratch, token: scratchToken, proposer: proposerToken });
       assert.equal(results.filter(result => !result.ok).length, 0, 'audit cells failed their checks');
     } else {
-      const grid = cells({ threadId: seeded.threadId, haveWorking: capture.haveWorking, live: liveCapture })
+      const grid = cells({ threadId: seeded.threadId })
         .filter(cell => (!only || only.includes(cell.variant)) && hosts.includes(cell.host))
-        .map(cell => ({ ...cell, title: CARD_TITLES[cell.tool] }))
-        .map(cell => (cell.variant === 'capture' && cell.state !== 'error' ? { ...cell, args: capture.args } : cell));
+        .map(cell => ({ ...cell, title: CARD_TITLES[cell.tool] }));
       const results = [];
       for (const cell of grid) {
         const result = await runCell(browser, cell);

@@ -1270,7 +1270,10 @@ impl Card {
     /// `update messages/<messageId>`. `capture` is reported in words: saved with its link,
     /// still saving, or Chief's question relayed in the chat.
     pub fn draws(self) -> bool {
-        !matches!(self, Card::FindDecisions | Card::ShowMessage | Card::Capture)
+        !matches!(
+            self,
+            Card::FindDecisions | Card::ShowMessage | Card::Capture
+        )
     }
 
     fn definition(self, organization: Option<&str>) -> Tool {
@@ -1394,7 +1397,8 @@ impl Card {
 impl Translated {
     /// The path call's successful structured result as the card's result, with the card's
     /// kind and title in widget-only `_meta` when its shape has a card kind (`Shape::kind`), which
-    /// `show_message` keeps for hosts on the old tool list. `origin` is Studio's, without a
+    /// `show_message` and `capture` keep for hosts on the old tool list. A capture's `studioUrl` is
+    /// the document Chief saved, else the project's Knowledge list. `origin` is Studio's, without a
     /// trailing slash. A decision card, and a decision list for its proposal rows, also says
     /// whether the person may decide on the card.
     pub fn card(
@@ -1432,7 +1436,16 @@ impl Translated {
             Shape::Threads => {
                 json!({"threads": list(content), "studioUrl": page, "untrusted": ["threads"]})
             }
-            Shape::Capture | Shape::Guidance => {
+            Shape::Capture => {
+                let saved = content["published"][0]["studioUrl"]
+                    .as_str()
+                    .map(str::to_owned);
+                if let Some(object) = content.as_object_mut() {
+                    object.insert("studioUrl".into(), json!(saved.unwrap_or(page)));
+                }
+                content
+            }
+            Shape::Guidance => {
                 if let Some(object) = content.as_object_mut() {
                     object.insert("studioUrl".into(), json!(page));
                 }
