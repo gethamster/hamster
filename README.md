@@ -37,6 +37,7 @@ machine or server, with the models you choose.
   ask a question or start work. Questions, decisions and teammates' messages
   reach you in Slack, and thread cards show progress where your team already
   talks.
+  Work started from Slack reports back in that same Slack thread.
 - **Chief, the team's agent.** It answers from your team's knowledge, does
   research, and starts work when you ask for it.
 - **Delivery sandboxes.** When a thread needs code, a coding agent works in its
