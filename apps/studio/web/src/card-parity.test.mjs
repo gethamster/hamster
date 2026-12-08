@@ -32,12 +32,60 @@ test("Studio Web Chief InlineCard registry and inlineCardOf match cards/parity.j
           `InlineCard.tsx CARDS is missing alias "${alias}" for "${kind}"`,
         );
       }
-      const projected = inlineCardOf({
-        toolName: "source_readiness",
-        output: { projectId: "proj-1", provider: "github", card: { kind, projectId: "proj-1" } },
-      });
-      assert.equal(projected?.kind, kind);
-      assert.equal(projected?.projectId, "proj-1");
+      if (kind === "source") {
+        const projected = inlineCardOf({
+          toolName: "source_readiness",
+          output: { projectId: "proj-1", provider: "github", card: { kind, projectId: "proj-1" } },
+        });
+        assert.equal(projected?.kind, kind);
+        assert.equal(projected?.projectId, "proj-1");
+      } else {
+        const projected = inlineCardOf({
+          toolName: "chief_card",
+          output: {
+            card: {
+              kind,
+              title: `Title for ${kind}`,
+              status: { label: "Active", tone: "info" },
+              draw: row.draw,
+              summary: `Summary for ${kind}`,
+              link: { url: `https://foundry.tryhamster.dev/${kind}/1`, label: "Open in Hamster" },
+              data: { id: "item-1" },
+              actions: [
+                {
+                  id: "act-1",
+                  label: "Accept",
+                  style: "primary",
+                  operation: "knowledge.decide",
+                  arguments: { documentId: "item-1" },
+                  needs: "decide",
+                  allowed: true,
+                },
+              ],
+            },
+          },
+        });
+        assert.deepEqual(projected, {
+          kind,
+          title: `Title for ${kind}`,
+          status: { label: "Active", tone: "info" },
+          draw: row.draw,
+          summary: `Summary for ${kind}`,
+          link: { url: `https://foundry.tryhamster.dev/${kind}/1`, label: "Open in Hamster" },
+          data: { id: "item-1" },
+          actions: [
+            {
+              id: "act-1",
+              label: "Accept",
+              style: "primary",
+              operation: "knowledge.decide",
+              arguments: { documentId: "item-1" },
+              needs: "decide",
+              allowed: true,
+            },
+          ],
+        });
+      }
     } else {
       // Every non-inline / link-only kind must project cleanly with summary + safe link fallback.
       const projected = inlineCardOf({

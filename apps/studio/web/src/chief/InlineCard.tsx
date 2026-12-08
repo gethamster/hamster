@@ -2,6 +2,15 @@ import type { ReactNode } from "react";
 import { ArrowDown, ExternalLink, FolderGit2 } from "lucide-react";
 import { isSafeCardUrl, type InlineCard as Descriptor, type InlineCardKind } from "../agent-events";
 import { ChiefGitHubCard } from "./ChiefGitHubCard";
+import {
+  CaptureCard,
+  DecisionCard,
+  DecisionsCard,
+  GuidanceCard,
+  MessageCard,
+  ThreadCard,
+  ThreadsCard,
+} from "./cards/ChiefDescriptorCards";
 
 type Props = { orgId: string; projectId: string; card: Descriptor; revision: number; onSaved?: (savedRepos: string[]) => void };
 
@@ -14,6 +23,13 @@ const renderSourceCard = ({ orgId, projectId, card, revision, onSaved }: Props) 
 export const CARDS: Partial<Record<InlineCardKind, (props: Props) => ReactNode>> = {
   github: renderSourceCard,
   source: renderSourceCard,
+  decisions: ({ card }) => <DecisionsCard card={card} />,
+  decision: ({ card }) => <DecisionCard card={card} />,
+  thread: ({ card }) => <ThreadCard card={card} />,
+  threads: ({ card }) => <ThreadsCard card={card} />,
+  guidance: ({ card }) => <GuidanceCard card={card} />,
+  capture: ({ card }) => <CaptureCard card={card} />,
+  message: ({ card }) => <MessageCard card={card} />,
 };
 
 /** Generic link fallback for any card kind that does not have a dedicated inline widget yet. */
@@ -44,7 +60,16 @@ export function inlineCardReceiptLabel(kind: InlineCardKind, provider?: string):
     if (provider === "github") return "GitHub card moved below";
     return "Source card moved below";
   }
-  return "Card moved below";
+  switch (kind) {
+    case "decisions": return "Decisions card moved below";
+    case "decision": return "Decision card moved below";
+    case "thread": return "Thread card moved below";
+    case "threads": return "Threads card moved below";
+    case "guidance": return "Guidance card moved below";
+    case "capture": return "Capture card moved below";
+    case "message": return "Message card moved below";
+    default: return "Card moved below";
+  }
 }
 
 export function InlineCard(props: Props) {
