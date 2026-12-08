@@ -900,18 +900,182 @@ fn verify_adoption_row(
     Ok(AdoptionCheck::Ready { number, row })
 }
 
-/// Verifies an open GitHub pull request before adopting it on a thread.
+/// Build the GitHub pull request body with a concise 1-line `Thread: <studioUrl>` footer
+/// when the thread link is not already present.
+pub(super) fn pr_body_with_thread_link(description: Option<&str>, thread_url: &str) -> String {
+    let body = description.map(str::trim).unwrap_or("");
+    if body.contains(thread_url) {
+        return body.to_owned();
+    }
+    if body.is_empty() {
+        format!("Thread: {thread_url}")
+    } else {
+        format!("{body}\n\nThread: {thread_url}")
+    }
+}
+
+fn no_open_pr_refusal(branch: &str, full_name: &str) -> AppError {
+    AppError::ConflictWithRecovery {
+        message: format!("{branch} has no open pull request in {full_name}."),
+        recovery: format!(
+            "Open a pull request for {branch} in {full_name} as yourself, for example with `gh pr create`, then raise again."
+        ),
+    }
+}
+
+async fn list_open_pulls_for_head(
+    app: &GitHubApp,
+    repository: &Repository,
+    token: &str,
+    branch: &str,
+    base_filter: Option<&str>,
+) -> AppResult<Vec<Value>> {
+    let owner = repository
+        .binder
+        .full_name
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    let head_query = format!("{owner}:{branch}");
+    let mut path = format!(
+        "{}/pulls?state=open&head={}&per_page=2",
+        repo_path(repository),
+        crate::github::app::urlencode(&head_query),
+    );
+    if let Some(base) = base_filter {
+        path.push_str("&base=");
+        path.push_str(&crate::github::app::urlencode(base));
+    }
+    let rows = app.review_request(Method::GET, &path, token, None).await?;
+    serde_json::from_value(rows).map_err(|_| {
+        AppError::Unavailable(
+            "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App."
+                .into(),
+        )
+    })
+}
+
+/// Pre-flight `GET /repos/{full_name}/compare/{base}...{head}` before creating a PR:
+/// verifies both branches exist, commits exist ahead of `base`, the branch head matches
+/// `adopt.head_sha`, and returns the changed files so `evidence_check` runs before touching GitHub.
+async fn compare_preflight(
+    app: &GitHubApp,
+    repository: &Repository,
+    token: &str,
+    target_base: &str,
+    adopt: &Adopt,
+) -> AppResult<Vec<Value>> {
+    let full_name = &repository.binder.full_name;
+    let compare_path = format!(
+        "{}/compare/{}...{}",
+        repo_path(repository),
+        crate::github::app::urlencode(target_base),
+        crate::github::app::urlencode(&adopt.branch),
+    );
+    let compare = match app
+        .review_request(Method::GET, &compare_path, token, None)
+        .await
+    {
+        Ok(value) => value,
+        Err(AppError::NotFound) => {
+            return Err(AppError::ConflictWithRecovery {
+                message: format!("{} or {target_base} was not found in {full_name}.", adopt.branch),
+                recovery: format!(
+                    "Push {} to {full_name} and verify base branch {target_base} exists, then raise again.",
+                    adopt.branch
+                ),
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    let ahead_by = compare["ahead_by"].as_u64().unwrap_or(0);
+    if ahead_by == 0 {
+        return Err(AppError::ConflictWithRecovery {
+            message: format!(
+                "{} has no commits ahead of {target_base} in {full_name}.",
+                adopt.branch
+            ),
+            recovery: format!(
+                "Commit and push your changes to {} before raising.",
+                adopt.branch
+            ),
+        });
+    }
+    let commits = compare["commits"].as_array().ok_or_else(|| {
+        AppError::Unavailable(
+            "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App."
+                .into(),
+        )
+    })?;
+    let total_commits = compare["total_commits"].as_u64().unwrap_or(ahead_by);
+    let observed_sha = if !commits.is_empty() && commits.len() as u64 == total_commits {
+        commits
+            .last()
+            .and_then(|commit| commit["sha"].as_str())
+            .map(str::to_owned)
+    } else {
+        let head_path = format!(
+            "{}/commits/{}",
+            repo_path(repository),
+            crate::github::app::urlencode(&adopt.branch),
+        );
+        app.review_request(Method::GET, &head_path, token, None)
+            .await?["sha"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let observed_sha = observed_sha.filter(|sha| oid(sha)).ok_or_else(|| {
+        AppError::Unavailable(
+            "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App."
+                .into(),
+        )
+    })?;
+    if observed_sha != adopt.head_sha {
+        return Err(AppError::ConflictWithRecovery {
+            message: format!(
+                "{} is now at {observed_sha}, not at the commit you named.",
+                adopt.branch
+            ),
+            recovery: format!(
+                "Read the head of {} again, and raise it at that commit.",
+                adopt.branch
+            ),
+        });
+    }
+    project_files(&compare["files"])
+}
+
+/// Verifies an open GitHub pull request before adopting it on a thread, or opens one as `actor`
+/// via sandbox access when none exists, no `number` was passed, and `title` was supplied.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn verify_adoption(
     state: &AppState,
+    actor: Uuid,
     org: Uuid,
     project: Uuid,
     id: i64,
+    reach: crate::github::repositories::Reach,
     adopt: &Adopt,
+    title: Option<&str>,
+    description: Option<&str>,
+    thread_url: &str,
 ) -> AppResult<Verified> {
     let repository = selected(state, org, project, id).await?;
     let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
-    match verify_adoption_with(&app, &repository, &token, adopt).await? {
+    match verify_adoption_with(
+        &app,
+        &repository,
+        &token,
+        actor,
+        reach,
+        adopt,
+        title,
+        description,
+        thread_url,
+    )
+    .await?
+    {
         Ok(verified) => Ok(verified),
         Err((number, merged_at, title, head)) => {
             // Reconcile if this merged PR is already linked to this thread, then refuse.
@@ -939,13 +1103,20 @@ pub(super) async fn verify_adoption(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn verify_adoption_with(
     app: &GitHubApp,
     repository: &Repository,
     token: &str,
+    actor: Uuid,
+    reach: crate::github::repositories::Reach,
     adopt: &Adopt,
+    title: Option<&str>,
+    description: Option<&str>,
+    thread_url: &str,
 ) -> AppResult<Result<Verified, (u64, DateTime<Utc>, String, String)>> {
     let full_name = &repository.binder.full_name;
+    let mut opened = false;
     let (requested_number, row) = if let Some(num_str) = adopt.number.as_deref() {
         let number = num_str
             .parse::<u64>()
@@ -971,36 +1142,189 @@ async fn verify_adoption_with(
         };
         (Some(number), row)
     } else {
-        let owner = full_name.split('/').next().unwrap_or_default();
-        let head_query = format!("{owner}:{}", adopt.branch);
-        let path = format!(
-            "{}/pulls?state=open&head={}&per_page=2",
-            repo_path(repository),
-            crate::github::app::urlencode(&head_query),
-        );
-        let rows = app.review_request(Method::GET, &path, token, None).await?;
-        let rows: Vec<Value> = serde_json::from_value(rows).map_err(|_| {
-            AppError::Unavailable(
-                "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App."
-                    .into(),
-            )
-        })?;
+        let rows = list_open_pulls_for_head(
+            app,
+            repository,
+            token,
+            &adopt.branch,
+            adopt.base_branch.as_deref(),
+        )
+        .await?;
         match rows.len() {
-            0 => {
-                return Err(AppError::ConflictWithRecovery {
-                    message: format!("{} has no open pull request in {full_name}.", adopt.branch),
-                    recovery: format!(
-                        "Open a pull request for {} in {full_name} as yourself, for example with `gh pr create`, then raise again.",
-                        adopt.branch
-                    ),
-                });
-            }
             1 => (None, rows.into_iter().next().unwrap()),
-            _ => {
+            n if n > 1 => {
                 return Err(AppError::ConflictWithRecovery {
                     message: format!("{} has more than one open pull request.", adopt.branch),
                     recovery: "Raise again with number=<n>.".into(),
                 });
+            }
+            _ => {
+                let Some(title) = title else {
+                    return Err(no_open_pr_refusal(&adopt.branch, full_name));
+                };
+                let target_base = adopt.base_branch.as_deref().unwrap_or(&repository.branch);
+                if target_base == adopt.branch {
+                    return Err(AppError::ConflictWithRecovery {
+                        message: format!(
+                            "{} cannot open a pull request into itself.",
+                            adopt.branch
+                        ),
+                        recovery: format!(
+                            "Push your work to a branch other than {target_base}, then raise again."
+                        ),
+                    });
+                }
+                if !app
+                    .can_review_and_merge(repository.binder.installation_id as u64)
+                    .await?
+                {
+                    return Err(AppError::ConflictWithRecovery {
+                        message: format!(
+                            "The connected GitHub App needs pull-request and contents write permission on {full_name}."
+                        ),
+                        recovery: "Ask an administrator to update the GitHub App permissions, or open the pull request on GitHub and raise again.".into(),
+                    });
+                }
+                if reach < crate::github::repositories::Reach::Write {
+                    return Err(AppError::ConflictWithRecovery {
+                        message: format!(
+                            "Your GitHub account does not have write access to {full_name}, so Studio cannot open a pull request as you."
+                        ),
+                        recovery: "Ask a repository admin for write access, or open the pull request on GitHub yourself and raise again.".into(),
+                    });
+                }
+                let compare_files =
+                    compare_preflight(app, repository, token, target_base, adopt).await?;
+                let compare_paths: Vec<&str> = compare_files
+                    .iter()
+                    .filter_map(|file| file["path"].as_str())
+                    .collect();
+                crate::source::evidence_check::refusal(
+                    &compare_paths,
+                    adopt.media.len(),
+                    0,
+                    description,
+                )?;
+                let pr_body = pr_body_with_thread_link(description, thread_url);
+                let request = system_github_authority::wire::OpenPullRequest {
+                    member: actor,
+                    repository_id: repository.binder.repository_id as u64,
+                    api: app.api().to_owned(),
+                    full_name: full_name.clone(),
+                    head: adopt.branch.clone(),
+                    base: target_base.to_owned(),
+                    title: title.to_owned(),
+                    body: Some(pr_body),
+                };
+                use crate::github::access::OpenPullOutcome;
+                match app.open_pull_request(&request).await? {
+                    OpenPullOutcome::Opened(created) => {
+                        opened = true;
+                        let row = read_pr_raw(app, repository, created.number, token).await?;
+                        (Some(created.number), row)
+                    }
+                    OpenPullOutcome::AlreadyExists => {
+                        let rows = list_open_pulls_for_head(
+                            app,
+                            repository,
+                            token,
+                            &adopt.branch,
+                            Some(target_base),
+                        )
+                        .await?;
+                        match rows.len() {
+                            1 => (None, rows.into_iter().next().unwrap()),
+                            n if n > 1 => {
+                                return Err(AppError::ConflictWithRecovery {
+                                    message: format!(
+                                        "{} has more than one open pull request.",
+                                        adopt.branch
+                                    ),
+                                    recovery: "Raise again with number=<n>.".into(),
+                                });
+                            }
+                            _ => {
+                                return Err(AppError::ConflictWithRecovery {
+                                    message: format!(
+                                        "A pull request for {} already existed on {full_name}, but is no longer open.",
+                                        adopt.branch
+                                    ),
+                                    recovery: "Raise again to open or adopt the pull request."
+                                        .into(),
+                                });
+                            }
+                        }
+                    }
+                    OpenPullOutcome::Uncertain(error) => {
+                        let rows = list_open_pulls_for_head(
+                            app,
+                            repository,
+                            token,
+                            &adopt.branch,
+                            Some(target_base),
+                        )
+                        .await?;
+                        match rows.len() {
+                            1 => (None, rows.into_iter().next().unwrap()),
+                            n if n > 1 => {
+                                return Err(AppError::ConflictWithRecovery {
+                                    message: format!(
+                                        "{} has more than one open pull request.",
+                                        adopt.branch
+                                    ),
+                                    recovery: "Raise again with number=<n>.".into(),
+                                });
+                            }
+                            _ => return Err(error),
+                        }
+                    }
+                    OpenPullOutcome::MustLinkGitHub => {
+                        return Err(AppError::ConflictWithRecovery {
+                            message: "Your GitHub sign-in is missing or expired, so Studio cannot open a pull request as you.".into(),
+                            recovery: format!(
+                                "Link your GitHub account again (read source for the link step), or open a pull request for {} in {full_name} yourself and raise again.",
+                                adopt.branch
+                            ),
+                        });
+                    }
+                    OpenPullOutcome::Unsupported => {
+                        return Err(no_open_pr_refusal(&adopt.branch, full_name));
+                    }
+                    OpenPullOutcome::Refused => {
+                        return Err(AppError::ConflictWithRecovery {
+                            message: format!(
+                                "GitHub refused to open a pull request from {} into {target_base} in {full_name}.",
+                                adopt.branch
+                            ),
+                            recovery: format!(
+                                "Check that {} is pushed with commits ahead of {target_base}, or open the pull request on GitHub and raise again.",
+                                adopt.branch
+                            ),
+                        });
+                    }
+                    OpenPullOutcome::NotFound => {
+                        return Err(AppError::ConflictWithRecovery {
+                            message: format!(
+                                "Your GitHub account cannot see {full_name} or branch {}.",
+                                adopt.branch
+                            ),
+                            recovery: format!(
+                                "Check your GitHub access to {full_name} and push {}, then raise again.",
+                                adopt.branch
+                            ),
+                        });
+                    }
+                    OpenPullOutcome::Forbidden => {
+                        return Err(AppError::ConflictWithRecovery {
+                            message: format!(
+                                "GitHub refused to open a pull request in {full_name} as your account."
+                            ),
+                            recovery: format!(
+                                "Check your write access and GitHub App authorization for {full_name}, or open the pull request yourself and raise again."
+                            ),
+                        });
+                    }
+                }
             }
         }
     };
@@ -1039,6 +1363,7 @@ async fn verify_adoption_with(
         draft: row["draft"] == true,
         blockers: projected.blockers,
         files,
+        opened,
     }))
 }
 
@@ -1861,7 +2186,9 @@ mod tests {
             repository_id: "9".into(),
             number: Some("7".into()),
             branch: "edwin/topic".into(),
+            base_branch: None,
             head_sha: head.clone(),
+            title: None,
             description: None,
             media: Vec::new(),
         };
@@ -1961,5 +2288,566 @@ mod tests {
             verify_adoption_row(merged, &repo, &adopt, Some(7)),
             Ok(AdoptionCheck::Merged { number: 7, .. })
         ));
+    }
+
+    #[test]
+    fn pr_body_with_thread_link_appends_once_and_handles_empty() {
+        let url = "https://foundry.tryhamster.dev/threads/a76f7ac3-1025-4564-9897-2c12454433da";
+        assert_eq!(pr_body_with_thread_link(None, url), format!("Thread: {url}"));
+        assert_eq!(
+            pr_body_with_thread_link(Some("   "), url),
+            format!("Thread: {url}")
+        );
+        assert_eq!(
+            pr_body_with_thread_link(Some("Summary line."), url),
+            format!("Summary line.\n\nThread: {url}")
+        );
+        let already = format!("Summary.\n\nThread: {url}");
+        assert_eq!(pr_body_with_thread_link(Some(&already), url), already);
+    }
+
+    #[tokio::test]
+    async fn phase3a_studio_opens_github_prs_end_to_end_http_runtime_verification() {
+        use axum::{
+            Json, Router,
+            extract::{Path as AxumPath, Query as AxumQuery},
+            http::StatusCode,
+            response::IntoResponse,
+            routing::{any, get, post},
+        };
+        use std::sync::{Arc, Mutex};
+        use system_github_authority::wire::{self, Refusal};
+
+        #[derive(Default)]
+        struct MockState {
+            pulls: Vec<Value>,
+            compare_status: u16,
+            ahead_by: u64,
+            compare_head_sha: String,
+            compare_files: Vec<Value>,
+            open_mode: &'static str,
+            open_calls: usize,
+            last_open_request: Option<wire::OpenPullRequest>,
+            compare_calls: usize,
+            last_compare_path: Option<String>,
+            pr_head_override: Option<String>,
+        }
+
+        let head = "a".repeat(40);
+        let moved_head = "b".repeat(40);
+        let state = Arc::new(Mutex::new(MockState {
+            pulls: Vec::new(),
+            compare_status: 200,
+            ahead_by: 1,
+            compare_head_sha: head.clone(),
+            compare_files: vec![json!({
+                "filename": "src/lib.rs",
+                "status": "modified",
+                "additions": 10,
+                "deletions": 2,
+                "patch": "@@ -1 +1 @@\n-old\n+new"
+            })],
+            open_mode: "create",
+            ..Default::default()
+        }));
+
+        // 1. Mock GitHub REST API server (real HTTP over loopback)
+        let gh_router = Router::new()
+            .route(
+                "/{*path}",
+                any({
+                    let state = state.clone();
+                    move |AxumPath(path): AxumPath<String>,
+                          AxumQuery(query): AxumQuery<HashMap<String, String>>| async move {
+                        let mut st = state.lock().unwrap();
+                        if path.contains("/compare/") {
+                            st.compare_calls += 1;
+                            st.last_compare_path = Some(path.clone());
+                            if st.compare_status == 404 {
+                                return StatusCode::NOT_FOUND.into_response();
+                            }
+                            let commits = if st.ahead_by > 0 {
+                                vec![json!({"sha": st.compare_head_sha})]
+                            } else {
+                                Vec::new()
+                            };
+                            return Json(json!({
+                                "ahead_by": st.ahead_by,
+                                "total_commits": st.ahead_by,
+                                "commits": commits,
+                                "files": st.compare_files,
+                            }))
+                            .into_response();
+                        }
+                        if path.ends_with("/pulls") {
+                            let base_filter = query.get("base").map(String::as_str);
+                            let matched: Vec<Value> = st
+                                .pulls
+                                .iter()
+                                .filter(|pr| {
+                                    base_filter.is_none_or(|b| pr["base"]["ref"].as_str() == Some(b))
+                                })
+                                .cloned()
+                                .collect();
+                            return Json(matched).into_response();
+                        }
+                        if path.ends_with("/files") {
+                            return Json(st.compare_files.clone()).into_response();
+                        }
+                        if let Some(num_str) = path.rsplit("/pulls/").next()
+                            && let Ok(num) = num_str.parse::<u64>()
+                        {
+                            if let Some(mut pr) =
+                                st.pulls.iter().find(|p| p["number"].as_u64() == Some(num)).cloned()
+                            {
+                                if let Some(override_sha) = &st.pr_head_override {
+                                    pr["head"]["sha"] = json!(override_sha);
+                                }
+                                return Json(pr).into_response();
+                            }
+                            return StatusCode::NOT_FOUND.into_response();
+                        }
+                        StatusCode::NOT_FOUND.into_response()
+                    }
+                }),
+            );
+        let gh_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gh_api = format!("http://{}", gh_listener.local_addr().unwrap());
+        let gh_server = tokio::spawn(async move { axum::serve(gh_listener, gh_router).await.unwrap() });
+
+        // 2. Mock sandbox-access server (real HTTP over loopback + real Zitadel bearer fixture)
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let sa_router = Router::new()
+            .route(
+                wire::route::INSTALLATION,
+                get(|| async {
+                    Json(json!({
+                        "id": 1,
+                        "app_id": 1,
+                        "account": {"login": "owner", "type": "Organization"},
+                        "permissions": {"contents": "write", "pull_requests": "write"}
+                    }))
+                }),
+            )
+            .route(
+                wire::route::PULLS,
+                post({
+                    let state = state.clone();
+                    let head = head.clone();
+                    move |Json(req): Json<wire::OpenPullRequest>| async move {
+                        let mut st = state.lock().unwrap();
+                        st.open_calls += 1;
+                        st.last_open_request = Some(req.clone());
+                        let make_pr = |number: u64, req: &wire::OpenPullRequest| {
+                            json!({
+                                "number": number,
+                                "title": req.title,
+                                "body": req.body.clone().unwrap_or_default(),
+                                "html_url": format!("https://github.com/{}/pull/{number}", req.full_name),
+                                "state": "open",
+                                "draft": false,
+                                "merged": false,
+                                "merged_at": null,
+                                "head": {"sha": head, "ref": req.head, "repo": {"id": req.repository_id}},
+                                "base": {"sha": "c".repeat(40), "ref": req.base, "repo": {"id": req.repository_id}},
+                                "user": {"login": "edwin"}
+                            })
+                        };
+                        match st.open_mode {
+                            "create" => {
+                                let num = 100 + st.open_calls as u64;
+                                let pr = make_pr(num, &req);
+                                st.pulls.push(pr);
+                                Json(wire::OpenedPullRequest {
+                                    number: num,
+                                    url: format!("https://github.com/{}/pull/{num}", req.full_name),
+                                    author_id: 42,
+                                })
+                                .into_response()
+                            }
+                            "race_422" => {
+                                // Simulate another caller having just created PR #77 right before our POST.
+                                let pr = make_pr(77, &req);
+                                st.pulls.push(pr);
+                                (
+                                    Refusal::PullRequestExists.status(),
+                                    Json(json!({"error": {"code": Refusal::PullRequestExists.code()}})),
+                                )
+                                    .into_response()
+                            }
+                            "timeout_503_created" => {
+                                // Simulate GitHub creating PR #88 before sandbox-access timed out (503).
+                                let pr = make_pr(88, &req);
+                                st.pulls.push(pr);
+                                (
+                                    Refusal::GitHubUnavailable.status(),
+                                    Json(json!({"error": {"code": Refusal::GitHubUnavailable.code()}})),
+                                )
+                                    .into_response()
+                            }
+                            "legacy_404" => StatusCode::NOT_FOUND.into_response(),
+                            "unusable_token" => (
+                                Refusal::MemberCredentialUnusable.status(),
+                                Json(json!({"error": {"code": Refusal::MemberCredentialUnusable.code()}})),
+                            )
+                                .into_response(),
+                            _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                        }
+                    }
+                }),
+            );
+        let sa_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sa_endpoint = format!("http://{}", sa_listener.local_addr().unwrap());
+        let sa_server = tokio::spawn(async move { axum::serve(sa_listener, sa_router).await.unwrap() });
+
+        let sa_client = crate::github::access::Client::new(
+            crate::sandbox_access::SandboxAccess::new(
+                sa_endpoint,
+                "tenant-test".into(),
+                None,
+                identity.path.clone(),
+            ),
+        );
+        let app = GitHubApp::with_authority(
+            &gh_api,
+            crate::github::authority::Authority::Access(sa_client),
+        );
+        let repo = Repository {
+            binder: crate::github::authority::BinderRow {
+                repository_id: 9,
+                installation_id: 1,
+                full_name: "owner/repo".into(),
+                added_by: None,
+                github_user_id: None,
+                login: None,
+            },
+            branch: "main".into(),
+        };
+        let actor = Uuid::new_v4();
+        let thread_id = Uuid::new_v4();
+        let thread_url = format!("https://foundry.tryhamster.dev/threads/{thread_id}");
+        let make_adopt = |branch: &str, base: Option<&str>, number: Option<&str>| Adopt {
+            operation_id: Uuid::new_v4(),
+            thread_id,
+            repository_id: "9".into(),
+            number: number.map(str::to_owned),
+            branch: branch.into(),
+            base_branch: base.map(str::to_owned),
+            head_sha: head.clone(),
+            title: Some("Add Phase 3a PR creation".into()),
+            description: Some("Opens PR as member.".into()),
+            media: Vec::new(),
+        };
+
+        // Scenario (a): Raised branch with no PR + title -> compare pre-flight -> POST /v1/github/pulls with Thread: footer -> adopted!
+        let adopt = make_adopt("chowed/feat-a", None, None);
+        let verified = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Write,
+            &adopt,
+            Some("Add Phase 3a PR creation"),
+            Some("Opens PR as member."),
+            &thread_url,
+        )
+        .await
+        .expect("open ok")
+        .expect("not merged");
+        assert!(verified.opened, "should report opened=true");
+        assert_eq!(verified.base_branch, "main");
+        assert_eq!(verified.number, "101");
+        {
+            let st = state.lock().unwrap();
+            assert_eq!(st.compare_calls, 1);
+            assert_eq!(st.open_calls, 1);
+            let req = st.last_open_request.as_ref().unwrap();
+            assert_eq!(req.member, actor);
+            assert_eq!(req.base, "main");
+            assert_eq!(req.head, "chowed/feat-a");
+            assert_eq!(
+                req.body.as_deref(),
+                Some(format!("Opens PR as member.\n\nThread: {thread_url}").as_str())
+            );
+        }
+
+        // Scenario (a2): Stacked PR with explicit base -> targets stacked base branch!
+        state.lock().unwrap().pulls.clear();
+        let stacked = make_adopt("chowed/part-2", Some("chowed/part-1"), None);
+        let verified_stacked = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Write,
+            &stacked,
+            Some("Part 2 stacked"),
+            None,
+            &thread_url,
+        )
+        .await
+        .expect("stacked ok")
+        .expect("not merged");
+        assert!(verified_stacked.opened);
+        assert_eq!(verified_stacked.base_branch, "chowed/part-1");
+        assert!(
+            state
+                .lock()
+                .unwrap()
+                .last_compare_path
+                .as_deref()
+                .unwrap()
+                .contains("chowed/part-1...chowed/part-2")
+        );
+
+        // Scenario (b): Already-existing PR -> adopts immediately without calling POST /v1/github/pulls!
+        let calls_before = state.lock().unwrap().open_calls;
+        let adopted_existing = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Read, // Read reach is sufficient to adopt!
+            &stacked,
+            Some("Part 2 stacked"),
+            None,
+            &thread_url,
+        )
+        .await
+        .expect("adopt existing ok")
+        .expect("not merged");
+        assert!(!adopted_existing.opened, "existing PR must be adopted, not opened");
+        assert_eq!(state.lock().unwrap().open_calls, calls_before);
+
+        // Scenario (b2): 422 race (PullRequestExists) -> re-lists and adopts existing PR #77 idempotently!
+        {
+            let mut st = state.lock().unwrap();
+            st.pulls.clear();
+            st.open_mode = "race_422";
+        }
+        let raced = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Write,
+            &adopt,
+            Some("Race title"),
+            None,
+            &thread_url,
+        )
+        .await
+        .expect("422 race adopted")
+        .expect("not merged");
+        assert!(!raced.opened);
+        assert_eq!(raced.number, "77");
+
+        // Scenario (b3): 503 / timeout on POST after GitHub created PR #88 -> re-lists and adopts PR #88!
+        {
+            let mut st = state.lock().unwrap();
+            st.pulls.clear();
+            st.open_mode = "timeout_503_created";
+        }
+        let recovered = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Write,
+            &adopt,
+            Some("Timeout title"),
+            None,
+            &thread_url,
+        )
+        .await
+        .expect("503 re-list adopted")
+        .expect("not merged");
+        assert!(!recovered.opened);
+        assert_eq!(recovered.number, "88");
+
+        // Scenario (c1): Missing Reach::Write (Reach::Read) -> refused before compare or POST!
+        {
+            let mut st = state.lock().unwrap();
+            st.pulls.clear();
+            st.open_mode = "create";
+        }
+        let calls_before = state.lock().unwrap().open_calls;
+        let read_only_err = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Read,
+            &adopt,
+            Some("Need write"),
+            None,
+            &thread_url,
+        )
+        .await;
+        assert!(
+            matches!(&read_only_err, Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("write access")),
+            "{read_only_err:?}"
+        );
+        assert_eq!(state.lock().unwrap().open_calls, calls_before);
+
+        // Scenario (c2): 0-commit branch -> refused at compare pre-flight before POST!
+        state.lock().unwrap().ahead_by = 0;
+        let zero_err = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Write,
+            &adopt,
+            Some("Empty branch"),
+            None,
+            &thread_url,
+        )
+        .await;
+        assert!(
+            matches!(&zero_err, Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("no commits ahead")),
+            "{zero_err:?}"
+        );
+        assert_eq!(state.lock().unwrap().open_calls, calls_before);
+        state.lock().unwrap().ahead_by = 1;
+
+        // Scenario (c3): Unpushed branch (404 on compare) -> refused before POST!
+        state.lock().unwrap().compare_status = 404;
+        let unpushed_err = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Write,
+            &adopt,
+            Some("Unpushed"),
+            None,
+            &thread_url,
+        )
+        .await;
+        assert!(
+            matches!(&unpushed_err, Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("was not found")),
+            "{unpushed_err:?}"
+        );
+        assert_eq!(state.lock().unwrap().open_calls, calls_before);
+        state.lock().unwrap().compare_status = 200;
+
+        // Scenario (c4): Screen file changed with no media and no "Not checked here:" -> evidence_check refuses before POST!
+        state.lock().unwrap().compare_files = vec![json!({
+            "filename": "apps/studio/web/src/App.tsx",
+            "status": "modified",
+            "additions": 3,
+            "deletions": 1,
+            "patch": "@@ -1 +1 @@\n-a\n+b"
+        })];
+        let evidence_err = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Write,
+            &adopt,
+            Some("UI change"),
+            Some("Changed button."),
+            &thread_url,
+        )
+        .await;
+        assert!(
+            matches!(&evidence_err, Err(AppError::ConflictWithRecovery { .. })),
+            "screen change without media must fail before POST: {evidence_err:?}"
+        );
+        assert_eq!(state.lock().unwrap().open_calls, calls_before);
+        state.lock().unwrap().compare_files = vec![json!({
+            "filename": "src/lib.rs",
+            "status": "modified",
+            "additions": 10,
+            "deletions": 2,
+            "patch": "@@ -1 +1 @@\n-old\n+new"
+        })];
+
+        // Scenario (c5): No title -> keeps adopt-first refusal without calling POST!
+        let no_title_err = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Write,
+            &adopt,
+            None,
+            None,
+            &thread_url,
+        )
+        .await;
+        assert!(
+            matches!(&no_title_err, Err(AppError::ConflictWithRecovery { message, recovery }) if message.contains("no open pull request") && recovery.contains("gh pr create")),
+            "{no_title_err:?}"
+        );
+        assert_eq!(state.lock().unwrap().open_calls, calls_before);
+
+        // Scenario (c6): Older level-2 sandbox-access (empty-body 404) -> falls back gracefully to adopt-first refusal!
+        state.lock().unwrap().open_mode = "legacy_404";
+        let legacy_err = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Write,
+            &adopt,
+            Some("Legacy fallback"),
+            None,
+            &thread_url,
+        )
+        .await;
+        assert!(
+            matches!(&legacy_err, Err(AppError::ConflictWithRecovery { message, recovery }) if message.contains("no open pull request") && recovery.contains("gh pr create")),
+            "{legacy_err:?}"
+        );
+
+        // Scenario (c7): Expired / unusable member token -> clear link-GitHub recovery!
+        state.lock().unwrap().open_mode = "unusable_token";
+        let token_err = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Write,
+            &adopt,
+            Some("Token expired"),
+            None,
+            &thread_url,
+        )
+        .await;
+        assert!(
+            matches!(&token_err, Err(AppError::ConflictWithRecovery { message, recovery }) if message.contains("sign-in is missing or expired") && recovery.contains("Link your GitHub account")),
+            "{token_err:?}"
+        );
+
+        // Scenario (c8): Head moved between compare and POST -> verify_adoption_row refuses cleanly!
+        {
+            let mut st = state.lock().unwrap();
+            st.pulls.clear();
+            st.open_mode = "create";
+            st.pr_head_override = Some(moved_head.clone());
+        }
+        let moved_err = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Write,
+            &adopt,
+            Some("Moved head"),
+            None,
+            &thread_url,
+        )
+        .await;
+        assert!(
+            matches!(&moved_err, Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("is now at") && message.contains(&moved_head)),
+            "{moved_err:?}"
+        );
+
+        gh_server.abort();
+        sa_server.abort();
     }
 }

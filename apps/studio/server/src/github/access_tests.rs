@@ -849,3 +849,117 @@ async fn mismatched_levels_from_sandbox_access_is_refused() {
         Err(AppError::Internal(_))
     ));
 }
+
+#[tokio::test]
+async fn open_pull_request_maps_level_3_outcomes_and_legacy_404() {
+    let identity = system_identity::test_util::IdentityFixture::start().await;
+    let mode: Arc<Mutex<&'static str>> = Arc::new(Mutex::new("opened"));
+    let router = Router::new().route(
+        wire::route::PULLS,
+        post({
+            let mode = mode.clone();
+            move |Json(req): Json<wire::OpenPullRequest>| async move {
+                match *mode.lock().expect("mode") {
+                    "opened" => Json(wire::OpenedPullRequest {
+                        number: 42,
+                        url: format!("https://github.com/{}/pull/42", req.full_name),
+                        author_id: 99,
+                    })
+                    .into_response(),
+                    "legacy_empty_404" => StatusCode::NOT_FOUND.into_response(),
+                    "nonempty_404_no_code" => {
+                        (StatusCode::NOT_FOUND, "not found").into_response()
+                    }
+                    "member_not_linked_404" => refused(Refusal::MemberNotLinked),
+                    "github_not_found_404" => refused(Refusal::GitHubNotFound),
+                    "exists_409" => refused(Refusal::PullRequestExists),
+                    "credential_unusable_409" => refused(Refusal::MemberCredentialUnusable),
+                    "refused_409" => refused(Refusal::PullRequestRefused),
+                    "forbidden_403" => refused(Refusal::GitHubRefused),
+                    "unavailable_503" => refused(Refusal::GitHubUnavailable),
+                    "bare_500" => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                    _ => StatusCode::BAD_REQUEST.into_response(),
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let endpoint = format!("http://{}", listener.local_addr().expect("addr"));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = Client::new(SandboxAccess::new(
+        endpoint,
+        "tenant-1".into(),
+        None,
+        identity.path.clone(),
+    ));
+    let req = wire::OpenPullRequest {
+        member: Uuid::new_v4(),
+        repository_id: 9,
+        api: "https://api.github.com".into(),
+        full_name: "owner/repo".into(),
+        head: "feat/x".into(),
+        base: "main".into(),
+        title: "Add feature X".into(),
+        body: Some("Details\n\nThread: https://foundry.tryhamster.dev/threads/t".into()),
+    };
+
+    assert!(matches!(
+        client.open_pull_request(&req).await.expect("opened"),
+        OpenPullOutcome::Opened(opened) if opened.number == 42 && opened.author_id == 99
+    ));
+    *mode.lock().unwrap() = "legacy_empty_404";
+    assert!(matches!(
+        client.open_pull_request(&req).await.expect("legacy 404"),
+        OpenPullOutcome::Unsupported
+    ));
+    // Non-empty 404 without a fixed refusal code is NOT treated as legacy older sandbox access.
+    *mode.lock().unwrap() = "nonempty_404_no_code";
+    assert!(matches!(
+        client.open_pull_request(&req).await,
+        Err(AppError::Internal(_))
+    ));
+    *mode.lock().unwrap() = "member_not_linked_404";
+    assert!(matches!(
+        client.open_pull_request(&req).await.expect("not linked"),
+        OpenPullOutcome::MustLinkGitHub
+    ));
+    *mode.lock().unwrap() = "github_not_found_404";
+    assert!(matches!(
+        client.open_pull_request(&req).await.expect("gh 404"),
+        OpenPullOutcome::NotFound
+    ));
+    *mode.lock().unwrap() = "exists_409";
+    assert!(matches!(
+        client.open_pull_request(&req).await.expect("exists"),
+        OpenPullOutcome::AlreadyExists
+    ));
+    *mode.lock().unwrap() = "credential_unusable_409";
+    assert!(matches!(
+        client.open_pull_request(&req).await.expect("unusable"),
+        OpenPullOutcome::MustLinkGitHub
+    ));
+    *mode.lock().unwrap() = "refused_409";
+    assert!(matches!(
+        client.open_pull_request(&req).await.expect("refused"),
+        OpenPullOutcome::Refused
+    ));
+    *mode.lock().unwrap() = "forbidden_403";
+    assert!(matches!(
+        client.open_pull_request(&req).await.expect("forbidden"),
+        OpenPullOutcome::Forbidden
+    ));
+    *mode.lock().unwrap() = "unavailable_503";
+    assert!(matches!(
+        client.open_pull_request(&req).await.expect("unavailable"),
+        OpenPullOutcome::Uncertain(_)
+    ));
+    *mode.lock().unwrap() = "bare_500";
+    assert!(matches!(
+        client.open_pull_request(&req).await.expect("bare 500"),
+        OpenPullOutcome::Uncertain(_)
+    ));
+
+    server.abort();
+}

@@ -8,7 +8,7 @@
 //!    constant time. Dashboard event tokens are never examined.
 //! 2. **Hosted (no local webhook secret, and both `STUDIO_FEDERATION_DASHBOARD_ORIGIN` and
 //!    `STUDIO_FEDERATION_TENANT_ID` resolve and validate):**
-//!    Verifies an ES256 compact JWS (`typ: hamster-github-event+jwt`) signed by the Dashboard's
+//!    Verifies an ES384 compact JWS (`typ: hamster-github-event+jwt`) signed by the Dashboard's
 //!    public JWKS (`{origin}/.well-known/jwks.json`), bound to `aud: hamster-tenant:<tenant_id>`
 //!    with bounded lifetime and `jti` replay protection. `X-Hub-Signature-256` is ignored.
 //! 3. **Neither configured:** fails closed with `401 Unauthorized`.
@@ -351,7 +351,7 @@ async fn verify_event_token(
     }
     let token = is_compact_jws(body).ok_or(EventTokenError::InvalidShape)?;
     let header = decode_header(token).map_err(|_| EventTokenError::InvalidHeader)?;
-    if header.alg != Algorithm::ES256 {
+    if header.alg != Algorithm::ES384 {
         return Err(EventTokenError::WrongAlgorithm);
     }
     if header.typ.as_deref() != Some(EVENT_TOKEN_TYP) {
@@ -369,7 +369,7 @@ async fn verify_event_token(
         .map_err(EventTokenError::Jwks)?;
 
     // Algorithm is pinned in code, never taken from the token.
-    let mut validation = Validation::new(Algorithm::ES256);
+    let mut validation = Validation::new(Algorithm::ES384);
     validation.set_issuer(&[hosted.origin.as_str()]);
     let expected_aud = format!("hamster-tenant:{}", hosted.tenant_id);
     validation.set_audience(&[expected_aud.as_str()]);
