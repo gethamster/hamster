@@ -575,12 +575,65 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
         assert_eq!(chief["reasoningEffort"], "low");
         assert_eq!(chief["maxOutputTokens"], 12_288);
 
+        // A queued (`pending`) follow-up message must not override an in-flight turn mid-turn.
+        sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state,updated_at) VALUES($1,$2,$3,'turn-inflight','agent_message','turn-inflight',$4,'dispatching',clock_timestamp())")
+            .bind(roles.chief.organization_id)
+            .bind(chief_conversation)
+            .bind(roles.actor)
+            .bind(json!({"text": "Run a comprehensive architecture security audit", "sourceKind": "human"}))
+            .execute(&roles.state.pool)
+            .await?;
+        sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state,updated_at) VALUES($1,$2,$3,'turn-queued','agent_message','turn-queued',$4,'pending',clock_timestamp())")
+            .bind(roles.chief.organization_id)
+            .bind(chief_conversation)
+            .bind(roles.actor)
+            .bind(json!({"text": "ok thanks", "sourceKind": "human"}))
+            .execute(&roles.state.pool)
+            .await?;
+        let chief = handed(roles, &roles.chief).await?;
+        assert_eq!(chief["reasoningEffort"], "high");
+        assert_eq!(chief["maxOutputTokens"], 32_768);
+
         // An explicit Settings override bypasses Auto completely.
         set_reasoning(roles, true, "discovery", Some("high")).await?;
         let chief = handed(roles, &roles.chief).await?;
         assert_eq!(chief["reasoningEffort"], "high");
         assert_eq!(chief["maxOutputTokens"], 32_768);
         set_reasoning(roles, true, "discovery", None).await?;
+
+        // Packaged Vertex default (`selection: null`): opt-in `packagedReasoningCapable`
+        // returns top-level reasoningEffort & maxOutputTokens; legacy callers omit them.
+        sqlx::query("DELETE FROM provider_model_defaults")
+            .execute(&roles.state.pool)
+            .await?;
+        catalog::set_for_test(json!([{"id":"google/gemini-4-argon","context_length":1_048_576,
+            "reasoning":{"supported_efforts":["low","medium","high"],"default_effort":"medium"}}]))
+        .await;
+        let legacy_packaged = selection::native(
+            &roles.state,
+            &roles.chief,
+            &json!({"role":"discovery","model":{"provider":"vertex","modelId":"gemini-4-argon"}}),
+        )
+        .await?;
+        assert!(legacy_packaged["selection"].is_null());
+        assert_eq!(legacy_packaged["contextWindowTokens"], 1_048_576);
+        assert!(legacy_packaged.get("reasoningEffort").is_none());
+        assert!(legacy_packaged.get("maxOutputTokens").is_none());
+
+        let capable_packaged = selection::native(
+            &roles.state,
+            &roles.chief,
+            &json!({
+                "role": "delivery", // Server derives discovery from context, never trusts args["role"].
+                "model": {"provider": "vertex", "modelId": "gemini-4-argon"},
+                "packagedReasoningCapable": true
+            }),
+        )
+        .await?;
+        assert!(capable_packaged["selection"].is_null());
+        assert_eq!(capable_packaged["contextWindowTokens"], 1_048_576);
+        assert_eq!(capable_packaged["reasoningEffort"], "high");
+        assert_eq!(capable_packaged["maxOutputTokens"], 32_768);
         Ok(())
     })
     .await

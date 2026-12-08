@@ -263,7 +263,9 @@ pub(crate) async fn saved(
         .bind(tenant()?).bind(actor).bind(personal).fetch_optional(conn).await?)
 }
 
-/// The latest non-rejected user turn text recorded for `conversation` in `org`.
+/// The latest dispatched or completed user turn text recorded for `conversation` in `org`.
+/// Excludes `pending` (queued follow-up) and `rejected` rows so a queued message cannot
+/// alter an in-flight turn's reasoning effort mid-turn.
 pub(crate) async fn latest_turn_text(
     conn: &mut sqlx::PgConnection,
     org: Uuid,
@@ -272,7 +274,8 @@ pub(crate) async fn latest_turn_text(
     Ok(sqlx::query_scalar::<_, Option<String>>(
         "SELECT request->>'text' \
          FROM backend_operations \
-         WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' AND state<>'rejected' \
+         WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' \
+           AND state IN ('dispatching', 'unknown', 'complete') \
          ORDER BY updated_at DESC, operation_id DESC \
          LIMIT 1",
     )
@@ -467,6 +470,17 @@ mod tests {
             Applied {
                 effort: Some("low".into()),
                 max_output_tokens: 12_288,
+            }
+        );
+
+        // An unsupported explicit saved override returns `effort: None` (model default)
+        // and never falls through to Auto.
+        let argon = model(&["low", "medium", "high"], Some("medium"));
+        assert_eq!(
+            resolve("discovery", Some("xhigh".into()), Some("hi"), &argon),
+            Applied {
+                effort: None,
+                max_output_tokens: 16_384,
             }
         );
 

@@ -180,13 +180,10 @@ pub(crate) async fn selected(
     selected_on(&mut conn, context).await
 }
 
-/// [`selected`], read through `conn` alone. A caller that holds a transaction passes its
-/// connection: it then waits for no second connection of the pool while it holds rows that
-/// other model calls wait for.
-pub(crate) async fn selected_on(
+async fn work_scope(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
-) -> AppResult<Option<Selection>> {
+) -> AppResult<(&'static str, bool)> {
     let (thread, delivery) = thread_work(conn, context).await?;
     // A personal provider reaches the owner's Chief only through the hosted transport,
     // which resolves its credential per call. Without it, Chief runs in the project's
@@ -203,6 +200,33 @@ pub(crate) async fn selected_on(
     } else {
         "discovery"
     };
+    Ok((role, private))
+}
+
+async fn selected_with_scope(
+    state: &AppState,
+    context: &ExecutionContext,
+) -> AppResult<(Option<Selection>, &'static str, bool)> {
+    let mut conn = state.pool.acquire().await?;
+    let (role, private) = work_scope(&mut conn, context).await?;
+    let selection = for_scope(&mut conn, context, private, role)
+        .await?
+        .map(|selection| Selection {
+            work: role,
+            personal: private,
+            ..selection
+        });
+    Ok((selection, role, private))
+}
+
+/// [`selected`], read through `conn` alone. A caller that holds a transaction passes its
+/// connection: it then waits for no second connection of the pool while it holds rows that
+/// other model calls wait for.
+pub(crate) async fn selected_on(
+    conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+) -> AppResult<Option<Selection>> {
+    let (role, private) = work_scope(conn, context).await?;
     Ok(for_scope(conn, context, private, role)
         .await?
         .map(|selection| Selection {
@@ -295,6 +319,63 @@ pub(super) async fn for_scope(
         max_output_tokens: None,
     }))
 }
+async fn resolve_reasoning(
+    state: &AppState,
+    context: &ExecutionContext,
+    work: &str,
+    personal: bool,
+    provider: &str,
+    model_id: &str,
+) -> AppResult<super::reasoning::Applied> {
+    let advertised = super::catalog::advertised_reasoning(provider, model_id).await;
+    let (saved, turn_text) = if work == "discovery" {
+        let mut conn = state.pool.acquire().await?;
+        let saved = super::reasoning::saved(&mut conn, context.actor_id, personal).await?;
+        let turn_text = if saved.is_none() {
+            match context.conversation_id {
+                Some(conversation_id) => {
+                    super::reasoning::latest_turn_text(
+                        &mut conn,
+                        context.organization_id,
+                        conversation_id,
+                    )
+                    .await?
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        (saved, turn_text)
+    } else {
+        (None, None)
+    };
+    Ok(super::reasoning::resolve(
+        work,
+        saved,
+        turn_text.as_deref(),
+        &advertised,
+    ))
+}
+
+fn packaged_response(
+    window: Option<u64>,
+    applied: Option<super::reasoning::Applied>,
+    web_search: Option<bool>,
+) -> Value {
+    let mut response = json!({"selection":null,"contextWindowTokens":window});
+    if let Some(applied) = applied {
+        if let Some(effort) = applied.effort {
+            response["reasoningEffort"] = json!(effort);
+        }
+        response["maxOutputTokens"] = json!(applied.max_output_tokens);
+    }
+    if let Some(enabled) = web_search {
+        response["webSearch"] = json!(enabled);
+    }
+    response
+}
+
 pub(crate) async fn native(
     state: &AppState,
     context: &ExecutionContext,
@@ -306,42 +387,24 @@ pub(crate) async fn native(
     ) {
         return Err(AppError::Forbidden);
     }
-    let mut selection = selected(state, context).await?;
+    let (mut selection, work, personal) = selected_with_scope(state, context).await?;
     if let Some(selected) = &mut selection {
         selected.context_window_tokens =
             super::catalog::advertised_window(&selected.provider, &selected.model_id).await;
-        let advertised =
-            super::catalog::advertised_reasoning(&selected.provider, &selected.model_id).await;
-        let (saved, turn_text) = if selected.work == "discovery" {
-            let mut conn = state.pool.acquire().await?;
-            let saved =
-                super::reasoning::saved(&mut conn, context.actor_id, selected.personal).await?;
-            let turn_text = if saved.is_none() {
-                match context.conversation_id {
-                    Some(conversation_id) => {
-                        super::reasoning::latest_turn_text(
-                            &mut conn,
-                            context.organization_id,
-                            conversation_id,
-                        )
-                        .await?
-                    }
-                    None => None,
-                }
-            } else {
-                None
-            };
-            (saved, turn_text)
-        } else {
-            (None, None)
-        };
-        let applied =
-            super::reasoning::resolve(selected.work, saved, turn_text.as_deref(), &advertised);
+        let applied = resolve_reasoning(
+            state,
+            context,
+            selected.work,
+            selected.personal,
+            &selected.provider,
+            &selected.model_id,
+        )
+        .await?;
         selected.reasoning_effort = applied.effort;
         selected.max_output_tokens = Some(applied.max_output_tokens);
     }
-    // An agent names its packaged model so the window follows what that model advertises
-    // when no Settings choice applies.
+    // An agent names its packaged model so the window (and reasoning when opt-in) follows
+    // what that model advertises when no Settings choice applies.
     let packaged = &args["model"];
     if selection.is_none()
         && let (Some(provider), Some(model)) =
@@ -350,11 +413,17 @@ pub(crate) async fn native(
         && valid_model(model)
     {
         let window = super::catalog::advertised_window(provider, model).await;
-        let mut response = json!({"selection":null,"contextWindowTokens":window});
-        if args["webSearchCapable"] == true {
-            response["webSearch"] = json!(crate::web_research::builtin_enabled(state).await?);
-        }
-        return Ok(response);
+        let applied = if args["packagedReasoningCapable"] == true {
+            Some(resolve_reasoning(state, context, work, personal, provider, model).await?)
+        } else {
+            None
+        };
+        let web_search = if args["webSearchCapable"] == true {
+            Some(crate::web_research::builtin_enabled(state).await?)
+        } else {
+            None
+        };
+        return Ok(packaged_response(window, applied, web_search));
     }
     let mut response = json!({"selection":selection});
     if args["webSearchCapable"] == true {
@@ -496,5 +565,60 @@ mod hosted_coding_tests {
         assert!(hosted_coding_from(Ok(Some(vertex(true))), || Ok(true)));
         assert!(!hosted_coding_from(Ok(None), || Ok(true)));
         assert!(hosted_coding_from(Ok(None), || Ok(false)));
+    }
+
+    #[test]
+    fn packaged_response_gates_top_level_reasoning_fields() {
+        use super::packaged_response;
+        use crate::provider_models::reasoning::Applied;
+        use serde_json::json;
+
+        // Without opt-in (`applied: None`), older agents never see unknown top-level fields.
+        let legacy = packaged_response(Some(1_048_576), None, Some(false));
+        assert_eq!(
+            legacy,
+            json!({"selection": null, "contextWindowTokens": 1_048_576, "webSearch": false})
+        );
+        assert!(legacy.get("reasoningEffort").is_none());
+        assert!(legacy.get("maxOutputTokens").is_none());
+
+        // With opt-in and an explicit/auto effort, both fields are emitted.
+        let capable = packaged_response(
+            Some(1_048_576),
+            Some(Applied {
+                effort: Some("low".into()),
+                max_output_tokens: 12_288,
+            }),
+            Some(true),
+        );
+        assert_eq!(
+            capable,
+            json!({
+                "selection": null,
+                "contextWindowTokens": 1_048_576,
+                "reasoningEffort": "low",
+                "maxOutputTokens": 12_288,
+                "webSearch": true
+            })
+        );
+
+        // With opt-in and no resolved effort (e.g. model default), only `maxOutputTokens` is emitted.
+        let default_only = packaged_response(
+            Some(1_048_576),
+            Some(Applied {
+                effort: None,
+                max_output_tokens: 32_768,
+            }),
+            None,
+        );
+        assert_eq!(
+            default_only,
+            json!({
+                "selection": null,
+                "contextWindowTokens": 1_048_576,
+                "maxOutputTokens": 32_768
+            })
+        );
+        assert!(default_only.get("reasoningEffort").is_none());
     }
 }
