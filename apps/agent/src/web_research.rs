@@ -63,15 +63,22 @@ pub(crate) async fn call(name: &str, input: &Value) -> anyhow::Result<Value> {
         .await?;
     let status = response.status();
     let bytes = crate::system_relay::read_body(response, 128 * 1024).await?;
-    let value: Value = serde_json::from_slice(&bytes)?;
-    anyhow::ensure!(
-        status.is_success(),
-        "{}",
-        value["error"]
-            .as_str()
-            .unwrap_or("Hamster refused the web request.")
-    );
-    Ok(value)
+    decode_response(status, &bytes)
+}
+
+fn decode_response(status: reqwest::StatusCode, bytes: &[u8]) -> anyhow::Result<Value> {
+    if !status.is_success() {
+        let value = serde_json::from_slice::<Value>(bytes).ok();
+        let message = value.as_ref().and_then(|value| value["error"].as_str()).unwrap_or(
+            if status == reqwest::StatusCode::FORBIDDEN {
+                "Hamster refused the web request. Ask an administrator to check this session's access."
+            } else {
+                "Hamster could not complete the web request."
+            },
+        );
+        anyhow::bail!("{message} (HTTP {status}).");
+    }
+    Ok(serde_json::from_slice(bytes)?)
 }
 
 /// A bounded stdio MCP endpoint used only inside delivery sandboxes.
@@ -189,6 +196,30 @@ mod tests {
     };
     use adam_protocol::ModelMessage;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    #[test]
+    fn relay_http_errors_survive_empty_and_non_json_bodies() {
+        for body in [b"".as_slice(), b"<html>Forbidden</html>".as_slice()] {
+            let error = decode_response(reqwest::StatusCode::FORBIDDEN, body)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("403 Forbidden"), "{error}");
+            assert!(error.contains("check this session's access"), "{error}");
+        }
+        let error = decode_response(
+            reqwest::StatusCode::BAD_REQUEST,
+            br#"{"error":"Use a public HTTPS address."}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("Use a public HTTPS address."));
+        assert!(error.contains("400 Bad Request"));
+        assert_eq!(
+            decode_response(reqwest::StatusCode::OK, br#"{"sources":[]}"#).unwrap(),
+            json!({"sources":[]})
+        );
+        assert!(decode_response(reqwest::StatusCode::OK, b"").is_err());
+    }
 
     #[tokio::test]
     async fn native_search_response_fixtures_keep_citations_and_provider_execution() {
