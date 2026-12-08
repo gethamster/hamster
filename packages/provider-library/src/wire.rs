@@ -4,9 +4,18 @@ use prost_reflect::{DescriptorPool, DynamicMessage};
 use serde_json::Value;
 
 fn descriptor(name: &str) -> Result<prost_reflect::MessageDescriptor, String> {
-    let pool =
-        DescriptorPool::decode(include_bytes!(concat!(env!("OUT_DIR"), "/openshell.bin")).as_ref())
-            .map_err(|_| "Invalid OpenShell protocol.")?;
+    // The embedded protocol is immutable. Re-decoding it on each credential call
+    // adds avoidable latency without making the current provider check fresher.
+    static POOL: std::sync::OnceLock<Result<DescriptorPool, String>> = std::sync::OnceLock::new();
+    let pool = POOL
+        .get_or_init(|| {
+            DescriptorPool::decode(
+                include_bytes!(concat!(env!("OUT_DIR"), "/openshell.bin")).as_ref(),
+            )
+            .map_err(|_| "Invalid OpenShell protocol.".to_owned())
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
     pool.get_message_by_name(&format!("openshell.v1.{name}"))
         .ok_or_else(|| "Unknown OpenShell message.".into())
 }

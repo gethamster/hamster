@@ -8,6 +8,7 @@ import { Textarea } from './components/ui/textarea';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { PanelAddAction } from './components/PanelAddAction';
+import { PillPicker } from './components/PillPicker';
 import { PageTabs } from './components/PageTabs';
 import { SearchInput } from './components/SearchInput';
 import { DetailRow } from './components/DetailRow';
@@ -196,7 +197,7 @@ export function Providers({ scope: fixedScope, embedded = false, onHeaderChange,
         {value:'instance',label:'Entire instance',disabled:busy||signingIn||!!existing&&!existing.reconnect||!data?.canManageInstance},
       ]}/>}/>}
       {selectedMethod.instruction&&<p className="text-sm text-muted-foreground">{selectedMethod.instruction}</p>}
-      {selectedMethod.flow!=='oauth'&&selectedMethod.fields.map(field=><Field key={field.id} label={field.label}>{field.multiline
+      {selectedMethod.flow!=='oauth'&&selectedMethod.fields.map(field=><Field key={field.id} label={field.label}>{field.choices?.length ? <PillPicker variant="field" ariaLabel={field.label} value={values[field.id]??field.defaultValue} onChange={value=>setValues({...values,[field.id]:value})} options={field.choices} disabled={busy||!!existing&&!existing.reconnect}/> : field.multiline
         ? <div className="grid gap-2"><Textarea aria-label={field.label} value={values[field.id]??''} rows={5} spellCheck={false} autoComplete="off" required={field.required} disabled={busy} className="font-mono text-xs" onChange={event=>setValues({...values,[field.id]:event.target.value})}/><Input aria-label="Choose JSON file" type="file" accept=".json,application/json" disabled={busy} onChange={event=>{const file=event.target.files?.[0];if(file){if(file.size>65536){setOversizedFile(field.id);return;}void file.text().then(text=>setValues(current=>({...current,[field.id]:text})));}}}/>{oversizedFile===field.id&&<p role="alert" className="text-sm text-destructive">Choose a JSON file smaller than 64 KiB.</p>}</div>
         : <Input value={values[field.id]??''} type={field.secret?'password':'text'} required={field.required} disabled={busy} readOnly={!!existing&&!existing.reconnect&&!field.secret} maxLength={65536} autoComplete="off" spellCheck={false} onChange={event=>setValues({...values,[field.id]:event.target.value})}/>}</Field>)}
       {signIn&&(saving

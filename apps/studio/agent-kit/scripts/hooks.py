@@ -684,8 +684,10 @@ def fixture_evidence_line(root, names):
         f"is needed. Use {run}, enable its screenshot output, and run the same scenario "
         "on the base and change head. Attach both with side=before/after and "
         "target=change:<changeId> (or pass &media=<beforeId>,<afterId> when raising). "
-        "For Slack Block Kit, attach the rendered payload JSON and a Block Kit preview "
-        "image if the repo has a renderer; otherwise attach the payload. A hand-written "
+        "Show the real pair side by side in one designed evidence page using "
+        f"{KIT_ROOT / 'skills' / SKILL / 'templates' / 'evidence.html'}. "
+        "For Slack Block Kit, summarize the rendered payload JSON and add a Block Kit preview "
+        "image if the repo has a renderer; keep raw JSON optional and collapsed. A hand-written "
         "mockup does not show the changed component. "
     )
 
@@ -726,21 +728,22 @@ def shown(files):
 
 
 def code_evidence_line(root, code, change="<changeId>", missing=True):
-    """The one reminder for a raised change to code with no output attached. It asks; it
+    """The one reminder for a raised change to code with no evidence attached. It asks; it
     never refuses the raise or holds the session."""
     helper = KIT_ROOT / "skills" / SKILL / "scripts" / "media.py"
+    template = KIT_ROOT / "skills" / SKILL / "templates" / "evidence.html"
     context = (
-        f"This branch changes code ({shown(code)}) and is raised as a change, but no output "
-        "of running it is attached. "
+        f"This branch changes code ({shown(code)}) and is raised as a change, but no evidence "
+        "page is attached. "
     ) if missing else ""
     return context + (
-        "Numbers or a pass count in the description are not "
-        "evidence: attach the output they came from (the test run, the benchmark, the log or "
-        "the response). For a runtime boundary, exercise the real local path with the "
-        "existing test or smoke fixture, and attach the raw output at the change's head. "
-        f"Save it to a file under {WORK_DIR}/{MEDIA_DIR}/ (never committed), run "
-        f"`python3 {shlex.quote(str(helper))} text <file> --caption "
-        "\"<the command>\"`, and create the item it describes with "
+        f"Copy {shlex.quote(str(template))} under {WORK_DIR}/{MEDIA_DIR}/ (never committed). "
+        "Attach one designed evidence page: a short headline of what changed, measured "
+        "numbers in a chart or table, and real before/after screenshots side by side when UI changed. "
+        "Keep raw logs optional and collapsed at the bottom, never the main evidence. "
+        "For a runtime boundary, exercise the real local path with the existing test or smoke fixture. "
+        "Name the exact command, tested revision, and limits on the page. "
+        f"Run `python3 {shlex.quote(str(helper))} describe <page.html>` and create the item it describes with "
         f"target=change:{change}. {external_evidence_line(root)}"
     )
 

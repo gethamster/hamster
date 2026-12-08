@@ -34,6 +34,8 @@ pub async fn keep_status_facts(state: AppState) {
 pub(crate) mod status;
 pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
+mod project_routing;
+pub(crate) use project_routing::for_source as delegated_source_context;
 mod proof_rotation;
 mod recovery;
 pub(crate) mod resume;
@@ -1823,33 +1825,9 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
         .await?;
     let Some(row) = row else {
         // Outside thread work, thread-environment operations are not offered.
-        context.capabilities.retain(|c| {
-            !matches!(
-                c.as_str(),
-                "team.workspace"
-                    | "team.suspend"
-                    | "team.preview"
-                    | "team.coding"
-                    | "team.validation"
-                    | "team.code_checkpoint"
-                    | "team.code_checkpoint.read"
-                    | "team.source.list"
-                    | "team.source.checkout"
-                    | "team.source.authorize_remote"
-                    | "team.source.submit"
-                    | "team.delivery_screenshot"
-                    | "team.media"
-                    | "team.comment"
-                    | "team.knowledge"
-                    | "team.knowledge.used"
-                    | "team.knowledge.read"
-                    | "team.knowledge.search"
-                    | "terminology.check"
-                    | "team.progress"
-                    | "team.complete"
-                    | "team.question"
-            )
-        });
+        context
+            .capabilities
+            .retain(|c| !crate::intelligence::THREAD_ONLY_CAPABILITIES.contains(&c.as_str()));
         return Ok(());
     };
     let grant =
@@ -2280,7 +2258,12 @@ async fn delegated(state: &AppState, context: &ExecutionContext) -> AppResult<Va
     threads.truncate(DELEGATED_LIMIT as usize);
     let mut statuses = Vec::with_capacity(threads.len());
     for thread in threads {
-        match status(state, context.actor_id, context.organization_id, thread).await {
+        let visible = async {
+            let (state, context) = project_routing::for_thread(state, context, thread).await?;
+            status(&state, context.actor_id, context.organization_id, thread).await
+        }
+        .await;
+        match visible {
             Ok(status) => statuses.push(status),
             Err(AppError::Forbidden | AppError::NotFound) => {}
             Err(error) => return Err(error),
@@ -2306,6 +2289,10 @@ pub(crate) async fn stop_native(
     if managed {
         return Err(AppError::Forbidden);
     }
+    let (routed_state, routed_context) =
+        project_routing::for_thread(state, context, thread).await?;
+    let state = &routed_state;
+    let context = &routed_context;
     if let Some(grant_id) = context.external_grant_id {
         let project = context.project_id.ok_or(AppError::Forbidden)?;
         let grant = agent_access::active_grant(state, grant_id, project).await?;
@@ -2370,6 +2357,10 @@ async fn admit_native_message(
     if managed {
         return Err(AppError::Forbidden);
     }
+    let (routed_state, routed_context) =
+        project_routing::for_thread(state, context, thread).await?;
+    let state = &routed_state;
+    let context = &routed_context;
     if let Some(grant_id) = context.external_grant_id {
         let project = context.project_id.ok_or(AppError::Forbidden)?;
         let grant = agent_access::active_grant(state, grant_id, project).await?;
@@ -2442,6 +2433,10 @@ async fn admit_native_retry(
     if managed {
         return Err(AppError::Forbidden);
     }
+    let (routed_state, routed_context) =
+        project_routing::for_thread(state, context, thread).await?;
+    let state = &routed_state;
+    let context = &routed_context;
     if let Some(grant_id) = context.external_grant_id {
         let project = context.project_id.ok_or(AppError::Forbidden)?;
         let grant = agent_access::active_grant(state, grant_id, project).await?;
@@ -2644,6 +2639,10 @@ async fn admit_native_answer(
     if managed {
         return Err(AppError::Forbidden);
     }
+    let (routed_state, routed_context) =
+        project_routing::for_thread(state, context, thread).await?;
+    let state = &routed_state;
+    let context = &routed_context;
     if let Some(grant_id) = context.external_grant_id {
         let project = context.project_id.ok_or(AppError::Forbidden)?;
         let grant = agent_access::active_grant(state, grant_id, project).await?;
@@ -2707,6 +2706,16 @@ pub(crate) async fn delegate(
     context: &ExecutionContext,
     args: &Value,
 ) -> AppResult<Value> {
+    let answer_project = context.project_id;
+    // Answering in a channel's default project does not choose where its code work belongs.
+    // Resolve before overlap, scope publication or thread creation, under the same member.
+    let (routed_state, routed_context) =
+        match project_routing::resolve(state, context, args).await? {
+            project_routing::Resolution::Ready(state, context) => (state, context),
+            project_routing::Resolution::Clarify(receipt) => return Ok(receipt),
+        };
+    let state = &routed_state;
+    let context = &routed_context;
     // `followsFrom` (studio-agent-api L14): the thread this new one follows from, such as a Closed
     // thread whose new work starts here (decision 3b0dca1d). Checked before any thread starts.
     let follows_from: Option<Uuid> = match args.get("followsFrom").filter(|v| !v.is_null()) {
@@ -2749,6 +2758,16 @@ pub(crate) async fn delegate(
         }
     }
     let mut receipt = delegate_thread(state, context, args).await?;
+    if context.project_id != answer_project {
+        let name: String =
+            sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
+                .bind(context.project_id)
+                .bind(context.organization_id)
+                .fetch_one(&state.pool)
+                .await?;
+        receipt["project"] = json!({"id":context.project_id,"name":name});
+    }
+
     if let (Some(from), Some(thread)) = (
         follows_from,
         receipt["threadId"]
@@ -2857,7 +2876,7 @@ async fn delegate_thread(
             }
         }
     };
-    // The thread starts in the conversation's project, which the connection must cover.
+    // Delivery uses the resolved project; the conversation keeps its original project.
     let project = context.project_id.ok_or(AppError::Forbidden)?;
     let grant = agent_access::active_grant(state, grant_id, project).await?;
     if grant.actor_id != context.actor_id || grant.org_id != context.organization_id {

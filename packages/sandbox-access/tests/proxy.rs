@@ -565,6 +565,7 @@ pub(crate) async fn fixture() -> Fixture {
         github_apps: Default::default(),
         device_flows: Default::default(),
         drain: Default::default(),
+        provider_credentials: Default::default(),
     };
     Fixture {
         app,

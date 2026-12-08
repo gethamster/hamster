@@ -876,6 +876,9 @@ impl Owner {
         generation: &Value,
         result: Result<()>,
     ) -> Option<(&'static str, Option<String>)> {
+        if self.backoff.stopped_after_losses(subject) {
+            return Some(("startup_failed", None));
+        }
         let Err(error) = result else {
             self.backoff.succeeded(subject);
             return None;
@@ -1324,7 +1327,7 @@ impl Owner {
                     });
                 // The desired provider state a failing refresh is paced on.
                 let desired = format!("{}:{revision:?}", env["providerRevision"]);
-                let quiet = self.quiet(&key, env);
+                let quiet = self.quiet(&key);
                 let checked = self
                     .check(&key, generation, quiet, env["applicationRevision"].as_str())
                     .await;

@@ -465,7 +465,11 @@ fn take_selected_output(request: &mut ModelRequest) -> Option<u64> {
     ) && let Some(provider) = selected.get("webSearch").and_then(Value::as_str)
         && let Some(tool) = crate::web_research::native_tool(provider, true)
     {
-        request.tools.retain(|tool| !matches!(tool, adam::model::ToolSpec::Function { name, .. } if name == "search_web"));
+        // OpenRouter's server tool has a different name on the wire. Keep the
+        // ordinary function as an explicit, query-driven fallback for its models.
+        if provider != "openrouter" {
+            request.tools.retain(|tool| !matches!(tool, adam::model::ToolSpec::Function { name, .. } if name == "search_web"));
+        }
         request.tools.push(tool);
     }
     selected.get(OUTPUT_OPTION)?.as_u64()
@@ -766,6 +770,8 @@ pub(crate) async fn stream(
     if !matches!(
         model.provider(),
         "openai.responses"
+            | "openai.chat"
+            | "openai-compatible.responses"
             | "anthropic.messages"
             | "google.vertex.chat"
             | "openrouter.chat"
@@ -894,10 +900,15 @@ async fn reserve_and_send_with(
     bytes: &[u8],
     reservation: Reservation<'_>,
 ) -> Result<ModelStream, Attempt> {
+    let provider = if model.provider() == "openai-compatible.responses" {
+        "openai.responses"
+    } else {
+        model.provider()
+    };
     let mut observation =
-        crate::telemetry::inference::Observation::new(model.provider(), model.model_id(), scope);
+        crate::telemetry::inference::Observation::new(provider, model.model_id(), scope);
     let call = uuid::Uuid::new_v4().to_string();
-    let mut args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":requested_output_tokens(request)});
+    let mut args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(bytes)),"provider":provider,"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":requested_output_tokens(request)});
     let client = config.client.clone();
     let reserved = match reservation {
         Reservation::Turn => budgets::execute("budget.reserve", args)
@@ -924,7 +935,7 @@ async fn reserve_and_send_with(
     let auth = ModelAuth::Source(Arc::new(PermitSource(receipt.call_permit)));
     let traceparent = observation.traceparent();
     let remote: SharedModel = match model.provider() {
-        "openrouter.chat" | "tuara.chat" => {
+        "openrouter.chat" | "tuara.chat" | "openai.chat" => {
             let provider = model.provider().trim_end_matches(".chat");
             let mut remote = OpenAiChatModel::new(model.model_id(), auth)
                 .with_provider(model.provider(), provider)
@@ -939,11 +950,14 @@ async fn reserve_and_send_with(
             }
             Arc::new(remote)
         }
-        "openai.responses" => {
+        "openai.responses" | "openai-compatible.responses" => {
             let mut remote = OpenAiResponsesModel::new(model.model_id(), auth)
                 .with_base_url(format!("{}/openai/v1", config.url))
                 .with_http_client(client)
                 .with_header("traceparent", traceparent.clone());
+            if model.provider() == "openai-compatible.responses" {
+                remote = remote.with_header("x-model-endpoint-capable", "1");
+            }
             if !config.service.is_empty() {
                 remote = remote.with_header(
                     "x-model-service-authorization",
@@ -1099,8 +1113,8 @@ mod tests {
             assert!(request.provider_options.is_none());
             assert_eq!(
                 request.tools.len(),
-                1,
-                "native search replaces the function"
+                if provider == "openrouter" { 2 } else { 1 },
+                "OpenRouter retains an executable function fallback"
             );
             let body = match provider {
                 "anthropic" => AnthropicModel::new("claude-test", "unused")
@@ -1113,10 +1127,12 @@ mod tests {
                     .build_body(&request)
                     .unwrap(),
             };
-            assert_eq!(body["tools"][0]["type"], wire_type);
+            let native_index = usize::from(provider == "openrouter");
+            assert_eq!(body["tools"][native_index]["type"], wire_type);
             if provider == "openrouter" {
+                assert_eq!(body["tools"][0]["function"]["name"], "search_web");
                 assert_eq!(
-                    body["tools"][0]["parameters"],
+                    body["tools"][native_index]["parameters"],
                     json!({"engine":"exa","max_results":10,"max_characters":1000,"max_uses":20})
                 );
             }

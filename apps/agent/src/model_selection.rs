@@ -22,6 +22,7 @@ struct Selection {
     /// The base URL of a provider whose endpoint comes from its connection
     /// (`openai-compatible`), as this sandbox reaches it.
     base_url: Option<String>,
+    transport: Option<String>,
     /// What the selected model advertises; absent when nothing advertises one.
     context_window_tokens: Option<u64>,
     /// The reasoning level Settings asks of this model; absent keeps the model's own default.
@@ -38,6 +39,68 @@ struct Response {
     /// What the packaged model advertises when no Settings choice applies.
     #[serde(default)]
     context_window_tokens: Option<u64>,
+    /// The reasoning level Studio resolved for the packaged model when no Settings choice applies.
+    #[serde(default)]
+    reasoning_effort: Option<String>,
+    /// The output one call asks for on the packaged model, sized for the reasoning level in effect.
+    #[serde(default)]
+    max_output_tokens: Option<u64>,
+}
+
+/// Resolve a search only when Automatic and the current OpenRouter selection
+/// authorize it. Other settings keep Studio's existing search implementation.
+pub(crate) struct WebSearchModel {
+    pub model: SharedModel,
+    pub output: u64,
+    pub reasoning: Option<adam::Reasoning>,
+}
+
+pub(crate) async fn openrouter_search_model(
+    client: &crate::client::StudioClient,
+) -> anyhow::Result<Option<WebSearchModel>> {
+    let packaged = ExecutionConfig::from_env()?;
+    let response: Response = serde_json::from_value(
+        client
+            .execute(
+                "model.selection",
+                json!({
+                    "role":role(crate::minion::thread_minion()),
+                    "model":{"provider":packaged.provider.name(),"modelId":packaged.model_id},
+                    "webSearchCapable":true,"endpointCapable":true
+                }),
+            )
+            .await?,
+    )?;
+    if !response.web_search {
+        return Ok(None);
+    }
+    let (provider, model, output, reasoning) = match response.selection {
+        Some(selection) => (
+            selection.provider,
+            selection.model_id,
+            selection_output_tokens(selection.max_output_tokens).unwrap_or(16_384),
+            selection_reasoning(selection.reasoning_effort.as_deref()),
+        ),
+        None => (
+            packaged.provider.name().into(),
+            packaged.model_id,
+            16_384,
+            None,
+        ),
+    };
+    if provider != "openrouter" {
+        return Ok(None);
+    }
+    let config = ExecutionConfig::parse("studio", &provider, Some(&model))?;
+    let AgentModel::Static(StaticModel::Instance(instance)) = config.definition("Web search").model
+    else {
+        anyhow::bail!("The selected search model is unavailable.");
+    };
+    Ok(Some(WebSearchModel {
+        model: crate::budgets::wrap(attached_model(&instance)?),
+        output,
+        reasoning,
+    }))
 }
 
 pub(crate) fn definition(
@@ -91,12 +154,18 @@ async fn resolve(
         client
             .execute(
                 "model.selection",
-                json!({"role":role,"model":packaged,"webSearchCapable":true}),
+                json!({
+                    "role": role,
+                    "model": packaged,
+                    "webSearchCapable": true,
+                    "packagedReasoningCapable": true,
+                    "endpointCapable": true,
+                }),
             )
             .await?,
     )?;
     let Some(selection) = response.selection else {
-        let mut chosen = with_advertised_window(fallback, response.context_window_tokens);
+        let mut chosen = with_packaged_selection(fallback, &response);
         crate::model_broker::select_web_search(
             &mut chosen,
             packaged["provider"].as_str().unwrap_or(""),
@@ -185,7 +254,7 @@ fn compatible_selection(
         model_id: selection.model_id.clone(),
         base_url: Some(base_url.into()),
         api_key_env: Some("OPENAI_API_KEY".into()),
-        api: Some(ModelApi::ChatCompletions),
+        api: Some(compatible_api(selection)?),
         provider_options: None,
     });
     let mut chosen = selected(model, window, fallback);
@@ -194,6 +263,40 @@ fn compatible_selection(
         crate::model_broker::ask_for_output(&mut chosen, tokens);
     }
     Ok(chosen)
+}
+
+fn compatible_api(selection: &Selection) -> anyhow::Result<ModelApi> {
+    match selection.transport.as_deref().unwrap_or("chat") {
+        "chat" => Ok(ModelApi::ChatCompletions),
+        "responses" => Ok(ModelApi::Responses),
+        _ => anyhow::bail!(
+            "The selected endpoint uses an unsupported API. Reconnect it in Settings."
+        ),
+    }
+}
+
+/// A host-only descriptor distinguishes customer Responses calls from fixed OpenAI.
+/// The broker still reserves the canonical wire provider, with an explicit capability.
+struct EndpointResponses(SharedModel);
+impl adam::model::LanguageModel for EndpointResponses {
+    fn provider(&self) -> &str {
+        "openai-compatible.responses"
+    }
+    fn model_id(&self) -> &str {
+        self.0.model_id()
+    }
+    fn stream(
+        &self,
+        request: adam::model::ModelRequest,
+    ) -> adam::BoxFuture<'_, ModelResult<adam::model::ModelStream>> {
+        self.0.stream(request)
+    }
+    fn verified_terminal_usage(
+        &self,
+        part: &adam::model::ModelStreamPart,
+    ) -> Option<adam::model::ModelUsage> {
+        self.0.verified_terminal_usage(part)
+    }
 }
 
 /// The model a built-in coding session calls on the Delivery route
@@ -222,7 +325,7 @@ pub(crate) fn coding_model(selection: &serde_json::Value) -> anyhow::Result<Shar
         "anthropic" => ("anthropic", ModelApi::Messages, None),
         _ => (
             "openai",
-            ModelApi::ChatCompletions,
+            compatible_api(&selection)?,
             Some(
                 selection
                     .base_url
@@ -318,6 +421,19 @@ fn with_advertised_window(fallback: ModelSelection, advertised: Option<u64>) -> 
     }
 }
 
+/// Applies Studio's advertised window, reasoning level, and output allowance for a packaged
+/// model when no Settings model choice applies.
+fn with_packaged_selection(fallback: ModelSelection, response: &Response) -> ModelSelection {
+    let mut chosen = with_advertised_window(fallback, response.context_window_tokens);
+    if let Some(reasoning) = selection_reasoning(response.reasoning_effort.as_deref()) {
+        chosen.reasoning = Some(reasoning);
+    }
+    if let Some(tokens) = selection_output_tokens(response.max_output_tokens) {
+        crate::model_broker::ask_for_output(&mut chosen, tokens);
+    }
+    chosen
+}
+
 /// Resolve only exact attached provider descriptors, never arbitrary endpoints or saved logins.
 // Preserve the upstream structured ModelError at the provider boundary.
 #[allow(clippy::result_large_err)]
@@ -331,13 +447,16 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
         return codex::attached_model(instance);
     }
     let compatible = instance.provider == "openai"
-        && instance.api == Some(ModelApi::ChatCompletions)
+        && matches!(
+            instance.api,
+            Some(ModelApi::ChatCompletions | ModelApi::Responses)
+        )
         && instance
             .base_url
             .as_deref()
             .is_some_and(compatible_base_url);
     let (key, api) = match instance.provider.as_str() {
-        "openai" if compatible => ("OPENAI_API_KEY", ModelApi::ChatCompletions),
+        "openai" if compatible => ("OPENAI_API_KEY", instance.api.expect("compatible API")),
         "openrouter" => ("OPENROUTER_API_KEY", ModelApi::ChatCompletions),
         "tuara" => ("TUARA_API_KEY", ModelApi::ChatCompletions),
         "openai" => ("OPENAI_API_KEY", ModelApi::Responses),
@@ -351,11 +470,6 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
     {
         return Err(ModelError::config(
             "Selected provider descriptor does not match its attached transport.",
-        ));
-    }
-    if compatible && crate::model_broker::enabled() {
-        return Err(ModelError::config(
-            "The hosted transport does not support this selected provider.",
         ));
     }
     let auth = if crate::model_broker::enabled() {
@@ -381,6 +495,17 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
                     .with_base_url(base)
                     .with_provider(format!("{}.chat", instance.provider), &instance.provider),
             )
+        }
+        "openai" if compatible && api == ModelApi::Responses => {
+            let model: SharedModel = Arc::new(
+                OpenAiResponsesModel::new(&instance.model_id, auth)
+                    .with_base_url(instance.base_url.as_deref().unwrap_or_default()),
+            );
+            if crate::model_broker::enabled() {
+                Arc::new(EndpointResponses(model))
+            } else {
+                model
+            }
         }
         "openai" if compatible => Arc::new(
             OpenAiChatModel::new(&instance.model_id, auth)
@@ -518,6 +643,26 @@ mod advertised_window_tests {
     }
 
     #[test]
+    fn compatible_responses_keeps_the_selected_transport_and_endpoint() {
+        let mut selection: Selection = serde_json::from_value(json!({
+            "provider":"openai-compatible", "modelId":"customer-model", "transport":"responses",
+            "baseUrl":"https://models.example/v1"
+        }))
+        .unwrap();
+        let chosen = compatible_selection(&selection, &packaged()).unwrap();
+        let StaticModel::Instance(instance) = chosen.model else {
+            panic!("explicit descriptor")
+        };
+        assert_eq!(instance.api, Some(ModelApi::Responses));
+        assert_eq!(
+            instance.base_url.as_deref(),
+            Some("https://models.example/v1")
+        );
+        selection.transport = Some("unknown".into());
+        assert!(compatible_selection(&selection, &packaged()).is_err());
+    }
+
+    #[test]
     fn packaged_model_uses_its_advertised_window() {
         let selection = with_advertised_window(packaged(), Some(1_048_576));
         assert_eq!(selection.model_context_window_tokens, Some(1_048_576));
@@ -567,5 +712,31 @@ mod advertised_window_tests {
         }}))
         .unwrap();
         assert!(selected.selection.unwrap().context_window_tokens.is_none());
+    }
+
+    #[test]
+    fn packaged_selection_applies_reasoning_and_output_tokens_when_present() {
+        let with_reasoning: Response = serde_json::from_value(json!({
+            "selection": null,
+            "contextWindowTokens": 1_048_576,
+            "reasoningEffort": "low",
+            "maxOutputTokens": 12_288
+        }))
+        .unwrap();
+        let chosen = with_packaged_selection(packaged(), &with_reasoning);
+        assert_eq!(chosen.model_context_window_tokens, Some(1_048_576));
+        assert_eq!(chosen.reasoning, Some(adam::Reasoning::Low));
+        assert!(chosen.model_options.is_some());
+
+        // Older Studio omitting reasoning fields keeps the packaged fallback intact.
+        let legacy: Response = serde_json::from_value(json!({
+            "selection": null,
+            "contextWindowTokens": 1_048_576
+        }))
+        .unwrap();
+        let fallback_chosen = with_packaged_selection(packaged(), &legacy);
+        assert_eq!(fallback_chosen.model_context_window_tokens, Some(1_048_576));
+        assert_eq!(fallback_chosen.reasoning, None);
+        assert!(fallback_chosen.model_options.is_none());
     }
 }

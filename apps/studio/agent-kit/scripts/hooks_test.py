@@ -648,8 +648,11 @@ class WorkFileTest(Base):
         self.write("server/src/lib.rs")
         reason = self.run_hook("stop")["reason"]
         self.assertIn("changes code (server/src/lib.rs)", reason)
-        self.assertIn("Numbers or a pass count in the description are not evidence", reason)
-        self.assertIn("media.py text <file>", reason)
+        self.assertIn("Attach one designed evidence page", reason)
+        self.assertIn("media.py describe <page.html>", reason)
+        self.assertIn("templates/evidence.html", reason)
+        self.assertIn("raw logs optional and collapsed", reason)
+        self.assertNotIn("media.py text", reason)
         self.assertIsNone(self.run_hook("stop"))
         # Evidence on the change, or a stated reason, answers it; so does not being raised.
         self.raised_work_file(media="evidence-on-change: yes")
@@ -708,17 +711,17 @@ class WorkFileTest(Base):
         text = out["hookSpecificOutput"]["additionalContext"]
         for expected in ("evidence check is blocked", "headless Chromium",
                          "cd web && node tests/web-search-settings.browser.mjs",
-                         "rendered payload JSON", "Block Kit preview", "raw output",
-                         "media.py text <file>", "GitHub.com", "hosted tenant"):
+                         "rendered payload JSON", "Block Kit preview", "raw logs optional and collapsed",
+                         "media.py describe <page.html>", "GitHub.com", "hosted tenant"):
             self.assertIn(expected, text)
         self.assertIsNone(self.raise_call("&media=mockup", reply=wrapped))
 
     def test_blocked_backend_raise_and_local_excuses_still_prompt(self):
         self.raised_work_file(media="live-check-blocked: no running local Studio stack")
         self.write("server/src/lib.rs")
-        self.assertIn("raw output", self.run_hook("stop")["reason"])
+        self.assertIn("raw logs optional and collapsed", self.run_hook("stop")["reason"])
         out = self.raise_call(reply={"evidenceCheck": {"state": "blocked"}})
-        self.assertIn("raw output", out["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("raw logs optional and collapsed", out["hookSpecificOutput"]["additionalContext"])
 
     def test_named_external_exception_preserves_developer_media_opt_out(self):
         self.raised_work_file(media="media: no")

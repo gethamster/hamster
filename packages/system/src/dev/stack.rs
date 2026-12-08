@@ -304,6 +304,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<C
         ]);
     }
     for name in model_settings.into_iter().chain([
+        "STUDIO_OPENAI_COMPATIBLE_ENDPOINTS",
         "STUDIO_BACKEND_CREDENTIALS_JSON",
         "STUDIO_PROJECT_SECRETS_GCLOUD",
         "STUDIO_PROJECT_SECRETS_PROJECT",

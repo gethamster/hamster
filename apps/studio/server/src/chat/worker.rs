@@ -2013,6 +2013,9 @@ fn failed_ask(error: &Value) -> String {
     };
     // A reply in the thread is the next message, so it is the step when one can help.
     let next = match sentence("next") {
+        _ if failure["code"] == "workflow_execution_failed" && failure["retryable"] == true => {
+            "Reply in this thread to continue from the saved conversation."
+        }
         _ if failure["retryable"] == true => "Reply in this thread to continue it.",
         Some(next) => next,
         None => "Replying again will not help until that is fixed.",
@@ -3140,6 +3143,24 @@ fn questions(result: &Value, origin: &str) -> String {
 #[cfg(test)]
 pub(in crate::chat) mod tests {
     use super::bridge_key;
+
+    #[test]
+    fn a_crashed_chief_keeps_recovery_in_the_slack_thread() {
+        let failure = studio_core::turn_failure::TurnFailure::from_event(&serde_json::json!({
+            "type":"session.failed", "data":{
+                "code":"WORKFLOW_EXECUTION_FAILED",
+                "message":"The prior Session usage handoff could not be verified.",
+                "details":{"errorId":"9de8bf72-f777-4167-803b-000aaf8cf7ff"}
+            }
+        }))
+        .unwrap();
+        let text = super::failed_ask(&serde_json::json!({"failure":failure.to_json()}));
+        println!("Slack restart failure replay: {text}");
+        assert_eq!(
+            text,
+            "Chief could not finish this ask. Chief's conversation stopped unexpectedly. Reply in this thread to continue from the saved conversation. Error `9de8bf72-f777-4167-803b-000aaf8cf7ff`."
+        );
+    }
 
     /// A failed ask names what failed, the step, and the error id; a failure a reply cannot
     /// fix does not invite one.

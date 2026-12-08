@@ -25,6 +25,7 @@ subtle = "2"
 system-model-federation = { path = "../../apps/agent/extensions/model-federation" }
 system-service-lifecycle = { path = "../../apps/agent/extensions/service-lifecycle" }
 system-otlp-export = { path = "../../apps/agent/extensions/otlp-export" }
+system-provider-library = { path = "../provider-library" }
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 tracing = "0.1"

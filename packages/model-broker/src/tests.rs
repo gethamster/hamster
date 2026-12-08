@@ -331,6 +331,206 @@ use sha2::Digest;
 pub(crate) const TERMINAL: &str = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n";
 
 #[tokio::test]
+async fn compatible_endpoint_streams_chat_and_responses_and_settles_customer_usage() {
+    for chat in [true, false] {
+        let mut f = Fixture::new().await;
+        only_tenant(&mut f.broker).binding.allow_loopback_endpoints = true;
+        let mut lease = f.lease();
+        lease["provider_credential"] = json!("endpoint-only-key");
+        lease["provider_endpoint"] = json!(format!("{}/v1", f.upstream.uri()));
+        let mut request = f.request();
+        request
+            .headers_mut()
+            .insert("x-model-endpoint-capable", "1".parse().unwrap());
+        let (path, body) = if chat {
+            lease["provider"] = json!("openai.chat");
+            *request.uri_mut() = "/openai/v1/chat/completions".parse().unwrap();
+            *request.body_mut() = Body::from(json!({"model":"gpt-test","messages":[{"role":"user","content":"hello"}],"stream":true,"max_completion_tokens":12,"stream_options":{"include_usage":true}}).to_string());
+            (
+                "/v1/chat/completions",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n",
+            )
+        } else {
+            ("/v1/responses", TERMINAL)
+        };
+        f.claim(lease).await;
+        f.completion().await;
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path(path))
+            .and(header("authorization", "Bearer endpoint-only-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .expect(1)
+            .mount(&f.upstream)
+            .await;
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(to_bytes(response.into_body(), 8192).await.unwrap(), body);
+        let receipt = f.receipt().await;
+        assert_eq!(receipt["outcome"], "completed");
+        assert_eq!(receipt["input_tokens"], 2);
+        assert_eq!(receipt["output_tokens"], 3);
+        let requests = f.upstream.received_requests().await.unwrap();
+        assert!(
+            requests[0]
+                .headers
+                .get("x-model-service-authorization")
+                .is_none()
+        );
+        assert!(
+            requests[0]
+                .headers
+                .get("x-model-endpoint-capable")
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn hosted_endpoint_cannot_reach_loopback_and_settles_without_sending() {
+    let f = Fixture::new().await;
+    let mut lease = f.lease();
+    lease["provider_credential"] = json!("endpoint-only-key");
+    lease["provider_endpoint"] = json!(format!("{}/v1", f.upstream.uri()));
+    f.claim(lease).await;
+    f.completion().await;
+    let mut request = f.request();
+    request
+        .headers_mut()
+        .insert("x-model-endpoint-capable", "1".parse().unwrap());
+    let response = f.broker.clone().router().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(f.receipt().await["outcome"], "failed");
+    assert!(f.upstream.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn endpoint_capabilities_require_the_tenants_studio_authority() {
+    let f = Fixture::new().await;
+    for (token, status) in [
+        ("wrong", StatusCode::UNAUTHORIZED),
+        ("authority-only", StatusCode::OK),
+    ] {
+        let response = f
+            .broker
+            .clone()
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/capabilities")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        if status == StatusCode::OK {
+            let value: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            assert_eq!(
+                value["openaiCompatible"]["transports"],
+                json!(["chat", "responses"])
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn endpoint_models_are_bounded_and_redirects_never_forward_the_key() {
+    let mut f = Fixture::new().await;
+    only_tenant(&mut f.broker).binding.allow_loopback_endpoints = true;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", "Bearer endpoint-key"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data":[{"id":"local/model:1"},{"id":"bad model"}]})),
+        )
+        .expect(1)
+        .mount(&f.upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/redirect/models"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/stolen", f.studio.uri())),
+        )
+        .expect(1)
+        .mount(&f.upstream)
+        .await;
+    for base in ["v1", "redirect"] {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/endpoints/models")
+            .header("authorization", "Bearer authority-only")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"base_url":format!("{}/{base}", f.upstream.uri()),"api_key":"endpoint-key"})
+                    .to_string(),
+            ))
+            .unwrap();
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            if base == "v1" {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_GATEWAY
+            }
+        );
+        if base == "v1" {
+            let value: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            assert_eq!(
+                value,
+                json!({"models":[{"id":"local/model:1","name":"local/model:1"}]})
+            );
+        }
+    }
+    assert!(f.studio.received_requests().await.unwrap().is_empty());
+}
+
+#[test]
+fn endpoint_configuration_keeps_models_and_credentials_bound_to_the_tenant() {
+    let authority = std::path::Path::new("/run/studio-authority");
+    let key = std::path::Path::new("/run/endpoint-key");
+    let mut value = config_value(authority);
+    value["tenants"][0]["connections"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("federation");
+    value["tenants"][0]["connections"][0]["endpoint"] =
+        json!({"base_url":"https://models.example/v1","api_key_file":key,"transport":"chat"});
+    let config = config::Config::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+    assert!(config.authority_files().contains(key));
+    let authorities = [
+        (
+            authority.to_owned(),
+            Ok(zeroize::Zeroizing::new(
+                "studio-authority-for-endpoint-tests".into(),
+            )),
+        ),
+        (
+            key.to_owned(),
+            Ok(zeroize::Zeroizing::new("endpoint-key".into())),
+        ),
+    ]
+    .into();
+    let checked = config.validate(&authorities, None).unwrap();
+    assert!(checked.skipped.is_empty());
+    let connection = &checked.bindings[0].connections[0];
+    assert!(!connection.platform_funded);
+    assert_eq!(connection.route, "openai.chat");
+    assert_eq!(connection.models, ["gpt-test"]);
+    assert_eq!(
+        connection.endpoint,
+        "https://models.example/v1/chat/completions"
+    );
+}
+
+#[tokio::test]
 async fn native_search_requires_studios_permission_before_provider_dispatch() {
     for enabled in [false, true] {
         let f = Fixture::new().await;
@@ -398,6 +598,7 @@ async fn real_http_flow_claims_once_strips_credentials_and_settles_verified_usag
     assert_eq!(claim["permit"], "opaque-permit");
     // An ordinary call keeps the old claim shape for Studio releases without web support.
     assert!(claim.get("web_search_capable").is_none());
+    assert!(claim.get("endpoint_capable").is_none());
     assert_eq!(claim["wire_sha256"].as_str().unwrap().len(), 64);
     assert_eq!(receipt["outcome"], "completed");
     assert_eq!(receipt["input_tokens"], 2);
@@ -1530,6 +1731,77 @@ fn chat_requests_are_stateless_capped_and_meter_terminal_usage() {
     assert!(usage.receipt().is_none());
     usage.push(b"data: [DONE]\n\n", "openrouter.chat").unwrap();
     assert_eq!(usage.receipt(), Some((4, 2)));
+}
+
+#[tokio::test]
+async fn openrouter_search_with_an_instance_connection_reaches_the_provider() {
+    for enabled in [false, true] {
+        let mut fixture = Fixture::new().await;
+        let tenant = only_tenant(&mut fixture.broker);
+        let connection = &mut tenant.binding.connections[0];
+        connection.route = "openrouter.chat";
+        connection.models = vec!["particle-ai/particle-1".into()];
+        tenant.sources[0] = Arc::new(config::CredentialSource::Selected(
+            contract::ProviderCredential("test-provider-token".into()),
+        ));
+        let mut lease = fixture.lease();
+        lease["provider"] = json!("openrouter.chat");
+        lease["model_id"] = json!("particle-ai/particle-1");
+        lease["web_search"] = json!(enabled);
+        fixture.claim(lease).await;
+        fixture.completion().await;
+        let terminal = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"server_tool_use_details\":{\"web_search_requests\":1}}}\n\ndata: [DONE]\n\n";
+        fixture.upstream(terminal).await;
+        let tool = json!({"type":"openrouter:web_search","parameters":{"engine":"exa","max_results":10,"max_characters":1000,"max_uses":20}});
+        let body = json!({"model":"particle-ai/particle-1","messages":[{"role":"user","content":"Search the web for the latest stable Rust release"}],"tools":[tool],"stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":12});
+        let request = Request::post("/openrouter/v1/chat/completions")
+            .header("authorization", "Bearer opaque-permit")
+            .header(
+                "x-model-service-authorization",
+                format!("Bearer {}", "a".repeat(64)),
+            )
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = fixture
+            .broker
+            .clone()
+            .router()
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            if enabled {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+        let returned = to_bytes(response.into_body(), 4096).await.unwrap();
+        let receipt = fixture.receipt().await;
+        let upstream = fixture.upstream.received_requests().await.unwrap();
+        assert_eq!(upstream.len(), usize::from(enabled));
+        if enabled {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&upstream[0].body).unwrap(),
+                body
+            );
+            assert_eq!(returned.as_ref(), terminal.as_bytes());
+            assert_eq!(receipt["outcome"], "completed");
+        }
+        let requests = fixture.studio.received_requests().await.unwrap();
+        let claim = requests
+            .iter()
+            .find(|r| r.url.path() == "/internal/models/claim")
+            .unwrap();
+        let claim: serde_json::Value = serde_json::from_slice(&claim.body).unwrap();
+        assert_eq!(claim["web_search_capable"], true);
+        println!(
+            "OpenRouter instance connection: web_search={enabled}, provider requests={}, search declaration and response preserved",
+            upstream.len()
+        );
+    }
 }
 
 #[tokio::test]
