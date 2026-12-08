@@ -16,7 +16,7 @@ that adds the repository's own rules) and runs these hooks from its own
 
 | Path | What it is |
 |---|---|
-| `skills/hamster-oss/` | The generic skill: `SKILL.md`, `references/` (setup, notes, claims, media, thread-writing, pre-raise-review), `scripts/media.py` (describes a screenshot before it is shared, and turns raw text output into a page that can be attached as evidence) and `agents/openai.yaml`. No repository, instance or oss-system path. |
+| `skills/hamster-oss/` | The generic skill: `SKILL.md`, `references/` (setup, notes, claims, media, thread-writing, pre-raise-review), `templates/evidence.html` (a designed evidence page), `scripts/media.py` (describes media and makes preview pictures) and `agents/openai.yaml`. No repository, instance or oss-system path. |
 | `scripts/hooks.py` | The session hooks (`start`, `stop`) and `signed-in`, `repos`, `install`, `uninstall`, `doctor`, `git-credential`, `git-logout`. Standard-library Python 3.9+. |
 | `scripts/kit.py` | `install`, `uninstall` and `doctor` for one client, run from a built kit. |
 | `scripts/git_credential.py` | The Git credential helper for the instance's Our Git: browser or device sign-in, keychain storage, doctor's Git checks. |
@@ -61,13 +61,15 @@ the edit through.
 ## Evidence on a raised change
 
 The kit asks for more than an instance's own evidence check: every change that touches code
-or configuration carries the real output of running it, and an instance never has to
-enforce that. Two reminders, each given at most once per session, neither a refusal:
+or configuration carries one designed evidence page, and an instance never has to
+enforce that. The page leads with the outcome, measured results in a chart or table, and
+real before/after screenshots side by side when UI changed. Raw logs are optional and
+collapsed at the bottom, never the main evidence. Two reminders, each given at most once per session, neither a refusal:
 
 - **After a raise** (`hooks.py post` on `create threads/<threadId>/changes`) that passes no
   `&media=`, when the branch changes code other than screens and the work file records no
-  evidence on the change: one line asking for the output of the test run, benchmark or
-  command, with the `media.py text` call that turns it into an item. It works whatever the
+  evidence on the change: a reminder to copy `skills/hamster-oss/templates/evidence.html`,
+  fill it with observed results, and attach it using `media.py describe`. It works whatever the
   work's scale, and with no work file.
 - **At the end of the session** (`hooks.py stop`), the same line once for a raised branch,
   unless the raise already said it. A branch that changes screens keeps its own reminder (a

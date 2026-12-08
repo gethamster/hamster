@@ -89,7 +89,8 @@ its text.
   replace — live checks across a runtime boundary or requested proof from a real external
   client.
 - Never screenshot test runner output (such as `cargo test` PNGs): keep test commands and
-  pass summaries as text on the change.
+  pass/fail counts in a chart or table on the designed evidence page
+  ([media](media.md#designed-evidence-page)); keep raw logs optional and collapsed at the bottom.
 - A caption is one line of plain text of at most 200 characters that says what it shows.
 - Share them on the thread as you take them, and put the final ones on the change.
 
