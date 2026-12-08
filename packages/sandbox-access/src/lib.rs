@@ -17,6 +17,7 @@ mod owner_workloads;
 pub mod policy;
 mod power;
 mod preparation_targets;
+pub mod provider_credentials;
 pub mod provision;
 pub mod proxy;
 mod recheck;
@@ -96,6 +97,7 @@ pub struct App {
     pub device_flows: Arc<system_github_authority::DeviceFlows>,
     /// Hosted model calls in progress, which a stop waits for.
     pub drain: drain::Drain,
+    pub provider_credentials: provider_credentials::Gateway,
 }
 
 impl App {
@@ -219,6 +221,10 @@ pub fn router(app: App) -> Router {
         .route("/v1/owner/thread-image", get(thread_image::download))
         .route("/v1/owner/workloads", post(owner_workloads::refresh))
         .route("/v1/owner/model-calls", post(drain::hold))
+        .route(
+            "/v1/provider-credentials",
+            post(provider_credentials::export),
+        )
         .route(
             route::APP,
             get(github::identity)

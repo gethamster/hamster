@@ -9,7 +9,7 @@ pub(crate) async fn available() -> bool {
     if !hosted_transport().unwrap_or(true) {
         return true;
     }
-    if !enabled() || studio_core::env::var_os("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_none() {
+    if !enabled() || !credential_source::available() {
         return false;
     }
     let Ok(request) = crate::model_access::sessions::broker("/capabilities") else {

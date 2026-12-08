@@ -14,6 +14,7 @@ use tonic::{
 };
 use tonic_prost::ProstCodec;
 use uuid::Uuid;
+mod model_credentials;
 mod providers;
 
 /// One identity client for each identity file in this process, so calls share its
