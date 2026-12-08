@@ -90,6 +90,8 @@ export type SourceChange = {
   provider: string;
   state: ChangeState;
   label: string;
+  /** The change's own title, the thread's words; "" when it has none. */
+  title: string;
   canReview: boolean;
   canApprove: boolean;
   /** The person's own Git access on the project: write submits for review, merge approves. */
@@ -162,6 +164,8 @@ export function mediaRows(items: { side?: "Before" | "After"; pair?: string; ima
 export function memberVideoUrl(value: unknown, studioOrigin: string): string;
 export function changeEvidence(media: ThreadMedia, change: SourceChange | null): EvidenceImage[][];
 export function sourceChange(value: unknown, studioOrigin: string): SourceChange | null;
+export type ChangeRow = { id: string; title: string; subtitle: string; label: string; studioUrl: string };
+export function changeRows(changes: SourceChange[]): ChangeRow[];
 export const THREAD_WORDS: {
   delivered: string; media: (images: number, videos: number) => string; files: (count: number, additions: number, deletions: number) => string;
   mergingInto: (base: string) => string; mergedInto: (base: string) => string; mergedAs: (sha: string) => string;
