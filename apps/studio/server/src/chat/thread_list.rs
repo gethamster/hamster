@@ -1077,10 +1077,18 @@ pub(crate) fn channel_parent(
 }
 
 fn is_valid_studio_url(url: &str) -> bool {
-    let http = url.starts_with("https://") || url.starts_with("http://");
-    http && !url.contains(|c: char| {
-        c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '|')
-    })
+    let Some(after_scheme) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    !after_scheme.is_empty()
+        && !url.contains(|c: char| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '|')
+        })
 }
 
 pub(crate) fn extract_studio_url(input: &str) -> Option<String> {
@@ -2090,29 +2098,39 @@ fn is_broadcast_mention(rest: &str) -> bool {
 
 /// Escapes a link label for Slack mrkdwn `<url|label>` syntax while preserving valid punctuation
 /// such as parentheses `(14/14)` and brackets `[...]`:
-/// - Collapses whitespace runs to single spaces and strips backticks.
+/// - Pre-pass strips backticks and non-whitespace control characters while collapsing whitespace
+///   runs to single spaces, so tokens like `` @`channel `` or `` https:`//... `` cannot evade
+///   lookahead checks.
 /// - Escapes `&`, `<`, and `>` once (neutralizing `<@U...>`, `<!channel>`, `<#C...>`).
 /// - Replaces `|` with `¦` so user text cannot terminate the `<url|label>` token.
 /// - Neutralizes broadcast mentions (`@channel`, `@here`, `@everyone`), autolinks (`://`),
 ///   and Slack inline formatting delimiters (`*`, `_`, `~`, `\`).
 fn slack_safe_link_label(label: &str, fallback: &str) -> String {
-    let mut out = String::with_capacity(label.len());
+    let mut cleaned = String::with_capacity(label.len());
     let mut pending_space = false;
-    for (idx, c) in label.char_indices() {
-        if c == '`' {
+    for c in label.chars() {
+        if c == '`' || (c.is_control() && !c.is_whitespace()) {
             continue;
         }
         if c.is_whitespace() {
-            if !out.is_empty() {
+            if !cleaned.is_empty() {
                 pending_space = true;
             }
             continue;
         }
         if pending_space {
-            out.push(' ');
+            cleaned.push(' ');
             pending_space = false;
         }
-        let rest = &label[idx + c.len_utf8()..];
+        cleaned.push(c);
+    }
+    if cleaned.is_empty() {
+        return fallback.to_owned();
+    }
+
+    let mut out = String::with_capacity(cleaned.len());
+    for (idx, c) in cleaned.char_indices() {
+        let rest = &cleaned[idx + c.len_utf8()..];
         match c {
             '@' if is_broadcast_mention(rest) => {
                 out.push('@');
@@ -2133,11 +2151,7 @@ fn slack_safe_link_label(label: &str, fallback: &str) -> String {
             _ => out.push(c),
         }
     }
-    if out.is_empty() {
-        fallback.to_owned()
-    } else {
-        out
-    }
+    out
 }
 
 /// Formats a Slack mrkdwn `<url|label>` link after validating that `url` is an `http://` or
@@ -9189,19 +9203,49 @@ pub(super) mod tests {
             link
         );
 
-        // Non-http(s) schemes and URLs containing Slack control chars are never linked.
+        // Non-http(s) schemes, bare schemes, control chars, and Slack control chars are never linked.
         for bad in [
             "javascript:alert(1)",
             "data:text/html,<h1>hi</h1>",
             "ftp://example.com/file",
+            "http://",
+            "https://",
+            "https://example.com/a\x00b",
+            "https://example.com/a\x1bb",
             "https://example.com/a|b",
             "https://example.com/a>b",
             "https://example.com/a b",
         ] {
+            assert!(!is_valid_studio_url(bad), "must reject unsafe URL: {bad:?}");
             let safe = slack_media_link(bad, "Evidence (1/1)", "File");
-            assert_eq!(safe, "Evidence (1/1)", "unsafe URL must not link: {bad}");
+            assert_eq!(safe, "Evidence (1/1)", "unsafe URL must not link: {bad:?}");
             assert!(!safe.contains('<') && !safe.contains('>'));
         }
+
+        // Backtick-split and control-char-split broadcast mentions and autolinks are neutralized.
+        let split_evasion = slack_safe_link_label(
+            "Ping @`channel @\x00here https:`//evil.test https:\x1b//bad.test hi\x00there",
+            "File",
+        );
+        assert_eq!(
+            split_evasion,
+            "Ping @\u{200b}channel @\u{200b}here https:\u{200b}//evil.test https:\u{200b}//bad.test hithere"
+        );
+        assert!(!split_evasion.contains("@channel"));
+        assert!(!split_evasion.contains("@here"));
+        assert!(!split_evasion.contains("https://"));
+        assert!(!split_evasion.chars().any(char::is_control));
+
+        // `api::plain` strips valid `<http(s)://url|label>` links but leaves malformed ones with
+        // whitespace before `|` intact.
+        assert_eq!(
+            crate::chat::slack::api::plain("See <https://example.com/a|Evidence> now"),
+            "See Evidence now"
+        );
+        assert_eq!(
+            crate::chat::slack::api::plain("Keep <https://example.com foo | bar> intact"),
+            "Keep <https://example.com foo | bar> intact"
+        );
 
         // `timeline_media` for items without an `id` also emits Slack mrkdwn `<url|label>`.
         let no_id_payload = json!({

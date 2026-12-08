@@ -381,6 +381,7 @@ pub(crate) fn plain(text: &str) -> String {
             if let Some(close) = tail.find('>')
                 && let Some(pipe) = tail[..close].find('|')
                 && (tail[..pipe].starts_with("https://") || tail[..pipe].starts_with("http://"))
+                && !tail[..pipe].contains(char::is_whitespace)
             {
                 out.push_str(&rest[..open]);
                 out.push_str(&tail[pipe + 1..close]);
