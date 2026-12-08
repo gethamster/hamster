@@ -363,6 +363,7 @@ async fn handle(
             .execute(&state.pool)
             .await?;
             if queued.rows_affected() > 0 {
+                acknowledge_mention(state, provider, install, &app_user, &envelope);
                 super::worker::wake();
             }
             tracing::info!(%install, provider = provider.as_str(), %event_id, replay = queued.rows_affected() == 0, "chat event queued");
@@ -370,6 +371,53 @@ async fn handle(
         }
         Some(Inbound::Other) => Ok(StatusCode::OK.into_response()),
     }
+}
+
+/// A receipt is independent of the chat worker: project routing, file reads and Chief can
+/// all take longer than the person should wait to know their mention arrived. Slack's
+/// reaction is idempotent and conveys no project data or authorization.
+fn acknowledge_mention(
+    state: &AppState,
+    provider: Provider,
+    install: Uuid,
+    app_user: &str,
+    envelope: &serde_json::Value,
+) {
+    let Some(message) = provider.message(envelope, app_user) else {
+        return;
+    };
+    if !message.mention || message.direct {
+        return;
+    }
+    // A mention inside a thread is acknowledged on that message, not its parent.
+    let Some(timestamp) = envelope["event"]["ts"].as_str().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let timestamp = timestamp.to_owned();
+    let state = state.clone();
+    tokio::spawn(async move {
+        let receipt = async {
+            if let Some(install) = super::install(&state, install).await? {
+                match provider {
+                    Provider::Slack => {
+                        super::slack::api::react(
+                            &install.token,
+                            &message.conversation,
+                            &timestamp,
+                            "eyes",
+                        )
+                        .await?
+                    }
+                }
+            }
+            AppResult::Ok(())
+        };
+        match tokio::time::timeout(Duration::from_secs(5), receipt).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(%install, %error, "chat mention receipt not shown"),
+            Err(_) => tracing::warn!(%install, "chat mention receipt timed out"),
+        }
+    });
 }
 
 /// Whether the app acts on the event, so only those are stored: a channel message is kept only
@@ -578,3 +626,7 @@ mod tests {
         assert!(!super::is_calibration_reaction(&pos));
     }
 }
+
+#[cfg(test)]
+#[path = "ingress_tests.rs"]
+mod receipt_tests;
