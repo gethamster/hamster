@@ -8,6 +8,7 @@ import { inlineCardOf, inlineCardView } from "./agent-events.ts";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const parityPath = path.resolve(here, "../../server/src/cards/parity.json");
 const inlineCardSourcePath = path.resolve(here, "./chief/InlineCard.tsx");
+const mcpViewSourcePath = path.resolve(here, "./mcp-apps/View.tsx");
 
 test("Studio Web Chief InlineCard registry and inlineCardOf match cards/parity.json", () => {
   const parity = JSON.parse(fs.readFileSync(parityPath, "utf8"));
@@ -111,6 +112,24 @@ test("Studio Web Chief InlineCard registry and inlineCardOf match cards/parity.j
   // Generic LinkCard fallback must exist in InlineCard.tsx.
   assert.match(inlineCardSource, /export function LinkCard\b/);
   assert.match(inlineCardSource, /<LinkCard\s+card=\{props\.card\}\s*\/>/);
+
+  // MCP Card View must render a dedicated component for every native MCP kind that has its own view.
+  const mcpViewSource = fs.readFileSync(mcpViewSourcePath, "utf8");
+  for (const kind of ["decisions", "decision", "thread", "threads", "guidance", "capture", "message", "source"]) {
+    assert.equal(parity.kinds[kind]?.mcpCardView, "native", `parity.json should mark "${kind}" native in mcpCardView`);
+    assert.match(
+      mcpViewSource,
+      new RegExp(`case\\s+"${kind}"\\s*:`),
+      `mcp-apps/View.tsx is missing native case for "${kind}"`,
+    );
+  }
+
+  // Web Chief DecisionCard must decide through the authenticated Studio endpoint with exact revision, idempotency key, and 409 stale handling.
+  const chiefCardsSource = fs.readFileSync(path.resolve(here, "./chief/cards/ChiefDescriptorCards.tsx"), "utf8");
+  assert.match(chiefCardsSource, /\/knowledge\/decisions/);
+  assert.match(chiefCardsSource, /operationId:\s*opId/);
+  assert.match(chiefCardsSource, /revision:\s*target\.revision/);
+  assert.match(chiefCardsSource, /failure\.status\s*===\s*409/);
 
   // Unsafe URLs (including protocol-relative //, /\ and ASCII control-char bypasses) are stripped so unsafe links never render as hrefs.
   for (const badUrl of ["javascript:alert(1)", "//evil.example/phish", "/\\evil.example/phish", "/\t/evil.example/phish", "/\n/evil.example/phish"]) {

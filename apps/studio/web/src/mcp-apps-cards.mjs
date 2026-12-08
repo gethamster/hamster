@@ -938,6 +938,68 @@ export function withStructuredContent(result) {
   return result;
 }
 
+/** Safe HTTP(S) URL for a card action link; rejects non-HTTP schemes, whitespace, and control characters. */
+function safeHttpUrl(value) {
+  const url = text(value);
+  if (!url || /[\u0000-\u001f\u007f\s]/.test(url)) return "";
+  try {
+    const parsed = new URL(url);
+    return (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.host ? url : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Connected source repositories and connection status for MCP Card View. Never carries OAuth tokens or URLs. */
+export function sourceCard(data) {
+  const source = object(data);
+  const provider = text(source.provider).toLowerCase();
+  const repositories = list(source.repositories)
+    .map(item => {
+      const repo = object(item);
+      const fullName = text(repo.fullName || repo.name);
+      if (!fullName) return null;
+      return {
+        fullName,
+        baseBranch: text(repo.baseBranch || repo.defaultBranch),
+        private: repo.private === true,
+      };
+    })
+    .filter(Boolean);
+  const connected = typeof source.connected === "boolean"
+    ? source.connected
+    : provider === "our_git" || repositories.length > 0;
+  const ready = typeof source.ready === "boolean" ? source.ready : connected;
+  const statusLabel = text(source.statusLabel) || (
+    provider === "our_git"
+      ? (ready ? "Built-in Git" : "Unavailable")
+      : connected
+        ? (ready ? "Connected" : "Action needed")
+        : "Not connected"
+  );
+  const summary = text(source.summary) || (
+    repositories.length > 0
+      ? ""
+      : provider === "our_git"
+        ? "This project keeps its code in Hamster."
+        : "Connect GitHub or choose repositories in Hamster so threads can read and change code."
+  );
+  const actionLabel = text(source.actionLabel) || (
+    !connected && provider !== "our_git" ? "Connect GitHub" : "Open in Hamster"
+  );
+  return {
+    kind: "source",
+    provider,
+    connected,
+    ready,
+    statusLabel,
+    summary,
+    repositories,
+    actionLabel,
+    studioUrl: safeHttpUrl(source.studioUrl),
+  };
+}
+
 /** The card model for a result of the given kind. `input` is the tool's arguments, when known. */
 export function cardModel(kind, result, input) {
   if (!result) return kind === "capture" ? captureCard({}, input) : { kind: "loading" };
@@ -952,6 +1014,8 @@ export function cardModel(kind, result, input) {
     case "message": return messageCard(data);
     case "threads": return threadsCard(data);
     case "guidance": return guidanceCard(data);
+    case "source":
+    case "github": return sourceCard(data);
     default: return { kind: "error", code: "unknown_card", message: "This card can't show that result.", hint: "" };
   }
 }

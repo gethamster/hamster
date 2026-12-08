@@ -121,6 +121,7 @@ impl From<mcp_apps::Kind> for CardKind {
             mcp_apps::Kind::Threads => CardKind::Threads,
             mcp_apps::Kind::Guidance => CardKind::Guidance,
             mcp_apps::Kind::Message => CardKind::Message,
+            mcp_apps::Kind::Source => CardKind::Source,
         }
     }
 }
@@ -584,6 +585,7 @@ mod tests {
             mcp_apps::Kind::Threads,
             mcp_apps::Kind::Guidance,
             mcp_apps::Kind::Message,
+            mcp_apps::Kind::Source,
         ];
         for mcp_kind in mcp_kinds {
             let unified = CardKind::from(mcp_kind);

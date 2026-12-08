@@ -24,7 +24,7 @@ export const CARDS: Partial<Record<InlineCardKind, (props: Props) => ReactNode>>
   github: renderSourceCard,
   source: renderSourceCard,
   decisions: ({ card }) => <DecisionsCard card={card} />,
-  decision: ({ card }) => <DecisionCard card={card} />,
+  decision: ({ projectId, card }) => <DecisionCard card={card} projectId={card.projectId || projectId} />,
   thread: ({ card }) => <ThreadCard card={card} />,
   threads: ({ card }) => <ThreadsCard card={card} />,
   guidance: ({ card }) => <GuidanceCard card={card} />,
