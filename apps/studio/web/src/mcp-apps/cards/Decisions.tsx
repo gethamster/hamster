@@ -69,7 +69,7 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
   </CardFrame>;
 }
 
-/** Under every row the server sent, when the team has more: how many of them show. */
+/** Under every row the server sent, when the team has more: how many of the team's decisions the list shows. */
 function Remainder({ shown, total }: { shown: number; total: number }) {
   if (total <= shown) return null;
   return <p className="mcp-apps-muted">Showing {shown} of {total}.</p>;
