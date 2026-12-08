@@ -179,7 +179,7 @@ export function ChiefGitHubCard({
   function authorize(
     url: string | Promise<string>,
     toastId: string,
-    onDone: (result?: { type: "error"; code: string; scope?: string }) => void = () => { void refresh({ fresh: true }); },
+    onDone: (result?: { type: "done" } | { type: "error"; code: string; scope?: string }) => void = result => { void refresh(result?.type === "done" ? { fresh: true } : undefined); },
   ) {
     wantFresh.current = true;
     const flow = authorizeInPopup(url, result => {
@@ -217,7 +217,7 @@ export function ChiefGitHubCard({
     authorize(
       connectGitHubInstallations(orgId).then(r => r.connectUrl ?? r.installUrl ?? fallbackInstallUrl ?? r.redirectUrl),
       "chief-github:connect",
-      () => { void refresh({ fresh: true }); },
+      result => { void refresh(result?.type === "done" ? { fresh: true } : undefined); },
     );
   };
   const connectInstallations = () => {

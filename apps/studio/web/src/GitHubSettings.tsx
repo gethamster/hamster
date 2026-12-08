@@ -467,12 +467,12 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
       result => {
         if (result?.type === 'error') {
           const message = gitHubConnectionErrorMessage(result.code, result.scope === 'organization');
-          if (mounted.current) setFormError(message);
+          if (mounted.current) { setNotice(''); setFormError(message); }
           toast.error(message, { id: 'github:connect-error' });
           void refresh(undefined, { fresh: true });
           return;
         }
-        void refresh(undefined, { fresh: true });
+        void refresh(undefined, result?.type === 'done' ? { fresh: true } : undefined);
       },
     );
     void act(async () => { await flow; }, 'github-installations:manage');
@@ -522,22 +522,21 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
   const canOpen = !!project && !data?.repositoriesUnavailable && choices(project.id).length > 0;
   /** Links the member's own GitHub account in the authorization popup, then reads again: the same flow as Settings → Personal → Source and Chief's GitHub card. */
   function linkAccount(toastId: string) {
+    if (pending.current) return;
     wantFresh.current = true;
-    let notified = false;
     const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), result => {
       if (result?.type === 'error') {
         const message = gitHubConnectionErrorMessage(result.code, result.scope === 'organization');
-        if (mounted.current) setFormError(message);
+        if (mounted.current) { setNotice(''); setFormError(message); }
         toast.error(message, { id: 'github:account-error' });
         void refresh(undefined, { fresh: true });
         return;
       }
-      if (!notified && mounted.current) {
-        notified = true;
+      if (result?.type === 'done' && mounted.current) {
         setNotice('GitHub connection refreshed.');
         toast.success('GitHub connection refreshed.', { id: 'github:account-refreshed' });
       }
-      void refresh(undefined, { fresh: true });
+      void refresh(undefined, result?.type === 'done' ? { fresh: true } : undefined);
     });
     void act(async () => { await flow; }, toastId);
   }

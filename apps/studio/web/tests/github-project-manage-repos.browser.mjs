@@ -122,11 +122,27 @@ try {
     await page.waitForFunction(() => window.__popupUrls.length === 2);
     assert.equal((await page.evaluate(() => window.__popupUrls))[1], installUrl, 'falls back to installUrl instead of OAuth redirectUrl');
 
-    // 4. Clicking "Reconnect GitHub" opens linkGitHubAccount redirectUrl and shows "GitHub connection refreshed."
-    // when silent OAuth finishes without error, while forcing a ?refresh=1 reload.
+    // 4. Clicking "Reconnect GitHub" opens linkGitHubAccount redirectUrl.
+    // Focus before completion (or an error callback) must NOT show "GitHub connection refreshed.".
     await reconnectBtn.click();
     await page.waitForFunction(() => window.__popupUrls.length === 3);
     assert.equal((await page.evaluate(() => window.__popupUrls))[2], linkRedirectUrl);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForTimeout(100);
+    assert.equal(await section.getByRole('status').filter({ hasText: 'GitHub connection refreshed.' }).count(), 0, 'focus before OAuth completion does not show refreshed notice');
+
+    // An error callback clears any notice and shows the error alert, never "GitHub connection refreshed.".
+    await page.evaluate(() => {
+      const ch = new BroadcastChannel('studio-authorization');
+      ch.postMessage({ type: 'error', code: 'forbidden' });
+      ch.close();
+    });
+    await section.getByRole('alert').filter({ hasText: 'GitHub did not authorize your account.' }).waitFor();
+    assert.equal(await section.getByRole('status').filter({ hasText: 'GitHub connection refreshed.' }).count(), 0, 'error callback does not show refreshed notice');
+
+    // A completed OAuth callback ('done') shows "GitHub connection refreshed." and forces a ?refresh=1 reload.
+    await reconnectBtn.click();
+    await page.waitForFunction(() => window.__popupUrls.length === 4);
     const freshAfterReconnect = page.waitForRequest(req =>
       req.url().includes('/projects/project-1/github') && new URL(req.url()).searchParams.get('refresh') === '1',
     );

@@ -765,14 +765,8 @@ try {
     await log.getByRole('button', { name: '+ Add repos', exact: true }).click();
     await page.waitForFunction(() => window.__popupUrls.length === 1);
     assert.equal((await page.evaluate(() => window.__popupUrls))[0], `${github.installUrl}?state=flow-1`);
-    // Returning focus before saving on GitHub must not falsely show "Installed the app? Finish connecting".
-    const firstFresh = page.waitForRequest(req => req.url().includes('/projects/project/github') && new URL(req.url()).searchParams.get('refresh') === '1');
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await firstFresh;
-    const finishBtn = log.getByRole('button', { name: 'Installed the app? Finish connecting', exact: true });
-    assert.equal(await finishBtn.count(), 0, 'existing installation does not falsely trigger unfinished fallback.');
-    await log.getByRole('button', { name: 'Reconnect', exact: true }).waitFor();
-    // Adding a repo on GitHub (only visible when ?refresh=1 bypasses the server cache) shows up immediately on focus.
+    // Adding a repo on GitHub (only visible when ?refresh=1 bypasses the server cache) shows up immediately on focus,
+    // and existing installation does not falsely trigger "Installed the app? Finish connecting".
     freshGithub = {
       ...currentGithub,
       repositories: [
@@ -780,15 +774,28 @@ try {
         { installationId: 1, id: 12, fullName: 'chowed/brand-new', defaultBranch: 'main' },
       ],
     };
+    const firstFresh = page.waitForRequest(req => req.url().includes('/projects/project/github') && new URL(req.url()).searchParams.get('refresh') === '1');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await firstFresh;
+    await log.getByRole('checkbox', { name: 'chowed/brand-new' }).waitFor();
+    const finishBtn = log.getByRole('button', { name: 'Installed the app? Finish connecting', exact: true });
+    assert.equal(await finishBtn.count(), 0, 'existing installation does not falsely trigger unfinished fallback.');
+    await log.getByRole('button', { name: 'Reconnect', exact: true }).waitFor();
+    // Clicking + Add repos again and returning with no new repo still must not show "Installed the app? Finish connecting",
+    // and a subsequent focus without reopening must not keep spamming ?refresh=1.
+    await log.getByRole('button', { name: '+ Add repos', exact: true }).click();
+    await page.waitForFunction(() => window.__popupUrls.length === 2);
     const secondFresh = page.waitForRequest(req => req.url().includes('/projects/project/github') && new URL(req.url()).searchParams.get('refresh') === '1');
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await secondFresh;
-    await log.getByRole('checkbox', { name: 'chowed/brand-new' }).waitFor();
     assert.equal(await finishBtn.count(), 0);
+    const nonFreshFocus = page.waitForRequest(req => req.url().includes('/projects/project/github') && new URL(req.url()).searchParams.get('refresh') !== '1');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await nonFreshFocus;
     // Reconnect in footer also forces a fresh (?refresh=1) fetch on return.
     await log.getByRole('button', { name: 'Reconnect', exact: true }).click();
-    await page.waitForFunction(() => window.__popupUrls.length === 2);
-    assert.equal((await page.evaluate(() => window.__popupUrls))[1], 'https://github.example.test/oauth/connect?state=flow-1');
+    await page.waitForFunction(() => window.__popupUrls.length === 3);
+    assert.equal((await page.evaluate(() => window.__popupUrls))[2], 'https://github.example.test/oauth/connect?state=flow-1');
     const reconnectFresh = page.waitForRequest(req => req.url().includes('/projects/project/github') && new URL(req.url()).searchParams.get('refresh') === '1');
     await page.evaluate(() => {
       const ch = new BroadcastChannel('studio-authorization');

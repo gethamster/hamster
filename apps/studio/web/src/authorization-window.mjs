@@ -33,7 +33,7 @@ export function openAuthorizationWindow(view = window) {
  * return lands back in Chief instead of opening Settings. Call it synchronously in the click; `url` may still be
  * pending. A null url, or a failure, closes the popup.
  * @param {string | null | Promise<string | null>} url
- * @param {(result?: { type: 'error'; code: string; scope?: string }) => void} onDone
+ * @param {(result?: { type: 'done' } | { type: 'error'; code: string; scope?: string }) => void} onDone
  * @param {Window} [view]
  * @returns {Promise<Window | null>} the popup, or null when nothing opened in one. */
 export async function authorizeInPopup(url, onDone, view = window) {
@@ -57,7 +57,8 @@ export async function authorizeInPopup(url, onDone, view = window) {
   finished.onmessage = event => {
     finished.close();
     view.removeEventListener('focus', onFocus);
-    const payload = event?.data && typeof event.data === 'object' ? event.data : undefined;
+    const data = event?.data;
+    const payload = data && typeof data === 'object' ? data : data === 'done' ? { type: 'done' } : undefined;
     onDone(payload);
   };
   view.addEventListener('focus', onFocus);
