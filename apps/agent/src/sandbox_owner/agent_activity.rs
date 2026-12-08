@@ -27,6 +27,13 @@ impl Activity {
         })
     }
 
+    /// Advance the quiet clock without waiting in lifecycle regressions.
+    #[cfg(test)]
+    pub(super) fn idle_for(&self, seconds: u64) {
+        self.last
+            .store(now().saturating_sub(seconds), Ordering::SeqCst);
+    }
+
     /// Marks one relayed call in progress until the returned guard is dropped.
     pub(super) fn call(self: &Arc<Self>) -> Call {
         self.in_flight.fetch_add(1, Ordering::SeqCst);
