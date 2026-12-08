@@ -782,6 +782,14 @@ export function changesMerged(card) {
   return changes.length > 0 && changes.every(change => change.state === "merged");
 }
 
+/** Whether the line under the title already says the thread's changes merged: every change is merged and its stage is
+ * "Merged" (`team_work/attention.rs` `derive`). Its change rows then carry no pill. A thread with every change merged
+ * whose stage says something else (a question or knowledge waiting, or failed work whose changes merged from other
+ * branches) keeps them. */
+export function changesSaidMerged(card) {
+  return changesMerged(card) && card.stage === "Merged";
+}
+
 /** How the person can reach the thread from its card: `message` (its delivery agent takes the next instruction:
  * `message threads/<id>`), `ask` (a finished thread: the person's own message goes to the thread's Chief, as Studio's
  * composer sends it; Chief may decline the follow-up), `closed` (blocked, failed or stopped: no message here, with

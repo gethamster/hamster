@@ -5,7 +5,7 @@ import { GitPullRequest, MessageCircleQuestion, Network, Play, Truck } from "luc
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { SubmitField } from "@/components/SubmitField";
-import { cardModel, changeEvidence, changeRows, changeStep, commentPosted, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type MediaImage, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
+import { cardModel, changeEvidence, changeRows, changesSaidMerged, changeStep, commentPosted, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type MediaImage, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
 import { Actions, CardFrame, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
@@ -168,12 +168,14 @@ function Evidence({ card }: { card: ThreadCard }) {
   </div>;
 }
 
-/** A thread's changes when it has more than one: each by its own title, the first `limit` of them. */
+/** A thread's changes when it has more than one: each by its own title, the first `limit` of them, with its state
+ * unless the line under the title already says they all merged. */
 function SourceChangeLinks({ card, limit = card.changes.length }: { card: ThreadCard; limit?: number }) {
   if (card.changes.length < 2) return null;
+  const pills = !changesSaidMerged(card);
   return <Section label={THREAD_WORDS.changes}>
     <Rows>{changeRows(card.changes).slice(0, limit).map(change => <ListRow key={change.id} icon={<GitPullRequest size={16} />} title={change.title}
-      subtitle={change.subtitle || undefined} trailing={<StatusPill>{change.label}</StatusPill>} onClick={change.studioUrl ? () => void bridge.open(change.studioUrl) : undefined} />)}</Rows>
+      subtitle={change.subtitle || undefined} trailing={pills ? <StatusPill>{change.label}</StatusPill> : undefined} onClick={change.studioUrl ? () => void bridge.open(change.studioUrl) : undefined} />)}</Rows>
   </Section>;
 }
 
