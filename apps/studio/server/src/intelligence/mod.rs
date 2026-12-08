@@ -950,7 +950,7 @@ async fn native_operation_inner(
     }
     slow.prepared();
     let mut attempt = 1;
-    let result = loop {
+    let mut result = loop {
         // Boxed: a retry keeps this handler's own future the size it was before retries.
         match Box::pin(execute(
             &state,
@@ -996,6 +996,19 @@ async fn native_operation_inner(
         && !crate::vocabulary::dreaming::is_run_capability(&input.capability)
     {
         sources::capture(&state, &context, &result).await?;
+    }
+    if result.is_object()
+        && result.get("card").is_none()
+        && result.get("error").is_none()
+        && let Some(descriptor) = crate::cards::chief::descriptor_for_capability(
+            &input.capability,
+            &result,
+            state.config.origin(),
+            context.project_id,
+        )
+        && let Ok(card) = serde_json::to_value(descriptor)
+    {
+        result["card"] = card;
     }
     if let Some(guard) = guard {
         guard.commit().await?;
