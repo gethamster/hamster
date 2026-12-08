@@ -40,6 +40,62 @@ struct Response {
     context_window_tokens: Option<u64>,
 }
 
+/// Resolve a search only when Automatic and the current OpenRouter selection
+/// authorize it. Other settings keep Studio's existing search implementation.
+pub(crate) struct WebSearchModel {
+    pub model: SharedModel,
+    pub output: u64,
+    pub reasoning: Option<adam::Reasoning>,
+}
+
+pub(crate) async fn openrouter_search_model(
+    client: &crate::client::StudioClient,
+) -> anyhow::Result<Option<WebSearchModel>> {
+    let packaged = ExecutionConfig::from_env()?;
+    let response: Response = serde_json::from_value(
+        client
+            .execute(
+                "model.selection",
+                json!({
+                    "role":role(crate::minion::thread_minion()),
+                    "model":{"provider":packaged.provider.name(),"modelId":packaged.model_id},
+                    "webSearchCapable":true
+                }),
+            )
+            .await?,
+    )?;
+    if !response.web_search {
+        return Ok(None);
+    }
+    let (provider, model, output, reasoning) = match response.selection {
+        Some(selection) => (
+            selection.provider,
+            selection.model_id,
+            selection_output_tokens(selection.max_output_tokens).unwrap_or(16_384),
+            selection_reasoning(selection.reasoning_effort.as_deref()),
+        ),
+        None => (
+            packaged.provider.name().into(),
+            packaged.model_id,
+            16_384,
+            None,
+        ),
+    };
+    if provider != "openrouter" {
+        return Ok(None);
+    }
+    let config = ExecutionConfig::parse("studio", &provider, Some(&model))?;
+    let AgentModel::Static(StaticModel::Instance(instance)) = config.definition("Web search").model
+    else {
+        anyhow::bail!("The selected search model is unavailable.");
+    };
+    Ok(Some(WebSearchModel {
+        model: crate::budgets::wrap(attached_model(&instance)?),
+        output,
+        reasoning,
+    }))
+}
+
 pub(crate) fn definition(
     config: ExecutionConfig,
     description: &str,

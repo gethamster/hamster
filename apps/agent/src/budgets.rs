@@ -23,7 +23,11 @@ use std::{
 };
 
 pub fn install() {
-    adam::model::install_model_wrapper(Some(Arc::new(|inner| Arc::new(BudgetedModel { inner }))));
+    adam::model::install_model_wrapper(Some(Arc::new(wrap)));
+}
+
+pub(crate) fn wrap(inner: SharedModel) -> SharedModel {
+    Arc::new(BudgetedModel { inner })
 }
 /// Observe ordinary model calls without enabling budget admission. Like `install`, it names
 /// earlier-turn files instead of resending them.
