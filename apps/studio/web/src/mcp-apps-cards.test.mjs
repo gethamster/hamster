@@ -627,7 +627,7 @@ test("a failed thread whose change is merged says so and asks for no retry", () 
   // Two repositories: both changes must be merged.
   assert.deepEqual(at([change("merged"), change("pending", { id: "submission:other" })]), retry);
   assert.deepEqual(at([change("merged"), change("merged", { id: "submission:other" })]), merged);
-  // Only a failed thread: a merged change on other work keeps that work's composer.
+  // Only a failed thread: a merged change on other work says nothing.
   assert.deepEqual(threadNote(delivered(change("merged"))), "");
   assert.equal(changesMerged(delivered(null)), false);
 });
