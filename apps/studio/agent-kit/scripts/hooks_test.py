@@ -2241,6 +2241,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("gh pr create", skill)
         self.assertIn("&number=", skill)
+        self.assertIn("&base=", skill)
 
 
 def kit_module():
