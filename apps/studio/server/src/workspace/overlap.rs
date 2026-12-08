@@ -749,7 +749,8 @@ pub(crate) async fn record_pairs(
 /// `overlap` entry on each thread, addressed to both owners and the members whose sessions
 /// joined either thread. A private thread is not named on the other thread. Returns, per link,
 /// whether this call linked the pair for the first time. `None` means a scope link stayed
-/// quiet because either thread has already received three scope links in the last 24 hours.
+/// quiet because either thread reached [`super::scope::MAX_LINKS_PER_THREAD_PER_DAY`] new
+/// incoming/outgoing links during [`super::scope::LINK_WINDOW_HOURS`].
 pub(crate) async fn record_links(
     state: &AppState,
     org: Uuid,
@@ -800,9 +801,10 @@ pub(crate) async fn record_links(
         if scope {
             let full: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM thread_activity WHERE org_id=$1 AND thread_id=ANY($2) \
-                 AND kind='overlap' AND data->>'matchedBy'='scope' AND created_at>now()-interval '24 hours' \
+                 AND kind='overlap' AND data->>'matchedBy'='scope' AND created_at>now()-make_interval(hours=>$4) \
                  GROUP BY thread_id HAVING count(*) >= $3)",
-            ).bind(org).bind(&[a, b][..]).bind(super::scope::MAX_LINKS as i64)
+            ).bind(org).bind(&[a, b][..]).bind(super::scope::MAX_LINKS_PER_THREAD_PER_DAY as i64)
+                .bind(super::scope::LINK_WINDOW_HOURS)
                 .fetch_one(&mut *tx).await?;
             if full {
                 first.push(None);

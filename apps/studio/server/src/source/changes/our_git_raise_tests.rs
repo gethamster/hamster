@@ -348,6 +348,27 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     let merge = |change: &Change| change.merge.clone().map(|m| (m.clean, m.conflicts));
+    let old_push: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "UPDATE source_submissions SET head_pushed_at=now()-interval '8 days' WHERE id=$1 RETURNING head_pushed_at",
+    ).bind(id).fetch_one(&pool).await?;
+    let same_head = raise_as(
+        &state,
+        actor,
+        org,
+        project,
+        Raise {
+            operation_id: Uuid::new_v4(),
+            thread_id: thread,
+            repository_id: repository,
+            branch: branch.into(),
+            head_sha: head.clone(),
+            title: None,
+            description: Some("A description edit at the same head".into()),
+            media: Vec::new(),
+        },
+    )
+    .await?;
+    assert_eq!(same_head, id);
     // The raise kept the patch and the merge: the first review downloads nothing.
     let raised = transfers();
     let first = submission(&state, org, project, id, true).await?;
@@ -469,12 +490,33 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     // The member force-pushes the branch: the change follows it to the rewritten head, and
     // the review reads that head's patch (decision ee25dd77, rule 3.5).
+    let unchanged_push: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT head_pushed_at FROM source_submissions WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        unchanged_push, old_push,
+        "review and base changes do not renew the head"
+    );
     git(&repo, &["checkout", "-q", "-B", branch, &moved])?;
     write("totals.txt", "rewritten totals")?;
     let rewritten = git(&repo, &["rev-parse", branch])?;
     git(&repo, &["checkout", "-q", "--detach"])?;
     let pushed = submission(&state, org, project, id, true).await?;
     assert_eq!(pushed.head_sha, rewritten);
+    let new_push: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT head_pushed_at FROM source_submissions WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        new_push > old_push,
+        "following a pushed head renews its age"
+    );
+    println!(
+        "Head push age: review/base changes preserved {old_push}; new head recorded at {new_push}"
+    );
     assert!(
         pushed
             .diff
