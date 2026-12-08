@@ -8,6 +8,7 @@ mod public_egress;
 pub mod wire;
 pub use catalog::{Entry, Field, Method, catalog, entry};
 pub use endpoints::{EndpointReach, HOST_ALIAS, local_endpoint, sandbox_base_url};
+pub use public_egress::is_public_address;
 pub use execution_scope::ExecutionScope;
 pub use our_git::{OUR_GIT_TOKEN_KEY, our_git_token_alias};
 pub use profiles::{FIXED_MODEL_HOSTS, Resolved, resolve, resolve_for_reach, resolve_for_scope};
