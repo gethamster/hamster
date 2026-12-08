@@ -8,6 +8,7 @@ import { Guidance } from "./cards/Guidance";
 import { Message } from "./cards/Message";
 import { Actions, CardFrame, ErrorState, Skeleton, studioAction } from "./cards/shared";
 import { EmptyList } from "@/components/EmptyList";
+import { Source } from "./cards/Source";
 import { Thread, Threads } from "./cards/Thread";
 
 function mainStudioUrl(card: Card): string {
@@ -26,6 +27,7 @@ function Content({ card, kind, full }: { card: Card; kind: string; full: boolean
     case "thread": return <Thread card={card} full={full} />;
     case "threads": return <Threads card={card} full={full} />;
     case "guidance": return <Guidance card={card} full={full} />;
+    case "source": return <Source card={card} full={full} />;
     case "error": return <CardFrame full={full}><ErrorState card={card} /></CardFrame>;
     case "cancelled": return <CardFrame full={full} studioUrl={card.studioUrl}><EmptyList message={card.message} />{!full && <Actions actions={[studioAction(card.studioUrl)]} />}</CardFrame>;
     case "loading": return <CardFrame full={full}>

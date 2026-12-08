@@ -732,6 +732,7 @@ pub enum Kind {
     Threads,
     Guidance,
     Message,
+    Source,
 }
 
 impl Kind {
@@ -744,6 +745,7 @@ impl Kind {
             Kind::Threads => "threads",
             Kind::Guidance => "guidance",
             Kind::Message => "message",
+            Kind::Source => "source",
         }
     }
 
@@ -923,6 +925,30 @@ impl Kind {
                     "untrusted": strings(),
                 }),
                 &["messageId", "from", "to", "body", "sentAt", "replies"],
+            ),
+            Kind::Source => object(
+                json!({
+                    "provider": {"type":"string","description":"github or our_git"},
+                    "connected": {"type":"boolean","description":"Whether the project has connected source access"},
+                    "ready": {"type":"boolean","description":"Whether delivery can run against the selected repositories"},
+                    "statusLabel": string(),
+                    "summary": string(),
+                    "repositories": {
+                        "type": "array",
+                        "items": object(
+                            json!({
+                                "fullName": string(),
+                                "baseBranch": nullable("string"),
+                                "private": {"type":"boolean"},
+                            }),
+                            &["fullName"],
+                        ),
+                    },
+                    "actionLabel": nullable("string"),
+                    "studioUrl": string(),
+                    "untrusted": strings(),
+                }),
+                &["provider", "connected", "repositories", "studioUrl"],
             ),
         }
     }
