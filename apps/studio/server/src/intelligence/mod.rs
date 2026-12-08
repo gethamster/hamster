@@ -997,18 +997,64 @@ async fn native_operation_inner(
     {
         sources::capture(&state, &context, &result).await?;
     }
-    if result.is_object()
-        && result.get("card").is_none()
-        && result.get("error").is_none()
-        && let Some(descriptor) = crate::cards::chief::descriptor_for_capability(
+    if input.capability == "workspace.context"
+        && arguments.get("kind").and_then(Value::as_str) == Some("threads")
+        && result.is_array()
+        && let Some(descriptor) = crate::cards::chief::descriptor_for_capability_for_actor(
             &input.capability,
             &result,
             state.config.origin(),
             context.project_id,
+            None,
         )
         && let Ok(card) = serde_json::to_value(descriptor)
     {
-        result["card"] = card;
+        let threads = std::mem::replace(&mut result, Value::Null);
+        result = serde_json::json!({ "threads": threads, "card": card });
+    } else if result.is_object()
+        && result.get("card").is_none()
+        && result.get("error").is_none()
+    {
+        let can_decide = if input.capability == "knowledge.get"
+            && result
+                .get("document")
+                .and_then(|doc| doc.get("standing"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case("proposed"))
+            && result.get("canDecide").is_none()
+            && result
+                .get("document")
+                .and_then(|doc| doc.get("canDecide"))
+                .is_none()
+        {
+            match context.project_id {
+                Some(project_id) => Some(
+                    state
+                        .authz
+                        .check(
+                            context.actor_id,
+                            context.organization_id,
+                            project_id,
+                            "approve",
+                        )
+                        .await
+                        .is_ok(),
+                ),
+                None => Some(false),
+            }
+        } else {
+            None
+        };
+        if let Some(descriptor) = crate::cards::chief::descriptor_for_capability_for_actor(
+            &input.capability,
+            &result,
+            state.config.origin(),
+            context.project_id,
+            can_decide,
+        ) && let Ok(card) = serde_json::to_value(descriptor)
+        {
+            result["card"] = card;
+        }
     }
     if let Some(guard) = guard {
         guard.commit().await?;
