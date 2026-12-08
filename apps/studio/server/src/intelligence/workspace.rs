@@ -321,6 +321,7 @@ pub async fn execute(
             if let Some(source) = request["payload"]["resourceId"]
                 .as_str()
                 .or_else(|| request["payload"]["documentId"].as_str())
+                .or_else(|| request["payload"]["replacedBy"].as_str())
             {
                 audience_read(
                     state,
@@ -362,6 +363,162 @@ pub async fn execute(
         }
         _ => Err(AppError::Invalid("Unknown workspace capability.".into())),
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CloseThreadInput {
+    thread_id: Uuid,
+    operation_id: String,
+    reason: String,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    replaced_by: Option<Uuid>,
+    #[serde(default)]
+    expected_version: Option<i64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReopenThreadInput {
+    thread_id: Uuid,
+    operation_id: String,
+    reason: String,
+    #[serde(default)]
+    expected_version: Option<i64>,
+}
+
+async fn reject_minion_conversation(state: &AppState, context: &ExecutionContext) -> AppResult<()> {
+    if let Some(conversation) = context.conversation_id {
+        let managed: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)")
+                .bind(conversation)
+                .fetch_one(&state.pool)
+                .await?;
+        if managed {
+            return Err(AppError::Forbidden);
+        }
+    }
+    Ok(())
+}
+
+/// Confine thread mutations to the conversation's organization and project scope.
+async fn require_thread_in_scope(
+    state: &AppState,
+    context: &ExecutionContext,
+    thread_id: Uuid,
+) -> AppResult<()> {
+    let scoped: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND ($3::uuid IS NULL OR project_id=$3) AND kind='thread')",
+    )
+    .bind(thread_id)
+    .bind(context.organization_id)
+    .bind(context.project_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if !scoped {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
+fn lifecycle_summary(state: &AppState, thread_id: Uuid, projected: &Value) -> Value {
+    let mut summary = thread_summary(projected);
+    if let Some(map) = summary.as_object_mut() {
+        map.insert(
+            "studioUrl".into(),
+            json!(crate::team_work::actions::thread_link(state, thread_id)),
+        );
+        if let Some(closed) = projected["teamWork"]["attention"]["status"]
+            .get("closed")
+            .filter(|v| !v.is_null())
+        {
+            map.insert("closed".into(), closed.clone());
+        }
+    }
+    summary
+}
+
+/// Close a thread for Chief (`finished`, `replaced`, or `dropped`), enforcing audience read
+/// visibility and the owning lifecycle check (thread owner or project admin).
+pub(crate) async fn close_thread(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: Value,
+) -> AppResult<Value> {
+    reject_minion_conversation(state, context).await?;
+    let input: CloseThreadInput = serde_json::from_value(args).map_err(|_| {
+        AppError::Invalid(
+            "Provide threadId, operationId and reason (finished, replaced or dropped).".into(),
+        )
+    })?;
+    crate::integrations::operations::validate_operation(&input.operation_id)?;
+    require_thread_in_scope(state, context, input.thread_id).await?;
+    audience_read(state, context, input.thread_id).await?;
+    if let Some(replaced_by) = input.replaced_by {
+        require_thread_in_scope(state, context, replaced_by).await?;
+        audience_read(state, context, replaced_by).await?;
+    }
+    let operation_id = match context.conversation_id {
+        Some(conversation) => format!("chief:{conversation}:{}", input.operation_id),
+        None => input.operation_id,
+    };
+    let mut payload = json!({ "reason": input.reason });
+    if let Some(note) = input.note {
+        payload["note"] = json!(note);
+    }
+    if let Some(replaced_by) = input.replaced_by {
+        payload["replacedBy"] = json!(replaced_by);
+    }
+    let _ = crate::workspace::commands::execute_agent(
+        state,
+        context.actor_id,
+        input.thread_id,
+        crate::workspace::commands::Command {
+            operation_id,
+            expected_version: input.expected_version,
+            action: "close".into(),
+            payload,
+        },
+    )
+    .await?;
+    let projected = projected_thread(state, context, input.thread_id).await?;
+    Ok(lifecycle_summary(state, input.thread_id, &projected))
+}
+
+/// Reopen a closed thread for Chief, enforcing audience read visibility and the owning
+/// lifecycle check (thread owner or project admin).
+pub(crate) async fn reopen_thread(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: Value,
+) -> AppResult<Value> {
+    reject_minion_conversation(state, context).await?;
+    let input: ReopenThreadInput = serde_json::from_value(args).map_err(|_| {
+        AppError::Invalid("Provide threadId, operationId and the reason to reopen.".into())
+    })?;
+    crate::integrations::operations::validate_operation(&input.operation_id)?;
+    require_thread_in_scope(state, context, input.thread_id).await?;
+    audience_read(state, context, input.thread_id).await?;
+    let operation_id = match context.conversation_id {
+        Some(conversation) => format!("chief:{conversation}:{}", input.operation_id),
+        None => input.operation_id,
+    };
+    let _ = crate::workspace::commands::execute_agent(
+        state,
+        context.actor_id,
+        input.thread_id,
+        crate::workspace::commands::Command {
+            operation_id,
+            expected_version: input.expected_version,
+            action: "reopen".into(),
+            payload: json!({ "reason": input.reason }),
+        },
+    )
+    .await?;
+    let projected = projected_thread(state, context, input.thread_id).await?;
+    Ok(lifecycle_summary(state, input.thread_id, &projected))
 }
 
 /// Longest delivery progress excerpt in a thread listing.
@@ -693,6 +850,45 @@ mod summary_tests {
         assert_eq!(
             closed["brief"].as_str().map(|b| b.chars().count()),
             Some(SUMMARY_PROGRESS_CHARS)
+        );
+    }
+
+    #[test]
+    fn thread_lifecycle_inputs_reject_unknown_fields() {
+        let tid = Uuid::new_v4();
+        let valid_close: CloseThreadInput = serde_json::from_value(json!({
+            "threadId": tid,
+            "operationId": "close-1",
+            "reason": "finished",
+            "note": "All done"
+        }))
+        .unwrap();
+        assert_eq!(valid_close.thread_id, tid);
+        assert_eq!(valid_close.reason, "finished");
+        assert!(
+            serde_json::from_value::<CloseThreadInput>(json!({
+                "threadId": tid,
+                "operationId": "close-1",
+                "reason": "finished",
+                "actorId": Uuid::new_v4()
+            }))
+            .is_err()
+        );
+        let valid_reopen: ReopenThreadInput = serde_json::from_value(json!({
+            "threadId": tid,
+            "operationId": "reopen-1",
+            "reason": "Follow-up needed"
+        }))
+        .unwrap();
+        assert_eq!(valid_reopen.thread_id, tid);
+        assert!(
+            serde_json::from_value::<ReopenThreadInput>(json!({
+                "threadId": tid,
+                "operationId": "reopen-1",
+                "reason": "Follow-up needed",
+                "orgId": Uuid::new_v4()
+            }))
+            .is_err()
         );
     }
 }

@@ -37,7 +37,8 @@ pub(crate) mod readiness;
 mod revisions;
 mod selection;
 pub(crate) use changes::{
-    ThreadChange, approve_as_member, change_as_member, changes_as_member, github_thread_merge,
+    ThreadChange, approve_as_member, change_as_member, change_for_actor, changes_as_member,
+    changes_for_actor, github_thread_merge,
     keep_branch_heads, keep_change_counts, owning_project, raise_as_member, reject_as_member,
     submit_as_member, submit_thread_head, thread_changes,
 };

@@ -1612,25 +1612,19 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
     out
 }
 
-/// The project's changes as the grant's member sees them from their agent, on their own
-/// policy: open and recent changes with what the member may do to each, without files or
-/// patches. A non-empty `states` keeps only changes in one of those states, and `limit`
-/// keeps the first that many.
-pub(crate) async fn changes_as_member(
+/// The project's changes as `actor` sees them on their own policy: open and recent changes
+/// with what the member may do to each, without files or patches. A non-empty `states` keeps
+/// only changes in one of those states, and `limit` keeps the first that many.
+pub(crate) async fn changes_for_actor(
     state: &AppState,
-    grant: &Grant,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
     states: &[String],
     limit: Option<usize>,
 ) -> AppResult<Value> {
     let member = crate::member_state(state).await?;
-    let (changes, errors) = list_as(
-        &member,
-        grant.actor_id,
-        grant.org_id,
-        grant.project_id,
-        false,
-    )
-    .await?;
+    let (changes, errors) = list_as(&member, actor, org, project, false).await?;
     let changes: Vec<Change> = changes
         .into_iter()
         .filter(|change| states.is_empty() || states.contains(&change.state))
@@ -1644,6 +1638,32 @@ pub(crate) async fn changes_as_member(
     Ok(json!({"changes": changes, "errors": errors}))
 }
 
+/// The project's changes as the grant's member sees them from their agent, on their own
+/// policy: open and recent changes with what the member may do to each, without files or
+/// patches. A non-empty `states` keeps only changes in one of those states, and `limit`
+/// keeps the first that many.
+pub(crate) async fn changes_as_member(
+    state: &AppState,
+    grant: &Grant,
+    states: &[String],
+    limit: Option<usize>,
+) -> AppResult<Value> {
+    changes_for_actor(state, grant.actor_id, grant.org_id, grant.project_id, states, limit).await
+}
+
+/// One change as `actor` sees it on their own policy, with its files and patch.
+pub(crate) async fn change_for_actor(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    change: &str,
+) -> AppResult<Value> {
+    let member = crate::member_state(state).await?;
+    let change = detail_as(&member, actor, org, project, change).await?;
+    serde_json::to_value(change).map_err(|error| anyhow::anyhow!(error).into())
+}
+
 /// One change as the grant's member sees it from their agent, on their own policy, with its
 /// files and patch.
 pub(crate) async fn change_as_member(
@@ -1651,16 +1671,7 @@ pub(crate) async fn change_as_member(
     grant: &Grant,
     change: &str,
 ) -> AppResult<Value> {
-    let member = crate::member_state(state).await?;
-    let change = detail_as(
-        &member,
-        grant.actor_id,
-        grant.org_id,
-        grant.project_id,
-        change,
-    )
-    .await?;
-    serde_json::to_value(change).map_err(|error| anyhow::anyhow!(error).into())
+    change_for_actor(state, grant.actor_id, grant.org_id, grant.project_id, change).await
 }
 
 /// The submission a thread's head names: the same thread, repository and head always give
