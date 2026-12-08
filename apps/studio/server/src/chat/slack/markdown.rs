@@ -1017,6 +1017,21 @@ fn transform_links_and_sanitize(line: &str, sanitize_untrusted: bool) -> String 
     };
 
     while i < bytes.len() {
+        // Already-formatted Slack `<http(s)://url|label>` link in trusted input: preserve verbatim
+        // so brackets or punctuation inside the label are never re-parsed as Markdown.
+        if !sanitize_untrusted
+            && bytes[i] == b'<'
+            && (line[i + 1..].starts_with("https://") || line[i + 1..].starts_with("http://"))
+            && let Some(rel_end) = line[i + 1..].find('>')
+            && !line[i + 1..i + 1 + rel_end].contains('\n')
+        {
+            flush_text(text_start, i, &mut out);
+            out.push_str(&line[i..i + 1 + rel_end + 1]);
+            i = i + 1 + rel_end + 1;
+            text_start = i;
+            continue;
+        }
+
         // Inline code span: `...`
         if bytes[i] == b'`'
             && let Some(rel_end) = line[i + 1..].find('`')
