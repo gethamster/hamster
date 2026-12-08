@@ -2411,6 +2411,292 @@ async fn admit_native_message(
     Ok(json!({"threadId":thread,"operationId":op,"queued":true}))
 }
 
+/// Retry a blocked, exhausted or failed delivery for Chief, enforcing the acting member's
+/// `execute` permission, audience read scope, and owner run authority.
+pub(crate) async fn retry_native(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    admit_native_retry(state, context, args).await.map_err(busy)
+}
+
+async fn admit_native_retry(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    let thread = id(args, "threadId")?;
+    let op = text(args, "operationId", 128)?;
+    crate::integrations::operations::validate_operation(op)?;
+    let requested_delivery = match args.get("deliveryId").filter(|v| !v.is_null()) {
+        Some(_) => Some(id(args, "deliveryId")?),
+        None => None,
+    };
+    let managed: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)")
+            .bind(conversation)
+            .fetch_one(&state.pool)
+            .await?;
+    if managed {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(grant_id) = context.external_grant_id {
+        let project = context.project_id.ok_or(AppError::Forbidden)?;
+        let grant = agent_access::active_grant(state, grant_id, project).await?;
+        if grant.actor_id != context.actor_id || grant.org_id != context.organization_id {
+            return Err(AppError::Forbidden);
+        }
+        authorize(state, &grant, thread, "execute").await?;
+    }
+    let owner = recheck_owner(state, thread).await;
+    let mut tx = state.pool.begin().await?;
+    crate::intelligence::knowledge::guard(state, &mut tx, context, thread, "execute", true).await?;
+    bound_waits(&mut tx).await?;
+    let scoped: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND ($3::uuid IS NULL OR project_id=$3) AND kind='thread')",
+    )
+    .bind(thread)
+    .bind(context.organization_id)
+    .bind(context.project_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !scoped {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    let work = sqlx::query(
+        "SELECT state,conversation_id,grant_id FROM team_work WHERE thread_id=$1 FOR UPDATE",
+    )
+    .bind(thread)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::Conflict("This thread has no delivery to retry.".into()))?;
+    let effective_grant: Uuid = context
+        .external_grant_id
+        .unwrap_or_else(|| work.get("grant_id"));
+    let operation = format!("chief:{conversation}:{op}");
+    let prior = sqlx::query(
+        "SELECT delivery_id,grant_id FROM team_delivery_retries WHERE thread_id=$1 AND actor_id=$2 AND operation_id=$3",
+    )
+    .bind(thread)
+    .bind(context.actor_id)
+    .bind(&operation)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(prior) = prior {
+        let prior_delivery: Uuid = prior.get("delivery_id");
+        if requested_delivery.is_some_and(|d| d != prior_delivery)
+            || prior.get::<Uuid, _>("grant_id") != effective_grant
+        {
+            return Err(AppError::Conflict(
+                "This retry no longer matches the original request. Reload the page and try again."
+                    .into(),
+            ));
+        }
+    } else {
+        let lifecycle: String = work.get("state");
+        if matches!(lifecycle.as_str(), "completed" | "stopped") {
+            return Err(AppError::Conflict(format!(
+                "{} work cannot be retried.",
+                if lifecycle == "completed" {
+                    "Completed"
+                } else {
+                    "Stopped"
+                }
+            )));
+        }
+        let delivery = match requested_delivery {
+            Some(delivery) => delivery,
+            None if lifecycle == "failed" => {
+                sqlx::query_scalar::<_, Uuid>(&format!(
+                    "SELECT id FROM team_deliveries WHERE thread_id=$1 AND (state IN ('delivered','queued') OR {RETRYABLE}) AND sequence=(SELECT max(sequence) FROM team_deliveries WHERE thread_id=$1 AND state<>'withdrawn') LIMIT 1"
+                ))
+                .bind(thread)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| {
+                    AppError::Conflict(
+                        "You can retry only a blocked delivery, a delivery that ran out of attempts, or the latest delivery of failed work.".into(),
+                    )
+                })?
+            }
+            None => {
+                sqlx::query_scalar::<_, Uuid>(&format!(
+                    "SELECT id FROM team_deliveries WHERE thread_id=$1 AND {RETRYABLE} ORDER BY sequence DESC LIMIT 1"
+                ))
+                .bind(thread)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| {
+                    AppError::Conflict(
+                        "You can retry only a blocked delivery, a delivery that ran out of attempts, or the latest delivery of failed work.".into(),
+                    )
+                })?
+            }
+        };
+        let changed = if lifecycle == "failed" {
+            let work_conversation: Uuid = work.get("conversation_id");
+            sqlx::query("UPDATE conversation_sessions SET state='ended',ended_reason=$2,ended_at=now() WHERE conversation_id=$1 AND state='active'")
+                .bind(work_conversation)
+                .bind(SESSION_FAILED)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE agent_conversations SET harness_session_id=NULL WHERE id=$1")
+                .bind(work_conversation)
+                .execute(&mut *tx)
+                .await?;
+            let latest: Option<bool> = sqlx::query_scalar(&format!(
+                "SELECT state='delivered' FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND (state IN ('delivered','queued') OR {RETRYABLE}) AND sequence=(SELECT max(sequence) FROM team_deliveries WHERE thread_id=$2 AND state<>'withdrawn')"
+            ))
+            .bind(delivery)
+            .bind(thread)
+            .fetch_optional(&mut *tx)
+            .await?;
+            match latest {
+                Some(true) => {
+                    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,operation_id,recovery_generation) SELECT $2,thread_id,text,CASE WHEN origin_actor_id IS NULL THEN operation_id END,recovery_generation FROM team_deliveries WHERE id=$1")
+                        .bind(delivery)
+                        .bind(Uuid::new_v4())
+                        .execute(&mut *tx)
+                        .await?;
+                    true
+                }
+                Some(false) => {
+                    sqlx::query(&format!(
+                        "UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE thread_id=$1 AND {RETRYABLE}"
+                    ))
+                    .bind(thread)
+                    .execute(&mut *tx)
+                    .await?;
+                    true
+                }
+                None => false,
+            }
+        } else {
+            sqlx::query(&format!(
+                "UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE id IN (SELECT id FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND {RETRYABLE} FOR UPDATE SKIP LOCKED)"
+            ))
+            .bind(delivery)
+            .bind(thread)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                == 1
+        };
+        if !changed {
+            return Err(AppError::Conflict(
+                "You can retry only a blocked delivery, a delivery that ran out of attempts, or the latest delivery of failed work.".into(),
+            ));
+        }
+        owner_can_run(state, owner, work.get("grant_id"), thread).await?;
+        sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
+            .bind(thread)
+            .bind(context.actor_id)
+            .bind(&operation)
+            .bind(delivery)
+            .bind(effective_grant)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE team_work SET state='queued',progress=CASE WHEN state='blocked' THEN '' ELSE progress END,updated_at=now() WHERE thread_id=$1")
+            .bind(thread)
+            .execute(&mut *tx)
+            .await?;
+        minion::request_resume(&mut tx, thread).await?;
+        if lifecycle == "failed" {
+            minion::restart_for_retry(&mut tx, thread).await?;
+        }
+    }
+    tx.commit().await?;
+    status(state, context.actor_id, context.organization_id, thread).await
+}
+
+/// Answer an open delivery question on a thread for Chief, enforcing the acting member's
+/// `comment` permission, respondent identity (`respondent_id == actor_id`), and audience read scope.
+pub(crate) async fn answer_native(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    admit_native_answer(state, context, args).await.map_err(busy)
+}
+
+async fn admit_native_answer(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    let thread = id(args, "threadId")?;
+    let question = id(args, "questionId")?;
+    let op = text(args, "operationId", 128)?;
+    crate::integrations::operations::validate_operation(op)?;
+    let answer = text(args, "answer", 10000)?;
+    let managed: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)")
+            .bind(conversation)
+            .fetch_one(&state.pool)
+            .await?;
+    if managed {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(grant_id) = context.external_grant_id {
+        let project = context.project_id.ok_or(AppError::Forbidden)?;
+        let grant = agent_access::active_grant(state, grant_id, project).await?;
+        if grant.actor_id != context.actor_id || grant.org_id != context.organization_id {
+            return Err(AppError::Forbidden);
+        }
+        authorize(state, &grant, thread, "comment").await?;
+    }
+    let owner = recheck_owner(state, thread).await;
+    let mut tx = state.pool.begin().await?;
+    crate::intelligence::knowledge::guard(state, &mut tx, context, thread, "comment", true).await?;
+    bound_waits(&mut tx).await?;
+    let scoped: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND ($3::uuid IS NULL OR project_id=$3) AND kind='thread')",
+    )
+    .bind(thread)
+    .bind(context.organization_id)
+    .bind(context.project_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !scoped {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    let has_work: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1)")
+            .bind(thread)
+            .fetch_one(&mut *tx)
+            .await?;
+    if !has_work {
+        return Err(AppError::NotFound);
+    }
+    let operation = format!("chief:{conversation}:{op}");
+    answer_in_tx(
+        state,
+        &mut tx,
+        context.actor_id,
+        context.organization_id,
+        context.external_grant_id,
+        thread,
+        question,
+        answer,
+        &operation,
+        owner,
+    )
+    .await?;
+    tx.commit().await?;
+    status(state, context.actor_id, context.organization_id, thread).await
+}
+
 /// `team.delegate`: Chief starts thread work for its member, bound at one exact
 /// revision to an accepted scope, every applicable accepted decision and the
 /// accepted method (ADR 0007). Without scopeId the request becomes the scope.

@@ -502,3 +502,24 @@ fn no_runtime_agent_is_told_to_plan_before_delivery() {
         .exists()
     );
 }
+
+#[test]
+fn chief_instructions_cover_wave2_workspace_tools_without_auto_merge() {
+    let chief = flat("agent/instructions.md");
+    for tool in [
+        "close_thread",
+        "reopen_thread",
+        "retry_thread",
+        "answer_thread_question",
+        "source_changes_list",
+        "source_change_get",
+        "source_change_comment",
+        "organization_list",
+        "organization_create_project",
+        "goals_list",
+        "goals_get",
+    ] {
+        assert!(chief.contains(tool), "missing {tool} in Chief instructions");
+    }
+    assert!(chief.contains("Chief never approves or merges changes"));
+}

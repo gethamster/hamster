@@ -63,10 +63,13 @@ fn member() -> SessionAuthContext {
 fn chief_groups() -> Capabilities {
     Capabilities::new([
         ToolGroup::Orientation,
+        ToolGroup::Organization,
+        ToolGroup::Goals,
         ToolGroup::Artifacts,
         ToolGroup::Research,
         ToolGroup::Collaboration,
         ToolGroup::Signals,
+        ToolGroup::Connections,
     ])
 }
 

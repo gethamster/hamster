@@ -296,6 +296,21 @@ fn minion_authority_excludes_chief_operations() {
         "source.repositories.list",
         "source.repositories.select",
         "source.repositories.new",
+        "source.changes.list",
+        "source.changes.get",
+        "source.changes.comment",
+        "threads.close",
+        "threads.reopen",
+        "team.retry",
+        "team.answer",
+        "organization.list",
+        "organization.directory",
+        "organization.create_unit",
+        "organization.create_project",
+        "organization.update_unit",
+        "organization.update_project",
+        "goals.list",
+        "goals.get",
     ] {
         assert!(!minion_permits(denied, true), "{denied}");
     }
@@ -329,6 +344,15 @@ fn only_offered_reads_retry_and_only_on_an_access_rule_change() {
         "knowledge.decide",
         "memory.remember",
         "team.message",
+        "team.retry",
+        "team.answer",
+        "threads.close",
+        "threads.reopen",
+        "source.changes.comment",
+        "organization.create_unit",
+        "organization.create_project",
+        "organization.update_unit",
+        "organization.update_project",
     ] {
         assert!(!RETRIED_READS.contains(&write), "{write} must not retry");
     }
@@ -400,6 +424,8 @@ const RETRIED_READS: &[&str] = &[
     "vocabulary.coverage",
     "source.readiness",
     "source.repositories.list",
+    "source.changes.list",
+    "source.changes.get",
     "workspace.setup_help",
 ];
 
@@ -621,7 +647,11 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.delegate",
         "team.message",
         "team.stop",
+        "team.retry",
+        "team.answer",
         "threads.comment",
+        "threads.close",
+        "threads.reopen",
         "knowledge.read",
         "knowledge.accepted",
         "knowledge.publish",
@@ -690,6 +720,9 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "source.repositories.list",
         "source.repositories.select",
         "source.repositories.new",
+        "source.changes.list",
+        "source.changes.get",
+        "source.changes.comment",
     ]
     .into_iter()
     .map(String::from)
@@ -1097,9 +1130,21 @@ pub async fn execute(
     if capability == "team.message" {
         return crate::team_work::message_native(state, context, &args).await;
     }
+    if capability == "team.retry" {
+        return crate::team_work::retry_native(state, context, &args).await;
+    }
+    if capability == "team.answer" {
+        return crate::team_work::answer_native(state, context, &args).await;
+    }
     // Chief's comment on a thread, as a person's comment box posts it.
     if capability == "threads.comment" {
         return crate::thread_conversation::operations::native_comment(state, context, &args).await;
+    }
+    if capability == "threads.close" {
+        return workspace::close_thread(state, context, args).await;
+    }
+    if capability == "threads.reopen" {
+        return workspace::reopen_thread(state, context, args).await;
     }
     // Chief's and the delivery sandbox's word that they acted on a comment (`pickups`).
     if capability == "team.pickup" {
