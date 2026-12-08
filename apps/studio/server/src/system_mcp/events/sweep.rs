@@ -29,6 +29,7 @@ use crate::{
     error::{AppError, AppResult},
     integrations::external_agents,
     knowledge_files::{self, acceptance},
+    repeated_warning::Repeats,
     system_mcp::{links, mcp_apps, tools},
     webhooks::{Delivery, Secret, Sender},
 };
@@ -626,6 +627,47 @@ impl Scope {
     }
 }
 
+/// Why a sweep skips a project: the connection no longer covers it, or its member's live
+/// policy refuses (`forbidden`) or no longer finds (`not_found`) it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dropped {
+    Uncovered,
+    Forbidden,
+    NotFound,
+}
+
+impl Dropped {
+    fn as_str(self) -> &'static str {
+        match self {
+            Dropped::Uncovered => "uncovered",
+            Dropped::Forbidden => "forbidden",
+            Dropped::NotFound => "not_found",
+        }
+    }
+}
+
+/// The reason each connection last logged for skipping a project. A sweep runs every
+/// [`INTERVAL`], so a skip that lasts logs when it starts or its reason changes, and once
+/// when the project is read again.
+static DROPPED: Repeats<(Uuid, Uuid)> = Repeats::new();
+
+/// What a sweep logs about one project it resolved.
+#[derive(Debug, PartialEq, Eq)]
+enum DropLog {
+    Started(Dropped),
+    Cleared,
+    Quiet,
+}
+
+fn drop_log(seen: &Repeats<(Uuid, Uuid)>, key: (Uuid, Uuid), dropped: Option<Dropped>) -> DropLog {
+    match dropped {
+        Some(dropped) if seen.failed(key, dropped.as_str()) => DropLog::Started(dropped),
+        Some(_) => DropLog::Quiet,
+        None if seen.recovered(&key) => DropLog::Cleared,
+        None => DropLog::Quiet,
+    }
+}
+
 /// The projects one grant's sweep observes in. Coverage is read once per sweep; the member's
 /// live policy on a project is checked when a change in it is first met, at most once.
 pub(super) struct Scopes {
@@ -668,22 +710,31 @@ impl Scopes {
     async fn scope(&mut self, project: Uuid) -> AppResult<Option<&mut Scope>> {
         if !self.resolved.contains_key(&project) {
             let scope = match self.covered.iter().find(|covered| covered.id == project) {
-                None => None,
+                None => Err(Dropped::Uncovered),
                 Some(covered) => match self
                     .state
                     .authz
                     .check(self.home.actor_id, self.home.org_id, project, "read")
                     .await
                 {
-                    Ok(()) => Some(Scope::new(&self.state, &self.home, covered)),
-                    Err(AppError::Forbidden | AppError::NotFound) => None,
+                    Ok(()) => Ok(Scope::new(&self.state, &self.home, covered)),
+                    Err(AppError::Forbidden) => Err(Dropped::Forbidden),
+                    Err(AppError::NotFound) => Err(Dropped::NotFound),
                     Err(error) => return Err(error),
                 },
             };
-            if scope.is_none() {
-                tracing::warn!(%project, actor = %self.home.actor_id, "MCP Events project no longer covered or readable; its changes are dropped");
+            let grant = self.home.id;
+            match drop_log(&DROPPED, (grant, project), scope.as_ref().err().copied()) {
+                DropLog::Started(dropped) => {
+                    tracing::warn!(%project, %grant, actor = %self.home.actor_id, reason = dropped.as_str(),
+                    "MCP Events skips a project the connection no longer covers or its member can no longer read; logged again when the reason changes")
+                }
+                DropLog::Cleared => {
+                    tracing::info!(%project, %grant, "MCP Events reads a skipped project again")
+                }
+                DropLog::Quiet => {}
             }
-            self.resolved.insert(project, scope);
+            self.resolved.insert(project, scope.ok());
         }
         Ok(self.resolved.get_mut(&project).and_then(Option::as_mut))
     }
@@ -1714,5 +1765,37 @@ pub(super) async fn send(
                 tracing::warn!(subscription = %subscription.id, event = %id, "event undeliverable after retries");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod drop_log_tests {
+    use super::{DropLog, Dropped, drop_log};
+    use crate::repeated_warning::Repeats;
+    use uuid::Uuid;
+
+    /// A project skipped on every sweep logs once, again when the reason changes, and once
+    /// when it is read again; another connection's skip of the same project logs on its own.
+    #[test]
+    fn a_lasting_skip_logs_when_it_starts_changes_and_clears() {
+        static SEEN: Repeats<(Uuid, Uuid)> = Repeats::new();
+        let (grant, other, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let at = |grant, dropped| drop_log(&SEEN, (grant, project), dropped);
+        assert_eq!(at(grant, None), DropLog::Quiet);
+        assert_eq!(
+            at(grant, Some(Dropped::Forbidden)),
+            DropLog::Started(Dropped::Forbidden)
+        );
+        assert_eq!(at(grant, Some(Dropped::Forbidden)), DropLog::Quiet);
+        assert_eq!(
+            at(other, Some(Dropped::Forbidden)),
+            DropLog::Started(Dropped::Forbidden)
+        );
+        assert_eq!(
+            at(grant, Some(Dropped::Uncovered)),
+            DropLog::Started(Dropped::Uncovered)
+        );
+        assert_eq!(at(grant, None), DropLog::Cleared);
+        assert_eq!(at(grant, None), DropLog::Quiet);
     }
 }
