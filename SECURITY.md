@@ -1,6 +1,6 @@
 # Security Policy
 
-Hamster maintains Hamster OSS and handles security reports for it.
+The Hamster team handles security reports for Hamster.
 
 ## Reporting a vulnerability
 
@@ -11,7 +11,7 @@ Report vulnerabilities through
 Hamster maintainers can see the report. Do not disclose vulnerabilities in
 public issues, discussions or pull requests.
 
-If the problem is in one of the projects Hamster OSS is built on, report it there
+If the problem is in one of the projects Hamster is built on, report it there
 too: [Adam](https://github.com/gethamster/adam/security/policy), our
 [OpenShell fork](https://github.com/gethamster/oss-openshell/security/policy) or the
 [OpenShell microVM driver](https://github.com/gethamster/oss-openshell-kata/security/policy).
