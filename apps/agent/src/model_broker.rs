@@ -770,6 +770,8 @@ pub(crate) async fn stream(
     if !matches!(
         model.provider(),
         "openai.responses"
+            | "openai.chat"
+            | "openai-compatible.responses"
             | "anthropic.messages"
             | "google.vertex.chat"
             | "openrouter.chat"
@@ -898,10 +900,15 @@ async fn reserve_and_send_with(
     bytes: &[u8],
     reservation: Reservation<'_>,
 ) -> Result<ModelStream, Attempt> {
+    let provider = if model.provider() == "openai-compatible.responses" {
+        "openai.responses"
+    } else {
+        model.provider()
+    };
     let mut observation =
-        crate::telemetry::inference::Observation::new(model.provider(), model.model_id(), scope);
+        crate::telemetry::inference::Observation::new(provider, model.model_id(), scope);
     let call = uuid::Uuid::new_v4().to_string();
-    let mut args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":requested_output_tokens(request)});
+    let mut args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(bytes)),"provider":provider,"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":requested_output_tokens(request)});
     let client = config.client.clone();
     let reserved = match reservation {
         Reservation::Turn => budgets::execute("budget.reserve", args)
@@ -928,7 +935,7 @@ async fn reserve_and_send_with(
     let auth = ModelAuth::Source(Arc::new(PermitSource(receipt.call_permit)));
     let traceparent = observation.traceparent();
     let remote: SharedModel = match model.provider() {
-        "openrouter.chat" | "tuara.chat" => {
+        "openrouter.chat" | "tuara.chat" | "openai.chat" => {
             let provider = model.provider().trim_end_matches(".chat");
             let mut remote = OpenAiChatModel::new(model.model_id(), auth)
                 .with_provider(model.provider(), provider)
@@ -943,11 +950,14 @@ async fn reserve_and_send_with(
             }
             Arc::new(remote)
         }
-        "openai.responses" => {
+        "openai.responses" | "openai-compatible.responses" => {
             let mut remote = OpenAiResponsesModel::new(model.model_id(), auth)
                 .with_base_url(format!("{}/openai/v1", config.url))
                 .with_http_client(client)
                 .with_header("traceparent", traceparent.clone());
+            if model.provider() == "openai-compatible.responses" {
+                remote = remote.with_header("x-model-endpoint-capable", "1");
+            }
             if !config.service.is_empty() {
                 remote = remote.with_header(
                     "x-model-service-authorization",

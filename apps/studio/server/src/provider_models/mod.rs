@@ -3,6 +3,7 @@ pub(crate) mod budgets;
 mod catalog;
 pub(crate) mod credentials;
 pub(crate) mod decisions;
+pub(crate) mod endpoints;
 mod reasoning;
 pub(crate) mod saved_openrouter;
 mod selection;

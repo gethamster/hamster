@@ -6394,7 +6394,7 @@ ALTER TABLE ONLY public.model_call_permits
 --
 
 ALTER TABLE public.model_call_permits
-    ADD CONSTRAINT model_call_permits_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text, 'openrouter.chat'::text, 'tuara.chat'::text]))) NOT VALID;
+    ADD CONSTRAINT model_call_permits_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'openai.chat'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text, 'openrouter.chat'::text, 'tuara.chat'::text]))) NOT VALID;
 
 --
 -- Name: model_connections model_connection_active_state; Type: CHECK CONSTRAINT; Schema: public; Owner: -

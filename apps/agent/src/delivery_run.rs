@@ -2753,7 +2753,7 @@ impl Effects for Sandbox {
             .client
             .execute(
                 "model.selection",
-                json!({"role":"delivery","model":{"provider":"vertex","modelId":packaged}}),
+                json!({"role":"delivery","model":{"provider":"vertex","modelId":packaged},"endpointCapable":true}),
             )
             .await;
         match answer {

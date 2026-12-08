@@ -79,7 +79,11 @@ pub(crate) fn inspect(route: &str, bytes: &[u8]) -> anyhow::Result<Request> {
         .ok_or_else(|| anyhow::anyhow!("missing model"))?;
     ensure!(model.bytes().all(|c| c.is_ascii_alphanumeric()
         || b"-._/".contains(&c)
-        || (c == b':' && matches!(route, "openrouter.chat" | "tuara.chat" | "openai.chat"))));
+        || (c == b':'
+            && matches!(
+                route,
+                "openrouter.chat" | "tuara.chat" | "openai.chat" | "openai.responses"
+            ))));
     let output = if route == "openai.responses" {
         "max_output_tokens"
     } else if matches!(route, "openrouter.chat" | "tuara.chat" | "openai.chat") {

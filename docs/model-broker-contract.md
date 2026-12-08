@@ -6,6 +6,28 @@ A Google issuer registration is reusable across Google Cloud projects. Platform 
 
 ## OpenAI-compatible endpoints
 
+Studio stores the endpoint, `transport` (`chat` by default, or `responses`) and an
+optional comma-separated `models` allowlist on the existing provider connection.
+The key remains in its OpenShell provider profile. Selection metadata is not added
+to the profile recipe, so existing sandbox-access versions accept the same profile.
+Settings filters hosted compatible connections and the connection offer unless
+`STUDIO_OPENAI_COMPATIBLE_ENDPOINTS=1`, credential export is configured and the
+broker advertises both transports. The operator switch is a complete-runtime
+rollout assertion; it must stay off until Studio, the agent and broker expansions
+are published. Its prerequisites are `agent-harness` 5, `studio-agent-api` 33,
+`studio-model-access` 3 and `model-broker-api` 4. The later oss-sre change owns
+that assertion and outbound policy. Consumer level moves and activation follow
+provider publication; this expansion leaves current consumer levels unchanged.
+Direct installations retain existing Chat Completions connections; the new
+Responses choice is hidden until the same operator switch is enabled.
+
+Studio's model-selection expansion accepts `endpointCapable` and returns optional
+`transport`. An agent without that capability cannot receive hosted endpoints or
+Responses selections. The broker's claim expansion accepts `endpoint_capable`;
+only that broker receives `provider_endpoint` with the exported key. An old broker
+claiming an endpoint is refused before its permit is consumed. Fixed-provider
+claims and selections retain their existing shape.
+
 An operator-enrolled connection may replace `federation` or `google` with
 `endpoint: {"base_url":"https://models.example/v1","api_key_file":"/run/models/key","transport":"chat"}`.
 Exactly one credential source is required. `transport` is `chat` or `responses`;

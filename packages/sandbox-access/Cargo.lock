@@ -2228,6 +2228,7 @@ dependencies = [
 name = "system-provider-library"
 version = "0.1.0"
 dependencies = [
+ "ipnet",
  "prost",
  "prost-build",
  "prost-reflect",
