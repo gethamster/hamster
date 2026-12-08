@@ -1201,6 +1201,118 @@ async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -
     Ok(read)
 }
 
+/// Chief's review comment on a Source change: enforces `git_read` on the change, `audience_read`
+/// and `comment` on its thread, and never approves or merges.
+pub(crate) async fn native_comment_change(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    project_id: Uuid,
+    change_id: &str,
+    operation_id: &str,
+    body: &str,
+) -> AppResult<Value> {
+    crate::integrations::operations::validate_operation(operation_id)?;
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 16_000 {
+        return Err(AppError::Invalid(
+            "Write a comment between 1 and 16000 characters.".into(),
+        ));
+    }
+    let change = crate::source::change_for_actor(
+        state,
+        context.actor_id,
+        context.organization_id,
+        project_id,
+        change_id,
+    )
+    .await?;
+    if change["provider"].as_str() != Some("our_git") {
+        let message = match change["url"].as_str().filter(|url| !url.is_empty()) {
+            Some(url) => format!("Review comments for this change go on its pull request: {url}."),
+            None => "Review comments for this change go on its pull request.".into(),
+        };
+        return Err(AppError::Invalid(message));
+    }
+    let Some(thread) = change["threadId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    else {
+        return Err(AppError::Invalid(
+            "This change is on no thread, so it has no conversation. Comment on its pull request instead.".into(),
+        ));
+    };
+    crate::intelligence::workspace::audience_read(state, context, thread).await?;
+    state
+        .authz
+        .check(context.actor_id, context.organization_id, thread, "comment")
+        .await?;
+    let raiser: Option<Uuid> = match change_id
+        .strip_prefix("submission:")
+        .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        Some(id) => {
+            sqlx::query_scalar(
+                "SELECT requested_by FROM source_submissions WHERE id=$1 AND project_id=$2",
+            )
+            .bind(id)
+            .bind(project_id)
+            .fetch_optional(&state.pool)
+            .await?
+        }
+        None => None,
+    };
+    let scoped_op = match context.conversation_id {
+        Some(conversation) => {
+            format!("chief:{conversation}:comment:{}:{operation_id}", context.actor_id)
+        }
+        None => format!("comment:{}:{operation_id}", context.actor_id),
+    };
+    let mut tx = state.pool.begin().await?;
+    let id = super::record(
+        &mut tx,
+        Entry {
+            org: context.organization_id,
+            project: Some(project_id),
+            thread: Some(thread),
+            actor: Some(context.actor_id),
+            kind: "comment",
+            subject: Some(Subject::Change(change_id)),
+            addressed: raiser.into_iter().collect(),
+            body: Some(trimmed),
+            data: json!({"title": change["title"], "headSha": change["headSha"]}),
+            operation: scoped_op,
+        },
+    )
+    .await?;
+    super::take_part(
+        &mut tx,
+        context.organization_id,
+        thread,
+        context.actor_id,
+        Reason::Commented,
+    )
+    .await?;
+    let mut discussion =
+        super::subject_entries(&mut tx, context.organization_id, Subject::Change(change_id))
+            .await?;
+    tx.commit().await?;
+    const MAX_DISCUSSION: usize = 50;
+    let discussion_truncated = discussion.len() > MAX_DISCUSSION;
+    if discussion_truncated {
+        let drop_count = discussion.len() - MAX_DISCUSSION;
+        discussion.drain(..drop_count);
+    }
+    let studio_url = crate::system_mcp::links::change(state.config.origin(), project_id, change_id);
+    Ok(json!({
+        "entryId": id,
+        "changeId": change_id,
+        "threadId": thread,
+        "studioUrl": studio_url,
+        "discussion": discussion,
+        "discussionTruncated": discussion_truncated,
+    }))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AskReview {

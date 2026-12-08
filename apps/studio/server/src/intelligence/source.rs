@@ -34,6 +34,12 @@ pub async fn execute(
     capability: &str,
     args: Value,
 ) -> AppResult<Value> {
+    match capability {
+        "source.changes.list" => return list_changes(state, ctx, args).await,
+        "source.changes.get" => return get_change(state, ctx, args).await,
+        "source.changes.comment" => return comment_change(state, ctx, args).await,
+        _ => {}
+    }
     let input: Input = serde_json::from_value(args).map_err(|_| {
         AppError::Invalid("Give the project and, to save, the repositories as owner/name.".into())
     })?;
@@ -308,6 +314,261 @@ fn next_step(source: &Value) -> String {
     format!("{step}{built_in_git} {CARD}")
 }
 
+const DEFAULT_CHANGES_LIMIT: usize = 25;
+const MAX_CHANGES_LIMIT: usize = 50;
+const MAX_DESCRIPTION_CHARS: usize = 500;
+const MAX_FILES: usize = 100;
+const MAX_DIFF_CHARS: usize = 8_000;
+const MAX_DISCUSSION_ENTRIES: usize = 50;
+const REVIEW_ACTION_NOTE: &str = "Chief cannot approve or merge changes; share the studioUrl (or pull request url) for an authorized member to review, approve, and merge in Hamster or GitHub.";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ListChangesInput {
+    #[serde(default)]
+    project_id: Option<Uuid>,
+    #[serde(default)]
+    states: Option<Vec<String>>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetChangeInput {
+    change_id: String,
+    #[serde(default)]
+    project_id: Option<Uuid>,
+    #[serde(default = "default_true")]
+    include_diff: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CommentChangeInput {
+    change_id: String,
+    operation_id: String,
+    body: String,
+    #[serde(default)]
+    project_id: Option<Uuid>,
+}
+
+/// Shared conversations must not reveal source changes to recipients without `git_read`.
+async fn audience_git_read(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    project_id: Uuid,
+) -> AppResult<()> {
+    for recipient in &ctx.audience {
+        if *recipient != ctx.actor_id {
+            state
+                .authz
+                .check(*recipient, ctx.organization_id, project_id, "git_read")
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+fn truncate_chars(text: &str, max_chars: usize, prefer_line_boundary: bool) -> (String, bool, usize) {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return (text.to_owned(), false, total);
+    }
+    let slice: String = text.chars().take(max_chars).collect();
+    let bounded = if prefer_line_boundary {
+        match slice.rfind('\n') {
+            Some(pos) if pos >= slice.len() / 2 => slice[..pos].to_owned(),
+            _ => slice,
+        }
+    } else {
+        slice
+    };
+    (bounded, true, total)
+}
+
+fn bound_change_summary(change: &mut Value, studio_url: String) {
+    let Some(map) = change.as_object_mut() else {
+        return;
+    };
+    map.insert("studioUrl".into(), json!(studio_url));
+    map.remove("files");
+    map.remove("diff");
+    if let Some(desc) = map.get("description").and_then(Value::as_str) {
+        let (bounded, truncated, _) = truncate_chars(desc, MAX_DESCRIPTION_CHARS, false);
+        if truncated {
+            map.insert("description".into(), json!(bounded));
+            map.insert("descriptionTruncated".into(), json!(true));
+        }
+    }
+}
+
+fn bound_change_detail(
+    change: &mut Value,
+    studio_url: String,
+    include_diff: bool,
+    mut discussion: Vec<Value>,
+    reviewers: Vec<Value>,
+) {
+    let Some(map) = change.as_object_mut() else {
+        return;
+    };
+    map.insert("studioUrl".into(), json!(studio_url));
+    if let Some(files) = map.get_mut("files").and_then(Value::as_array_mut) {
+        let total = files.len();
+        let truncated = total > MAX_FILES;
+        files.truncate(MAX_FILES);
+        for file in files.iter_mut() {
+            if let Some(file_obj) = file.as_object_mut() {
+                file_obj.remove("patch");
+            }
+        }
+        map.insert("filesTotal".into(), json!(total));
+        map.insert("filesTruncated".into(), json!(truncated));
+    }
+    if !include_diff {
+        if let Some(diff) = map.remove("diff").and_then(|v| v.as_str().map(str::to_owned)) {
+            map.insert("diffTotalChars".into(), json!(diff.chars().count()));
+        }
+        map.insert("diffOmitted".into(), json!(true));
+    } else if let Some(diff) = map.get("diff").and_then(Value::as_str) {
+        let (bounded, truncated, total) = truncate_chars(diff, MAX_DIFF_CHARS, true);
+        map.insert("diff".into(), json!(bounded));
+        map.insert("diffTruncated".into(), json!(truncated));
+        map.insert("diffTotalChars".into(), json!(total));
+    }
+    let discussion_truncated = discussion.len() > MAX_DISCUSSION_ENTRIES;
+    if discussion_truncated {
+        let drop_count = discussion.len() - MAX_DISCUSSION_ENTRIES;
+        discussion.drain(..drop_count);
+    }
+    map.insert("discussion".into(), json!(discussion));
+    map.insert("discussionTruncated".into(), json!(discussion_truncated));
+    map.insert("reviewers".into(), json!(reviewers));
+    map.insert("reviewAction".into(), json!(REVIEW_ACTION_NOTE));
+}
+
+async fn list_changes(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    args: Value,
+) -> AppResult<Value> {
+    let input: ListChangesInput = serde_json::from_value(args).map_err(|_| {
+        AppError::Invalid(
+            "Provide optional projectId, states (array of state names), and limit (1-50).".into(),
+        )
+    })?;
+    let limit = input
+        .limit
+        .unwrap_or(DEFAULT_CHANGES_LIMIT)
+        .clamp(1, MAX_CHANGES_LIMIT);
+    let member = member(state, ctx, input.project_id).await?;
+    audience_git_read(state, ctx, member.project_id).await?;
+    let mut listed = crate::source::changes_for_actor(
+        state,
+        member.actor_id,
+        member.org_id,
+        member.project_id,
+        input.states.as_deref().unwrap_or(&[]),
+        Some(limit),
+    )
+    .await?;
+    let origin = state.config.origin();
+    let mut visible = Vec::new();
+    for mut change in listed["changes"].as_array().cloned().unwrap_or_default() {
+        if let Some(thread_id) = change["threadId"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            && super::workspace::audience_read(state, ctx, thread_id)
+                .await
+                .is_err()
+        {
+            continue;
+        }
+        let id = change["id"].as_str().unwrap_or_default().to_owned();
+        let studio_url = crate::system_mcp::links::change(origin, member.project_id, &id);
+        bound_change_summary(&mut change, studio_url);
+        visible.push(change);
+    }
+    listed["changes"] = json!(visible);
+    listed["projectId"] = json!(member.project_id);
+    listed["reviewAction"] = json!(REVIEW_ACTION_NOTE);
+    Ok(listed)
+}
+
+async fn get_change(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResult<Value> {
+    let input: GetChangeInput = serde_json::from_value(args).map_err(|_| {
+        AppError::Invalid("Provide changeId and optional projectId and includeDiff.".into())
+    })?;
+    let change_id = input.change_id.trim();
+    if change_id.is_empty() {
+        return Err(AppError::Invalid("Provide changeId.".into()));
+    }
+    let member = member(state, ctx, input.project_id).await?;
+    audience_git_read(state, ctx, member.project_id).await?;
+    let mut change = crate::source::change_for_actor(
+        state,
+        member.actor_id,
+        member.org_id,
+        member.project_id,
+        change_id,
+    )
+    .await?;
+    if let Some(thread_id) = change["threadId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        super::workspace::audience_read(state, ctx, thread_id).await?;
+    }
+    let (discussion, reviewers) = {
+        let mut conn = state.pool.acquire().await?;
+        let discussion = crate::thread_conversation::subject_entries(
+            &mut conn,
+            member.org_id,
+            crate::thread_conversation::Subject::Change(change_id),
+        )
+        .await?;
+        let reviewers =
+            crate::thread_conversation::operations::reviewers(&mut conn, member.org_id, change_id)
+                .await?;
+        (discussion, reviewers)
+    };
+    let studio_url =
+        crate::system_mcp::links::change(state.config.origin(), member.project_id, change_id);
+    bound_change_detail(&mut change, studio_url, input.include_diff, discussion, reviewers);
+    change["projectId"] = json!(member.project_id);
+    Ok(change)
+}
+
+async fn comment_change(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    args: Value,
+) -> AppResult<Value> {
+    let input: CommentChangeInput = serde_json::from_value(args).map_err(|_| {
+        AppError::Invalid("Provide changeId, operationId, body and optional projectId.".into())
+    })?;
+    let change_id = input.change_id.trim();
+    if change_id.is_empty() {
+        return Err(AppError::Invalid("Provide changeId.".into()));
+    }
+    let member = member(state, ctx, input.project_id).await?;
+    audience_git_read(state, ctx, member.project_id).await?;
+    crate::thread_conversation::operations::native_comment_change(
+        state,
+        ctx,
+        member.project_id,
+        change_id,
+        &input.operation_id,
+        &input.body,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,5 +820,119 @@ mod tests {
             Ok(())
         })
         .await
+    }
+
+    #[test]
+    fn bound_change_detail_caps_diff_files_and_discussion_and_forbids_auto_merge() {
+        let huge_diff = (0..2500)
+            .map(|i| format!("+line {i}: some diff content that repeats\n"))
+            .collect::<String>();
+        assert!(huge_diff.len() > 100_000);
+        let many_files: Vec<Value> = (0..130)
+            .map(|i| {
+                json!({
+                    "path": format!("src/file_{i}.rs"),
+                    "status": "modified",
+                    "additions": 3,
+                    "deletions": 1,
+                    "patch": "+giant per-file patch should be stripped"
+                })
+            })
+            .collect();
+        let many_comments: Vec<Value> = (0..65)
+            .map(|i| json!({"id": format!("c-{i}"), "body": format!("comment {i}")}))
+            .collect();
+        let mut change = json!({
+            "id": "submission:123",
+            "provider": "our_git",
+            "title": "Add wave 2",
+            "state": "awaiting_review",
+            "files": many_files,
+            "diff": huge_diff,
+            "checks": [{"name": "ci", "status": "passed"}],
+            "merge": {"baseSha": "abc", "clean": true},
+        });
+        bound_change_detail(
+            &mut change,
+            "https://h.test/#projects/p/changes/submission%3A123".into(),
+            true,
+            many_comments.clone(),
+            vec![json!({"memberId": "u1", "name": "Alice"})],
+        );
+        assert_eq!(change["filesTotal"], 130);
+        assert_eq!(change["filesTruncated"], true);
+        let files = change["files"].as_array().unwrap();
+        assert_eq!(files.len(), MAX_FILES);
+        assert!(files.iter().all(|f| f.get("patch").is_none()));
+        assert_eq!(change["diffTruncated"], true);
+        assert!(change["diffTotalChars"].as_u64().unwrap() > 100_000);
+        let bounded_diff = change["diff"].as_str().unwrap();
+        assert!(bounded_diff.chars().count() <= MAX_DIFF_CHARS);
+        assert_eq!(change["discussionTruncated"], true);
+        let discussion = change["discussion"].as_array().unwrap();
+        assert_eq!(discussion.len(), MAX_DISCUSSION_ENTRIES);
+        assert_eq!(discussion.last().unwrap()["id"], "c-64");
+        assert!(
+            change["reviewAction"]
+                .as_str()
+                .unwrap()
+                .contains("cannot approve or merge")
+        );
+
+        let mut omitted = json!({"id": "submission:123", "diff": "small diff"});
+        bound_change_detail(
+            &mut omitted,
+            "https://h.test/#projects/p/changes/submission%3A123".into(),
+            false,
+            vec![],
+            vec![],
+        );
+        assert!(omitted.get("diff").is_none());
+        assert_eq!(omitted["diffOmitted"], true);
+        assert_eq!(omitted["diffTotalChars"], 10);
+    }
+
+    #[test]
+    fn bound_change_summary_strips_diff_and_files_and_caps_description() {
+        let mut change = json!({
+            "id": "submission:1",
+            "title": "Summary",
+            "description": "a".repeat(800),
+            "files": [{"path": "a.rs"}],
+            "diff": "+hello",
+        });
+        bound_change_summary(&mut change, "https://h.test/change".into());
+        assert!(change.get("files").is_none());
+        assert!(change.get("diff").is_none());
+        assert_eq!(change["studioUrl"], "https://h.test/change");
+        assert_eq!(change["descriptionTruncated"], true);
+        assert_eq!(
+            change["description"].as_str().unwrap().chars().count(),
+            MAX_DESCRIPTION_CHARS
+        );
+    }
+
+    #[test]
+    fn source_changes_inputs_reject_unknown_fields() {
+        let null_states: ListChangesInput =
+            serde_json::from_value(json!({"states": null, "limit": 10})).unwrap();
+        assert!(null_states.states.is_none());
+        assert_eq!(null_states.limit, Some(10));
+        assert!(serde_json::from_value::<ListChangesInput>(json!({"actorId": "forged"})).is_err());
+        assert!(
+            serde_json::from_value::<GetChangeInput>(
+                json!({"changeId": "submission:1", "approved": true})
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<CommentChangeInput>(json!({
+                "changeId": "submission:1",
+                "operationId": "op-1",
+                "body": "LGTM",
+                "merge": true
+            }))
+            .is_err()
+        );
     }
 }

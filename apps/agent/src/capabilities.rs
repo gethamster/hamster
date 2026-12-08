@@ -91,6 +91,7 @@ pub fn capability_effect(capability: &str) -> Effect {
                 | "workspace.context"
                 | "collaboration.decisions"
                 | "collaboration.feature"
+                | "organization.directory"
                 | "source.readiness"
         )
     {
@@ -660,6 +661,34 @@ fn native_tool_definitions(
             "Stop the work of an existing thread's delivery sandbox when the member asks to stop or shelve it. This uses the owning lifecycle even while a question is unanswered; do not send a steering message or fabricate an answer to stop work. Stopping is permanent for this thread and preserves history; resumption needs linked new work. Use a stable operationId. Separately reconcile feature-specific decisions and preserve shared choices still needed by other work."
         );
         tool!(
+            ThreadClose,
+            "close_thread",
+            "threads.close",
+            Collaboration,
+            "Close a thread with reason `finished`, `replaced` (requires `replacedBy`, the replacing thread's id), or `dropped`, and an optional note. Requires the acting member to be the thread's owner or a project admin. Stopping any active delivery is handled automatically; open Source changes remain for their own review. Use a stable operationId."
+        );
+        tool!(
+            ThreadReopen,
+            "reopen_thread",
+            "threads.reopen",
+            Collaboration,
+            "Reopen a closed thread with a short reason. Requires the acting member to be the thread's owner or a project admin. Use a stable operationId."
+        );
+        tool!(
+            ThreadRetry,
+            "retry_thread",
+            "team.retry",
+            Collaboration,
+            "Retry a blocked, exhausted, or failed delivery on a thread. Requires execute permission on the thread. Omit deliveryId to retry the latest retryable delivery, or pass the exact deliveryId from team_status/context. Use a stable operationId."
+        );
+        tool!(
+            ThreadAnswerQuestion,
+            "answer_thread_question",
+            "team.answer",
+            Collaboration,
+            "Answer an open delivery question on a thread on behalf of the acting member. Studio enforces that the acting member has comment permission and is the question's asked respondent; never fabricate an answer without the member's direction. Use a stable operationId."
+        );
+        tool!(
             crate::knowledge_files::ContextRequest,
             "knowledge_context",
             "knowledge.context",
@@ -693,6 +722,83 @@ fn native_tool_definitions(
             "source.repositories.new",
             Connections,
             "Start a new GitHub repository for the project when the person asks for one. Nothing is created by this call: it answers GitHub's new-repository page for each connected account, with the name filled in when the person gave one, and the GitHub card under your reply opens it; after the person creates the repository there, the card shows it ready to choose. Needs the member's own right to choose the project's repositories, in a conversation only they read."
+        );
+        tool!(
+            SourceChangesList,
+            "source_changes_list",
+            "source.changes.list",
+            Connections,
+            "List open and recent Source changes / pull requests in the project that the member can read, with state, checks, blockers, and Hamster studioUrl. Chief cannot approve or merge changes; share studioUrl or the pull request url for an authorized member to approve and merge."
+        );
+        tool!(
+            SourceChangeGet,
+            "source_change_get",
+            "source.changes.get",
+            Connections,
+            "Read one Source change's summary, files, checks, mergeability, blockers, reviewers, discussion, and a bounded diff excerpt (capped at 8 KB). Chief cannot approve or merge changes; share studioUrl or the pull request url for an authorized member to approve and merge."
+        );
+        tool!(
+            SourceChangeComment,
+            "source_change_comment",
+            "source.changes.comment",
+            Connections,
+            "Post a review comment on a Built-in Git Source change (requires git_read on the change and comment permission on its thread). Does not approve or merge the change; GitHub pull request comments go on GitHub. Use a stable operationId."
+        );
+        tool!(
+            OrganizationList,
+            "organization_list",
+            "organization.list",
+            Organization,
+            "List projects and business units in the organization that the conversation's audience can read, with optional search query and limit."
+        );
+        tool!(
+            Empty,
+            "organization_directory",
+            "organization.directory",
+            Organization,
+            "Read the organization's admin directory (groups, roles, members, and configured repositories). Requires manage_org permission for the acting member and entire conversation audience."
+        );
+        tool!(
+            OrganizationCreateUnit,
+            "organization_create_unit",
+            "organization.create_unit",
+            Organization,
+            "Create a business unit in the organization. Requires manage_org permission and a stable operationId."
+        );
+        tool!(
+            OrganizationCreateProject,
+            "organization_create_project",
+            "organization.create_project",
+            Organization,
+            "Create a project in the organization, optionally inside a business unit. Requires manage_org permission and a stable operationId."
+        );
+        tool!(
+            OrganizationRename,
+            "organization_update_unit",
+            "organization.update_unit",
+            Organization,
+            "Rename a business unit by id and current expectedVersion. Requires manage_org permission and a stable operationId."
+        );
+        tool!(
+            OrganizationRename,
+            "organization_update_project",
+            "organization.update_project",
+            Organization,
+            "Rename a project by id and current expectedVersion. Requires manage_org permission and a stable operationId."
+        );
+        tool!(
+            GoalsList,
+            "goals_list",
+            "goals.list",
+            Goals,
+            "List Goal, Initiative, and Measure documents in the project's OKF knowledge tree, optionally filtered by standing (accepted, proposed, historical, reference)."
+        );
+        tool!(
+            GoalsGet,
+            "goals_get",
+            "goals.get",
+            Goals,
+            "Read one Goal, Initiative, or Measure document by id or path (and optional revision) at its exact revision."
         );
     }
     // Coding sessions exist only inside a thread environment (ADR 0006).
@@ -891,6 +997,25 @@ mod schema_roots {
         );
         assert_eq!(setup_help["type"], "object");
         assert!(setup_help["properties"].get("topic").is_some());
+        for (name, schema) in [
+            ("close_thread", serde_json::to_value(schemars::schema_for!(ThreadClose)).unwrap()),
+            ("reopen_thread", serde_json::to_value(schemars::schema_for!(ThreadReopen)).unwrap()),
+            ("retry_thread", serde_json::to_value(schemars::schema_for!(ThreadRetry)).unwrap()),
+            ("answer_thread_question", serde_json::to_value(schemars::schema_for!(ThreadAnswerQuestion)).unwrap()),
+            ("source_changes_list", serde_json::to_value(schemars::schema_for!(SourceChangesList)).unwrap()),
+            ("source_change_get", serde_json::to_value(schemars::schema_for!(SourceChangeGet)).unwrap()),
+            ("source_change_comment", serde_json::to_value(schemars::schema_for!(SourceChangeComment)).unwrap()),
+            ("organization_list", serde_json::to_value(schemars::schema_for!(OrganizationList)).unwrap()),
+            ("organization_create_unit", serde_json::to_value(schemars::schema_for!(OrganizationCreateUnit)).unwrap()),
+            ("organization_create_project", serde_json::to_value(schemars::schema_for!(OrganizationCreateProject)).unwrap()),
+            ("organization_rename", serde_json::to_value(schemars::schema_for!(OrganizationRename)).unwrap()),
+            ("goals_list", serde_json::to_value(schemars::schema_for!(GoalsList)).unwrap()),
+            ("goals_get", serde_json::to_value(schemars::schema_for!(GoalsGet)).unwrap()),
+        ] {
+            let root = object_root(schema);
+            assert_eq!(root["type"], "object", "{name}");
+            assert!(root.get("oneOf").is_none(), "{name}");
+        }
     }
 }
 
@@ -965,6 +1090,7 @@ mod chief_catalog_tests {
         let groups = Capabilities::new([
             ToolGroup::Orientation,
             ToolGroup::Organization,
+            ToolGroup::Goals,
             ToolGroup::Artifacts,
             ToolGroup::Research,
             ToolGroup::Collaboration,
@@ -981,13 +1107,51 @@ mod chief_catalog_tests {
         assert!(tools.contains_key("team_status"));
         assert!(tools.contains_key("workspace_setup_help"));
         assert_eq!(capability_effect("workspace.setup_help"), Effect::Read);
-        for source_tool in [
+        for read_cap in [
+            "source.changes.list",
+            "source.changes.get",
+            "organization.list",
+            "organization.directory",
+            "goals.list",
+            "goals.get",
+        ] {
+            assert_eq!(capability_effect(read_cap), Effect::Read, "{read_cap}");
+        }
+        for write_cap in [
+            "threads.close",
+            "threads.reopen",
+            "team.retry",
+            "team.answer",
+            "source.changes.comment",
+            "organization.create_unit",
+            "organization.create_project",
+            "organization.update_unit",
+            "organization.update_project",
+        ] {
+            assert_eq!(capability_effect(write_cap), Effect::Write, "{write_cap}");
+        }
+        for chief_tool in [
             "source_readiness",
             "source_repositories_list",
             "source_repositories_select",
             "source_repositories_new",
+            "source_changes_list",
+            "source_change_get",
+            "source_change_comment",
+            "close_thread",
+            "reopen_thread",
+            "retry_thread",
+            "answer_thread_question",
+            "organization_list",
+            "organization_directory",
+            "organization_create_unit",
+            "organization_create_project",
+            "organization_update_unit",
+            "organization_update_project",
+            "goals_list",
+            "goals_get",
         ] {
-            assert!(tools.contains_key(source_tool), "{source_tool}");
+            assert!(tools.contains_key(chief_tool), "{chief_tool}");
         }
         for thread_only in ["team_progress", "team_question", "team_complete"] {
             assert!(!tools.contains_key(thread_only), "{thread_only}");
@@ -1033,6 +1197,9 @@ mod chief_catalog_tests {
             "source_repositories_list",
             "source_repositories_select",
             "source_repositories_new",
+            "source_changes_list",
+            "source_change_get",
+            "source_change_comment",
         ] {
             let def = tools.get(name).unwrap_or_else(|| panic!("missing {name}"));
             let project = def
