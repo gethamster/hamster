@@ -150,9 +150,11 @@ fn media(run: Vec<Value>) -> Value {
         captions.push(entry["data"]["caption"].clone());
     }
     let videos = run.iter().filter(|e| e["data"]["kind"] == "video").count();
+    let pages = run.iter().filter(|e| e["data"]["kind"] == "html").count();
+    let images = run.len().saturating_sub(videos + pages);
     let mut line = last.clone();
     line["data"] = json!({"mediaIds": media_ids, "captions": captions,
-        "images": run.len() - videos, "videos": videos});
+        "images": images, "videos": videos, "pages": pages});
     if !shown.is_empty() {
         line["media"] = json!(shown);
     }
@@ -293,5 +295,26 @@ mod tests {
             "Max added 2 images and a video to the thread"
         );
         assert_eq!(told[1]["entryId"], "i3");
+    }
+
+    #[test]
+    fn a_burst_of_html_pages_and_mixed_media_counts_pages_separately() {
+        let pages_only = together(vec![
+            image("h1", "2026-11-26T01:00:00Z", "html"),
+            image("h2", "2026-11-26T01:00:30Z", "html"),
+        ]);
+        assert_eq!(pages_only.len(), 1);
+        assert_eq!(pages_only[0]["summary"], "Max added 2 pages to the thread");
+
+        let mixed = together(vec![
+            image("i1", "2026-11-26T01:00:00Z", "image"),
+            image("v1", "2026-11-26T01:00:20Z", "video"),
+            image("h1", "2026-11-26T01:00:40Z", "html"),
+        ]);
+        assert_eq!(mixed.len(), 1);
+        assert_eq!(
+            mixed[0]["summary"],
+            "Max added an image, a video and a page to the thread"
+        );
     }
 }

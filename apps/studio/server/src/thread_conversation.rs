@@ -1245,6 +1245,31 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
             .await?
             .into_iter()
             .collect();
+    let mut media_ids: Vec<Uuid> = rows
+        .iter()
+        .filter(|row| matches!(row.get::<String, _>("kind").as_str(), "comment" | "message"))
+        .flat_map(|row| {
+            let data: Value = row.get("data");
+            data["mediaIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().and_then(|s| Uuid::parse_str(s).ok()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    media_ids.sort_unstable();
+    media_ids.dedup();
+    let media_kinds: std::collections::HashMap<Uuid, String> = if media_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        sqlx::query_as::<_, (Uuid, String)>("SELECT id,kind FROM media WHERE id=ANY($1)")
+            .bind(&media_ids)
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .collect()
+    };
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let id: Uuid = row.get("id");
@@ -1294,14 +1319,83 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
             "data": data,
             "threadId": row.get::<Option<Uuid>, _>("thread_id"),
         });
-        entry["summary"] = json!(summary(&entry));
+        entry["summary"] = json!(summary_with_media_kinds(&entry, &media_kinds));
         out.push(entry);
     }
     Ok(out)
 }
 
+/// Formats the media noun phrase for a `comment` or `message` entry's `data.mediaIds`, using
+/// `media_kinds` (from the `media` table) or `entry.media` when present.
+///
+/// - `html` -> `"a page"` / `"{n} pages"`
+/// - `video` -> `"a video"` / `"{n} videos"`
+/// - `image` (or unknown) -> `"an image"` / `"{n} images"`
+/// - mixed kinds -> `"{n} items"`
+fn media_attachment_phrase(
+    entry: &Value,
+    media_kinds: &std::collections::HashMap<Uuid, String>,
+) -> Option<String> {
+    let ids = entry["data"]["mediaIds"].as_array()?;
+    let count = ids.len();
+    if count == 0 {
+        return None;
+    }
+    let mut images = 0usize;
+    let mut videos = 0usize;
+    let mut pages = 0usize;
+    let media_items = entry["media"].as_array();
+    for id_val in ids {
+        let id_str = id_val.as_str().unwrap_or_default();
+        let kind = Uuid::parse_str(id_str)
+            .ok()
+            .and_then(|uuid| media_kinds.get(&uuid).map(String::as_str))
+            .or_else(|| {
+                media_items.and_then(|items| {
+                    items
+                        .iter()
+                        .find(|item| item["id"].as_str() == Some(id_str))
+                        .and_then(|item| item["kind"].as_str())
+                })
+            });
+        match kind {
+            Some("html") => pages += 1,
+            Some("video") => videos += 1,
+            _ => images += 1,
+        }
+    }
+    let distinct_kinds = usize::from(images > 0) + usize::from(videos > 0) + usize::from(pages > 0);
+    let phrase = if distinct_kinds > 1 {
+        format!("{count} items")
+    } else if pages > 0 {
+        if count == 1 {
+            "a page".to_owned()
+        } else {
+            format!("{count} pages")
+        }
+    } else if videos > 0 {
+        if count == 1 {
+            "a video".to_owned()
+        } else {
+            format!("{count} videos")
+        }
+    } else if count == 1 {
+        "an image".to_owned()
+    } else {
+        format!("{count} images")
+    };
+    Some(phrase)
+}
+
 /// An entry in plain words, as a timeline line or an event's summary says it.
 pub fn summary(entry: &Value) -> String {
+    summary_with_media_kinds(entry, &std::collections::HashMap::new())
+}
+
+fn summary_with_media_kinds(
+    entry: &Value,
+    media_kinds: &std::collections::HashMap<Uuid, String>,
+) -> String {
     // What a delivery sandbox wrote carries its member's name, and says whose sandbox it is.
     let sandbox = (entry["data"]["agent"] == crate::team_work::SANDBOX_AGENT
         && entry["kind"] == "comment")
@@ -1366,12 +1460,9 @@ pub fn summary(entry: &Value) -> String {
             } else {
                 "messaged"
             };
-            let shown = data["mediaIds"].as_array().map_or(0, Vec::len);
-            let with = match shown {
-                0 => String::new(),
-                1 => " with an image".to_owned(),
-                n => format!(" with {n} images"),
-            };
+            let with = media_attachment_phrase(entry, media_kinds)
+                .map(|phrase| format!(" with {phrase}"))
+                .unwrap_or_default();
             format!("{by} {verb} {}{with}", names(&entry["to"]))
         }
         "comment" if data["kind"] == help::KIND && entry["about"].is_null() => {
@@ -1386,13 +1477,13 @@ pub fn summary(entry: &Value) -> String {
             }
         }
         "comment" if entry["about"].is_null() => {
-            let shown = data["mediaIds"].as_array().map_or(0, Vec::len);
-            match (entry["body"].is_string(), shown) {
-                (_, 0) => format!("{by} commented on the thread"),
-                (false, 1) => format!("{by} added an image to the thread"),
-                (false, n) => format!("{by} added {n} images to the thread"),
-                (true, 1) => format!("{by} commented on the thread with an image"),
-                (true, n) => format!("{by} commented on the thread with {n} images"),
+            match (
+                entry["body"].is_string(),
+                media_attachment_phrase(entry, media_kinds),
+            ) {
+                (_, None) => format!("{by} commented on the thread"),
+                (false, Some(phrase)) => format!("{by} added {phrase} to the thread"),
+                (true, Some(phrase)) => format!("{by} commented on the thread with {phrase}"),
             }
         }
         "comment" => format!("{by} commented on {what}{title}"),
@@ -1492,26 +1583,32 @@ pub fn summary(entry: &Value) -> String {
                 format!("{by} {verb} the change{title}{item}")
             }
         },
-        // A burst told as one entry (`runs`) counts its images and videos.
+        // A burst told as one entry (`runs`) counts its images, videos and pages.
         "media" if data["images"].is_number() => {
             let count = |n: u64, one: &str, many: &str| match n {
                 0 => None,
                 1 => Some(one.to_owned()),
                 n => Some(format!("{n} {many}")),
             };
-            let what = [
+            let parts: Vec<String> = [
                 count(data["images"].as_u64().unwrap_or(0), "an image", "images"),
                 count(data["videos"].as_u64().unwrap_or(0), "a video", "videos"),
+                count(data["pages"].as_u64().unwrap_or(0), "a page", "pages"),
             ]
             .into_iter()
             .flatten()
-            .collect::<Vec<_>>()
-            .join(" and ");
+            .collect();
+            let what = match parts.as_slice() {
+                [] => "an item".to_owned(),
+                [one] => one.clone(),
+                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            };
             format!("{by} added {what} to the thread")
         }
         "media" => {
             let what = match data["kind"].as_str() {
                 Some("video") => "a video",
+                Some("html") => "a page",
                 _ => "an image",
             };
             let caption = data["caption"]
@@ -1921,6 +2018,155 @@ mod tests {
                 json!({})
             ),
             "Edwin brought the proposal “T” to the thread, waiting on Ana"
+        );
+    }
+
+    #[test]
+    fn media_summaries_match_attachment_kinds_for_pages_videos_images_and_mixed() {
+        let by = json!({"memberId": "a", "name": "Edwin"});
+        let id1 = uuid::Uuid::new_v4();
+        let id2 = uuid::Uuid::new_v4();
+        let id1_s = id1.to_string();
+        let id2_s = id2.to_string();
+
+        // Single media entries (`kind == "media"`).
+        assert_eq!(
+            summary(&json!({
+                "kind": "media",
+                "by": by,
+                "data": {"kind": "html", "caption": "Validation report", "mediaIds": [id1_s]}
+            })),
+            "Edwin added a page to the thread: “Validation report”"
+        );
+        assert_eq!(
+            summary(&json!({
+                "kind": "media",
+                "by": by,
+                "data": {"kind": "video", "caption": "Demo", "mediaIds": [id1_s]}
+            })),
+            "Edwin added a video to the thread: “Demo”"
+        );
+        assert_eq!(
+            summary(&json!({
+                "kind": "media",
+                "by": by,
+                "data": {"kind": "image", "caption": "Shot", "mediaIds": [id1_s]}
+            })),
+            "Edwin added an image to the thread: “Shot”"
+        );
+
+        // Comments without and with body, using `entry["media"]` kinds.
+        let comment = |body: serde_json::Value, media: serde_json::Value, ids: serde_json::Value| {
+            summary(&json!({
+                "kind": "comment",
+                "by": by,
+                "about": null,
+                "body": body,
+                "data": {"mediaIds": ids},
+                "media": media,
+            }))
+        };
+        assert_eq!(
+            comment(json!(null), json!([{"id": id1_s, "kind": "html"}]), json!([id1_s])),
+            "Edwin added a page to the thread"
+        );
+        assert_eq!(
+            comment(
+                json!(null),
+                json!([{"id": id1_s, "kind": "html"}, {"id": id2_s, "kind": "html"}]),
+                json!([id1_s, id2_s]),
+            ),
+            "Edwin added 2 pages to the thread"
+        );
+        assert_eq!(
+            comment(
+                json!("Report attached"),
+                json!([{"id": id1_s, "kind": "html"}]),
+                json!([id1_s]),
+            ),
+            "Edwin commented on the thread with a page"
+        );
+        assert_eq!(
+            comment(
+                json!("Both reports"),
+                json!([{"id": id1_s, "kind": "html"}, {"id": id2_s, "kind": "html"}]),
+                json!([id1_s, id2_s]),
+            ),
+            "Edwin commented on the thread with 2 pages"
+        );
+        assert_eq!(
+            comment(json!(null), json!([{"id": id1_s, "kind": "video"}]), json!([id1_s])),
+            "Edwin added a video to the thread"
+        );
+        assert_eq!(
+            comment(
+                json!("See clip"),
+                json!([{"id": id1_s, "kind": "video"}, {"id": id2_s, "kind": "video"}]),
+                json!([id1_s, id2_s]),
+            ),
+            "Edwin commented on the thread with 2 videos"
+        );
+        assert_eq!(
+            comment(json!(null), json!([{"id": id1_s, "kind": "image"}]), json!([id1_s])),
+            "Edwin added an image to the thread"
+        );
+        assert_eq!(
+            comment(
+                json!(null),
+                json!([{"id": id1_s, "kind": "image"}, {"id": id2_s, "kind": "html"}]),
+                json!([id1_s, id2_s]),
+            ),
+            "Edwin added 2 items to the thread"
+        );
+        assert_eq!(
+            comment(
+                json!("Shot and report"),
+                json!([{"id": id1_s, "kind": "image"}, {"id": id2_s, "kind": "html"}]),
+                json!([id1_s, id2_s]),
+            ),
+            "Edwin commented on the thread with 2 items"
+        );
+
+        // Database-looked-up `media_kinds` map (used by `render` before `with_reader_media`).
+        let mut kinds = std::collections::HashMap::new();
+        kinds.insert(id1, "html".to_owned());
+        kinds.insert(id2, "video".to_owned());
+        assert_eq!(
+            super::summary_with_media_kinds(
+                &json!({
+                    "kind": "comment",
+                    "by": by,
+                    "about": null,
+                    "body": null,
+                    "data": {"mediaIds": [id1_s]},
+                }),
+                &kinds,
+            ),
+            "Edwin added a page to the thread"
+        );
+        assert_eq!(
+            super::summary_with_media_kinds(
+                &json!({
+                    "kind": "message",
+                    "by": by,
+                    "to": [{"name": "Max"}],
+                    "data": {"mediaIds": [id1_s, id2_s]},
+                }),
+                &kinds,
+            ),
+            "Edwin messaged Max with 2 items"
+        );
+        assert_eq!(
+            super::summary_with_media_kinds(
+                &json!({
+                    "kind": "message",
+                    "by": by,
+                    "to": [{"name": "Max"}],
+                    "data": {"replyTo": "m1", "mediaIds": [id1_s]},
+                }),
+                &kinds,
+            ),
+            "Edwin replied to Max with a page"
         );
     }
 
