@@ -439,9 +439,9 @@ export function ChiefGitHubCard({
     {!named && newRepositoryAccounts.length > 1 && newRepositoryAccounts.map(item => <a key={item.id} href={newRepositoryUrl(item.newRepositoryUrl!)} target="_blank" rel="noopener noreferrer"
       onClick={() => { pendingNewRepo.current = true; }}
       className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">New on {item.account}<ExternalLink className="size-3" aria-hidden /></a>)}
-    {canConnect && unfinished
+    {!(needsInstallation && !approvals.length) && (canConnect && unfinished
       ? <Button type="button" size="xs" variant="secondary" disabled={busy} onClick={connectInstallations}>Installed the app? Finish connecting</Button>
-      : <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy} onClick={reconnectAction}>Reconnect</Button>}
+      : <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy} onClick={reconnectAction}>Reconnect</Button>)}
   </>;
 
   return <Card busy={busy || refreshing} title={title} description={description} status={status}>
@@ -468,7 +468,7 @@ export function ChiefGitHubCard({
             {named.name ? `Create ${named.name} on ${item.account}` : `New repository on ${item.account}`}<ExternalLink aria-hidden /></Button>)}
         </div>
       </div>
-      {(canAdd || (canConnect && unfinished)) && <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+      {!(picker && canPick) && (canAdd || (canConnect && unfinished)) && <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
         {canAdd && (canConnect
           ? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy} onClick={connectGitHub}>Don’t see it? Share with app</Button>
           : data.installUrl && <a href={data.installUrl} target="_blank" rel="noopener noreferrer"
