@@ -99,6 +99,10 @@ pub fn router() -> Router<AppState> {
             put(github::select),
         )
         .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/repositories/{installation}/{repository}/branches",
+            get(github::branches),
+        )
+        .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git",
             post(our_git::enroll),
         )

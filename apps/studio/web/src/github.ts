@@ -9,6 +9,7 @@ export type GitHubAccountData = { configured: boolean; unusable?: string | null;
 /** `newRepositoryUrl`: GitHub's new-repository page for this account. */
 export type GitHubInstallation = { id: number; account: string; accountType: string; newRepositoryUrl?: string | null };
 export type GitHubRepository = { installationId: number; id: number; fullName: string; defaultBranch: string; private?: boolean };
+export type GitHubRepositoryBranches = { branches: string[]; defaultBranch?: string; empty?: boolean };
 /** Why a selected repository gets no token yet: its installation is not connected where the App's key is held or is gone from GitHub, or its binder has not linked GitHub there. */
 export type GitHubWaiting = 'installation_not_connected' | 'installation_gone' | 'binder_gone' | 'binder_not_linked' | 'binder_must_reconnect';
 export type GitHubProjectRepository = GitHubRepository & { projectId: string; baseBranch: string; binder?: string | null; waiting?: GitHubWaiting | null; nextStep?: GitHubNextStep | null; nextStepAdvice?: string | null };
@@ -112,6 +113,16 @@ export const selectProjectRepositories = (org: string, project: string, reposito
   clearInFlightGitHubOverviews();
   return request<{ projectId: string; repositories: string[] }>(`${admin(org)}/projects/${project}/repositories`, { method: 'PUT', body: JSON.stringify({ repositories }) });
 };
+export const loadGitHubRepositoryBranches = (
+  org: string,
+  project: string,
+  installationId: number,
+  repositoryId: number,
+  signal?: AbortSignal,
+) => request<GitHubRepositoryBranches>(
+  `${admin(org)}/projects/${project}/repositories/${installationId}/${repositoryId}/branches`,
+  { signal },
+);
 
 /** Callback parameters: an installation or account connection (`githubConnected`, `githubConnectionError`, `githubScope`) and an App created from a manifest (`githubApp`, `githubAppError`). */
 const callbackParams = ['githubConnected', 'githubConnectionError', 'githubScope', 'githubApp', 'githubAppError'];

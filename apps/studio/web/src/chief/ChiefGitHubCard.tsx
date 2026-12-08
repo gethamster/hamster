@@ -8,7 +8,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { RepositoryPicker, type PickedRepository } from "../components/RepositoryPicker";
 import {
-  connectGitHubInstallations, gitHubConnectionErrorMessage, linkGitHubAccount, loadGitHubAccount, loadGitHubProject, selectProjectRepositories, takeChiefGitHubReturnError,
+  connectGitHubInstallations, gitHubConnectionErrorMessage, linkGitHubAccount, loadGitHubAccount, loadGitHubProject, loadGitHubRepositoryBranches, selectProjectRepositories, takeChiefGitHubReturnError,
   type GitHubAccountData, type GitHubNextStep, type GitHubOrganizationData, type GitHubProjectRepository,
 } from "../github";
 import { sendOnboardingEvent } from "../onboarding-beacon";
@@ -493,6 +493,11 @@ export function ChiefGitHubCard({
       repositories={choices.map(r => ({ key: String(r.id), fullName: r.fullName, defaultBranch: r.defaultBranch, locked: r.locked }))}
       initial={[...current.map(r => ({ key: String(r.id), branch: r.baseBranch ?? r.defaultBranch })), ...(fresh ? [{ key: String(fresh.id), branch: fresh.defaultBranch }] : [])]}
       compatible={(chosen, next) => owner(chosen) === owner(next)}
+      loadBranches={key => {
+        const repo = choices.find(r => String(r.id) === key);
+        if (!repo) return Promise.resolve({ branches: [], empty: true });
+        return loadGitHubRepositoryBranches(orgId, projectId, repo.installationId, repo.id);
+      }}
       footerStart={pickerFooterStart}
       onSave={chosen => void act(() => save(chosen), "chief-github:select")}
       onCancel={current.length > 0 && ready && !fresh ? () => { setPicking(false); setError(""); } : undefined} />}
