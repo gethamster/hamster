@@ -260,7 +260,7 @@ fn next_step(source: &Value) -> String {
             );
         }
         return format!(
-            "This project keeps its code in {PRODUCT_NAME} Built-in Git, not GitHub. Nothing needs connecting."
+            "This project keeps its code in {PRODUCT_NAME} Built-in Git, not GitHub. Nothing needs connecting. To keep a copy on GitHub, export it from the project's Source settings; to make GitHub the project's source instead, switch it there."
         );
     }
     let our_git_creation = source["ourGitCreationAvailable"] == true;
@@ -427,6 +427,15 @@ mod tests {
             !readonly.contains("source_repositories_select"),
             "{readonly}"
         );
+    }
+
+    #[test]
+    fn built_in_git_next_step_names_where_github_happens() {
+        let step = next_step(&json!({"provider": "our_git", "sourceReady": true}));
+        assert!(step.contains("Nothing needs connecting"), "{step}");
+        assert!(step.contains("Source settings"), "{step}");
+        assert!(step.contains("export"), "{step}");
+        assert!(step.contains("switch"), "{step}");
     }
 
     #[test]
