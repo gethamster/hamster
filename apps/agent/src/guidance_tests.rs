@@ -154,10 +154,33 @@ fn chief_checks_conflicts_asks_real_questions_and_speaks_plainly() {
         "Before create_thread, check the request against work in flight",
         "ask with ask_question and give two to four concrete options",
         "leave file paths, document or revision IDs and timestamps out of replies",
-        "offer to invite someone to review it first",
+        "call `workspace_setup_help` with topic `invite` to share the link where an admin can invite someone to review it first",
         "Do not decide your own proposal for the member.",
     ] {
         assert!(chief.contains(needle), "{needle}");
+    }
+}
+
+#[test]
+fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
+    let chief = flat("agent/instructions.md");
+    for required in [
+        "workspace_setup_help",
+        "connect Slack, connect Claude Code, Codex, Cursor or Antigravity, invite teammates",
+        "A Source step shown with your reply handles these steps in chat",
+        "awaits acceptance in Hamster",
+    ] {
+        assert!(chief.contains(required), "missing: {required}");
+    }
+    for removed in [
+        "team_progress",
+        "team_question",
+        "Enable only the capability groups the next step needs",
+        "awaits acceptance in Studio",
+        "(in Studio, on a proposal's card",
+        "In Slack or another chat where no card renders",
+    ] {
+        assert!(!chief.contains(removed), "stale rule still present: {removed}");
     }
 }
 
