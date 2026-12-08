@@ -126,7 +126,7 @@ try {
     const repository = log.getByRole('checkbox', { name: 'noodler' });
     await repository.check();
     // The person is typing in the inline branch pill when Chief's reply lands.
-    const branch = log.getByRole('textbox', { name: 'chowed/noodler base branch' });
+    const branch = log.getByRole('combobox', { name: 'chowed/noodler base branch' });
     await branch.click();
     assert.equal(await repository.isChecked(), true, `${current.name}: clicking the inline branch pill does not toggle the checkbox.`);
     await branch.fill('develop');
@@ -188,7 +188,7 @@ try {
     assert.equal(await log.locator('[data-chief-github-card] span[title="gethamster/todo-app"]').textContent(), 'todo-app');
     // Inline branch pill rendered on the selected row; no 2-column "Base branch" label.
     assert.equal(await log.getByText('Base branch', { exact: true }).count(), 0, 'no oversized 2-column Base branch field.');
-    await log.getByRole('textbox', { name: 'chowed/noodler base branch' }).waitFor();
+    await log.getByRole('combobox', { name: 'chowed/noodler base branch' }).waitFor();
     // Single footer utility strip: + Add repos, New repo, Reconnect; no duplicate band or Starting fresh band.
     await log.getByRole('button', { name: '+ Add repos', exact: true }).waitFor();
     await log.getByRole('link', { name: 'New repo' }).waitFor();
@@ -995,6 +995,45 @@ try {
       await page.close();
       canManageOrg = true;
     }
+  }
+  {
+    // 17: Named newRepository alongside openPicker (including when followed by source_repositories_list in the same turn)
+    // preserves ?name=chief-qa-demo on the GitHub new-repository link.
+    currentGithub = {
+      ...github,
+      installations: [
+        { id: 1, account: 'chowed', accountType: 'User', organizationId: 'org', connected: true, newRepositoryUrl: 'https://github.com/new' },
+      ],
+      repositories: [
+        { installationId: 1, id: 11, fullName: 'chowed/noodler', defaultBranch: 'main' },
+      ],
+      projectRepositories: [],
+    };
+    scenario = {
+      name: 'named newRepository preserves name= alongside open picker',
+      hint: false,
+      turn: [
+        ...opening,
+        [50, { type: 'action.result', meta: { id: 'p17-a1' }, data: at({ result: { toolName: 'source_repositories_new', output: { projectId: 'project', provider: 'github', sourceReady: false, card: { kind: 'github', projectId: 'project', newRepository: { name: 'chief-qa-demo' } } } } }) }],
+        [50, { type: 'action.result', meta: { id: 'p17-a2' }, data: at({ result: { toolName: 'source_repositories_list', output: { projectId: 'project', provider: 'github', sourceReady: false, card: { kind: 'github', projectId: 'project', openPicker: true } } } }) }],
+        [50, { type: 'message.completed', meta: { id: 'p17-m' }, data: at({ message: 'Create chief-qa-demo below.' }) }],
+        [0, { type: 'turn.completed', meta: { id: 'p17-done' }, data: at({}) }],
+      ],
+    };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('create chief-qa-demo');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Conversation', exact: true });
+    await log.getByRole('checkbox', { name: 'noodler' }).waitFor();
+    const createLink = log.getByRole('link', { name: /Create chief-qa-demo on chowed/ });
+    await createLink.waitFor();
+    assert.equal(await createLink.getAttribute('href'), 'https://github.com/new?name=chief-qa-demo', 'New repository link preserves name=chief-qa-demo while picker is open.');
+    assert.deepEqual(errors, []);
+    await page.close();
   }
 
   console.log('the GitHub card stays one mounted card, auto-surfaces Share more repositories when needed, supports openPicker, post-save handoff, retry on unavailable, safe installUrl, 2-step Connect GitHub flow, OAuth error broadcast, picker search/grouping/replace warning, 0-repo Cancel omission, offerNew scoping/share/focus-return, same-account repo growth, member relink, and repositoriesUnavailable retry with Change');

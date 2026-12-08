@@ -6,9 +6,9 @@ export class NetworkError extends Error {
   constructor(options) { super(`You’re offline or ${PRODUCT_NAME} can’t be reached. Check your connection, then try again.`, options); this.name = "NetworkError"; }
 }
 
-const transientStatuses = new Set([502, 503, 504]);
-/** A failure that may pass on a second try: a dropped network or a gateway that gave up.
- * A 4xx or a 500 would fail the same way again, so pollers still show those. */
+const transientStatuses = new Set([429, 502, 503, 504]);
+/** A failure that may pass on a second try: a dropped network, a rate limit, or a gateway that gave up.
+ * Other 4xx or a 500 would fail the same way again, so pollers still show those. */
 export function isTransientError(error) {
   return error instanceof NetworkError || transientStatuses.has(error?.status);
 }

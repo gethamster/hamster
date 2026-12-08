@@ -1,5 +1,5 @@
 import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
-import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
+import { agentDeliveryError, agentResponseError, latestTurnFailure } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
 import { Fragment,useCallback,useEffect,useRef,useState } from "react";
 import { createPortal } from "react-dom";
@@ -24,7 +24,7 @@ import { useVirtualWindow, VIRTUAL_ROW } from "./hooks/useVirtualWindow";
 import { singleFlight } from "./single-flight.mjs";
 import { PageHeader } from "./components/PageHeader";
 import { useLocalDraft } from "./components/useLocalDraft";
-import { durableAction,pendingOperation,useIntelligence } from "./agent-intelligence";
+import { clearOperation,durableAction,pendingOperation,useIntelligence } from "./agent-intelligence";
 import { ChiefAnswerComposer, IntelligenceInbox, isFreeformInput, pendingInbox } from "./IntelligenceInbox";
 import { AskQuestionsFlow } from "./chief/AskQuestionsFlow";
 import { questionSets, shouldUseQuestionFlow } from "./chief/ask-questions.mjs";
@@ -103,6 +103,10 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const [outbox,setOutbox]=useState<PendingMessage|null>(null);
   const [admissions,setAdmissions]=useState<Admission[]>([]);
   const [sessionEnded,setSessionEnded]=useState(false);
+  const [sendTooLarge,setSendTooLarge]=useState(false);
+  const [turnTooLarge,setTurnTooLarge]=useState(false);
+  const requestTooLarge=sendTooLarge||turnTooLarge;
+  const [,setPendingOpRevision]=useState(0);
   const [stopping,setStopping]=useState(false);
   // `error` is the composer's own: a send's refusal or uncertain outcome, its size, an ended session.
   // A refused read is `accessError`, a failed turn `turnError` or `deliveryError`, and an awaited
@@ -221,6 +225,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     refreshOwnPresentation();
     const waiting=ownResponseWaiting();
     setResponding(waiting);if(!waiting)awaitingDelivery.current=undefined;
+    const latestFailure=waiting?undefined:latestTurnFailure(next);
+    setTurnTooLarge(latestFailure?.code==="model_request_too_large");
     setDeliveryError(agentDeliveryError(next,apiSession()?.user.id)||(waiting?"":agentResponseError(next)));
   }
   async function readSnapshot(id:string,signal:AbortSignal){
@@ -378,7 +384,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       if(stream.current===controller){updateOwnContact({down:true});stream.current=null;controller.abort();}
     }
   }
-  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;ownResponse.current=observeChiefResponse([]);updateOwnContact({down:true,receivedAt:null,accessStatus:null});onThreadReferencesChange(false);setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;pendingCardJump.current=0;setProjection(projectAgentConversation([]));latestCard.current=null;setEarlyCard(null);events.current=[];streamCursor.current=null;setError("");setLoadError("");setDeliveryError("");setAccessError("");setTurnError("");setStalled("");setSessionEnded(false);conversationIdRef.current=id;setConversationId(id);setCatalogRevision(value=>value+1);}
+  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;ownResponse.current=observeChiefResponse([]);updateOwnContact({down:true,receivedAt:null,accessStatus:null});onThreadReferencesChange(false);setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;pendingCardJump.current=0;setProjection(projectAgentConversation([]));latestCard.current=null;setEarlyCard(null);events.current=[];streamCursor.current=null;setError("");setLoadError("");setDeliveryError("");setAccessError("");setTurnError("");setStalled("");setSessionEnded(false);setSendTooLarge(false);setTurnTooLarge(false);conversationIdRef.current=id;setConversationId(id);setCatalogRevision(value=>value+1);}
   function startNew(transferDraft=false){
     if(pending)return;
     if(transferDraft)copyDraftTo([orgId,"chief","new","composer"]);
@@ -441,9 +447,9 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   async function send(overrideText?:string){
     const retryPending=conversationId?pendingOperation<{text:string}>(`chief-message:${conversationId}`):undefined;
     const text=overrideText??retryPending?.value.text??draft;
-    if(pending||responding||sessionEnded||!text.trim())return;
+    if(pending||responding||sessionEnded||requestTooLarge||!text.trim())return;
     if(!withinTextLimit(text,CHIEF_MESSAGE_LIMIT_BYTES)){setError("Keep the message to 32,000 bytes or fewer.");return;}
-    setPending(true);setResponding(true);followLatest.current=true;setError("");setDeliveryError("");setTurnError("");setStalled("");
+    setPending(true);setResponding(true);followLatest.current=true;setError("");setDeliveryError("");setTurnError("");setStalled("");setSendTooLarge(false);setTurnTooLarge(false);
     const current=++generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;delivery.current=controller;
     const ownsDelivery=()=>generation.current===current&&delivery.current===controller;
     // In parallel with the message, never waited on: a card now when the project has no code yet
@@ -494,7 +500,11 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       if(overrideText!==undefined&&targetId&&pendingOperation(`chief-message:${targetId}`))setDraft(overrideText);
       setError(userMessage(cause));
       awaitingDelivery.current=undefined;setOutbox(null);if(!denyOwnResponse(cause))setResponding(ownResponseWaiting());
-      setSessionEnded(cause instanceof ApiError&&cause.status===410&&cause.code==="agent_session_ended");
+      const ended=cause instanceof ApiError&&cause.status===410&&cause.code==="agent_session_ended";
+      const tooLarge=cause instanceof ApiError&&cause.code==="model_request_too_large";
+      if(tooLarge&&targetId)clearOperation(`chief-message:${targetId}`);
+      setSessionEnded(ended);
+      setSendTooLarge(tooLarge);
     }}
     finally{
       if(ownsDelivery()){
@@ -517,7 +527,15 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     finally{setStopping(false);}
   }
   function recover(){startNew(true);}
-  const recoveryAction=sessionEnded?{label:"Start new conversation",onSelect:recover}:undefined;
+  function discardPendingSend(){
+    if(!conversationId||pending)return;
+    clearOperation(`chief-message:${conversationId}`);
+    setError("");
+    setPendingOpRevision(value=>value+1);
+    document.getElementById("system-message")?.focus();
+  }
+  const hasPendingSend=!!conversationId&&!!pendingOperation<{text:string}>(`chief-message:${conversationId}`);
+  const recoveryAction=(sessionEnded||requestTooLarge)?{label:"Start new conversation",onSelect:recover}:undefined;
   const actions=<div className="flex items-center gap-1">
     <Button type="button" variant="ghost" size="icon" aria-label="Search" title="Search (⌘K)" onClick={onOpenSearch}><Search/></Button>
     <Button type="button" variant="ghost" size="icon" aria-label="New chat" title="New chat" disabled={pending} onClick={()=>startNew()}><Plus/></Button>
@@ -618,12 +636,18 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {placedCard("after",null)}
           {(()=>{
             const firstUserMessageId=messages.find(first=>first.role==="user")?.id;
-            const renderMessage=(message:(typeof messages)[number],index:number)=><>
-              <ChatTimestamp at={message.at} previousAt={index?messages[index-1].at??null:undefined}/>
-              <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}{placedCard("reply",message.id)}</>:message.text}</MessageBubble>
-              {threadReferences(orphanThreadAnchors.get(message.id))}
-              {placedCard("after",message.id)}
-            </>;
+            const renderMessage=(message:(typeof messages)[number],index:number)=>message.role==="status"
+              ? <>
+                  <p role="status" data-chief-turn-status className="mt-1.5 mb-3 text-xs text-muted-foreground">{message.text}</p>
+                  {threadReferences(orphanThreadAnchors.get(message.id))}
+                  {placedCard("after",message.id)}
+                </>
+              : <>
+                  <ChatTimestamp at={message.at} previousAt={index?messages[index-1].at??null:undefined}/>
+                  <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}{placedCard("reply",message.id)}</>:message.text}</MessageBubble>
+                  {threadReferences(orphanThreadAnchors.get(message.id))}
+                  {placedCard("after",message.id)}
+                </>;
             if(!messageWindow.virtualized){
               return messages.map((message,index)=><Fragment key={message.id||index}>{renderMessage(message,index)}</Fragment>);
             }
@@ -641,7 +665,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
           {cardView?.slot==="early"&&<div ref={adoptCard}/>}
           {/* The card's one place in the React tree for the conversation's life; its anchor above shows it. A new `revision` reads again in place. */}
-          {cardView&&createPortal(<InlineCard key={cardView.card.kind} orgId={orgId} projectId={projectId} card={cardView.card} revision={cardView.revision} onSaved={pending||responding||sessionEnded||(conversationId&&pendingOperation(`chief-message:${conversationId}`))?undefined:repos=>{if(repos.length)void send(`Connected ${repos.join(", ")}. Please continue.`);}}/>,cardHost)}
+          {cardView&&createPortal(<InlineCard key={cardView.card.kind} orgId={orgId} projectId={projectId} card={cardView.card} revision={cardView.revision} onSaved={pending||responding||sessionEnded||requestTooLarge||hasPendingSend?undefined:repos=>{if(repos.length)void send(`Connected ${repos.join(", ")}. Please continue.`);}}/>,cardHost)}
           <FailedTurn message={turnError||deliveryError}/>
           {accessError&&<p role="alert">{accessError}</p>}
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
@@ -682,7 +706,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           : unifiedAnswerInput
           ? <><div className="mb-2 flex justify-end"><Button type="button" variant="ghost" size="sm" disabled={stopping} onClick={()=>void stopAsk()}><Square aria-hidden="true"/>Stop Chief</Button></div><ChiefAnswerComposer key={unifiedAnswerInput.inputRequestId} conversationId={conversationId!} input={unifiedAnswerInput} liftToasts={!empty} onReplied={intelligence.refresh}/></>
           : modelNotice||<ChatComposer label="Message Chief" liftToasts={!empty} value={draft} error={error} disabled={pending}
-            stopAction={askRunning&&!draft.trim()?{disabled:stopping,onStop:()=>void stopAsk()}:undefined} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
+            stopAction={askRunning?{disabled:stopping,onStop:()=>void stopAsk()}:undefined} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":hasPendingSend?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:hasPendingSend,onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} retryActions={!pending&&!responding&&hasPendingSend?{onRetry:()=>void send(),onDiscard:discardPendingSend}:undefined} onSubmit={()=>void send()}/>
         }</PageContent>}
       </section>
     </Panel>
