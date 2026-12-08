@@ -133,10 +133,10 @@ browser executable and screenshot-output options, then run the matching scenario
 base revision and the change head. Inspect and attach both captures. Do not pick an
 unrelated fixture merely because it runs; adapt the nearest existing fixture when needed.
 
-For Slack Block Kit, exercise the real payload builder and attach the rendered payload
-JSON with `media.py text`. Add a Block Kit preview image if the repository has a renderer;
-otherwise the payload is the evidence. Live workspace delivery is a separate external
-check, not a reason to skip capturing the local payload.
+For Slack Block Kit, exercise the real payload builder and summarize its observed result
+in the evidence page. Add a Block Kit preview image if the repository has a renderer;
+otherwise show the relevant payload fields in a readable table. Raw JSON is optional and
+collapsed. Live workspace delivery is a separate external check, not a reason to skip capturing the local payload.
 
 If a mockup is also useful for illustrating an idea:
 
@@ -170,8 +170,8 @@ Match the validation and evidence to what changed:
   a substitute for the real component.
 - **Wired or interactive UI:** use the browser fixture for captures and exercise the
   changed local runtime boundary as below.
-- **Slack Block Kit:** attach the rendered payload JSON and a Block Kit preview image
-  when the repository has a renderer; otherwise attach the payload.
+- **Slack Block Kit:** show the payload summary and a Block Kit preview image in the
+  evidence page when a renderer exists; keep raw JSON optional and collapsed.
 
 Attach screenshots already on the thread to the raised change without uploading again:
 
@@ -182,31 +182,45 @@ example `submission:<id>`. The attachment records the change's head. With no upl
 session (`media: no`, or nothing was shared yet), create the items directly with
 `target=change:<changeId>`, which also puts them on the thread.
 
+### Designed evidence page
+
+Evidence should show the value at a glance. Attach **one designed `.html` media page**,
+starting from [the reusable template](../templates/evidence.html). The page contains:
+
+- A short headline saying what changed and why the result matters.
+- Key observed numbers in a chart or table: before/after timings with units, memory
+  over steps, or pass/fail counts. Label the base and head, exact command, environment,
+  sample size where relevant, and any limits. Never invent numbers or infer improvement
+  from one noisy test duration. Use a concise observed-outcome table if no numeric claim fits.
+- Real before/after screenshots side by side when UI changed, with labels and alt text.
+  Keep the separately attached screenshot pair required by the existing evidence check.
+  Remove this section for a non-UI change; mockups do not prove a component rendered.
+- Optional raw logs or payload excerpts in a closed `<details>` section at the bottom,
+  or omit them. Never make a log dump, JSON lines or a test-output wall the main evidence.
+
+Copy the template under `.hamster-oss/media/`, replace its clearly marked example values
+with actual observations, and remove unused sections. The table is readable without the
+chart library; the chart uses the same table values. Embed screenshots as data URLs so
+there are no local or private image links. Keep the page under 2 MiB, follow light/dark
+`data-theme`, and load libraries only from an allowed CDN with an exact pinned version.
+Escape raw text before placing it inside `<pre>`; redact secrets and private data everywhere.
+Inspect the rendered page at desktop and phone width, including dark theme.
+
+Use `python3 <this skill>/scripts/media.py describe <page.html>`, then create and upload
+it as in [As you go](#as-you-go), with `target=change:<changeId>`. Before raising, use
+`target=thread:<threadId>` and pass `&media=<mediaId>` with the raise. Upload a screenshot
+poster first and pass its id as `&poster=<imageMediaId>` for chat clients.
+
 ### 2. Backend and non-UI changes
 
-- **Every change to code or configuration carries its real output as an item on the
-  change.** Attach what the run printed, not a screenshot of a terminal and not numbers
-  retyped in the description:
-  1. Save the output under the work folder, which is never committed
-     (`mkdir -p .hamster-oss/media && <command> 2>&1 | tee .hamster-oss/media/out.txt`; keep
-     the summary and the failing or measured lines when it is long). Not in the repository
-     root: the page made from it ends in `.html` and would count as a changed screen.
-  2. `python3 <this skill>/scripts/media.py text .hamster-oss/media/out.txt --caption "<the command>"`
-     writes `.hamster-oss/media/out.txt.html`, a page that shows the text as printed, and
-     prints its `file` and `query`.
-  3. `create media?key=<key>&type=<type>&size=<size>&sha256=<sha256>&target=change:<changeId>`,
-     with the values the printed `query` gives, and a one-line caption as
-     body, then `curl --fail --upload-file .hamster-oss/media/out.txt.html '<uploadUrl>'`. Before the change is
-     raised, use `target=thread:<threadId>` and pass the item's id with the raise
-     (`&media=<mediaId>`).
-
-  The description says what the output shows in a line; the item is the proof. The
-  instance's own check may read "No evidence needed" for such a change: attach it anyway.
-  A change to only human docs, comments, tests or lock files needs no item.
+- **Every change to code or configuration carries the designed evidence page.** The
+  description explains the result in a line; the page makes it reviewable. The instance
+  may say "No evidence needed": attach it anyway. A change only to human docs, comments,
+  tests or lock files needs no item.
 - **Pure logic or internal refactors (not agent-facing skills or prompts):** targeted
-  unit/integration tests are enough. Attach the test run's output as the text item above,
-  with the exact command as its first line. For a performance or memory claim, attach the
-  benchmark's or measurement's own output (and a chart as `.html` when it helps).
+  unit/integration tests are enough. Show the measured pass/fail counts and exact command
+  in the page. For a performance or memory claim, chart the benchmark's measurements
+  with units and context; keep raw output optional and collapsed.
 - **Crosses a runtime boundary** (HTTP/MCP routes, auth/permissions, logging/stdout format,
   DB/migrations, Slack/webhooks, nginx/proxy, background jobs/sync): **live-validate before
   raising** — boot the compiled binary or local stack (e.g. scratch Postgres, Docker,
@@ -214,10 +228,10 @@ session (`media: no`, or nothing was shared yet), create the items directly with
   calls), and capture the **real observed output** — a downstream surface screenshot if
   visible (web UI, Slack message, MCP client, Signals trace), otherwise captured JSON log
   lines, HTTP response headers/body, DB query/state, live proxy output, or event payload,
-  attached to the change as the text item above (a [Result note](notes.md#result) on the
-  thread as well for heavy runs). Include the exact command and tested commit in the raw
-  output, and attach it at the change's head. If the head changes, rerun the affected
-  check and attach fresh output. A description or a comment alone does not count: the
+  summarized in the evidence page above (a [Result note](notes.md#result) on the
+  thread as well for heavy runs). Include the exact command and tested commit on the
+  page, and attach it at the change's head. If the head changes, rerun the affected
+  check and refresh the evidence page. A description or a comment alone does not count: the
   evidence check counts items on the change.
   - **Not valid blockers:** "I didn't start Postgres/Docker", "the local stack wasn't
     already running", or "unit tests already cover this" are never valid reasons to skip
@@ -245,9 +259,9 @@ a before-and-after multi-agent behavioral eval** as its verification:
   at least two real agents/models (for example Gemini, Claude, Codex) to confirm the
   intended behavioral improvement and check for regressions.
 - **Attach the eval evidence before raising:** put the before/after behavioral eval summary
-  and key transcripts/excerpts on the thread (as a comment, or a
-  [Result note](notes.md#result) for full transcripts) and in the change description (or a
-  change comment). Even when a wording edit shows no observable behavioral difference,
+  on the designed evidence page, with key excerpts optional and collapsed at the bottom.
+  Put the page on the thread and the change; summarize the result in the change description.
+  Even when a wording edit shows no observable behavioral difference,
   record what the eval showed rather than treating it as "nothing to show".
 - **When multiple agents are blocked:** if the environment blocks running multiple agents,
   state explicitly which agents ran, which were blocked, and why in the change description
@@ -256,7 +270,7 @@ a before-and-after multi-agent behavioral eval** as its verification:
 ### Guardrails
 
 - **Never screenshot test runner output** (for example `cargo test` PNGs) — attach test
-  results as a text item (`media.py text`).
+  results as a chart or table on the evidence page.
 - **Mockups illustrate; live checks prove runtime behavior:** a basic self-contained HTML
   surface mockup captured to PNG is great for before/after layout, copy, or message-format
   changes without booting the full stack, but it never replaces live validation across a
@@ -270,10 +284,10 @@ a before-and-after multi-agent behavioral eval** as its verification:
   screenshots.
 
 Mark the work file's close-out item "Evidence attached to the change" done once the
-required screenshots or text evidence are on the change.
+designed evidence page and any required screenshot pair are on the change.
 
-When the raise returns `evidenceCheck.state: blocked`, finish the local captures and raw
-output first. Only a check that truly needs live third-party access may remain under
+When the raise returns `evidenceCheck.state: blocked`, finish the local checks, captures
+and designed evidence page first. Only a check that truly needs live third-party access may remain under
 `Not checked here:`: name the live Slack workspace, GitHub.com, hosted tenant or other
 service and explain why it is unreachable. Record the same explicit declaration as
 `live-check-blocked: external: <service>; <unreachable check and why>` in the work file.
