@@ -90,14 +90,14 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
       return <div
         key={repository.key}
         className={cn(
-          'flex min-w-0 items-center justify-between gap-2 rounded-md px-2 py-1.5 transition-colors',
+          'flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md px-2 py-1.5 transition-colors',
           isSelected ? 'bg-muted/60' : 'hover:bg-hover',
         )}
       >
         <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-sm">
           <input type="checkbox" className="shrink-0" disabled={busy} checked={isSelected} onChange={() => toggle(repository.key)} />
           <span className="min-w-0 truncate" title={repository.fullName}>{displayLabel}</span>
-          {repository.locked && <span className="shrink-0 text-xs text-muted-foreground">{repository.locked}</span>}
+          {repository.locked && <span className="min-w-0 truncate text-xs text-muted-foreground">{repository.locked}</span>}
         </label>
         {isSelected && <label
           className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface-control px-2 py-0.5 text-xs text-muted-foreground focus-within:border-stroke-strong focus-within:text-foreground"
