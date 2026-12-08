@@ -496,7 +496,7 @@ test("a video plays from its member link on Studio's origin only, and evidence o
 test("a picture draws its inline data until its member preview loads, and keeps the data when the link fails", () => {
   const preview = `${ORIGIN}/m/${DOC}/preview/1790000000/abc_DEF-123`;
   const media = mediaFromMeta({ "supabuild/media": [
-    { kind: "image", caption: "Home page", src: JPEG, preview },
+    { id: "home", kind: "image", caption: "Home page", src: JPEG, preview },
     { kind: "image", caption: "Elsewhere", src: JPEG, preview: `https://evil.example/m/${DOC}/preview/1790000000/abc` },
     { kind: "image", caption: "The original", src: JPEG, preview: `${ORIGIN}/m/${DOC}/original/1790000000/abc` },
     { kind: "video", caption: "Sign-in flow", video: `${ORIGIN}/m/${DOC}/original/1790000000/abc`, src: JPEG, preview },
@@ -507,7 +507,9 @@ test("a picture draws its inline data until its member preview loads, and keeps 
   // Before it loads, and when it never does (expired, access gone, or blocked by the host), the inline data shows.
   assert.deepEqual(pictureSource(image, null), { src: JPEG });
   // Loaded, the preview takes the inline image's size: four times as wide, so drawn at 4x.
-  assert.deepEqual(pictureSource(image, { url: preview, preview: 1600, inline: 400 }), { srcSet: `${preview} 4x` });
+  assert.deepEqual(pictureSource(image, { id: "home", url: preview, preview: 1600, inline: 400 }), { srcSet: `${preview} 4x` });
+  // Another item's loaded preview never shows under this one's caption, as when a refreshed card reorders its media.
+  assert.deepEqual(pictureSource(image, { id: "other", url: preview, preview: 1600, inline: 400 }), { src: JPEG });
   // A host without links gets exactly the inline data.
   assert.deepEqual(pictureSource(mediaFromMeta({ "supabuild/media": [{ kind: "image", caption: "Home page", src: JPEG }] }, ORIGIN).images[0], null),
     { src: JPEG });

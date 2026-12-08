@@ -485,11 +485,12 @@ export function memberVideoUrl(value, studioOrigin) {
   return memberLink(value, studioOrigin, "original");
 }
 
-/** What a picture draws: its inline data, or once a member preview link has loaded (`loaded`: its `url` and the
- * preview's and the inline image's natural widths), that preview at the inline image's size, so nothing moves. A link
- * that never loads (expired, access gone, or a host that blocks it) leaves the inline data. */
+/** What a picture draws: its inline data, or once a member preview link of the same item has loaded (`loaded`: the
+ * item's `id`, the link's `url` and the preview's and the inline image's natural widths), that preview at the inline
+ * image's size, so nothing moves. A link that never loads (expired, access gone, or a host that blocks it) leaves the
+ * inline data. */
 export function pictureSource(image, loaded) {
-  if (!loaded?.url || !loaded.preview || !loaded.inline) return { src: image.src };
+  if (!loaded?.url || loaded.id !== image.id || !loaded.preview || !loaded.inline) return { src: image.src };
   return { srcSet: `${loaded.url} ${loaded.preview / loaded.inline}x` };
 }
 
@@ -533,7 +534,7 @@ export function mediaFromMeta(meta, studioOrigin = "") {
       const changes = list(item.changes).map(object).map(change => ({ changeId: text(change.changeId), headSha: text(change.headSha) }))
         .filter(change => change.changeId);
       const preview = src ? memberLink(item.preview, studioOrigin, "preview") : "";
-      return { side: SIDE_LABELS[text(item.side)], pair: text(item.pair), image: { ...shown.image, preview, video, changes } };
+      return { side: SIDE_LABELS[text(item.side)], pair: text(item.pair), image: { ...shown.image, id: text(item.id), preview, video, changes } };
     })
     .filter(Boolean);
   return { rows: mediaRows(items), images: items.map(item => item.image) };

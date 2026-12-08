@@ -81,7 +81,7 @@ export type ThreadCard = {
   mediaCount: { images: number; videos: number };
 };
 /** One shown item: an image (`src`, inline data) or a video (`video`, its member link, with `src` its poster or ""). */
-export type MediaImage = WalkthroughImage & { preview: string; video: string; changes: { changeId: string; headSha: string }[] };
+export type MediaImage = WalkthroughImage & { id: string; preview: string; video: string; changes: { changeId: string; headSha: string }[] };
 export type ThreadMedia = { rows: MediaImage[][]; images: MediaImage[] };
 export type EvidenceImage = MediaImage & { takenAt: string };
 export type SourceChange = {
@@ -162,7 +162,7 @@ export function threadCard(data: unknown, meta?: unknown): ThreadCard;
 export function mediaFromMeta(meta: unknown, studioOrigin?: string): ThreadMedia;
 export function mediaRows(items: { side?: "Before" | "After"; pair?: string; image: MediaImage }[]): MediaImage[][];
 export function memberVideoUrl(value: unknown, studioOrigin: string): string;
-export type PictureLoad = { url: string; preview: number; inline: number };
+export type PictureLoad = { id: string; url: string; preview: number; inline: number };
 export function pictureSource(image: MediaImage, loaded: PictureLoad | null): { src: string } | { srcSet: string };
 export function changeEvidence(media: ThreadMedia, change: SourceChange | null): EvidenceImage[][];
 export function sourceChange(value: unknown, studioOrigin: string): SourceChange | null;

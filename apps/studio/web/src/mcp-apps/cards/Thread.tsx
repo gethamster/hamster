@@ -110,17 +110,17 @@ function Picture({ image, className, alt = "" }: { image: MediaImage; className?
   const inline = useRef<HTMLImageElement>(null);
   const [loaded, setLoaded] = useState<PictureLoad | null>(null);
   useEffect(() => {
-    const url = image.preview;
+    const { id, preview: url } = image;
     if (!url) return;
     let live = true;
     const probe = new Image();
     probe.src = url;
     Promise.all([probe.decode(), inline.current?.decode()]).then(() => {
       const width = inline.current?.naturalWidth;
-      if (live && width) setLoaded({ url, preview: probe.naturalWidth, inline: width });
+      if (live && width) setLoaded({ id, url, preview: probe.naturalWidth, inline: width });
     }, () => {});
     return () => { live = false; };
-  }, [image.preview]);
+  }, [image.id, image.preview]);
   return <img ref={inline} className={className} {...pictureSource(image, loaded)} alt={alt} />;
 }
 
