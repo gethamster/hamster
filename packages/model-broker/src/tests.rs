@@ -187,6 +187,54 @@ fn native_search_options_are_bounded_and_route_specific() {
 }
 
 #[test]
+fn openrouter_search_keeps_every_parameter_except_uses_exact() {
+    let base = json!({"model":"particle-ai/particle-1","messages":[],"stream":true,
+        "stream_options":{"include_usage":true},"max_completion_tokens":12,
+        "tools":[{"type":"openrouter:web_search","parameters":{
+            "engine":"exa","max_results":10,"max_characters":1000,"max_uses":1}}]});
+    let inspect = |body: &serde_json::Value| {
+        policy::inspect_web("openrouter.chat", &serde_json::to_vec(body).unwrap())
+    };
+    for uses in 1..=20 {
+        let mut body = base.clone();
+        body["tools"][0]["parameters"]["max_uses"] = json!(uses);
+        assert!(inspect(&body).unwrap().1);
+    }
+    for uses in [
+        json!(0),
+        json!(21),
+        json!(-1),
+        json!(1.5),
+        json!("1"),
+        json!(null),
+    ] {
+        let mut body = base.clone();
+        body["tools"][0]["parameters"]["max_uses"] = uses;
+        assert!(inspect(&body).is_err(), "{body}");
+    }
+    for (field, value) in [
+        ("engine", json!("auto")),
+        ("max_results", json!(9)),
+        ("max_results", json!(11)),
+        ("max_characters", json!(999)),
+        ("max_characters", json!(1001)),
+        ("extra", json!(true)),
+    ] {
+        let mut body = base.clone();
+        body["tools"][0]["parameters"][field] = value;
+        assert!(inspect(&body).is_err(), "{body}");
+    }
+    for field in ["engine", "max_results", "max_characters", "max_uses"] {
+        let mut body = base.clone();
+        body["tools"][0]["parameters"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(inspect(&body).is_err(), "missing {field}");
+    }
+}
+
+#[test]
 fn service_headers_reject_duplicate_and_malformed_credentials() {
     let mut headers = axum::http::HeaderMap::new();
     assert!(proxy::bearer(&headers, "authorization").is_err());
@@ -1916,6 +1964,50 @@ async fn openrouter_search_with_an_instance_connection_reaches_the_provider() {
             upstream.len()
         );
     }
+}
+
+#[tokio::test]
+async fn refused_search_logs_the_check_without_claiming_or_disclosing_content() {
+    let fixture = Fixture::new().await;
+    let logs = Logs::capture();
+    let body = json!({"model":"particle-ai/particle-1","messages":[{"role":"user","content":"private-query-marker"}],
+        "tools":[{"type":"openrouter:web_search","parameters":{"engine":"exa","max_results":10,"max_characters":1000,"max_uses":21}}],
+        "stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":12});
+    let request = Request::post("/openrouter/v1/chat/completions")
+        .header("authorization", "Bearer private-permit-marker")
+        .header(
+            "x-model-service-authorization",
+            format!("Bearer {}", ingress("one")),
+        )
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = fixture
+        .broker
+        .clone()
+        .router()
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(fixture.studio.received_requests().await.unwrap().is_empty());
+    assert!(
+        fixture
+            .upstream
+            .received_requests()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let lines = logs.lines("model_request_refused");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("openrouter.chat"));
+    assert!(lines[0].contains("particle-ai/particle-1"));
+    assert!(lines[0].contains("max_uses must be an integer from 1 to 20"));
+    assert!(!lines[0].contains("private-query-marker"));
+    assert!(!lines[0].contains("private-permit-marker"));
+    logs.assert_no_secret();
+    println!("{}", lines[0]);
 }
 
 #[tokio::test]

@@ -228,7 +228,26 @@ async fn admit(
         Some(model) => crate::google::inspect(model, &bytes).map(|request| (request, false)),
         None => policy::inspect_web(route, &bytes),
     }
-    .map_err(|_| StatusCode::BAD_REQUEST)?;
+    .map_err(|error| {
+        // Policy errors name checks, never input values. Do not log the body or
+        // serde's parser diagnostic; malformed JSON has no trusted model label.
+        let input = serde_json::from_slice::<Value>(&bytes).ok();
+        let model = model
+            .or_else(|| input.as_ref()?.get("model")?.as_str())
+            .unwrap_or("unknown");
+        let check = if error.is::<serde_json::Error>() {
+            "request JSON".to_owned()
+        } else {
+            error.to_string()
+        };
+        tracing::warn!(
+            route,
+            model = %config::label(model),
+            check = %check.escape_debug(),
+            "model_request_refused"
+        );
+        StatusCode::BAD_REQUEST
+    })?;
     let claim = ClaimRequest {
         tenant_id: &tenant.binding.id,
         permit,
