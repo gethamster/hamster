@@ -22,6 +22,7 @@
     "apps/agent/extensions/model-federation",
     "apps/agent/extensions/otlp-export",
     "apps/agent/extensions/service-lifecycle",
+    "apps/agent/src/web_research/openrouter_search_fixture.rs",
     "dagger.json",
     "packages/model-broker",
     "scripts/cache-guard.sh"

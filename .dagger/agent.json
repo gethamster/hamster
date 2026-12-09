@@ -35,9 +35,6 @@
     "apps/studio/server/examples/thread-minion/policy.yaml",
     "dagger.json",
     "packages/identity",
-    "packages/model-broker",
-    "packages/provider-library",
-    "packages/sandbox-access/proto",
     "scripts/cache-guard.sh",
     "scripts/managed-agent.py"
   ]
