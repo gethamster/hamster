@@ -73,7 +73,9 @@ def save(path, value):
 def environment(cache, jobs):
     require(type(jobs) is int and 1 <= jobs <= 32, 'Build jobs must be between 1 and 32')
     return {**{name: os.environ[name] for name in ENVIRONMENT if name in os.environ},
-            'CARGO_TARGET_DIR': str(cache), 'CARGO_BUILD_JOBS': str(jobs), 'CARGO_INCREMENTAL': '0'}
+            'CARGO_TARGET_DIR': str(cache), 'CARGO_BUILD_JOBS': str(jobs), 'CARGO_INCREMENTAL': '0',
+            # A release build fetches crates and packages directly; a builder-wide proxy must not decide it.
+            'CARGO_HTTP_PROXY': '', 'npm_config_proxy': '', 'npm_config_https_proxy': ''}
 
 
 def remapped(env, folders):
