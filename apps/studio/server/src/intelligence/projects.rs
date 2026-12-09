@@ -52,6 +52,7 @@ pub(crate) struct AllowedProjects {
     org_id: Uuid,
     home: Option<Uuid>,
     grant_id: Option<Uuid>,
+    fallback: bool,
     allowed: Vec<AllowedProject>,
 }
 
@@ -129,6 +130,7 @@ impl AllowedProjects {
                 org_id,
                 home,
                 grant_id: external_grant_id,
+                fallback: flags.fallback,
                 allowed: Vec::new(),
             });
         }
@@ -180,7 +182,7 @@ impl AllowedProjects {
                 .collect();
             if !non_home_ids.is_empty() {
                 let open_org_ids: HashSet<Uuid> =
-                    readable_by_all_active_members(&state.pool, org_id, &non_home_ids)
+                    permitted_by_all_active_members(&state.pool, org_id, &non_home_ids, "read")
                         .await?
                         .into_iter()
                         .collect();
@@ -217,12 +219,50 @@ impl AllowedProjects {
             org_id,
             home,
             grant_id: external_grant_id,
+            fallback: flags.fallback,
             allowed,
         })
     }
 
     pub(crate) fn home(&self) -> Option<Uuid> {
         self.home
+    }
+
+    pub(crate) fn fallback(&self) -> bool {
+        self.fallback
+    }
+
+    /// Filters `resource_ids` to those where every member in `recipients` holds `permission`,
+    /// and when this conversation runs under a `fallback = true` channel audience, also requires
+    /// every active organization member to hold `permission` on any non-home resource.
+    pub(crate) async fn filter_permitted(
+        &self,
+        pool: &sqlx::PgPool,
+        recipients: &[Uuid],
+        resource_ids: &[Uuid],
+        permission: &str,
+    ) -> AppResult<HashSet<Uuid>> {
+        let mut permitted: HashSet<Uuid> =
+            permitted_by_all_actors(pool, self.org_id, resource_ids, recipients, permission)
+                .await?
+                .into_iter()
+                .collect();
+        if self.fallback {
+            let non_home: Vec<Uuid> = permitted
+                .iter()
+                .copied()
+                .filter(|id| Some(*id) != self.home)
+                .collect();
+            if !non_home.is_empty() {
+                let org_wide: HashSet<Uuid> =
+                    permitted_by_all_active_members(pool, self.org_id, &non_home, permission)
+                        .await?
+                        .into_iter()
+                        .collect();
+                permitted.retain(|id| Some(*id) == self.home || org_wide.contains(id));
+            }
+        }
+        Ok(permitted)
     }
 
     pub(crate) fn projects(&self) -> &[AllowedProject] {
@@ -348,13 +388,15 @@ pub(crate) async fn permitted_by_all_actors(
     .await?)
 }
 
-/// Returns every project in `project_ids` that EVERY active member of `org_id` can read.
-async fn readable_by_all_active_members(
+/// Returns every resource in `resource_ids` on which EVERY active member of `org_id` holds
+/// `permission` (e.g. `"read"` or `"git_read"`).
+pub(crate) async fn permitted_by_all_active_members(
     pool: &sqlx::PgPool,
     org_id: Uuid,
-    project_ids: &[Uuid],
+    resource_ids: &[Uuid],
+    permission: &str,
 ) -> AppResult<Vec<Uuid>> {
-    if project_ids.is_empty() {
+    if resource_ids.is_empty() {
         return Ok(Vec::new());
     }
     Ok(sqlx::query_scalar(
@@ -366,19 +408,20 @@ async fn readable_by_all_active_members(
          ), \
          member_count AS (SELECT count(*)::bigint AS total FROM active_members), \
          permitted AS ( \
-            SELECT am.id AS actor_id, r.id AS project_id \
+            SELECT am.id AS actor_id, r.id AS resource_id \
             FROM active_members am \
-            CROSS JOIN LATERAL authz_permitted_resources($1, am.id, $2::uuid[], 'read') AS r(id) \
+            CROSS JOIN LATERAL authz_permitted_resources($1, am.id, $2::uuid[], $3) AS r(id) \
          ) \
-         SELECT p.project_id \
+         SELECT p.resource_id \
          FROM permitted p \
          CROSS JOIN member_count mc \
          WHERE mc.total > 0 \
-         GROUP BY p.project_id, mc.total \
+         GROUP BY p.resource_id, mc.total \
          HAVING count(DISTINCT p.actor_id) = mc.total",
     )
     .bind(org_id)
-    .bind(project_ids)
+    .bind(resource_ids)
+    .bind(permission)
     .fetch_all(pool)
     .await?)
 }
@@ -487,16 +530,9 @@ pub(crate) async fn directory_for_conversation(
         .into_iter()
         .collect();
 
-    let git_readable: HashSet<Uuid> = permitted_by_all_actors(
-        &state.pool,
-        org_id,
-        &access_project_ids,
-        &recipients,
-        "git_read",
-    )
-    .await?
-    .into_iter()
-    .collect();
+    let git_readable = allowed
+        .filter_permitted(&state.pool, &recipients, &access_project_ids, "git_read")
+        .await?;
 
     let mut repos_by_project: HashMap<Uuid, Vec<String>> = HashMap::new();
     for (project_id, access_project_id, full_name) in repo_rows {
@@ -1001,15 +1037,13 @@ async fn search_changes(
         .into_iter()
         .collect();
 
-    // Only search changes in projects where the asker and every audience member hold `git_read`.
-    let git_readable_projects = permitted_by_all_actors(
-        &state.pool,
-        ctx.organization_id,
-        &project_ids,
-        &recipients,
-        "git_read",
-    )
-    .await?;
+    // Only search changes in projects where the asker and every audience member hold `git_read`
+    // (and every active org member holds `git_read` on non-home projects in fallback channels).
+    let git_readable_projects: Vec<Uuid> = allowed
+        .filter_permitted(&state.pool, &recipients, &project_ids, "git_read")
+        .await?
+        .into_iter()
+        .collect();
     if git_readable_projects.is_empty() {
         return Ok((Vec::new(), false));
     }
@@ -1152,6 +1186,22 @@ pub(crate) async fn read_with_storage(
             Ok(doc)
         }
         "thread" => {
+            // Verify the thread belongs to the requested project in this organization before
+            // projecting it (web requests have no `within_project` authz fence).
+            let in_project: bool = sqlx::query_scalar(
+                "SELECT EXISTS( \
+                    SELECT 1 FROM resources \
+                    WHERE id = $1 AND org_id = $2 AND project_id = $3 AND kind = 'thread' \
+                 )",
+            )
+            .bind(input.id)
+            .bind(ctx.organization_id)
+            .bind(proj.id)
+            .fetch_one(&state.pool)
+            .await?;
+            if !in_project {
+                return Err(AppError::NotFound);
+            }
             let mut thread = workspace::projected_thread(&proj_state, &proj_ctx, input.id)
                 .await
                 .map_err(|err| match err {

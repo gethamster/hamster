@@ -106,7 +106,11 @@ async fn authorize(
     Ok(())
 }
 
-pub(super) async fn list(state: &AppState, ctx: &ExecutionContext) -> AppResult<Vec<Value>> {
+pub(super) async fn list(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    require_all_active_git_read: bool,
+) -> AppResult<Vec<Value>> {
     let Some(project) = ctx.project_id else {
         return Ok(Vec::new());
     };
@@ -116,8 +120,30 @@ pub(super) async fn list(state: &AppState, ctx: &ExecutionContext) -> AppResult<
         Err(AppError::Forbidden | AppError::NotFound) => return Ok(Vec::new()),
         Err(error) => return Err(error),
     }
+    let sources = project_sources_in(&mut tx, project, ctx.organization_id).await?;
+    let org_git_readable: Option<std::collections::HashSet<Uuid>> = if require_all_active_git_read {
+        let access_ids: Vec<Uuid> = sources.iter().map(|s| s.access_project_id).collect();
+        Some(
+            crate::intelligence::projects::permitted_by_all_active_members(
+                &state.pool,
+                ctx.organization_id,
+                &access_ids,
+                "git_read",
+            )
+            .await?
+            .into_iter()
+            .collect(),
+        )
+    } else {
+        None
+    };
     let mut results = Vec::new();
-    for source in project_sources_in(&mut tx, project, ctx.organization_id).await? {
+    for source in sources {
+        if let Some(ref allowed_git) = org_git_readable
+            && !allowed_git.contains(&source.access_project_id)
+        {
+            continue;
+        }
         match authorize(state, &mut tx, ctx, project, &source).await {
             Ok(()) => results.push(json!({
                 "id": source_id(&source),
@@ -204,6 +230,19 @@ pub(super) async fn execute(
                 match resolve(&proj_state, &mut tx, &proj_ctx, proj.id, id).await {
                     Ok(source) => {
                         tx.commit().await?;
+                        if allowed.fallback()
+                            && Some(source.access_project_id) != ctx.project_id
+                            && !crate::intelligence::projects::permitted_by_all_active_members(
+                                &state.pool,
+                                ctx.organization_id,
+                                &[source.access_project_id],
+                                "git_read",
+                            )
+                            .await?
+                            .contains(&source.access_project_id)
+                        {
+                            continue;
+                        }
                         cross = Some((proj_state, proj_ctx, proj.id, source));
                         break;
                     }
@@ -356,6 +395,19 @@ pub(in super::super) async fn revalidate(
                             && source.access_project_id == access_project
                     }) {
                         knowledge::guard(proj_state, tx, proj_ctx, *proj_id, "read", true).await?;
+                        if allowed.fallback()
+                            && source.access_project_id != project
+                            && !crate::intelligence::projects::permitted_by_all_active_members(
+                                &state.pool,
+                                ctx.organization_id,
+                                &[source.access_project_id],
+                                "git_read",
+                            )
+                            .await?
+                            .contains(&source.access_project_id)
+                        {
+                            return Err(AppError::Forbidden);
+                        }
                         authorize(proj_state, tx, proj_ctx, *proj_id, source).await?;
                         matched = true;
                         break;

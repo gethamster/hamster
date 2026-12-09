@@ -197,6 +197,19 @@ pub(crate) async fn readers_with_fallback(
     Ok(ResolvedAudience { readers, fallback })
 }
 
+#[cfg(test)]
+pub(crate) async fn readers(
+    state: &AppState,
+    install: &Install,
+    org: Uuid,
+    project: Uuid,
+    conversation: &str,
+) -> AppResult<Vec<Uuid>> {
+    Ok(readers_with_fallback(state, install, org, project, conversation)
+        .await?
+        .readers)
+}
+
 /// Every active member who can read `project`, up to 501 so that a larger set refuses reads.
 pub(crate) async fn project_readers(
     state: &AppState,

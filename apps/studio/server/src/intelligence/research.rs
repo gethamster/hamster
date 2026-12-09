@@ -178,7 +178,7 @@ pub async fn execute(
             ),
             None => None,
         };
-        let (list_state, list_ctx) = if let Some(pid) = requested_project
+        let (list_state, list_ctx, fallback_non_home) = if let Some(pid) = requested_project
             && Some(pid) != ctx.project_id
         {
             let allowed = super::projects::AllowedProjects::load(state, ctx).await?;
@@ -188,11 +188,12 @@ pub async fn execute(
             (
                 allowed.state_for(state, pid)?,
                 allowed.context_for(ctx, pid)?,
+                allowed.fallback(),
             )
         } else {
-            (state.clone(), ctx.clone())
+            (state.clone(), ctx.clone(), false)
         };
-        let mut result = connected::list(&list_state, &list_ctx).await?;
+        let mut result = connected::list(&list_state, &list_ctx, fallback_non_home).await?;
         for source in sources
             .iter()
             .filter(|s| s.organization_id == list_ctx.organization_id)

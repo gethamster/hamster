@@ -9,12 +9,12 @@ use crate::chat::ambient::{
 use crate::chat::project_routing::{ProjectCandidate, explicit_project_override};
 use std::collections::BTreeSet;
 
-pub(super) enum Resolution {
+pub(crate) enum Resolution {
     Ready(AppState, ExecutionContext),
     Clarify(Value),
 }
 
-pub(super) async fn resolve(
+pub(crate) async fn resolve(
     state: &AppState,
     context: &ExecutionContext,
     args: &Value,
@@ -61,6 +61,7 @@ pub(super) async fn resolve(
         None => None,
     };
     let separate = args.get("separate").and_then(Value::as_bool).unwrap_or(false);
+    let allowed = crate::intelligence::projects::AllowedProjects::load(state, context).await?;
     let rows = crate::chat::project_routing::readable_candidates(
         &broad,
         context.actor_id,
@@ -70,6 +71,9 @@ pub(super) async fn resolve(
     .await?;
     let mut candidates = Vec::new();
     for mut candidate in rows {
+        if !allowed.contains(candidate.id) {
+            continue;
+        }
         if let Some(grant) = context.external_grant_id
             && !chat
             && !agent_access::covers(&state.pool, grant, candidate.id).await?

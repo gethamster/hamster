@@ -975,5 +975,139 @@ Quartz decision content in Open project.
         "repo names must be omitted when an audience member lacks git_read"
     );
 
+    // 12. Regression (Fix 2): on a `fallback = true` channel (`pub_conv2`, home = RestrictedAB,
+    //     audience = [Alice, Bob]), Open is org-wide readable (Carol has `ReadNoGit`) and both
+    //     Alice and Bob hold `git_read` on Open, but Carol lacks `git_read`. Non-home Open must
+    //     omit repo names in `directory_for_conversation` and omit changes in `projects.search`.
+    let open_repo_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,state) \
+         VALUES($1,'','our-git','service','source','organization',$2,$3,'open-our-git','our-git','default','active')",
+    )
+    .bind(open_repo_id)
+    .bind(org)
+    .bind(alice)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) \
+         VALUES($1,$2,'gethamster/open-our-git','main',false)",
+    )
+    .bind(open_repo_id)
+    .bind(open)
+    .execute(&pool)
+    .await?;
+    let open_change_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,description) \
+         VALUES($1,$2,$3,$4,'aaa','bbb','ccc','pending',$5,'feat/quartz','Quartz change in open')",
+    )
+    .bind(open_change_id)
+    .bind(open)
+    .bind(open_thread)
+    .bind(open_repo_id)
+    .bind(alice)
+    .execute(&pool)
+    .await?;
+
+    let dir_pub_fb2 = directory_for_conversation(
+        &state,
+        org,
+        alice,
+        Some(restricted_ab),
+        pub_conv2,
+        Some(pub_conn2),
+    )
+    .await?;
+    let open_in_pub_fb2 = dir_pub_fb2
+        .iter()
+        .find(|e| e.id == open)
+        .expect("Open is readable in fallback channel");
+    assert!(
+        open_in_pub_fb2.repositories.is_empty(),
+        "fallback=true channel must omit non-home repo names when any active org member lacks git_read"
+    );
+
+    let pub_fb2_changes = search_with_storage(
+        &state,
+        &pub_ctx2,
+        json!({ "query": "quartz", "kinds": ["change"] }),
+        &storage,
+        Duration::from_secs(3),
+    )
+    .await?;
+    assert_eq!(
+        pub_fb2_changes["results"].as_array().map(Vec::len),
+        Some(0),
+        "fallback=true channel must not leak non-home changes when any active org member lacks git_read"
+    );
+
+    // By contrast, on the closed private channel (`fallback = false`, audience = [Alice, Bob]),
+    // both Alice and Bob hold `git_read` on Open so the change IS returned.
+    let priv_changes = search_with_storage(
+        &priv_fenced,
+        &priv_ctx,
+        json!({ "query": "quartz", "kinds": ["change"] }),
+        &storage,
+        Duration::from_secs(3),
+    )
+    .await?;
+    assert_eq!(
+        priv_changes["results"].as_array().map(Vec::len),
+        Some(1),
+        "closed private channel where all members have git_read returns the change"
+    );
+
+    // 13. Regression (Fix 3): `team.delegate` explicit `projectId` must respect `AllowedProjects`
+    //     (`external` and `fallback`) and never mutate `agent_connection_projects` for an
+    //     out-of-scope project.
+    let ext_fenced = AppState {
+        authz: Arc::new(state.authz.within_project(org, restricted_ab, ext_conn)),
+        ..state.clone()
+    };
+    let ext_delegate = crate::team_work::project_routing::resolve(
+        &ext_fenced,
+        &ext_ctx,
+        &json!({ "title": "t", "message": "m", "projectId": restricted_ab }),
+    )
+    .await;
+    assert!(
+        matches!(ext_delegate, Err(AppError::NotFound)),
+        "external channel mapped only to Open must reject explicit projectId=RestrictedAB"
+    );
+    let ext_cov: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_connection_projects WHERE connection_id=$1 AND project_id=$2",
+    )
+    .bind(ext_conn)
+    .bind(restricted_ab)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(ext_cov, 0, "rejected external explicit projectId must not mutate agent_connection_projects");
+
+    let pub_delegate = crate::team_work::project_routing::resolve(
+        &state,
+        &pub_ctx,
+        &json!({ "title": "t", "message": "m", "projectId": restricted_ab }),
+    )
+    .await;
+    assert!(
+        matches!(pub_delegate, Err(AppError::NotFound)),
+        "fallback channel must reject non-home restricted projectId"
+    );
+
+    // 14. Regression (Fix 4): `projects.read` kind "thread" on web (no external grant) must verify
+    //     `thread.project_id == input.project_id` and return NotFound on mismatch.
+    let wrong_project_thread_read = read_with_storage(
+        &state,
+        &web_ctx,
+        json!({ "projectId": open, "kind": "thread", "id": _secret_thread }),
+        &storage,
+    )
+    .await;
+    assert!(
+        matches!(wrong_project_thread_read, Err(AppError::NotFound)),
+        "projects.read(kind=thread) must refuse a thread belonging to a different project on web"
+    );
+
     Ok(())
 }

@@ -470,6 +470,16 @@ async fn list_changes(
         && Some(pid) != ctx.project_id
     {
         let allowed = super::projects::AllowedProjects::load(state, ctx).await?;
+        let recipients: Vec<Uuid> = std::iter::once(ctx.actor_id)
+            .chain(ctx.audience.iter().copied())
+            .collect();
+        if !allowed
+            .filter_permitted(&state.pool, &recipients, &[pid], "git_read")
+            .await?
+            .contains(&pid)
+        {
+            return Err(AppError::NotFound);
+        }
         (
             allowed.state_for(state, pid)?,
             allowed.context_for(ctx, pid)?,
@@ -523,6 +533,16 @@ async fn get_change(state: &AppState, ctx: &ExecutionContext, args: Value) -> Ap
         && Some(pid) != ctx.project_id
     {
         let allowed = super::projects::AllowedProjects::load(state, ctx).await?;
+        let recipients: Vec<Uuid> = std::iter::once(ctx.actor_id)
+            .chain(ctx.audience.iter().copied())
+            .collect();
+        if !allowed
+            .filter_permitted(&state.pool, &recipients, &[pid], "git_read")
+            .await?
+            .contains(&pid)
+        {
+            return Err(AppError::NotFound);
+        }
         (
             allowed.state_for(state, pid)?,
             allowed.context_for(ctx, pid)?,
