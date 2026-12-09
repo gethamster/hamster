@@ -343,6 +343,33 @@ async fn external_access(
     }
 }
 
+/// Selected GitHub repositories in `project` that `actor` may read.
+/// Admins (`permissions.github`) reach all selected repositories; other readers are filtered
+/// by their cached GitHub repository reach.
+async fn reachable_github_repositories(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    permissions: Permissions,
+) -> AppResult<Vec<crate::github::authority::SelectedRepository>> {
+    if !permissions.github && !permissions.read {
+        return Ok(Vec::new());
+    }
+    let repos = github::repositories(state, org, project).await?;
+    if permissions.github {
+        return Ok(repos);
+    }
+    let mut allowed = Vec::with_capacity(repos.len());
+    for repo in repos {
+        let reach = cache::reach(state, actor, &repo.binder, false).await?;
+        if reach >= crate::github::repositories::Reach::Read {
+            allowed.push(repo);
+        }
+    }
+    Ok(allowed)
+}
+
 /// Repositories on GitHub that `actor` reaches for reads in `project`.
 /// Returns `None` for admins (all repositories allowed, no reach check).
 async fn reachable_github_repos(
@@ -355,18 +382,13 @@ async fn reachable_github_repos(
     if permissions.github {
         return Ok(None);
     }
-    if !permissions.read {
-        return Ok(Some(std::collections::HashSet::new()));
-    }
-    let repos = github::repositories(state, org, project).await?;
-    let mut allowed = std::collections::HashSet::new();
-    for repo in repos {
-        let reach = cache::reach(state, actor, &repo.binder, false).await?;
-        if reach >= crate::github::repositories::Reach::Read {
-            allowed.insert(repo.binder.repository_id);
-        }
-    }
-    Ok(Some(allowed))
+    let repos = reachable_github_repositories(state, actor, org, project, permissions).await?;
+    Ok(Some(
+        repos
+            .into_iter()
+            .map(|repo| repo.binder.repository_id)
+            .collect(),
+    ))
 }
 
 async fn visible_change(
@@ -456,17 +478,7 @@ async fn list_serialized(
     let cache_key = (actor, org, project, recorded);
 
     let watermark = cache::list_watermark(&state.pool, org, project).await?;
-    let has_github_repos: bool = if recorded || permissions.github {
-        false
-    } else {
-        sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM project_repositories WHERE project_id=$1 AND org_id=$2)",
-        )
-        .bind(project)
-        .bind(org)
-        .fetch_one(&state.pool)
-        .await?
-    };
+    let has_github_repos = watermark.has_github_repos();
     let cacheable =
         recorded || (watermark.thread_bindings == 0 && !permissions.github && !has_github_repos);
 
@@ -495,8 +507,17 @@ async fn list_serialized(
         }
     }
 
-    let (changes, errors, repo_permissions) =
-        list_as_with_permissions(state, actor, org, project, recorded, permissions).await?;
+    let (changes, errors, repo_permissions) = list_as_with_permissions(
+        state,
+        actor,
+        org,
+        project,
+        recorded,
+        permissions,
+        epoch,
+        &watermark,
+    )
+    .await?;
     let payload = json!({"changes": changes, "errors": errors});
     let (bytes, etag) = crate::http_etag::serialize_and_etag(actor, &payload)?;
 
@@ -519,6 +540,7 @@ async fn list_serialized(
 
 /// The project's changes `actor` may see, each with what they may do to it, and the
 /// notices of sources that could not be read.
+#[allow(clippy::too_many_arguments)]
 async fn list_as_with_permissions(
     state: &AppState,
     actor: Uuid,
@@ -526,6 +548,8 @@ async fn list_as_with_permissions(
     project: Uuid,
     recorded: bool,
     permissions: Permissions,
+    epoch: u64,
+    watermark: &cache::ListWatermark,
 ) -> AppResult<(Vec<Change>, Vec<String>, Vec<(Uuid, cache::PermissionsKey)>)> {
     let (our, github, accepted) = tokio::join!(
         async {
@@ -541,9 +565,27 @@ async fn list_as_with_permissions(
         },
         async {
             if (permissions.github || permissions.read) && !recorded {
-                let allowed =
-                    reachable_github_repos(state, actor, org, project, permissions).await?;
-                github::list(state, org, project, allowed.as_ref()).await
+                let selected =
+                    reachable_github_repositories(state, actor, org, project, permissions).await?;
+                if selected.is_empty() {
+                    return Ok((vec![], vec![]));
+                }
+                let mut reachable_repo_ids: Vec<i64> = selected
+                    .iter()
+                    .map(|repo| repo.binder.repository_id)
+                    .collect();
+                reachable_repo_ids.sort_unstable();
+                reachable_repo_ids.dedup();
+                let key = cache::GithubListCacheKey {
+                    org,
+                    project,
+                    reachable_repo_ids,
+                    watermark: watermark.clone(),
+                };
+                cache::get_or_fetch_github_list(key, epoch, || {
+                    github::list_selected(state, project, selected)
+                })
+                .await
             } else {
                 Ok((vec![], vec![]))
             }
@@ -562,6 +604,9 @@ async fn list_as_with_permissions(
         }
     }
     changes.extend(accepted?.into_iter().filter(|change| {
+        if recorded && change.provider == "github" {
+            return false;
+        }
         permissions.allows(&change.provider) || (change.provider == "github" && permissions.read)
     }));
     let represented = changes
@@ -627,8 +672,19 @@ async fn list_as(
     recorded: bool,
 ) -> AppResult<(Vec<Change>, Vec<String>)> {
     let permissions = authorize(state, actor, org, project).await?;
-    let (changes, errors, _) =
-        list_as_with_permissions(state, actor, org, project, recorded, permissions).await?;
+    let epoch = cache::project_epoch(project);
+    let watermark = cache::list_watermark(&state.pool, org, project).await?;
+    let (changes, errors, _) = list_as_with_permissions(
+        state,
+        actor,
+        org,
+        project,
+        recorded,
+        permissions,
+        epoch,
+        &watermark,
+    )
+    .await?;
     Ok((changes, errors))
 }
 
@@ -1216,6 +1272,7 @@ async fn approve_as(
             return Err(AppError::Forbidden);
         }
         let change = github::approve(state, actor, org, project, repository, number, input).await?;
+        cache::invalidate_project(project);
         if change.state == "merged"
             && let Some(url) = &change.url
         {
@@ -1828,6 +1885,7 @@ pub(crate) async fn submit_as_member(
         input,
     )
     .await?;
+    cache::invalidate_project(grant.project_id);
     // The repository lets the agent's host offer a copy of an Our Git repository elsewhere.
     let mut receipt = receipt(&change);
     receipt["provider"] = json!(change.provider);
@@ -2008,6 +2066,7 @@ pub(crate) async fn approve_as_member(
         input,
     )
     .await?;
+    cache::invalidate_project(grant.project_id);
     Ok(receipt(&change))
 }
 
@@ -2034,6 +2093,7 @@ pub(crate) async fn reject_as_member(
         input,
     )
     .await?;
+    cache::invalidate_project(grant.project_id);
     Ok(receipt(&change))
 }
 
