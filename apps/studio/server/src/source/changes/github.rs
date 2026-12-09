@@ -187,6 +187,7 @@ fn repo_path(repository: &Repository) -> String {
     format!("/repos/{}", repository.binder.full_name)
 }
 
+#[cfg(test)]
 pub(super) async fn list(
     state: &AppState,
     org: Uuid,
@@ -200,6 +201,14 @@ pub(super) async fn list(
             allowed_repos.is_none_or(|allowed| allowed.contains(&repo.binder.repository_id))
         })
         .collect();
+    list_selected(state, project, repositories).await
+}
+
+pub(super) async fn list_selected(
+    state: &AppState,
+    project: Uuid,
+    repositories: Vec<Repository>,
+) -> AppResult<(Vec<Change>, Vec<String>)> {
     if repositories.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }

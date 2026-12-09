@@ -137,10 +137,12 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     queryFn: async ({ signal }) => {
       if (!queryClient.getQueryData(changesKey) && !requestedRecorded.current) {
         requestedRecorded.current = true;
-        void loadRecordedChanges(orgId, projectId, signal).then(value => {
-          if (signal.aborted || !alive.current || !value.changes.length) return;
-          queryClient.setQueryData(changesKey, (prev: { changes: ReleaseChange[]; errors?: string[] } | undefined) => prev ?? value);
-        }).catch(() => { /* The full list reports its own failure. */ });
+        if (queryClient.getQueryData(sourceKey) !== 'github') {
+          void loadRecordedChanges(orgId, projectId, signal).then(value => {
+            if (signal.aborted || !alive.current || !value.changes.length) return;
+            queryClient.setQueryData(changesKey, (prev: { changes: ReleaseChange[]; errors?: string[] } | undefined) => prev ?? value);
+          }).catch(() => { /* The full list reports its own failure. */ });
+        }
       }
       const started = startedRead.current;
       startedRead.current = false;

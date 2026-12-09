@@ -203,6 +203,13 @@ pub(crate) fn verify_signature(
 }
 
 #[derive(Deserialize)]
+struct PushEvent {
+    #[serde(default)]
+    installation: Option<EventInstallation>,
+    repository: EventRepository,
+}
+
+#[derive(Deserialize)]
 struct PullRequestEvent {
     action: String,
     #[serde(default)]
@@ -501,6 +508,25 @@ pub(crate) async fn handle_with_secret(
         .get("x-github-event")
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
+    if event == "push" {
+        if let Ok(payload) = serde_json::from_slice::<PushEvent>(body)
+            && let Some(installation_id) = payload.installation.as_ref().map(|i| i.id)
+            && let Err(error) = invalidate_projects_for_repository(
+                &state.pool,
+                installation_id,
+                payload.repository.id,
+            )
+            .await
+        {
+            tracing::warn!(
+                repository = payload.repository.id,
+                %error,
+                "failed to invalidate cached GitHub change lists from push webhook"
+            );
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return StatusCode::OK.into_response();
+    }
     if event == "ping" || event != "pull_request" {
         return StatusCode::OK.into_response();
     }
@@ -509,13 +535,6 @@ pub(crate) async fn handle_with_secret(
         Ok(payload) => payload,
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
-
-    if !matches!(
-        payload.action.as_str(),
-        "closed" | "reopened" | "synchronize"
-    ) {
-        return StatusCode::OK.into_response();
-    }
 
     let Some(installation_id) = payload.installation.as_ref().map(|i| i.id) else {
         // Fail closed on payloads without an installation id so a non-App or malformed
@@ -534,6 +553,27 @@ pub(crate) async fn handle_with_secret(
             repo_id,
         )
     {
+        return StatusCode::OK.into_response();
+    }
+
+    if !matches!(
+        payload.action.as_str(),
+        "closed" | "reopened" | "synchronize"
+    ) {
+        // Unadopted or metadata-only PR events (e.g. `opened`, `edited`, `ready_for_review`)
+        // still change the GitHub PR list, so invalidate cached lists for matching projects.
+        if let Err(error) =
+            invalidate_projects_for_repository(&state.pool, installation_id, repo_id).await
+        {
+            tracing::warn!(
+                action = %payload.action,
+                repository = repo_id,
+                pr = payload.pull_request.number,
+                %error,
+                "failed to invalidate cached GitHub change lists from pull_request webhook"
+            );
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         return StatusCode::OK.into_response();
     }
 
@@ -567,10 +607,43 @@ pub(crate) async fn handle_with_secret(
     }
 }
 
+/// Invalidates cached change lists for every project selecting `(repository_id, installation_id)`
+/// under a connected GitHub installation (whether or not a specific PR is adopted).
+async fn invalidate_projects_for_repository(
+    pool: &sqlx::PgPool,
+    installation_id: i64,
+    repository_id: i64,
+) -> AppResult<()> {
+    let projects: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT r.project_id
+         FROM project_repositories r
+         JOIN github_installations i
+           ON i.org_id = r.org_id
+          AND i.installation_id = r.installation_id
+         JOIN projects p
+           ON p.id = r.project_id
+          AND p.org_id = r.org_id
+         WHERE r.repository_id = $1
+           AND r.installation_id = $2",
+    )
+    .bind(repository_id)
+    .bind(installation_id)
+    .fetch_all(pool)
+    .await?;
+    for project in projects {
+        cache::invalidate_project(project);
+    }
+    Ok(())
+}
+
 async fn sync_pull_request(state: &AppState, event: &PullRequestSync) -> AppResult<()> {
     let repo_id = event.repository_id;
     let repo_str = repo_id.to_string();
     let pr_str = event.number.to_string();
+
+    // Always invalidate cached GitHub PR lists for projects selecting this repository,
+    // even when the PR is not yet adopted in `thread_external_changes`.
+    invalidate_projects_for_repository(&state.pool, event.installation_id, repo_id).await?;
 
     // Match only projects that currently select this repository under a connected
     // installation matching the webhook's installation id and have not switched to Our Git.
