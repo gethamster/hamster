@@ -213,6 +213,7 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
         capability,
         "context"
             | "web.search"
+            | "web.search.report"
             | "web.fetch"
             | "model.selection"
             | "telemetry.inference"
@@ -651,6 +652,7 @@ pub(crate) fn discovery_capabilities() -> Vec<String> {
 fn capability_catalog(previews: bool) -> Vec<String> {
     let mut catalog: Vec<String> = [
         "web.search",
+        "web.search.report",
         "web.fetch",
         "team.progress",
         "team.complete",
@@ -974,7 +976,10 @@ async fn native_operation_inner(
     if input.capability != "context" && !context.capabilities.contains(&input.capability) {
         return Err(AppError::Forbidden);
     }
-    if matches!(input.capability.as_str(), "web.search" | "web.fetch") {
+    if matches!(
+        input.capability.as_str(),
+        "web.search" | "web.search.report" | "web.fetch"
+    ) {
         let ask = claims
             .turn_id
             .as_deref()
