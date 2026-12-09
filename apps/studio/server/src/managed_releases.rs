@@ -22,14 +22,14 @@ use uuid::Uuid;
 mod action_secrets;
 mod artifacts;
 mod build_secrets;
+pub(crate) mod client;
 mod hold_terms;
 mod holds;
-pub mod thread_holds;
-pub(crate) mod client;
 mod mutations;
 pub(crate) mod source_credentials;
 #[cfg(test)]
 mod tests;
+pub mod thread_holds;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -154,10 +154,10 @@ pub(super) struct RepositoryQuery {
 }
 
 #[derive(sqlx::FromRow)]
-struct Scope {
-    repository_id: Option<String>,
-    backend_tenant_id: String,
-    backend_project_id: String,
+pub(crate) struct Scope {
+    pub(crate) repository_id: Option<String>,
+    pub(crate) backend_tenant_id: String,
+    pub(crate) backend_project_id: String,
     credentials_project_id: Uuid,
 }
 
@@ -197,12 +197,8 @@ async fn resolve(
         .authz
         .check(user.user_id, org, org, "manage_org")
         .await?;
-    let row = sqlx::query("SELECT backend_tenant_id,backend_project_id,archived_at IS NOT NULL AS archived FROM projects WHERE id=$1 AND org_id=$2")
-        .bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
-    let archived: bool = row.get("archived");
-    let scopes = sqlx::query_as::<_, Scope>("SELECT s.repository_id,s.backend_tenant_id,s.backend_project_id,s.credentials_project_id FROM source_release_scopes s JOIN projects owner ON owner.id=s.project_id JOIN projects credentials ON credentials.id=s.credentials_project_id AND credentials.org_id=owner.org_id WHERE owner.org_id=$2 AND (s.project_id=$1 OR ($3 AND s.credentials_project_id=$1)) ORDER BY s.repository_id")
-        .bind(project).bind(org).bind(archived).fetch_all(&state.pool).await?;
-    if !scopes.is_empty() {
+    let (scopes, archived) = project_scopes(state, org, project).await?;
+    if scopes.iter().any(|scope| scope.repository_id.is_some()) {
         let repository_sources = sources(state, org, project).await?;
         let repositories = scopes.iter().filter_map(|scope| {
             let id = scope.repository_id.as_deref()?;
@@ -231,6 +227,31 @@ async fn resolve(
             return Err(AppError::NotFound);
         }
     }
+    Ok(Resolution {
+        selected: scopes.into_iter().next().map(|mut scope| {
+            scope.repository_id = query.repository_id.clone();
+            scope
+        }),
+        repositories: Vec::new(),
+        archived,
+    })
+}
+
+/// Resolve a project's Releases scopes once: repository mappings take precedence over the
+/// project binding and instance default. Callers retain their own authorization and selection.
+pub(crate) async fn project_scopes(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<(Vec<Scope>, bool)> {
+    let row = sqlx::query("SELECT backend_tenant_id,backend_project_id,archived_at IS NOT NULL AS archived FROM projects WHERE id=$1 AND org_id=$2")
+        .bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    let archived: bool = row.get("archived");
+    let scopes = sqlx::query_as::<_, Scope>("SELECT s.repository_id,s.backend_tenant_id,s.backend_project_id,s.credentials_project_id FROM source_release_scopes s JOIN projects owner ON owner.id=s.project_id JOIN projects credentials ON credentials.id=s.credentials_project_id AND credentials.org_id=owner.org_id WHERE owner.org_id=$2 AND (s.project_id=$1 OR ($3 AND s.credentials_project_id=$1)) ORDER BY s.repository_id")
+        .bind(project).bind(org).bind(archived).fetch_all(&state.pool).await?;
+    if !scopes.is_empty() {
+        return Ok((scopes, archived));
+    }
     let binding: (Option<String>, Option<String>) =
         (row.get("backend_tenant_id"), row.get("backend_project_id"));
     let backend = match binding {
@@ -238,16 +259,18 @@ async fn resolve(
         (None, None) => Some((org.to_string(), project.to_string())),
         _ => None,
     };
-    Ok(Resolution {
-        selected: backend.map(|(backend_tenant_id, backend_project_id)| Scope {
-            repository_id: query.repository_id.clone(),
-            backend_tenant_id,
-            backend_project_id,
-            credentials_project_id: project,
-        }),
-        repositories: Vec::new(),
+    Ok((
+        backend
+            .into_iter()
+            .map(|(backend_tenant_id, backend_project_id)| Scope {
+                repository_id: None,
+                backend_tenant_id,
+                backend_project_id,
+                credentials_project_id: project,
+            })
+            .collect(),
         archived,
-    })
+    ))
 }
 
 async fn sources(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Value>> {
