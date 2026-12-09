@@ -1581,3 +1581,78 @@ async fn a_mirror_only_target_never_fetches_from_the_remote() -> anyhow::Result<
     })
     .await
 }
+
+/// Regression test: if `import_in` fails after `reconcile_target` renewed `target.lease`
+/// (e.g. in `write_intent`), the error cleanup must release the renewed lease so
+/// `claimed_until` is NULL rather than stranded for 30 minutes.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+async fn manual_import_releases_renewed_lease_on_post_renewal_error() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("import_in_renewed_lease_cleanup", |pool| async move {
+        let env = start_env().await?;
+        let (state, org, project, owner) = setup_member(&pool).await?;
+
+        let our_bare = init_bare_repo(&env.git_root, "ours/app.git");
+        let remote_bare = init_bare_repo(&env.git_root, "remote/app.git");
+        let work = env._tmp.path().join("work");
+        std::fs::create_dir_all(&work)?;
+        run_git(&work, &["init", "-b", "main"]);
+        commit_file(&work, "base.txt", "base\n", "base");
+        run_git(&work, &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"]);
+
+        let repo_id = insert_repo(
+            &pool,
+            org,
+            project,
+            owner,
+            "ours/app",
+            &format!("{}/ours/app.git", env.origin),
+            &format!("{}/remote/app.git", env.origin),
+            SyncMode::MirrorOnly,
+        )
+        .await?;
+        export::reconcile(&state).await?;
+
+        // Remote advances -> diverged.
+        let rw = env._tmp.path().join("rw");
+        run_git(
+            env._tmp.path(),
+            &["clone", remote_bare.to_str().unwrap(), rw.to_str().unwrap()],
+        );
+        let tip_g = commit_file(&rw, "remote.txt", "remote\n", "remote");
+        run_git(&rw, &["push", "origin", "main:refs/heads/main"]);
+        sqlx::query("UPDATE source_export_targets SET state='pending' WHERE repository_id=$1")
+            .bind(repo_id)
+            .execute(&pool)
+            .await?;
+        export::reconcile(&state).await?;
+
+        // Inject an error AFTER write_intent has renewed target.lease to now()+30m.
+        let _guard = test_hooks::set_before_record_import(Box::new(|| {
+            Box::pin(async { Err(AppError::Unavailable("post-renewal failure".into())) })
+        }))
+        .await;
+        let err = import_in(&state, current_user(owner), org, project, repo_id).await;
+        assert!(err.is_err(), "expected injected post-renewal error");
+        drop(_guard);
+
+        // Renewed lease MUST be cleared immediately (not stranded for 30 minutes).
+        let claimed_until: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT claimed_until FROM source_export_targets WHERE repository_id=$1",
+        )
+        .bind(repo_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            claimed_until.is_none(),
+            "claimed_until must be NULL after post-renewal error, got {claimed_until:?}"
+        );
+
+        // A follow-up manual import immediately succeeds and recovers the intent.
+        let recovered = import_in(&state, current_user(owner), org, project, repo_id).await?;
+        assert_eq!(recovered["state"], "current");
+        assert_eq!(recovered["pushedSha"].as_str(), Some(tip_g.as_str()));
+        Ok(())
+    })
+    .await
+}

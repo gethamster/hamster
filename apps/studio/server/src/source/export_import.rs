@@ -1694,6 +1694,7 @@ pub(super) async fn import_in(
     let our_remote: Option<String> = row.get("our_remote");
     let sync_mode_str: String = row.get("sync_mode");
 
+    let mut current_lease = lease;
     let run = async {
         let kind = Kind::parse(&kind_name).ok_or(AppError::Forbidden)?;
         let remote = parse_remote(&remote_str, development)?;
@@ -1719,9 +1720,12 @@ pub(super) async fn import_in(
             import_base_sha: row.get("import_base_sha"),
             import_by: row.get("import_by"),
             reconcile: row.get("reconcile"),
-            lease,
+            lease: current_lease,
         };
-        reconcile_target(state, &mut target, &token, development, Some(user.user_id)).await
+        let res =
+            reconcile_target(state, &mut target, &token, development, Some(user.user_id)).await;
+        current_lease = target.lease;
+        res
     }
     .await;
 
@@ -1734,7 +1738,7 @@ pub(super) async fn import_in(
                  WHERE repository_id=$1 AND claimed_until=$2",
             )
             .bind(id)
-            .bind(lease)
+            .bind(current_lease)
             .execute(&state.pool)
             .await;
             return Err(error);
