@@ -1697,14 +1697,22 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let v=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":subject},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
-    complete(
+    let checks = json!({"checks":{"user":{"userId":subject},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME});
+    let v = retry_session_projection(true, || {
+        z.request(HttpMethod::POST, "/v2/sessions", Some(checks.clone()))
+    })
+    .await?;
+    let session_id = value_string(&v, "/sessionId")?;
+    let session_token = value_string(&v, "/sessionToken")?;
+    let session = retry_session_projection(true, || z.get_session(session_id)).await?;
+    complete_session_at(
         s,
         z,
-        value_string(&v, "/sessionId")?,
-        value_string(&v, "/sessionToken")?,
+        (session_id, &session),
+        session_token,
         None,
         &i.login_token,
+        Destination::Given(None),
     )
     .await
 }
@@ -1945,6 +1953,26 @@ async fn complete_at(
         signin::return_path(path)?;
     }
     let result = z.get_session(session_id).await?;
+    complete_session_at(
+        s,
+        z,
+        (session_id, &result),
+        session_token,
+        auth_request,
+        login_token,
+        destination,
+    )
+    .await
+}
+async fn complete_session_at(
+    s: &AppState,
+    z: &ZitadelClient,
+    (session_id, result): (&str, &Value),
+    session_token: &str,
+    auth_request: Option<&str>,
+    login_token: &str,
+    destination: Destination<'_>,
+) -> AppResult<Response> {
     let session = &result["session"];
     if session["expirationDate"]
         .as_str()
@@ -2956,15 +2984,23 @@ async fn external_session(
     newly_created: bool,
 ) -> AppResult<Value> {
     let checks = json!({"checks":{"user":{"userId":subject},"idpIntent":{"idpIntentId":intent,"idpIntentToken":token}},"lifetime":super::identity_sessions::LIFETIME});
-    // CreateUser may precede the provider's user read projection. Retry only its
-    // explicit not-found response; creation, other subjects and other errors stay final.
+    retry_session_projection(newly_created, || {
+        z.request(HttpMethod::POST, "/v2/sessions", Some(checks.clone()))
+    })
+    .await
+}
+
+async fn retry_session_projection<F, Fut>(newly_created: bool, mut request: F) -> AppResult<Value>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = AppResult<Value>>,
+{
+    // A just-created user or session may precede the provider's read projection.
+    // Retry only explicit not-found; account creation and other errors stay final.
     let mut remaining = if newly_created { 4 } else { 0 };
     let mut delay = Duration::from_millis(100);
     loop {
-        match z
-            .request(HttpMethod::POST, "/v2/sessions", Some(checks.clone()))
-            .await
-        {
+        match request().await {
             Err(AppError::NotFound) if remaining > 0 => {
                 remaining -= 1;
                 tokio::time::sleep(delay).await;
@@ -3664,6 +3700,26 @@ mod creation_tests {
         assert!(expiry > now && expiry <= now + 300);
     }
     use super::*;
+
+    #[test]
+    fn session_projection_first_success_and_other_errors_never_wait() {
+        use futures::FutureExt;
+
+        for expected in [Ok(json!({"sessionId":"created"})), Err(AppError::Forbidden)] {
+            let succeeds = expected.is_ok();
+            let mut response = Some(expected);
+            let result = retry_session_projection(true, || {
+                std::future::ready(response.take().expect("only one request"))
+            })
+            .now_or_never()
+            .expect("first success and non-404 errors complete without a timer");
+            if succeeds {
+                assert_eq!(result.unwrap()["sessionId"], "created");
+            } else {
+                assert!(matches!(result, Err(AppError::Forbidden)));
+            }
+        }
+    }
 
     #[test]
     fn accepts_zitadel_callback_user_parameter() {
