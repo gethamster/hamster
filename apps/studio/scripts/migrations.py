@@ -7,8 +7,8 @@ guard     New migrations carry a UTC timestamp version, no two files share a ver
           warning (a branch merged late). Historical source revisions require exact checksum
           mappings. The existing four-digit migrations keep their hand-picked numbers.
           New migrations must also be rollback-safe: an older Studio keeps working over them
-          (studio_rollback). A migration that is not starts with '-- not rollback-safe: <why>',
-          and the release build then refuses it until it is promoted by hand.
+          (studio_rollback, the release build's own rules). The release build refuses every
+          migration those rules refuse, on every target, so the guard has no marker to pass one.
 snapshot  Applies every migration to a scratch database and compares the schema dump with
           the committed crates/studio-db/schema.sql (--write regenerates it).
 """
@@ -196,24 +196,37 @@ def renumbered(base, relative, changes):
     return accepted
 
 
-# A migration that deliberately breaks an older Studio (the contract step of an
-# expand-then-contract change) says so on its first line.
-NOT_ROLLBACK_SAFE = re.compile(r"\A(?:--[^\n]*\n)*--[ \t]*not rollback-safe:[ \t]*\S")
+# Merged migrations the release rules refuse, kept because installations already applied
+# them. Merged migrations are frozen and the guard checks only added ones, so this list
+# matters only to the committed-history test. Never add a new migration here: the release
+# build refuses it on every target whatever this list says. 20261208001418 merged with a
+# '-- not rollback-safe' marker the guard then accepted, and held Studio publication.
+ROLLBACK_EXEMPT = frozenset({
+    "20261208001418_ask_cancel_keys_per_ask.sql",
+})
+
+HOW_TO_FIX = ("use additive DDL only (CREATE TABLE or INDEX, ADD COLUMN nullable or with a DEFAULT, "
+              "ALTER TYPE ADD VALUE, a widened CHECK); do data backfills in idempotent application code, "
+              "not in the migration; put drops, renames and NOT NULL in a later release, after no "
+              "running Studio reads the old shape")
 
 
 def rollback_problems(added, history):
     """Problems for added migrations {name: sql} that an older Studio cannot run over.
 
-    `history` is the base's migration statements in order, which a widened check is
-    compared against.
+    The rules are the release build's (studio_rollback), so a migration that passes here
+    also passes publication. `history` is the base's migration statements in order, which
+    a widened check is compared against.
     """
     problems = []
     for name, sql in sorted(added.items()):
-        if NOT_ROLLBACK_SAFE.match(sql):
+        if name in ROLLBACK_EXEMPT:
             continue
         for reason in studio_rollback.unsafe_statements(studio_rollback.statements(sql), history):
-            problems.append(f"{name} is not rollback-safe, {reason}; make it additive, or start it with "
-                            "'-- not rollback-safe: <why>' and ship it as a deliberate step")
+            problems.append(f"{name} is not rollback-safe, {reason}")
+    if problems:
+        problems.append("the release build refuses these migrations on every target, and a "
+                        f"'-- not rollback-safe' comment does not change that. To fix them, {HOW_TO_FIX}")
     return problems
 
 
