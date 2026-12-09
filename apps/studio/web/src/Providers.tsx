@@ -1,5 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Cloud, Plug, Terminal } from 'lucide-react';
+import { useAuth } from './auth/AuthBoundary';
+import { settingsQueryKey } from './workspace-query-keys.mjs';
 import { Button } from './components/ui/button';
 import { BackButton } from './components/BackButton';
 import { CopyValue } from './components/CopyValue';
@@ -34,6 +37,8 @@ export function Providers({ scope: fixedScope, embedded = false, onHeaderChange,
   onHeaderChange?: (header: ProvidersHeader | null) => void;
   onOpenInstance?: () => void;
 } = {}) {
+  const { session } = useAuth();
+  const queryClient = useQueryClient();
   const [data,setData] = useState<Awaited<ReturnType<typeof loadProviders>>|null>(null);
   const [transportNotices,setTransportNotices] = useState<string[]>([]);
   const [adding,setAdding] = useState(false);
@@ -114,7 +119,10 @@ export function Providers({ scope: fixedScope, embedded = false, onHeaderChange,
     else if(outcome==='toast')reloadWarning('providers','providers:reload',failure);
   }
   // The reload after a successful change: its failure is not the change's failure.
-  async function reload() {await refresh().catch(failure=>{if(mounted.current)readFailed(failure,true);});}
+  async function reload() {
+    void queryClient.invalidateQueries({ queryKey: settingsQueryKey('', '', session.user.id, 'models') });
+    await refresh().catch(failure=>{if(mounted.current)readFailed(failure,true);});
+  }
   async function act(work:()=>Promise<void>,toastId?:string) {if(busyRef.current)return;busyRef.current=true;setBusy(true);setError('');setOversizedFile(undefined);try{await runAction(work,{toastId,onFormError:message=>{if(mounted.current)setError(message);},describe:async failure=>{let message=userMessage(failure);try{await refresh();}catch(readFailure){if(isAccessRefusal(readFailure))refuse(readFailure);else message=`${message} Could not refresh provider status.`;}return message;}});}finally{busyRef.current=false;if(mounted.current)setBusy(false);}}
   // Shows only the server's answer for this one connection until the reload confirms it; a finished revoke comes back 'revoked', which the list omits.
   function applied({state,...changed}:Omit<ProviderConnection,'state'>&{state:ProviderConnection['state']|'revoked'}) {

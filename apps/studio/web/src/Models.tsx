@@ -1,4 +1,7 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuth } from './auth/AuthBoundary';
+import { settingsQueryKey } from './workspace-query-keys.mjs';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
@@ -7,7 +10,7 @@ import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
 import { SettingsActions, SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
-import { effectiveModel, loadConnectedCodingAgents, loadModelCatalog, loadModelSettings, reasoningLabels, saveCodingAgent, saveModelDefault, saveReasoning, type AvailableModel, type CodingAgent, type DecisionOptions, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type ModelSettingsConnection, type ReasoningEffort, type ReasoningOptions, type UnusableConnection } from './model-settings';
+import { effectiveModel, loadConnectedCodingAgents, loadModelCatalog, loadModelSettings, reasoningLabels, saveCodingAgent, saveModelDefault, saveReasoning, type CodingAgent, type DecisionOptions, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type ModelSettingsConnection, type ReasoningEffort, type ReasoningOptions, type UnusableConnection } from './model-settings';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 import { isTransientError, userMessage } from "./api-errors.mjs";
 
@@ -37,54 +40,71 @@ const choice = (defaults:ModelDefault[],scope:ProviderScope,role:ModelRole): Cho
 /** `onSaved` receives the settings as saved after each model change, for a page that shows their effect. `roleNames`
  * renames a role's group for a page that speaks plainer words than Settings. */
 export function Models({onOpenProviders, scope: fixedScope, embedded = false, onSaved, roleNames}: {onOpenProviders:()=>void; scope?:ProviderScope; embedded?:boolean; onSaved?:(settings:ModelSettings)=>void; roleNames?:Partial<Record<ModelRole,string>>}) {
-  const [settings,setSettings] = useState<ModelSettings>();
+  const { session } = useAuth();
+  const userId = session.user.id;
+  const queryClient = useQueryClient();
+  const settingsKey = useMemo(() => settingsQueryKey('', '', userId, 'models', 'settings'), [userId]);
+  const codingAgentsKey = useMemo(() => settingsQueryKey('', '', userId, 'models', 'coding-agents'), [userId]);
   const [selectedScope,setScope] = useState<ProviderScope>('personal');
   const scope = fixedScope ?? selectedScope;
+  // Sparse map of unsaved user edits only; absent entries read from settings.defaults.
   const [drafts,setDrafts] = useState<Record<string,Choice>>({});
   const [error,setError] = useState('');
   const [errorRole,setErrorRole] = useState<ModelRole>();
   const [busy,setBusy] = useState<ModelRole>();
   const applying = useRef(false);
-  const [loading,setLoading] = useState(true);
-  const [retryable,setRetryable] = useState(false);
-  const [loadAttempt,setLoadAttempt] = useState(0);
-  const [connectedAgents,setConnectedAgents] = useState<{id:CodingAgent;name:string}[]>([]);
-  useEffect(()=>{
+
+  const settingsQuery = useQuery({
+    queryKey: settingsKey,
+    queryFn: ({ signal }) => loadModelSettings(signal),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const settings = settingsQuery.data;
+
+  const codingAgentsQuery = useQuery({
+    queryKey: codingAgentsKey,
     // Without the list, only Automatic is offered.
-    void loadConnectedCodingAgents().then(setConnectedAgents).catch(()=>undefined);
-  },[]);
-  useEffect(()=>{
-    const controller = new AbortController();
-    void loadModelSettings(controller.signal).then(value=>{
-      setSettings(value);
-      setDrafts(Object.fromEntries(value.defaults.map(item=>[key(item.scope,item.role),{connectionId:item.connectionId,modelId:item.modelId}])));
-    }).catch(failure=>{if(!controller.signal.aborted){setError(userMessage(failure));setRetryable(isTransientError(failure));}})
-      .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
-    return()=>controller.abort();
-  },[loadAttempt]);
+    queryFn: ({ signal }) => loadConnectedCodingAgents(signal),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const connectedAgents = codingAgentsQuery.data ?? [];
+
+  const loading = settingsQuery.isPending || (!settings && settingsQuery.isFetching);
+  const loadError = !settings && !settingsQuery.isFetching && settingsQuery.error ? userMessage(settingsQuery.error) : '';
+  const retryable = !settings && !settingsQuery.isFetching && settingsQuery.error ? isTransientError(settingsQuery.error) : false;
 
   async function apply(role:ModelRole, value:Choice) {
     const selected={...value,modelId:value.modelId.trim()};
     if(!settings||applying.current||(selected.connectionId&&(!selected.modelId||settings.connections.find(item=>item.id===selected.connectionId)?.usable===false)))return;
     const previous=choice(settings.defaults,scope,role);
     if(selected.connectionId===previous.connectionId&&selected.modelId===previous.modelId)return;
+    const roleKey = key(scope, role);
     applying.current=true;setBusy(role);setError('');setErrorRole(role);
     try {
       await saveModelDefault(scope,role,selected.connectionId,selected.modelId);
-      setSettings(current=>current?{...current,defaults:[
-        ...current.defaults.filter(item=>item.scope!==scope||item.role!==role),
-        ...(selected.connectionId?[{...selected,scope,role}]:[]),
-      ]}:current);
-      setDrafts(current=>({...current,[key(scope,role)]:selected}));
+      queryClient.setQueryData<ModelSettings>(settingsKey, current => current ? {
+        ...current,
+        defaults: [
+          ...current.defaults.filter(item=>item.scope!==scope||item.role!==role),
+          ...(selected.connectionId?[{...selected,scope,role}]:[]),
+        ],
+      } : current);
+      setDrafts(({ [roleKey]: _, ...rest }) => rest);
       // The reasoning levels on offer follow the Discovery model, which this may have changed.
       const fresh=await loadModelSettings().catch(()=>undefined);
       if(fresh){
-        setSettings(current=>current?{...current,reasoning:fresh.reasoning,reasoningOptions:fresh.reasoningOptions}:current);
+        queryClient.setQueryData<ModelSettings>(settingsKey, current => current ? {
+          ...current,
+          reasoning: fresh.reasoning,
+          reasoningOptions: fresh.reasoningOptions,
+        } : fresh);
         onSaved?.(fresh);
       }
     } catch(failure) {
       setError(userMessage(failure));
-      setDrafts(current=>({...current,[key(scope,role)]:previous}));
+      setDrafts(({ [roleKey]: _, ...rest }) => rest);
     } finally {applying.current=false;setBusy(undefined);}
   }
   async function applyReasoning(effort:ReasoningEffort|'') {
@@ -94,10 +114,13 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
     applying.current=true;setBusy('discovery');setError('');setErrorRole('discovery');
     try {
       await saveReasoning(scope,effort);
-      setSettings(current=>current?{...current,reasoning:[
-        ...current.reasoning.filter(item=>item.scope!==scope),
-        ...(effort?[{scope,role:'discovery' as const,effort}]:[]),
-      ]}:current);
+      queryClient.setQueryData<ModelSettings>(settingsKey, current => current ? {
+        ...current,
+        reasoning: [
+          ...current.reasoning.filter(item=>item.scope!==scope),
+          ...(effort?[{scope,role:'discovery' as const,effort}]:[]),
+        ],
+      } : current);
     } catch(failure) {
       setError(userMessage(failure));
     } finally {applying.current=false;setBusy(undefined);}
@@ -109,7 +132,7 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
     applying.current=true;setBusy('delivery');setError('');
     try {
       await saveCodingAgent(codingAgent);
-      setSettings(current=>current?{...current,codingAgent}:current);
+      queryClient.setQueryData<ModelSettings>(settingsKey, current => current ? {...current, codingAgent} : current);
     } catch(failure) {
       setError(userMessage(failure));
     } finally {applying.current=false;setBusy(undefined);}
@@ -126,20 +149,20 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
       {notice&&<SettingsStatus label="Model providers unavailable" description={notice} action={(scope==='personal'||settings.canManageInstance)?<Button variant="secondary" size="sm" onClick={onOpenProviders}>{openProvidersLabel}</Button>:undefined} />}
       <div className="grid gap-6">
         {roles.map(role=>{
-          const selected=drafts[key(scope,role.id)]??emptyChoice;
+          const selected=drafts[key(scope,role.id)]??choice(settings.defaults,scope,role.id);
           const connections=settings.connections.filter(item=>visibleIn(scope,item.scope));
           const inheritedSettings={...settings,defaults:settings.defaults.filter(item=>item.scope!==scope||item.role!==role.id)};
           const effective=effectiveModel(settings,scope,role.id);
           const effectiveDefault=settings.defaults.find(item=>item.scope===effective?.source&&item.role===role.id)??settings.defaults.find(item=>item.scope===effective?.source&&item.role==='system');
           const effectiveConnection=settings.connections.find(item=>item.id===effectiveDefault?.connectionId);
-          return <ModelChoice key={`${scope}:${role.id}`} role={role.id} name={roleNames?.[role.id]??role.name} scope={scope} selected={selected}
+          return <ModelChoice key={`${scope}:${role.id}`} userId={userId} role={role.id} name={roleNames?.[role.id]??role.name} scope={scope} selected={selected}
             saveError={errorRole===role.id?error:undefined}
             connections={connections} effective={effective} inherited={effectiveModel(inheritedSettings,scope,role.id)} inheritedUnavailable={effectiveConnection?.usable===false} inheritedUnusableMessage={effectiveConnection?.unusableMessage} busy={!!busy||(scope==='instance'&&!settings.canManageInstance)} saving={busy===role.id}
             reasoning={role.id==='discovery'?{value:settings.reasoning.find(item=>item.scope===scope)?.effort??'',options:settings.reasoningOptions[scope],onApply:effort=>void applyReasoning(effort)}:undefined}
             onChange={value=>setDrafts(current=>({...current,[key(scope,role.id)]:value}))}
             onApply={value=>void apply(role.id,value)}/>;
         })}
-        {scope==='instance'&&<DecisionsChoice options={settings.decisions} selected={drafts[key('instance','decisions')]??emptyChoice}
+        {scope==='instance'&&<DecisionsChoice options={settings.decisions} selected={drafts[key('instance','decisions')]??choice(settings.defaults,'instance','decisions')}
           saveError={errorRole==='decisions'?error:undefined}
           busy={!!busy||!settings.canManageInstance} saving={busy==='decisions'}
           onApply={value=>{setDrafts(current=>({...current,[key('instance','decisions')]:value}));void apply('decisions',value);}}/>}
@@ -154,7 +177,7 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
 
   return <section aria-label="Models" className="grid gap-5" aria-busy={loading||!!busy}>
     {!settings&&!embedded&&<PanelContentHeader title="Models"/>}
-    {!settings&&error&&<SettingsStatus label={<span role="alert" className="text-destructive">{error}</span>} action={retryable&&<Button size="sm" variant="secondary" onClick={()=>{setError('');setLoading(true);setLoadAttempt(value=>value+1);}}>Try again</Button>}/>}
+    {!settings&&loadError&&<SettingsStatus label={<span role="alert" className="text-destructive">{loadError}</span>} action={retryable&&<Button size="sm" variant="secondary" onClick={()=>void settingsQuery.refetch()}>Try again</Button>}/>}
     {loading&&<LoadingPulse label="Loading models…" />}
     {settings&&(fixedScope ? <>
       {!embedded&&<PanelContentHeader title="Models"/>}
@@ -169,31 +192,26 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
   </section>;
 }
 
-function ModelChoice({role,name,scope,selected,connections,effective,inherited,inheritedUnavailable,inheritedUnusableMessage,busy,saving,reasoning,onChange,onApply,saveError}: {
-  role:ModelRole;name:string;scope:ProviderScope;selected:Choice;connections:ModelSettingsConnection[];effective:EffectiveModel|null;inherited:EffectiveModel|null;inheritedUnavailable:boolean;inheritedUnusableMessage?:string;
+function ModelChoice({userId,role,name,scope,selected,connections,effective,inherited,inheritedUnavailable,inheritedUnusableMessage,busy,saving,reasoning,onChange,onApply,saveError}: {
+  userId:string;role:ModelRole;name:string;scope:ProviderScope;selected:Choice;connections:ModelSettingsConnection[];effective:EffectiveModel|null;inherited:EffectiveModel|null;inheritedUnavailable:boolean;inheritedUnusableMessage?:string;
   busy:boolean;saving:boolean;saveError?:string;reasoning?:{value:ReasoningEffort|'';options:ReasoningOptions;onApply:(effort:ReasoningEffort|'')=>void};onChange:(choice:Choice)=>void;onApply:(choice:Choice)=>void;
 }) {
-  const [models,setModels] = useState<AvailableModel[]>([]);
-  const [loading,setLoading] = useState(false);
-  const [error,setError] = useState('');
-  const [catalogAttempt,setCatalogAttempt] = useState(0);
-  const [retryable,setRetryable] = useState(false);
   const errorId = useId();
   const disabled=busy;
   const provider=connections.find(item=>item.id===selected.connectionId);
   const unavailable=provider?.usable===false;
   const unavailableMessage=unavailable?provider.unusableMessage:!selected.connectionId?inheritedUnusableMessage:undefined;
-  useEffect(()=>{
-    setModels([]);setError('');
-    if(!selected.connectionId||unavailable){setLoading(false);return;}
-    const controller = new AbortController();
-    setLoading(true);
-    void loadModelCatalog(selected.connectionId,controller.signal)
-      .then(value=>setModels(value.models))
-      .catch(failure=>{if(!controller.signal.aborted){setError(userMessage(failure));setRetryable(isTransientError(failure));}})
-      .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
-    return()=>controller.abort();
-  },[selected.connectionId,unavailable,catalogAttempt]);
+  const catalogQuery = useQuery({
+    queryKey: settingsQueryKey('', '', userId, 'models', 'catalog', selected.connectionId),
+    queryFn: ({ signal }) => loadModelCatalog(selected.connectionId, signal),
+    enabled: !!selected.connectionId && !unavailable,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+  const models = catalogQuery.data?.models ?? [];
+  const loading = catalogQuery.isLoading || (!catalogQuery.data && catalogQuery.isFetching);
+  const catalogError = !catalogQuery.isFetching && catalogQuery.error && !catalogQuery.data ? userMessage(catalogQuery.error) : '';
+  const retryable = !catalogQuery.isFetching && catalogQuery.error && !catalogQuery.data ? isTransientError(catalogQuery.error) : false;
   // The trigger shows the model's name; the list adds its ID under it, and search matches either.
   const options:{value:string;label:string;description?:string}[]=models.map(model=>({value:model.id,label:model.name,description:model.name===model.id?undefined:model.id}));
   if(selected.modelId&&!options.some(item=>item.value===selected.modelId))options.unshift({value:selected.modelId,label:selected.modelId});
@@ -220,7 +238,7 @@ function ModelChoice({role,name,scope,selected,connections,effective,inherited,i
     </SettingsSection>
     {saveError&&<p id={errorId} role="alert" className="text-sm text-destructive">{saveError}</p>}
     {unavailableMessage&&<p role="status" className="text-sm text-muted-foreground">{unavailableMessage}</p>}
-    {error&&<div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive"><span>{error}</span>{retryable&&<Button size="sm" variant="secondary" onClick={()=>setCatalogAttempt(value=>value+1)}>Try again</Button>}</div>}
+    {catalogError&&<div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive"><span>{catalogError}</span>{retryable&&<Button size="sm" variant="secondary" onClick={()=>void catalogQuery.refetch()}>Try again</Button>}</div>}
   </section>;
 }
 

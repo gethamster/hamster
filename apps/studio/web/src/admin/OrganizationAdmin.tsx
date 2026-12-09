@@ -12,10 +12,10 @@ import { useRefreshOnReturn } from '@/hooks/useRefreshOnReturn';
 import { PeopleSettings, type PrivateLink } from './PeopleSettings';
 import { BasicPages } from './BasicPages';
 import { GroupsPage, RolesPage } from './GroupsRolesPages';
-import { AccessPage } from './AccessPage';
+import { AccessPage, resourceAccessQueryKey } from './AccessPage';
 import { ActivityPage } from './ActivityPage';
 import { Field, formClass, ADMIN_RELOAD_TOAST, reloadWarning } from './AdminControls';
-import { pageTitles, type AccessData, type AdminData, type Mutate, type OrganizationPage, type ProjectAccessOptions } from './admin-types';
+import { pageTitles, type Access, type AccessData, type AdminData, type Mutate, type OrganizationPage, type ProjectAccessOptions } from './admin-types';
 import { isAccessRefusal, userMessage } from "../api-errors.mjs";
 export type { OrganizationPage } from './admin-types';
 
@@ -82,6 +82,16 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     setRetryable(false);
     return () => { mounted.current = false; };
   }, [queryKey]);
+
+  useEffect(() => {
+    if (page !== 'access' || !projectId) return;
+    void queryClient.prefetchQuery({
+      queryKey: resourceAccessQueryKey(orgId, projectId, session.user.id),
+      queryFn: ({ signal }) => request<Access>(`${base}/resources/${projectId}/access`, { signal }),
+      staleTime: 30_000,
+      retry: false,
+    });
+  }, [page, orgId, projectId, session.user.id, base, queryClient]);
 
   const data = query.data ?? null;
 
@@ -153,6 +163,6 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
       {page === 'roles' && <RolesPage {...props} />}
       {page === 'activity' && <ActivityPage data={props.data} />}
     </>}
-    {page === 'access' && data?.kind === 'access' && <AccessPage data={data.data} base={base} busy={busy} mutate={mutate} projectId={projectId} canManageOrganization={canManageOrganization} />}
+    {page === 'access' && data?.kind === 'access' && <AccessPage data={data.data} base={base} busy={busy} mutate={mutate} orgId={orgId} projectId={projectId} canManageOrganization={canManageOrganization} />}
   </section>;
 }

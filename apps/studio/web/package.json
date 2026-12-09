@@ -81,7 +81,8 @@
     "test:canonical-urls": "node tests/canonical-urls.browser.mjs",
     "test:thread-loading-transition": "node tests/thread-loading-transition.browser.mjs",
     "test:wave2-swr-prefetch-optimistic": "node tests/wave2-swr-prefetch-optimistic.browser.mjs",
-    "test:releases-builds-tracks-caching": "node tests/releases-builds-tracks-caching.browser.mjs"
+    "test:releases-builds-tracks-caching": "node tests/releases-builds-tracks-caching.browser.mjs",
+    "test:settings-loading-unit5": "node tests/settings-loading-unit5.browser.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",
