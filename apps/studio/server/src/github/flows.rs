@@ -479,7 +479,7 @@ pub(super) async fn callback(
             recorded = linked;
             format!("/?githubConnected=1{scope}")
         }
-        Ok(Next::Authorize(url)) => url,
+        Ok(Next::Continue(url)) => url,
         Err(error) => {
             let code = if requested && matches!(error, AppError::NotFound) {
                 "requested"
@@ -614,7 +614,8 @@ async fn just_connected(pool: &sqlx::PgPool, member: Uuid) -> AppResult<bool> {
 enum Next {
     /// Connected; for a member's own link, the account it recorded.
     Done(Option<LinkedAccount>),
-    Authorize(String),
+    /// The next GitHub page in the same popup: authorization, or the App's install page.
+    Continue(String),
 }
 
 async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppResult<Next> {
@@ -623,13 +624,18 @@ async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppR
     // One use, bound to the signed-in member who started it.
     let (org, stored_installation) = take_flow(&state.pool, &flow, user.user_id).await?;
     let installation = input.installation_id.or(stored_installation);
+    // Connect starts with GitHub authorization, which connects every installation the member
+    // reaches. When it reaches none, the same popup continues to GitHub's install page, which
+    // returns here with the new installation. An install callback or a requested install never
+    // continues, so the flow goes to the install page at most once.
+    let may_install = installation.is_none() && input.setup_action.is_none();
     let Some(code) = input.code else {
         // An installation without user authorization: authenticate the member first.
         let Some(org) = org else {
             return Err(AppError::LoginExpired);
         };
         let flow = start(state, &app, user.user_id, Some(org), installation).await?;
-        return Ok(Next::Authorize(
+        return Ok(Next::Continue(
             app.authorize_url(&flow, app.redirect_uri()?),
         ));
     };
@@ -653,8 +659,14 @@ async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppR
             organization,
         )
         .await?;
-    let account = finish_link(state, user.user_id, org, &linked).await?;
-    Ok(Next::Done(Some(account)))
+    match finish_link(state, user.user_id, org, &linked).await {
+        Ok(account) => Ok(Next::Done(Some(account))),
+        Err(AppError::NotFound) if may_install && org.is_some() => {
+            let flow = start(state, &app, user.user_id, org, None).await?;
+            Ok(Next::Continue(app.install_connect_url(&flow)))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The GitHub account a link recorded for a member, and the other account it

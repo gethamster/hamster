@@ -70,7 +70,7 @@ try {
   const setup = connections.getByRole('group', { name: 'Add GitHub source', exact: true });
   await setup.getByText('GitHub', { exact: true }).waitFor();
   await setup.getByRole('button', { name: 'Connect GitHub', exact: true }).waitFor();
-  await setup.getByRole('button', { name: 'Reconnect', exact: true }).waitFor();
+  assert.equal(await setup.getByRole('button', { name: 'Reconnect', exact: true }).count(), 0, 'Connect GitHub is the one action; it also connects an app already installed');
   assert.equal(await setup.getByRole('link', { name: 'Install GitHub app', exact: true }).count(), 0, 'Admins use the 1-click Connect GitHub button');
   await connections.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.equal(await setup.count(), 0);
