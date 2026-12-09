@@ -10,6 +10,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 pub use settings::router;
+use sqlx::Row;
 use uuid::Uuid;
 
 fn invalid(message: &str) -> AppError {
@@ -45,6 +46,7 @@ pub(crate) async fn execute(
 ) -> AppResult<Value> {
     let conversation = ctx.conversation_id.ok_or(AppError::Forbidden)?;
     match capability {
+        "web.search.report" => report(state, ctx, ask, args).await,
         "web.search" => {
             let settings = settings::load(state).await?;
             if settings.provider == "off" {
@@ -130,6 +132,15 @@ async fn remember<'a>(
     raw: impl IntoIterator<Item = &'a str>,
     source: &str,
 ) -> AppResult<()> {
+    remember_on(&state.pool, conversation, raw, source).await
+}
+
+async fn remember_on<'a, 'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+    conversation: Uuid,
+    raw: impl IntoIterator<Item = &'a str>,
+    source: &str,
+) -> AppResult<()> {
     let urls: std::collections::BTreeSet<String> = raw
         .into_iter()
         .filter_map(|raw| transport::url(raw).ok())
@@ -137,20 +148,90 @@ async fn remember<'a>(
         .collect();
     if !urls.is_empty() {
         sqlx::query("INSERT INTO web_research_urls(conversation_id,url,url_hash,source) SELECT $1,url,sha256(convert_to(url,'UTF8')),$3 FROM unnest($2::text[]) AS links(url) ON CONFLICT DO NOTHING")
-            .bind(conversation).bind(urls.into_iter().collect::<Vec<_>>()).bind(source).execute(&state.pool).await?;
+            .bind(conversation).bind(urls.into_iter().collect::<Vec<_>>()).bind(source).execute(executor).await?;
     }
     Ok(())
 }
 async fn reserve(state: &AppState, conversation: Uuid, ask: &str, search: bool) -> AppResult<()> {
+    reserve_on(&state.pool, conversation, ask, search).await
+}
+
+async fn reserve_on<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+    conversation: Uuid,
+    ask: &str,
+    search: bool,
+) -> AppResult<()> {
     let (s, f): (i64, i64) = if search { (1, 0) } else { (0, 1) };
     let changed = sqlx::query("INSERT INTO web_research_usage(conversation_id,ask_id,searches,fetches) VALUES($1,$2,$3,$4) ON CONFLICT(conversation_id,ask_id) DO UPDATE SET searches=web_research_usage.searches+$3,fetches=web_research_usage.fetches+$4 WHERE web_research_usage.searches+$3<=20 AND web_research_usage.fetches+$4<=40")
-        .bind(conversation).bind(ask).bind(s).bind(f).execute(&state.pool).await?.rows_affected();
+        .bind(conversation).bind(ask).bind(s).bind(f).execute(executor).await?.rows_affected();
     if changed == 0 {
         return Err(invalid(
             "This ask reached its web request limit. Answer from the sources already read.",
         ));
     }
     Ok(())
+}
+
+/// Runtime receipt of one completed provider search, never a model tool.
+/// The signed callback supplies the conversation and ask; the report supplies only
+/// its retry identity and bounded result URLs. Usage and provenance commit together.
+async fn report(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    ask: &str,
+    args: Value,
+) -> AppResult<Value> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Report {
+        search_id: Uuid,
+        urls: Vec<String>,
+    }
+    let report: Report = serde_json::from_value(args).map_err(|_| {
+        invalid("The search report has the wrong format. Send its search ID and result URLs.")
+    })?;
+    if report.urls.len() > 10 {
+        return Err(invalid(
+            "The search report has too many URLs. Send at most ten result URLs.",
+        ));
+    }
+    let urls = report
+        .urls
+        .iter()
+        .map(|raw| transport::url(raw).map(|url| url.to_string()))
+        .collect::<AppResult<std::collections::BTreeSet<_>>>()?;
+    let conversation = ctx.conversation_id.ok_or(AppError::Forbidden)?;
+    let operation = format!("web-search:{}", report.search_id);
+    let payload = json!({"ask":ask,"urls":urls});
+    let mut tx = state.pool.begin().await?;
+    let receipt = crate::integrations::operations::reserve_in_tx(
+        &mut tx,
+        ctx.organization_id,
+        conversation,
+        ctx.actor_id,
+        &operation,
+        "web_search_report",
+        &payload,
+    )
+    .await?;
+    if receipt.get::<String, _>("state") == "complete" {
+        tx.commit().await?;
+        return Ok(json!({"recorded":true}));
+    }
+    reserve_on(&mut *tx, conversation, ask, true).await?;
+    remember_on(
+        &mut *tx,
+        conversation,
+        urls.iter().map(String::as_str),
+        "search",
+    )
+    .await?;
+    sqlx::query("UPDATE backend_operations SET state='complete',result=$4,updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3")
+        .bind(ctx.organization_id).bind(ctx.actor_id).bind(operation).bind(json!({"recorded":true}))
+        .execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(json!({"recorded":true}))
 }
 fn fenced(data: Value) -> Value {
     let fence = format!("UNTRUSTED_WEB_{}", Uuid::new_v4().simple());
