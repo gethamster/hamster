@@ -63,8 +63,6 @@ struct Fake {
     preferred_agent: Option<&'static str>,
     /// Studio answered the thread's question because a subscription connected.
     resumed_by_subscription: bool,
-    /// Settings chose a Delivery model other than the hosted Vertex one.
-    other_delivery_model: bool,
     /// The newest message sequence status shows before and after the session starts.
     messages: Option<(i64, i64)>,
     /// The project asks for a preview link (status `previewLink`).
@@ -248,10 +246,6 @@ impl Effects for Fake {
         Some("/sandbox/app".into())
     }
 
-    async fn hosted_model_selected(&self) -> bool {
-        !self.other_delivery_model
-    }
-
     fn connected(&self) -> Vec<Harness> {
         let mut unsettled = self.unsettled.lock().unwrap();
         let all = self
@@ -398,7 +392,11 @@ impl Effects for Fake {
                     arguments["size"],
                     arguments["caption"].as_str().unwrap_or("-"),
                 ));
-                let state = if self.media_ready { "ready" } else { "uploading" };
+                let state = if self.media_ready {
+                    "ready"
+                } else {
+                    "uploading"
+                };
                 Ok(json!({"mediaId":"m-1","state":state,"partBytes":1 << 20,
                     "received": self.held_parts}))
             }
@@ -1309,23 +1307,21 @@ async fn a_round_that_names_another_harness_starts_a_session_on_it() {
     assert_eq!(same.count("steer:round-2:turn:1:"), 1, "{:?}", same.calls());
     assert_eq!(same.count("start:") + same.count("cancel:"), 0);
 
-    // A harness the member has not connected replaces nothing.
+    // An unavailable request keeps the existing working session.
     let unconnected = Fake {
         subscriptions: Some(vec![Harness::Codex]),
         ..thread_on_codex(Some(Harness::Codex))
-    };
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
     let result = run(&unconnected, &claude, LONG).await.unwrap();
-    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(result["state"], "completed", "{result}");
     assert_eq!(
-        result["what"],
-        "The member has no Claude subscription connected. They have Codex connected."
+        unconnected.count("start:") + unconnected.count("cancel:"),
+        0
     );
-    assert_eq!(
-        unconnected.count("start:") + unconnected.count("steer:") + unconnected.count("cancel:"),
-        0,
-        "{:?}",
-        unconnected.calls()
-    );
+    assert_eq!(unconnected.count("steer:"), 1);
 }
 
 #[tokio::test]
@@ -1840,19 +1836,18 @@ async fn a_new_session_uses_the_subscription_the_member_has_connected() {
         fake.calls()
     );
 
-    // A request that names a harness the member has not connected is told so at once.
-    let fake = codex_only();
+    // An unavailable request uses the connected subscription without a question.
+    let fake = codex_only()
+        .with_sessions(&["idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
     let asked = Input {
         harness: Some(Harness::Claude),
         ..input("round-1", Some("Fix the tabs with Claude."))
     };
     let result = run(&fake, &asked, LONG).await.unwrap();
-    assert_eq!(result["state"], "failed", "{result}");
-    assert_eq!(
-        result["what"],
-        "The member has no Claude subscription connected. They have Codex connected."
-    );
-    assert_eq!(fake.count("start:"), 0);
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("start:round-1:start:1:Codex:"), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2010,20 +2005,15 @@ async fn the_built_in_coding_session_is_chosen_only_when_nothing_else_is_named_o
         fake.calls()
     );
 
-    // (2) A named tool that is not connected stops the round and says so.
-    let fake = thread(vec![Harness::Native]);
+    // (2) An unavailable named tool falls through immediately.
+    let fake = delivering(thread(vec![Harness::Native]));
     let result = run(&fake, &named(Harness::Claude), LONG).await.unwrap();
-    assert_eq!(
-        result["what"],
-        "The member has no Claude subscription connected. The built-in coding session is available."
-    );
-    let fake = thread(vec![Harness::Codex]);
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("start:round-1:start:1:Native:"), 1);
+    let fake = delivering(thread(vec![Harness::Codex]));
     let result = run(&fake, &named(Harness::Native), LONG).await.unwrap();
-    assert_eq!(
-        result["what"],
-        "The built-in coding session is not available in this thread. Codex can start: call delivery_run again without harness."
-    );
-    assert_eq!(fake.count("start:"), 0);
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("start:round-1:start:1:Codex:"), 1);
 
     // (3) With no tool named, a connected subscription comes before the built-in session.
     let fake = delivering(thread(vec![Harness::Codex, Harness::Native]));
@@ -2052,7 +2042,7 @@ async fn the_built_in_coding_session_is_chosen_only_when_nothing_else_is_named_o
     assert_eq!(result["state"], "failed");
     let next = result["next"].as_str().unwrap();
     assert!(
-        next.contains("connect a coding subscription") && next.contains("hosted model"),
+        next.contains("connect a coding subscription") && next.contains("installation operator"),
         "{next}"
     );
 }
@@ -2090,6 +2080,20 @@ async fn an_unusable_subscription_falls_back_to_the_built_in_session_last() {
         fake.calls()
     );
     assert_eq!(fake.load().harness, Some(Harness::Native));
+
+    // The fallback uses the same availability list: an operator-disabled built-in
+    // session cannot appear after a subscription stops twice.
+    let unavailable = Fake {
+        offered: one_repository(),
+        subscriptions: Some(vec![Harness::Codex]),
+        ..Fake::default()
+    }
+    .with_sessions(&["failed", "failed"]);
+    let result = run(&unavailable, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(unavailable.count("start:"), 1);
 
     // A request that named the subscription is not moved to the built-in session.
     let named = Fake {
@@ -2136,6 +2140,7 @@ async fn a_running_built_in_session_is_not_switched_when_a_subscription_connects
     let fake = Fake {
         existing: vec!["/sandbox/repos/oss-system".into()],
         subscriptions: Some(vec![Harness::Claude, Harness::Native]),
+        thread_agent: Some("claude"),
         ..Fake::default()
     }
     .with_sessions(&["idle"])
@@ -2959,44 +2964,6 @@ async fn a_replacing_session_system_did_not_record_is_the_one_the_same_call_wait
     assert_eq!(fake.count("start:"), 2);
 }
 
-/// A Delivery model chosen in Settings that is not the hosted Vertex model: Studio refuses
-/// the built-in session's reservations, so it is not offered (rule 6 when nothing else is).
-#[tokio::test(start_paused = true)]
-async fn the_built_in_session_is_not_offered_when_settings_chose_another_delivery_model() {
-    let fake = Fake {
-        offered: one_repository(),
-        subscriptions: Some(vec![Harness::Native]),
-        other_delivery_model: true,
-        ..Fake::default()
-    };
-    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
-        .await
-        .unwrap();
-    assert_eq!(result["state"], "failed", "{result}");
-    assert!(
-        result["what"]
-            .as_str()
-            .unwrap()
-            .contains("built-in coding session is not available"),
-        "{result}"
-    );
-    assert_eq!(fake.count("start:"), 0);
-    // With a subscription, that subscription starts.
-    let fake = Fake {
-        offered: one_repository(),
-        subscriptions: Some(vec![Harness::Codex, Harness::Native]),
-        other_delivery_model: true,
-        ..Fake::default()
-    }
-    .with_sessions(&["idle"])
-    .with_reports(vec![delivered()])
-    .with_checks(&[true]);
-    run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
-        .await
-        .unwrap();
-    assert_eq!(fake.count("start:round-1:start:1:Codex:"), 1);
-}
-
 #[test]
 fn the_relay_takes_only_the_hosted_vertex_model_and_other_routes_take_the_delivery_model() {
     let route = |pairs: &[(&str, &str)]| {
@@ -3020,24 +2987,6 @@ fn the_relay_takes_only_the_hosted_vertex_model_and_other_routes_take_the_delive
     assert!(route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "chatgpt")]));
     assert!(route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "openrouter")]));
     assert!(route(&[]));
-}
-
-#[test]
-fn only_no_settings_choice_or_the_packaged_vertex_model_keeps_the_built_in_session() {
-    use super::hosted_selection;
-    assert!(hosted_selection(&Value::Null, "gemini-x"));
-    assert!(hosted_selection(
-        &json!({"provider":"vertex","modelId":"gemini-x"}),
-        "gemini-x"
-    ));
-    assert!(!hosted_selection(
-        &json!({"provider":"vertex","modelId":"gemini-y"}),
-        "gemini-x"
-    ));
-    assert!(!hosted_selection(
-        &json!({"provider":"openrouter","modelId":"gemini-x"}),
-        "gemini-x"
-    ));
 }
 
 #[test]
@@ -3372,7 +3321,10 @@ async fn a_text_page_in_the_report_is_the_changes_evidence() {
         let calls = fake.calls();
         assert!(calls[0].contains(":text/html:"), "{calls:?}");
         // A retry Studio already holds sends no part again.
-        assert_eq!(calls.iter().any(|call| call == "media:finish"), !media_ready);
+        assert_eq!(
+            calls.iter().any(|call| call == "media:finish"),
+            !media_ready
+        );
     }
     let fake = fake(false);
     let mut evidence = Vec::new();
@@ -3481,7 +3433,7 @@ async fn a_round_that_names_another_repository_checks_it_out_beside_the_existing
 }
 
 /// Cursor is off ([`CURSOR_ON`]): a connected Cursor is never chosen, so the built-in
-/// session stays the fallback, and a round that names Cursor is told to use another.
+/// session stays the fallback, including when a round names Cursor.
 #[tokio::test(start_paused = true)]
 async fn cursor_is_never_chosen_while_it_is_off() {
     // `Fake::connected` stands in for the sandbox, so filter as the sandbox does.
@@ -3498,13 +3450,13 @@ async fn cursor_is_never_chosen_while_it_is_off() {
         offered: one_repository(),
         subscriptions: Some(vec![Harness::Native]),
         ..Fake::default()
-    };
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
     let result = run(&fake, &named(Harness::Cursor), LONG).await.unwrap();
-    assert_eq!(
-        result["what"],
-        "Cursor coding sessions are turned off for now. The built-in coding session can start: call delivery_run again without harness."
-    );
-    assert_eq!(fake.count("start:"), 0);
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("start:round-1:start:1:Native:"), 1);
 
     // A thread whose session ran on Cursor starts its next round on another harness.
     let fake = Fake {
@@ -3971,6 +3923,11 @@ async fn the_thread_choice_and_the_members_preference_choose_the_harness() {
         fake.calls()
     );
 
+    // An unconnected thread choice falls through to the connected preference.
+    let fake = delivering(thread(all(), Some("cursor"), Some("codex")));
+    run(&fake, &plain, LONG).await.unwrap();
+    assert_eq!(fake.count("start:round-1:start:1:Codex:"), 1);
+
     // The preference goes first; the rest keep their order.
     let fake = delivering(thread(all(), None, Some("codex")));
     run(&fake, &plain, LONG).await.unwrap();
@@ -4004,46 +3961,38 @@ async fn the_thread_choice_and_the_members_preference_choose_the_harness() {
     }
 }
 
-/// An explicit thread choice is never swapped without asking the member.
+/// An unavailable choice falls through; a connected explicit choice stays pinned.
 #[tokio::test(start_paused = true)]
-async fn an_unavailable_thread_choice_asks_the_member() {
+async fn an_unavailable_thread_choice_falls_through() {
     let plain = input("round-1", Some("Fix the tabs."));
 
-    // Not connected: the call fails and nothing starts.
+    // Not connected: the connected agent starts.
     let fake = Fake {
         offered: one_repository(),
         subscriptions: Some(vec![Harness::Claude]),
         thread_agent: Some("codex"),
         ..Fake::default()
-    };
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
     let result = run(&fake, &plain, LONG).await.unwrap();
-    assert_eq!(result["state"], "failed", "{result}");
-    assert!(
-        result["what"]
-            .as_str()
-            .unwrap()
-            .contains("no Codex subscription"),
-        "{result}"
-    );
-    assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("start:round-1:start:1:Claude:"), 1);
 
-    // Cursor is off while CURSOR_ON is false: the call fails cleanly and starts nothing.
+    // Cursor is off while CURSOR_ON is false: the connected agent starts.
     let fake = Fake {
         offered: one_repository(),
         subscriptions: Some(vec![Harness::Claude]),
         thread_agent: Some("cursor"),
         ..Fake::default()
-    };
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
     let result = run(&fake, &plain, LONG).await.unwrap();
-    assert_eq!(result["state"], "failed", "{result}");
-    assert!(
-        result["what"]
-            .as_str()
-            .unwrap()
-            .contains("Cursor coding sessions are turned off"),
-        "{result}"
-    );
-    assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("start:round-1:start:1:Claude:"), 1);
 
     // Stopped again: the call fails and does not start another harness.
     let fake = Fake {

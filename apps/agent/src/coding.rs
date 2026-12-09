@@ -1766,6 +1766,37 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
             std::time::Duration::ZERO,
         ),
     };
+    // Use the model passed to the process, not the supervising Delivery agent's
+    // selection on hosted routes. The same attempt always writes the same entry.
+    if let Input::Start { harness, .. } = &input
+        && started["state"] != "uncertain_launch"
+    {
+        let name = match harness {
+            Harness::Claude => "Claude Code".to_owned(),
+            Harness::Codex => "Codex".to_owned(),
+            Harness::Cursor => "Cursor".to_owned(),
+            Harness::Native => {
+                let model = match crate::native_coding::route(|key| std::env::var(key).ok()) {
+                    crate::native_coding::Route::Delivery => supervisor
+                        .model
+                        .as_ref()
+                        .and_then(|model| model["modelId"].as_str())
+                        .map(str::to_owned),
+                    _ => std::env::var("SYSTEM_AGENT_MODEL_ID").ok(),
+                };
+                model.map_or_else(
+                    || "Built-in coding session".to_owned(),
+                    |model| format!("Built-in coding session ({model})"),
+                )
+            }
+        };
+        if let Err(error) = client.execute("team.comment", json!({
+            "operationId": format!("coding-agent:{}", started["attemptId"].as_str().context("coding attempt")?),
+            "body": format!("Coding session started: {name}.")
+        })).await {
+            tracing::warn!(%error, "the coding session's activity could not be recorded");
+        }
+    }
     // Start, steer and cancel had their effect on this attempt; inspect has none.
     let effect = operation.is_some();
     let attempt = started["attemptId"].as_str().map(str::to_owned);

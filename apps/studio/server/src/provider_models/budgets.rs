@@ -82,6 +82,12 @@ pub(crate) async fn try_execute_scoped(
             Ok(None)
         };
     }
+    // Built-in hosted coding uses the installation's packaged model, independently
+    // of the Delivery agent's selection. The hosted path still verifies the model,
+    // delivery scope, operator switch, connection and separate coding budget.
+    if capability == "budget.reserve" && args["class"] == "coding" && args["hostedBroker"] == true {
+        return Ok(None);
+    }
     let owned_scope;
     let (state, context) = if let Some((s, c)) = pre_scoped {
         (s, c)
