@@ -583,7 +583,13 @@ async fn settled<E: Effects>(
         prefer(&mut connected, preferred);
         let subscribed = connected.iter().any(|harness| *harness != Harness::Native);
         let chosen = harness(&connected, asked);
-        let waiting = chosen.is_err() || (expected && asked.is_none() && !subscribed);
+        let waiting_for_subscription = expected
+            && match asked.or(preferred) {
+                Some(Harness::Native) => false,
+                Some(wanted) => !connected.contains(&wanted),
+                None => !subscribed,
+            };
+        let waiting = chosen.is_err() || waiting_for_subscription;
         if !waiting || tokio::time::Instant::now() >= deadline {
             return chosen;
         }
@@ -2433,33 +2439,50 @@ pub(crate) async fn run<E: Effects>(
             .ok()
             .and_then(|session| serde_json::from_value(session["harness"].clone()).ok());
     }
-    // A connected choice stays explicit. An unavailable one falls through to the
-    // preference and existing order, without replacing a working session.
-    let connected = effects.connected();
+    // Keep the requested choice while a newly connected subscription reaches the
+    // sandbox. Only a choice that actually becomes available replaces a working session.
     let explicit = input
         .harness
-        .or_else(|| coding_agent(&status, "codingAgent"))
-        .filter(|asked| connected.contains(asked));
-    let requested = input.harness.filter(|asked| connected.contains(asked));
+        .or_else(|| coding_agent(&status, "codingAgent"));
     let preferred = coding_agent(&status, "preferredCodingAgent");
+    let expected = subscription_expected(&status);
+    let requested = if progress.turns == 0
+        && progress.attempt_id.is_some()
+        && input.harness.is_some()
+        && input.harness != progress.harness
+    {
+        if expected {
+            settled(effects, input.harness, preferred, true)
+                .await
+                .ok()
+                .filter(|chosen| Some(*chosen) == input.harness)
+        } else {
+            input
+                .harness
+                .filter(|asked| effects.connected().contains(asked))
+        }
+    } else {
+        None
+    };
     let replaces = progress.turns == 0
         && progress.attempt_id.is_some()
         && (matches!((requested, progress.harness), (Some(asked), Some(current)) if asked != current)
             || (!CURSOR_ON && progress.harness == Some(Harness::Cursor)));
-    let input = &Input {
-        harness: explicit,
-        ..input.clone()
-    };
     let mut harness = match progress
         .harness
         .filter(|_| progress.attempt_id.is_some() && !replaces)
+        .or(requested)
     {
-        // The thread's session keeps its harness.
+        // Keep the existing session, or use the replacement that just settled.
         Some(current) => current,
-        None => match settled(effects, explicit, preferred, subscription_expected(&status)).await {
+        None => match settled(effects, explicit, preferred, expected).await {
             Ok(harness) => harness,
             Err(unconnected) => return Ok(unconnected),
         },
+    };
+    let input = &Input {
+        harness: explicit.filter(|asked| *asked == harness),
+        ..input.clone()
     };
     if replaces {
         retire(effects, input, &mut progress).await;

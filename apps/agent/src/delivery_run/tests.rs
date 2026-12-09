@@ -57,6 +57,8 @@ struct Fake {
     /// Reads of the subscriptions that find none (only the built-in session, when offered),
     /// before they reach the sandbox.
     unsettled: Mutex<u32>,
+    /// Providers already present while another subscription is still arriving.
+    while_unsettled: Option<Vec<Harness>>,
     /// The thread's own coding agent (status `codingAgent`), and the member's preference
     /// (status `preferredCodingAgent`). Both absent in an older Studio.
     thread_agent: Option<&'static str>,
@@ -254,7 +256,10 @@ impl Effects for Fake {
             .unwrap_or_else(|| vec![Harness::Claude, Harness::Codex]);
         if *unsettled > 0 {
             *unsettled -= 1;
-            return all.into_iter().filter(|h| *h == Harness::Native).collect();
+            return self
+                .while_unsettled
+                .clone()
+                .unwrap_or_else(|| all.into_iter().filter(|h| *h == Harness::Native).collect());
         }
         all
     }
@@ -1280,6 +1285,26 @@ async fn a_round_that_names_another_harness_starts_a_session_on_it() {
     );
     assert_eq!(fake.load().harness, Some(Harness::Claude));
 
+    // A newly connected replacement gets the same settle wait before retiring Codex.
+    let arriving = Fake {
+        subscriptions: Some(vec![Harness::Codex, Harness::Claude, Harness::Native]),
+        while_unsettled: Some(vec![Harness::Codex, Harness::Native]),
+        unsettled: Mutex::new(3),
+        resumed_by_subscription: true,
+        ..thread_on_codex(Some(Harness::Codex))
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let started = tokio::time::Instant::now();
+    let result = run(&arriving, &claude, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(arriving.count("start:round-2:start:1:Claude:"), 1);
+    assert_eq!(arriving.count("cancel:att-1"), 1);
+    assert_eq!(arriving.count("steer:"), 0);
+    assert!(started.elapsed() >= SUBSCRIPTION_POLL * 3);
+    assert!(started.elapsed() < SUBSCRIPTION_SETTLE);
+
     // A progress file of an earlier release does not name the harness: the session says.
     let legacy = thread_on_codex(None);
     *legacy.sessions.lock().unwrap() = [
@@ -1897,6 +1922,51 @@ async fn a_subscription_studio_said_connected_is_waited_for_before_the_built_in_
         "{:?}",
         fake.calls()
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_named_or_preferred_subscription_gets_the_settle_wait_before_fallback() {
+    for (asked, thread_agent, preferred_agent) in [
+        (Some(Harness::Claude), None, None),
+        (None, Some("claude"), None),
+        (None, None, Some("claude")),
+    ] {
+        for arrives in [true, false] {
+            let fake = Fake {
+                offered: one_repository(),
+                subscriptions: Some(vec![Harness::Codex, Harness::Claude, Harness::Native]),
+                while_unsettled: Some(vec![Harness::Codex, Harness::Native]),
+                unsettled: Mutex::new(if arrives { 3 } else { u32::MAX }),
+                thread_agent,
+                preferred_agent,
+                resumed_by_subscription: true,
+                ..Fake::default()
+            }
+            .with_sessions(&["idle"])
+            .with_reports(vec![delivered()])
+            .with_checks(&[true]);
+            let request = Input {
+                harness: asked,
+                ..input("round-1", Some("Fix the tabs."))
+            };
+            let started = tokio::time::Instant::now();
+            let result = run(&fake, &request, LONG).await.unwrap();
+            assert_eq!(result["state"], "completed", "{result}");
+            let chosen = if arrives { "Claude" } else { "Codex" };
+            assert_eq!(
+                fake.count(&format!("start:round-1:start:1:{chosen}:")),
+                1,
+                "asked={asked:?}, thread={thread_agent:?}, preferred={preferred_agent:?}: {:?}",
+                fake.calls()
+            );
+            if arrives {
+                assert!(started.elapsed() >= SUBSCRIPTION_POLL * 3);
+                assert!(started.elapsed() < SUBSCRIPTION_SETTLE);
+            } else {
+                assert_eq!(started.elapsed(), SUBSCRIPTION_SETTLE);
+            }
+        }
+    }
 }
 
 /// The subscription never reaches the sandbox: the built-in session starts after the wait.

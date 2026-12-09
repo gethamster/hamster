@@ -1714,6 +1714,51 @@ fn applied(attempt_id: &str, error: anyhow::Error) -> anyhow::Error {
     })
 }
 
+/// Best-effort activity after launch; missing metadata must not fail the session.
+async fn record_started_activity(
+    client: &StudioClient,
+    input: &Input,
+    started: &Value,
+    model: Option<&Value>,
+) {
+    // Use the model passed to the process, not the supervising Delivery agent's
+    // selection on hosted routes. The same attempt always writes the same entry.
+    if let Input::Start { harness, .. } = input
+        && started["state"] != "uncertain_launch"
+        && let Some(attempt_id) = started["attemptId"].as_str()
+    {
+        let name = match harness {
+            Harness::Claude => "Claude Code".to_owned(),
+            Harness::Codex => "Codex".to_owned(),
+            Harness::Cursor => "Cursor".to_owned(),
+            Harness::Native => {
+                let model = match crate::native_coding::route(|key| std::env::var(key).ok()) {
+                    crate::native_coding::Route::Delivery => model
+                        .and_then(|model| model["modelId"].as_str())
+                        .map(str::to_owned),
+                    _ => std::env::var("SYSTEM_AGENT_MODEL_ID").ok(),
+                };
+                model.map_or_else(
+                    || "Built-in coding session".to_owned(),
+                    |model| format!("Built-in coding session ({model})"),
+                )
+            }
+        };
+        if let Err(error) = client
+            .execute(
+                "team.comment",
+                json!({
+                    "operationId": format!("coding-agent:{attempt_id}"),
+                    "body": format!("Coding session started: {name}.")
+                }),
+            )
+            .await
+        {
+            tracing::warn!(%error, "the coding session's activity could not be recorded");
+        }
+    }
+}
+
 /// Tool entry: execute, then record the attempt's observable state in System.
 pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value> {
     let mut supervisor = Supervisor {
@@ -1766,37 +1811,7 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
             std::time::Duration::ZERO,
         ),
     };
-    // Use the model passed to the process, not the supervising Delivery agent's
-    // selection on hosted routes. The same attempt always writes the same entry.
-    if let Input::Start { harness, .. } = &input
-        && started["state"] != "uncertain_launch"
-    {
-        let name = match harness {
-            Harness::Claude => "Claude Code".to_owned(),
-            Harness::Codex => "Codex".to_owned(),
-            Harness::Cursor => "Cursor".to_owned(),
-            Harness::Native => {
-                let model = match crate::native_coding::route(|key| std::env::var(key).ok()) {
-                    crate::native_coding::Route::Delivery => supervisor
-                        .model
-                        .as_ref()
-                        .and_then(|model| model["modelId"].as_str())
-                        .map(str::to_owned),
-                    _ => std::env::var("SYSTEM_AGENT_MODEL_ID").ok(),
-                };
-                model.map_or_else(
-                    || "Built-in coding session".to_owned(),
-                    |model| format!("Built-in coding session ({model})"),
-                )
-            }
-        };
-        if let Err(error) = client.execute("team.comment", json!({
-            "operationId": format!("coding-agent:{}", started["attemptId"].as_str().context("coding attempt")?),
-            "body": format!("Coding session started: {name}.")
-        })).await {
-            tracing::warn!(%error, "the coding session's activity could not be recorded");
-        }
-    }
+    record_started_activity(&client, &input, &started, supervisor.model.as_ref()).await;
     // Start, steer and cancel had their effect on this attempt; inspect has none.
     let effect = operation.is_some();
     let attempt = started["attemptId"].as_str().map(str::to_owned);
@@ -1826,6 +1841,46 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn activity_without_an_attempt_id_never_fails_a_launched_session() {
+        use super::{Harness, Input, record_started_activity};
+        use crate::client::StudioClient;
+        use serde_json::json;
+        let server = wiremock::MockServer::start().await;
+        let _env = crate::budgets::smoke::StudioEnvironment::start(&server.uri()).await;
+        let client = StudioClient::for_tests_at(&server.uri());
+        let input = Input::Start {
+            operation_id: "start-1".into(),
+            harness: Harness::Claude,
+            prompt: "Fix the tabs.".into(),
+            wait_seconds: None,
+        };
+        for started in [
+            json!({"state":"running"}),
+            json!({"state":"running","attemptId":null}),
+        ] {
+            record_started_activity(&client, &input, &started, None).await;
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        // A rejected comment is equally non-fatal after a confirmed launch.
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(400))
+            .expect(1)
+            .mount(&server)
+            .await;
+        record_started_activity(
+            &client,
+            &input,
+            &json!({"state":"running","attemptId":"att-1"}),
+            None,
+        )
+        .await;
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(String::from_utf8_lossy(&requests[0].body).contains("coding-agent:att-1"));
+    }
+
     #[test]
     fn a_failed_turn_reports_what_its_process_said() {
         use super::summarize;
