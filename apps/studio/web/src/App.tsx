@@ -52,6 +52,7 @@ import { projectOrganization } from "./project-selection.mjs";
 import { useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
+import { useFirstRun } from "./first-run";
 import { loadAgentConnections, saveBrowserOnlyChoice, type AgentConnectionsData } from "./agent-connections";
 import { loadSlackDirectMessages, type SlackDirectMessages } from "./chat";
 import {
@@ -140,7 +141,7 @@ function WorkspaceApp() {
   const [settingsInitialProjectId, setSettingsInitialProjectId] = useState<string | undefined>(() => settingsProjectFromHash() ?? undefined);
   const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(() => {
     const hash = effectiveHash();
-    return releasesRoute(hash) ? "Releases" : isSignalsHash(hash) ? "Signals" : isSystemHash(hash) ? "System" : isKnowledgeHash(hash) ? "Knowledge" : "Threads";
+    return releasesRoute(hash) ? "Releases" : isSignalsHash(hash) ? "Signals" : (!hash || hash === "#" || isSystemHash(hash)) ? "System" : isKnowledgeHash(hash) ? "Knowledge" : "Threads";
   });
 
   const [orgId,setOrgId] = useState(() => {
@@ -214,6 +215,7 @@ function WorkspaceApp() {
   const threadsActive=section==="Threads";
   const chiefActive=section==="System";
   const [chiefThreadScope,setChiefThreadScope]=useState<string|null>(null);
+  const firstRun = useFirstRun(session.user.id, orgId, projectId, chiefActive || threadsActive);
   const firstModel = useFirstModelChoice(session.user.id, !!session.canManageInstance);
   const [connectData, setConnectData] = useState<AgentConnectionsData | null>(null);
   const [connectSlack, setConnectSlack] = useState<SlackDirectMessages | null>(null);
@@ -488,7 +490,7 @@ function WorkspaceApp() {
       setSelected(nextThread.thread);
       setRecordTarget(nextThread.thread && nextThread.doc ? { section: "Artifacts", threadId: nextThread.thread, id: nextThread.doc, title: "" } : null);
       setChiefConversationId(isSystemHash(hash) ? system.conversation : null);
-      setSection(isSignalsHash(hash)?"Signals":isSystemHash(hash)?"System":isKnowledgeHash(hash)?"Knowledge":"Threads");};
+      setSection(isSignalsHash(hash)?"Signals":(!hash || hash === "#" || isSystemHash(hash))?"System":isKnowledgeHash(hash)?"Knowledge":"Threads");};
     return subscribeNavigation(route);
   },[session.projects]);
   // Rows, navigation and pins read the summaries only, so a row is the same whether or not its thread is open.
@@ -565,7 +567,7 @@ function WorkspaceApp() {
   const actualConversationId=(conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records.artifacts.find(record=>record.id===conversation.object?.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined)) ?? undefined;
   const contextResource=conversation?conversationResource(conversation):undefined;
   const workIntelligence=useIntelligence(orgId,contextResource,actualConversationId,{active:threadsActive&&!!thread});
-  function backToThreads(){setSelected(null);setChiefConversationId(null);setSection("Threads");navigate(hashUrl(""),{replace:true});}
+  function backToThreads(){setSelected(null);setChiefConversationId(null);setSection("Threads");navigate(hashUrl("threads"),{replace:true});}
   const pins:PinTarget[]=useMemo(()=>items.flatMap(item=>[
     ...(item.pinned?[{section:"Threads" as const,threadId:item.id,id:item.id,title:item.title}]:[]),
     ...item.records.artifacts.filter(record=>record.pinned).map(record=>record.id).flatMap(id=>{const node=artifactConversationByKey.get(`${item.id}:${id}`);return node?[{section:"Threads" as const,threadId:item.id,id:node.id,title:node.title}]:[]})
@@ -780,7 +782,8 @@ function WorkspaceApp() {
   }
   function syncChiefConversation(conversationId: string | null) {
     setChiefConversationId(conversationId);
-    if (!isSystemHash(effectiveHash())) return;
+    const hash = effectiveHash();
+    if (hash && hash !== "#" && !isSystemHash(hash)) return;
     navigate(hashUrl(systemHash({ conversation: conversationId })));
   }
   return (
@@ -805,7 +808,7 @@ function WorkspaceApp() {
           uncertain.clear();
           setQuery("");
           setSection("Threads");
-          navigate(hashUrl(""), { replace: true });
+          navigate(hashUrl("threads"), { replace: true });
         }}
         onSettings={() => setSettingsOpen(true)}
         onKnowledge={() => { navigate(pageRoutes.current.Knowledge); }}
@@ -828,7 +831,7 @@ function WorkspaceApp() {
         })}
         onSystem={() => openChief()}
         onThreads={() => {
-          navigate(hashUrl(""), { replace: true });
+          navigate(hashUrl("threads"), { replace: true });
           setSection("Threads");
           setSelected(null);
           setChiefConversationId(null);
@@ -865,10 +868,10 @@ function WorkspaceApp() {
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><Suspense fallback={SurfaceFallback}><SignalsPage orgId={orgId} active={section === "Signals"} /></Suspense></RetainedPage>
         <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><Suspense fallback={SurfaceFallback}><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></Suspense></RetainedPage>
 
-        {projectId && <RetainedPage key={`system:${orgId}:${projectId}`} active={section === "System"}><Suspense fallback={SurfaceFallback}><SystemConversation active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onOpenSearch={() => setSearchOpen(true)} routeConversationId={chiefConversationId} onConversationChange={syncChiefConversation} onConversationLoaded={conversation => { if (conversation.orgId && conversation.orgId !== orgId && session.organizations.some(org => org.id === conversation.orgId)) setOrgId(conversation.orgId); if (conversation.projectId && conversation.projectId !== projectId && availableProjects.some(project => project.id === conversation.projectId)) setProjectId(conversation.projectId); }} /></Suspense></RetainedPage>}
+        {projectId && <RetainedPage key={`system:${orgId}:${projectId}`} active={section === "System"}><Suspense fallback={SurfaceFallback}><SystemConversation firstRun={firstRun.data} connectData={connectData} onSourceSaved={() => { void firstRun.refetch(); }} onBrowserOnly={() => void chooseBrowserOnly()} browserOnlyBusy={browserOnlyBusy} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onOpenSearch={() => setSearchOpen(true)} routeConversationId={chiefConversationId} onConversationChange={syncChiefConversation} onConversationLoaded={conversation => { if (conversation.orgId && conversation.orgId !== orgId && session.organizations.some(org => org.id === conversation.orgId)) setOrgId(conversation.orgId); if (conversation.projectId && conversation.projectId !== projectId && availableProjects.some(project => project.id === conversation.projectId)) setProjectId(conversation.projectId); }} /></Suspense></RetainedPage>}
         {projectId && searchMounted && <Suspense fallback={null}><GlobalSearchDialog open={searchOpen} onOpenChange={setSearchOpen} orgId={orgId} projectId={projectId} threads={items} onOpenThread={openThread}
           onOpenConversation={id => openChief(id)} /></Suspense>}
-        <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><Suspense fallback={SurfaceFallback}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></Suspense></RetainedPage>
+        <RetainedPage key={`knowledge:${session.user.id}:${orgId}`} active={section === "Knowledge"}><Suspense fallback={SurfaceFallback}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></Suspense></RetainedPage>
         {section === "Threads" && !selected && (
           <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={next => setFilter(previous => pickStatuses(previous, next))} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={() => openChief()}
             sort={sort.key} onSort={key => setSort({ key: key as ThreadSort["key"], direction: key === "updated" ? "desc" : "asc" })}>
@@ -934,6 +937,7 @@ function WorkspaceApp() {
               <ThreadScopeContext.Provider value={threadScope(thread.id)}>
               <Suspense fallback={listed && activeNode ? <SeededThreadDetail node={activeNode} summary={listed} nodes={conversations} onOpenThread={openThread} /> : <PageContent fill><LoadingPulse label="Loading thread…" /></PageContent>}>
               <Detail
+                firstRun={connectData ? firstRun.data : undefined} connectGuideUrl={connectData?.connectGuideUrl} browserOnly={connectData?.browserOnlyOrgIds?.includes(thread.orgId)}
                 activity={threadActivity.status}
                 key={conversation.id}
                 inbox={<IntelligenceInbox conversationId={actualConversationId} inputs={workIntelligence.inputs} onReplied={workIntelligence.refresh}/>}

@@ -5,6 +5,10 @@ import { Fragment,useCallback,useEffect,useRef,useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus,Search,Square,X } from "lucide-react";
+import { FirstRunGuide } from "./chief/FirstRunGuide";
+import type { FirstRunStatus } from "./first-run";
+import type { AgentConnectionsData } from "./agent-connections";
+import { useAuth } from "./auth/AuthBoundary";
 import { ChiefStart } from "./chief/ChiefStart";
 import { InlineCard, InlineCardReceipt } from "./chief/InlineCard";
 import { loadChiefSourceHint } from "./github";
@@ -47,7 +51,17 @@ import { PRODUCT_NAME } from "./product-name.mjs";
 type ConversationScope="personal";
 type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{code?:string;error?:string;agentSessionId?:string}};
 type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;agentSessionId?:string|null;title?:string;createdAt?:string;events?:any[];streamCursor?:AgentStreamCursor;pendingMessages?:Admission[]};
-export function SystemConversation({active,orgId,projectId,threads,getThreadActivity,onThreadReferencesChange,onOpenThread,onOpenSearch,routeConversationId,onConversationChange,onConversationLoaded}:{active:boolean;orgId:string;projectId:string;threads:ThreadSummary[];getThreadActivity:(id:string)=>ThreadActivityStatus;onThreadReferencesChange:(hasReferences:boolean)=>void;onOpenThread:(id:string)=>void;onOpenSearch:()=>void;routeConversationId?:string|null;onConversationChange?:(id:string|null)=>void;onConversationLoaded?:(conversation:{orgId?:string;projectId?:string|null})=>void}) {
+export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowserOnly,browserOnlyBusy,active,orgId,projectId,threads,getThreadActivity,onThreadReferencesChange,onOpenThread,onOpenSearch,routeConversationId,onConversationChange,onConversationLoaded}:{firstRun?:FirstRunStatus;connectData:AgentConnectionsData|null;onSourceSaved:()=>void;onBrowserOnly:()=>void;browserOnlyBusy:boolean;active:boolean;orgId:string;projectId:string;threads:ThreadSummary[];getThreadActivity:(id:string)=>ThreadActivityStatus;onThreadReferencesChange:(hasReferences:boolean)=>void;onOpenThread:(id:string)=>void;onOpenSearch:()=>void;routeConversationId?:string|null;onConversationChange?:(id:string|null)=>void;onConversationLoaded?:(conversation:{orgId?:string;projectId?:string|null})=>void}) {
+  const { session } = useAuth();
+  const guideHiddenKey = `studio:first-run:${session.user.id}:${orgId}:hidden`;
+  const [guideHidden, setGuideHidden] = useState(() => {
+    try { return sessionStorage.getItem(guideHiddenKey) === "yes"; } catch { return false; }
+  });
+  const hideGuide = () => {
+    try { sessionStorage.setItem(guideHiddenKey, "yes"); } catch { /* Hide for this mounted visit. */ }
+    setGuideHidden(true);
+  };
+  const showGuide = active && !guideHidden && firstRun && connectData && !firstRun.localAgentConnected && !firstRun.codingSubscription && !connectData?.browserOnlyOrgIds?.includes(orgId);
   // Chief sessions belong to a project: each runs in that project's workspace with its files.
   // Chief opens as a new, empty chat on bare #system; #system&conversation=<id> opens that conversation.
   const queryClient=useQueryClient();
@@ -525,10 +539,13 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   },[active,conversationId,routeConversationId]);
   useEffect(()=>{
     const el=container.current;if(!active||!el)return;
+    // Setup is read from the top. Expanding a step must not follow the bottom
+    // as if Chief had appended a reply.
+    if(showGuide&&!messages.length&&!outbox&&!responding)return;
     const stick=()=>{if(followLatest.current){el.scrollTop=el.scrollHeight;lastScrollTop.current=el.scrollTop;}};
     stick();const observer=new ResizeObserver(stick);observer.observe(el);for(const child of el.children)observer.observe(child);
     return()=>observer.disconnect();
-  },[active,messages,outbox,responding]);
+  },[active,messages,outbox,responding,showGuide]);
   async function send(overrideText?:string){
     const retryPending=conversationId?pendingOperation<{text:string}>(`chief-message:${conversationId}`):undefined;
     const text=overrideText??retryPending?.value.text??draft;
@@ -715,8 +732,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         {start?<div className="page-header flex justify-end">{actions}</div>:<PageHeader title={current?.title||cachedTitle||firstAsk||"Chief"} actions={actions}/>}
         <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active} revision={connectionRevision} onRevoked={refreshConnections}/>
       </PageContent>
-      <section className="conversation data-empty:justify-center data-empty:pb-16 [&[data-empty]>.messages]:flex-none" aria-label="Chief conversation" data-empty={(empty&&!showLoading)||undefined}>
-        <div className="messages data-start:flex data-start:flex-col data-start:justify-center" data-start={start||undefined} ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding||showLoading} onScroll={event=>{const el=event.currentTarget;if(!el.clientHeight)return;followLatest.current=followsAfterScroll(followLatest.current,lastScrollTop.current,el);lastScrollTop.current=el.scrollTop;}}><PageContent width="conversation">
+      <section className="conversation data-empty:justify-center data-empty:pb-16 [&[data-empty]>.messages]:flex-none" aria-label="Chief conversation" data-empty={(empty&&!showLoading&&!showGuide)||undefined}>
+        <div className="messages data-start:flex data-start:flex-col data-start:justify-center" data-start={(start&&!showGuide)||undefined} ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding||showLoading} onScroll={event=>{const el=event.currentTarget;if(!el.clientHeight)return;followLatest.current=followsAfterScroll(followLatest.current,lastScrollTop.current,el);lastScrollTop.current=el.scrollTop;}}><PageContent width="conversation">
           {showLoading&&<div data-slot="chief-conversation-loading" className="flex flex-col gap-5 py-4">
             <StatusRegion className="sr-only">Loading conversation…</StatusRegion>
             <div className="flex justify-end">
@@ -733,7 +750,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
             </div>
           </div>}
           {empty&&!showLoading&&!accessError&&(loadError||catalogError)&&<p role="alert">{loadError||catalogError}</p>}
-          {start&&<ChiefStart notice={modelNotice} waiting={waitingCount} onShowWaiting={onOpenSearch} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
+          {showGuide && <FirstRunGuide key={`${session.user.id}:${orgId}:${projectId}`} userId={session.user.id} orgId={orgId} projectId={projectId} status={firstRun} onHide={hideGuide} connectGuideUrl={connectData?.connectGuideUrl} onSourceSaved={onSourceSaved} onBrowserOnly={onBrowserOnly} busy={browserOnlyBusy} onPlan={() => { setDraft("Help me plan an idea: "); document.getElementById("system-message")?.focus(); }} />}
+          {start&&!showGuide&&<ChiefStart notice={modelNotice} waiting={waitingCount} onShowWaiting={onOpenSearch} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
             composer={<ChatComposer label="Message Chief" value={draft} error={error} disabled={pending} submitLabel="Send message" textareaProps={{id:"system-message",placeholder:"Ask Chief anything…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,onChange:event=>setDraft(event.target.value)}} onSubmit={()=>void send()}/>}/>}
           {threadReferences(orphanThreadAnchors.get(null))}
           {placedCard("after",null)}
@@ -793,7 +811,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           </div>)}
           {intelligence.error&&!(cardQuiet&&intelligence.starting)&&<p role="alert">{intelligence.error}</p>}
         </PageContent></div>
-        {!start&&<PageContent width="conversation" className="conversation-composer shrink-0">{activeQuestionSet
+        {(!start||showGuide)&&<PageContent width="conversation" className="conversation-composer shrink-0">{activeQuestionSet
           ? <><div className="mb-2 flex justify-end"><Button type="button" variant="ghost" size="sm" disabled={stopping} onClick={()=>void stopAsk()}><Square aria-hidden="true"/>Stop Chief</Button></div><AskQuestionsFlow
               key={activeQuestionSet.key}
               conversationId={conversationId!}

@@ -215,6 +215,9 @@ export interface ThreadLifecycle {
 
 /** A thread's team-work status (`team_work.rs::status_with`), as a thread's detail gives it. */
 export interface TeamWorkStatus {
+  /** Latest model call actually claimed by the built-in coding session; never Chief or a current default. */
+  codingModel?: string | null;
+  codingAttempts?: { harness: string; state: string; updatedAt: string }[];
   attention: TeamWorkAttention;
   activity?: ThreadActivity;
   state: string | null;
