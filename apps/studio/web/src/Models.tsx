@@ -12,7 +12,7 @@ import type { ProviderConnection, ProviderScope } from './provider-connections';
 import { isTransientError, userMessage } from "./api-errors.mjs";
 
 type Choice = { connectionId: string; modelId: string };
-const roles: {id:ModelRole;name:string}[] = [{id:'system',name:'Default'},{id:'discovery',name:'Discovery'},{id:'delivery',name:'Delivery'}];
+const roles: {id:ModelRole;name:string}[] = [{id:'system',name:'Default'},{id:'discovery',name:'Discovery'},{id:'delivery',name:'Delivery agent'}];
 // The Personal tab also offers instance providers; the Instance tab offers only instance providers.
 const visibleIn = (tab:ProviderScope,itemScope:ProviderConnection['scope']) => tab==='personal'?itemScope==='personal'||itemScope==='instance':itemScope==='instance';
 
@@ -203,7 +203,7 @@ function ModelChoice({role,name,scope,selected,connections,effective,inherited,i
   const sourceLabel=unavailable||(!selected.connectionId&&inheritedUnavailable)?'Unavailable':effective?.source==='personal'?'Personal':effective?.source==='instance'?'Instance':effective?.source==='installation'?'Installation configuration':'Unavailable';
   if(selected.connectionId&&!provider)providerOptions.push({value:selected.connectionId,label:'Unavailable provider',disabled:true});
   return <section className="grid gap-2" aria-label={`${name} model`} aria-describedby={saveError ? errorId : undefined}>
-    <SettingsSection label={name} actions={saving&&<span role="status" className="text-sm text-muted-foreground">Applying…</span>}>
+    <SettingsSection label={name} description={role==='delivery'?'Oversees the thread and its coding agent. It does not write the code.':undefined} actions={saving&&<span role="status" className="text-sm text-muted-foreground">Applying…</span>}>
       <DividedList as="div" card>
         <SettingsRow label="Provider" control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel={`${name} provider`} disabled={disabled}
           onChange={connectionId=>{const next={connectionId,modelId:''};onChange(next);if(!connectionId)onApply(next);}}/></div>}/>
