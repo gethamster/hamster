@@ -51,7 +51,7 @@ function envelope(failure) {
     code,
     reason: known?.reason ?? plain(failure.reason) ?? UNKNOWN.reason,
     next: known?.next ?? plain(failure.next) ?? UNKNOWN.next,
-    retryable: failure.retryable === true,
+    retryable: code !== "session_effect_outcome_unknown" && failure.retryable === true,
   };
 }
 
@@ -60,7 +60,7 @@ function uncoded(data) {
   const lower = typeof data?.code === "string" ? data.code.toLowerCase() : "";
   const code = CODE.test(lower) ? lower : UNKNOWN.code;
   const known = READER_SENTENCES[code] ?? UNKNOWN;
-  return { code, reason: known.reason, next: known.next, retryable: true };
+  return { code, reason: known.reason, next: known.next, retryable: code !== "session_effect_outcome_unknown" };
 }
 
 /** A failed turn as every reader shows it, the same as Studio's `TurnFailure`: a code, what
@@ -113,7 +113,11 @@ export function latestTurnFailure(events) {
     const event = events[index];
     if (["turn.started", "turn.completed", "turn.cancelled", "session.completed"].includes(event.type)) break;
     if (event.type === "turn.failed") return turnFailure(event);
-    if (event.type === "session.failed") session ??= event;
+    if (event.type === "session.failed") {
+      const failure = turnFailure(event);
+      if (failure?.code === "session_effect_outcome_unknown") return failure;
+      session ??= event;
+    }
   }
   return session && turnFailure(session);
 }
