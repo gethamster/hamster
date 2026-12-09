@@ -38,6 +38,13 @@ if [[ "${1:-}" != --web ]]; then
   cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locked -- -D warnings
   cargo test --manifest-path server/Cargo.toml --workspace --locked
   (cd scripts && python3 -m unittest migrations_test)
+  if git merge-base origin/main HEAD >/dev/null 2>&1; then
+    if squawk_bin="$(command -v squawk 2>/dev/null)"; then
+      python3 -I scripts/migrations.py guard --base origin/main --squawk "$squawk_bin"
+    else
+      python3 -I scripts/migrations.py guard --base origin/main
+    fi
+  fi
   bash scripts/boot_entry_test.sh
 fi
 npm --prefix web ci --no-audit --no-fund

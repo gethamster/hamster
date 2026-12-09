@@ -198,7 +198,7 @@ def renumbered(base, relative, changes):
 
 # A migration that deliberately breaks an older Studio (the contract step of an
 # expand-then-contract change) says so on its first line.
-NOT_ROLLBACK_SAFE = re.compile(r"\A(?:--[^\n]*\n)*--\s*not rollback-safe:\s*\S")
+NOT_ROLLBACK_SAFE = re.compile(r"\A(?:--[^\n]*\n)*--[ \t]*not rollback-safe:[ \t]*\S")
 
 
 def rollback_problems(added, history):
