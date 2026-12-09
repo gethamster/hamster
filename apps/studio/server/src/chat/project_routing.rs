@@ -1,28 +1,22 @@
-//! Automatic multi-project Slack routing: deterministic channel-first resolution + Jev
-//! decision-model routing through the shared model broker.
+//! Deterministic home-project selection for Slack asks, plus ambient channel project routing.
 //!
-//! Routing order for a new ask (a Slack thread already bound in `chat_asks` stays pinned to its
-//! conversation's `project_id`, unless the speaker explicitly names another project they can
-//! read there ([`named_project`]), which starts a new ask in that project):
-//! 1. **Channel-first (0 latency, 0 Jev calls):** For a channel message (`!direct`), find every
-//!    non-archived org project whose effective thread-list channel (`slack_thread_list_project_channels`
-//!    override or inherited `chat_installs.thread_list_channel`) is this channel.
-//!    - If the speaker explicitly names a project they can read, route there: the channel's link
-//!      is a default, not a fence.
-//!    - If the channel maps to 1+ projects and the speaker can read NONE of them, refuse access
-//!      (never route into an unreadable project or leak into another project).
-//!    - If exactly 1 mapped project is readable by the speaker, route directly to it (0 Jev calls).
-//!    - If 2+ mapped projects are readable by the speaker, narrow Jev to just those projects.
-//! 2. **1-project fast path (0 latency, 0 Jev calls):** For DMs or unmapped channels, load all
-//!    non-archived org projects the speaker can read. If there is only 1, route directly to it.
-//! 3. **Explicit override (0 latency, 0 Jev calls):** If the speaker explicitly names one of the
-//!    candidate projects (e.g. `"in Platform, ..."`), honor it unconditionally.
-//! 4. **Jev through the shared model broker:** Send ONLY the speaker's readable candidate projects
-//!    (name, short description, connected repo names, recent shared thread titles) plus short-window recent DM turns for flat
-//!    top-level DMs. For low-confidence/tied write asks, return a 1-line clarification instead of
-//!    silently creating work in the wrong project. On Jev failure/timeout or ambiguous read asks,
-//!    fall back to `chat_installs.project_id` (if non-archived and readable) else the first
-//!    readable candidate.
+//! Home-project selection for a new ask (a Slack thread already bound in `chat_asks` stays pinned
+//! to its conversation's `project_id`, unless the speaker explicitly names another project they
+//! can read there ([`named_project`]), which starts a new ask in that project):
+//! 1. **Explicit named project:** if the speaker explicitly names a non-archived project they can
+//!    read (e.g. `"in Platform, ..."`), use it.
+//! 2. **Channel mapping (default, not a fence):** in a non-DM channel, intersect the channel's
+//!    mapped projects (`slack_thread_list_project_channels` or `chat_installs.thread_list_channel`)
+//!    with the speaker's readable active projects. One → that project; several → the speaker's
+//!    link home project if among them, else first by name; none → fall through.
+//! 3. **Link home project:** `active.home_project_id` if active and readable.
+//! 4. **Install default:** `chat_installs.project_id` if active and readable.
+//! 5. **First readable active project by name.** None → [`RouteOutcome::NoReadableProject`].
+//!
+//! No decision-model call or clarification prompt runs for Slack `@mentions` or DMs: Chief
+//! searches across every project the conversation's audience can read via `projects.search` and
+//! `projects.read`. Ambient bursts (`resolve_for_ambient`) still use Jev because they run before
+//! any Chief turn.
 use super::{
     Install, Message,
     ambient::{
@@ -31,44 +25,33 @@ use super::{
     },
 };
 use crate::{AppState, error::AppResult};
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
-use std::{
-    collections::{BTreeMap, HashMap},
-    future::Future,
-    time::Instant,
-};
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
-/// Jev question key for selecting the target project.
+/// Jev question key for selecting the target project (ambient routing).
 const PROJECT_QUESTION: &str = "project";
-/// Jev question key for classifying whether the message requests a write/create action.
+/// Jev question key for classifying whether the message requests a write/create action (ambient).
 const WRITE_QUESTION: &str = "is_write";
 /// Minimum top-project probability to consider Jev confident.
 const CONFIDENCE_MIN: f64 = 0.60;
 /// Minimum margin between top-1 and top-2 project probabilities to avoid a tie.
 const MARGIN_MIN: f64 = 0.15;
-/// Minimum `is_write` probability to treat the ask as a write/create operation.
-const WRITE_THRESHOLD: f64 = 0.60;
-/// Minimum probability / margin to use Jev's best guess on an ambiguous read ask instead of fallback.
+/// Minimum probability / margin to use Jev's best guess on an ambiguous ambient burst.
 const READ_GUESS_MIN: f64 = 0.45;
 const READ_GUESS_MARGIN: f64 = 0.05;
-/// Recency window (minutes) for flat top-level DM context turns.
-const FLAT_DM_WINDOW_MINUTES: i32 = 10;
-/// Maximum number of recent flat DM turns included in Jev context.
-const FLAT_DM_MAX_TURNS: i64 = 2;
-/// How long a pending project clarification stays live (minutes).
-const CLARIFICATION_TTL_MINUTES: i32 = 15;
 /// Maximum length of a project description snippet sent to Jev.
 const DESCRIPTION_MAX_CHARS: usize = 240;
 /// Most recent thread titles per candidate project sent to Jev.
 const RECENT_THREADS_MAX: i64 = 12;
 /// Maximum length of one recent thread title sent to Jev.
 const THREAD_TITLE_MAX_CHARS: usize = 100;
-/// Maximum length of a recent DM turn snippet sent to Jev.
-const TURN_MAX_CHARS: usize = 400;
-/// Maximum length of the user message sent to Jev.
+/// Maximum length of the message text sent to Jev.
 const MESSAGE_MAX_CHARS: usize = 2_000;
+/// Maximum number of project names listed in a Slack reply footer before `+N`.
+const FOOTER_MAX_PROJECTS: usize = 4;
 
 /// One non-archived candidate project the speaker is allowed to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,20 +66,13 @@ pub(crate) struct ProjectCandidate {
     pub recent_threads: Vec<String>,
 }
 
-/// One recent top-level DM turn within the short recency window.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RecentDmTurn {
-    pub project_id: Uuid,
-    pub project_name: String,
-    pub text: String,
-}
-
 /// How a project was chosen (used for logging and testing).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RouteReason {
     ChannelDirect,
     SingleProject,
     ExplicitOverride,
+    LinkHome,
     JevConfident,
     JevBestGuess,
     FallbackDefault,
@@ -104,11 +80,13 @@ pub(crate) enum RouteReason {
 }
 
 impl RouteReason {
+    #[allow(dead_code)]
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::ChannelDirect => "channel_direct",
             Self::SingleProject => "single_project",
             Self::ExplicitOverride => "explicit_override",
+            Self::LinkHome => "link_home",
             Self::JevConfident => "jev_confident",
             Self::JevBestGuess => "jev_best_guess",
             Self::FallbackDefault => "fallback_default",
@@ -117,22 +95,16 @@ impl RouteReason {
     }
 }
 
-/// Outcome of routing an inbound chat message to a project.
+/// Outcome of selecting the home project for an inbound chat message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RouteOutcome {
-    /// Route to this project's Chief.
+    /// Use this project as the ask's home project.
     Routed {
         project_id: Uuid,
         reason: RouteReason,
     },
-    /// Low-confidence or tied write/create ask: reply with a 1-line clarification instead of
-    /// silently creating work in the wrong project.
-    Clarify {
-        options: Vec<String>,
-        candidate_ids: Vec<Uuid>,
-        reply: String,
-    },
-    /// The channel is mapped to 1+ projects, none of which the speaker can read.
+    /// An external (Slack Connect) channel is mapped to 1+ projects, none of which the speaker can
+    /// read: refuse access instead of falling through to an unrelated internal project.
     ChannelAccessDenied,
     /// The speaker cannot read any active project in the organization.
     NoReadableProject,
@@ -384,71 +356,6 @@ async fn attach_recent_threads(
     Ok(())
 }
 
-/// Loads up to [`FLAT_DM_MAX_TURNS`] recent top-level DM turns for `external_user_id` within
-/// [`FLAT_DM_WINDOW_MINUTES`], filtered to projects in `readable_ids` so restricted project names
-/// are never leaked. Returned oldest-first.
-pub(crate) async fn recent_flat_dm_turns(
-    pool: &PgPool,
-    install: &Install,
-    conversation_id: &str,
-    external_user_id: &str,
-    readable_ids: &[Uuid],
-) -> AppResult<Vec<RecentDmTurn>> {
-    if readable_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows = sqlx::query(
-        "SELECT c.project_id, p.name AS project_name, e.envelope \
-         FROM chat_asks a \
-         JOIN chat_links l ON l.id = a.link_id \
-         JOIN agent_conversations c ON c.id = a.invocation_id \
-         JOIN projects p ON p.id = c.project_id AND p.archived_at IS NULL \
-         LEFT JOIN chat_events e ON e.install_id = a.install_id AND e.event_id = a.last_event_id \
-         WHERE a.install_id = $1 \
-           AND a.conversation_id = $2 \
-           AND l.external_user_id = $3 \
-           AND c.project_id = ANY($4) \
-           AND a.updated_at >= now() - make_interval(mins => $5) \
-         ORDER BY a.updated_at DESC \
-         LIMIT $6",
-    )
-    .bind(install.id)
-    .bind(conversation_id)
-    .bind(external_user_id)
-    .bind(readable_ids)
-    .bind(FLAT_DM_WINDOW_MINUTES)
-    .bind(FLAT_DM_MAX_TURNS)
-    .fetch_all(pool)
-    .await?;
-    let mut turns: Vec<RecentDmTurn> = rows
-        .into_iter()
-        .filter_map(|row| {
-            let envelope: Option<Value> = row.get("envelope");
-            let text = envelope
-                .as_ref()
-                .and_then(|env| {
-                    install
-                        .provider
-                        .message(env, &install.app_user_id)
-                        .map(|m| m.text)
-                        .or_else(|| env["event"]["text"].as_str().map(str::to_owned))
-                })
-                .unwrap_or_default();
-            let text = truncate_chars(text.trim(), TURN_MAX_CHARS);
-            if text.is_empty() {
-                return None;
-            }
-            Some(RecentDmTurn {
-                project_id: row.get("project_id"),
-                project_name: row.get("project_name"),
-                text,
-            })
-        })
-        .collect();
-    turns.reverse();
-    Ok(turns)
-}
-
 /// Checks if the user explicitly names a candidate project via unambiguous phrasing such as
 /// `"in Platform, ..."`, `"for System: ..."`, `"[Platform] ..."`, or `"... in Platform"`.
 /// Matches ONLY against `candidates` (the speaker's readable projects) and returns `None` if
@@ -575,11 +482,10 @@ fn strip_optional_project_qualifiers(rest: &str) -> Vec<&str> {
     out
 }
 
-/// Builds the state text passed to Jev for project routing.
+/// Builds the state text passed to Jev for ambient channel project routing.
 pub(crate) fn routing_state(
     message_text: &str,
     direct: bool,
-    recent_dm_turns: &[RecentDmTurn],
     candidates: &[ProjectCandidate],
 ) -> String {
     let mut sections = Vec::new();
@@ -591,16 +497,6 @@ pub(crate) fn routing_state(
     sections.push(format!(
         "A team member sent a message in {surface} and we need to route it to the right project."
     ));
-    if !recent_dm_turns.is_empty() {
-        let turns: Vec<String> = recent_dm_turns
-            .iter()
-            .map(|t| format!("- Previous DM (project \"{}\"): {}", t.project_name, t.text))
-            .collect();
-        sections.push(format!(
-            "Recent direct messages from this member (oldest first, within the last {FLAT_DM_WINDOW_MINUTES} minutes):\n{}",
-            turns.join("\n")
-        ));
-    }
     sections.push(format!(
         "New message to route:\n{}",
         truncate_chars(message_text.trim(), MESSAGE_MAX_CHARS)
@@ -672,222 +568,7 @@ pub(crate) fn fallback_project(
         .map(|c| (c.id, RouteReason::FallbackFirst))
 }
 
-/// Formats the 1-line Slack clarification when a write/create ask is ambiguous or tied.
-pub(crate) fn clarification_text(names: &[String]) -> String {
-    match names {
-        [] => "Which project should this go in? Reply with the project name.".into(),
-        [only] => format!("Which project should this go in: **{only}**? Reply with the project name."),
-        [first, second] => format!(
-            "Which project should this go in: **{first}** or **{second}**? Reply with the project name."
-        ),
-        many => {
-            let (last, head) = many.split_last().expect("non-empty slice");
-            let joined = head
-                .iter()
-                .map(|n| format!("**{n}**"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!(
-                "Which project should this go in: {joined}, or **{last}**? Reply with the project name."
-            )
-        }
-    }
-}
-
-/// A persisted pending project clarification awaiting the speaker's project choice.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PendingClarification {
-    pub conversation_id: String,
-    pub thread_id: String,
-    pub external_user_id: String,
-    pub original_text: String,
-    pub candidate_project_ids: Vec<Uuid>,
-}
-
-/// Saves or refreshes a short-lived pending clarification for `(install_id, conversation_id, thread_id)`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn save_clarification(
-    pool: &PgPool,
-    install_id: Uuid,
-    conversation_id: &str,
-    thread_id: &str,
-    external_user_id: &str,
-    original_text: &str,
-    candidate_project_ids: &[Uuid],
-) -> AppResult<()> {
-    let text = truncate_chars(original_text.trim(), 8000);
-    sqlx::query(
-        "INSERT INTO chat_project_clarifications(install_id,conversation_id,thread_id,external_user_id,original_text,candidate_project_ids,expires_at) \
-         VALUES($1,$2,$3,$4,$5,$6,now()+make_interval(mins=>$7)) \
-         ON CONFLICT (install_id,conversation_id,thread_id) DO UPDATE SET \
-           external_user_id=excluded.external_user_id, \
-           original_text=excluded.original_text, \
-           candidate_project_ids=excluded.candidate_project_ids, \
-           expires_at=excluded.expires_at, \
-           created_at=now()",
-    )
-    .bind(install_id)
-    .bind(conversation_id)
-    .bind(thread_id)
-    .bind(external_user_id)
-    .bind(&text)
-    .bind(candidate_project_ids)
-    .bind(CLARIFICATION_TTL_MINUTES)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-/// Looks up an unexpired pending clarification belonging to `external_user_id`.
-/// For channel threads and threaded DMs (`!flat_dm`), matches exact `(conversation_id, thread_id)`.
-/// For flat top-level DMs (`flat_dm`), matches the speaker's most recent unexpired clarification
-/// in that DM conversation.
-pub(crate) async fn find_pending_clarification(
-    pool: &PgPool,
-    install_id: Uuid,
-    conversation_id: &str,
-    thread_id: &str,
-    external_user_id: &str,
-    flat_dm: bool,
-) -> AppResult<Option<PendingClarification>> {
-    let row = if flat_dm {
-        sqlx::query(
-            "SELECT conversation_id, thread_id, external_user_id, original_text, candidate_project_ids \
-             FROM chat_project_clarifications \
-             WHERE install_id=$1 AND conversation_id=$2 AND external_user_id=$3 AND expires_at>now() \
-             ORDER BY created_at DESC \
-             LIMIT 1",
-        )
-        .bind(install_id)
-        .bind(conversation_id)
-        .bind(external_user_id)
-        .fetch_optional(pool)
-        .await?
-    } else {
-        sqlx::query(
-            "SELECT conversation_id, thread_id, external_user_id, original_text, candidate_project_ids \
-             FROM chat_project_clarifications \
-             WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND external_user_id=$4 AND expires_at>now()",
-        )
-        .bind(install_id)
-        .bind(conversation_id)
-        .bind(thread_id)
-        .bind(external_user_id)
-        .fetch_optional(pool)
-        .await?
-    };
-    Ok(row.map(|r| PendingClarification {
-        conversation_id: r.get("conversation_id"),
-        thread_id: r.get("thread_id"),
-        external_user_id: r.get("external_user_id"),
-        original_text: r.get("original_text"),
-        candidate_project_ids: r.get("candidate_project_ids"),
-    }))
-}
-
-/// Removes a consumed or superseded pending clarification.
-pub(crate) async fn clear_clarification(
-    pool: &PgPool,
-    install_id: Uuid,
-    conversation_id: &str,
-    thread_id: &str,
-) -> AppResult<()> {
-    sqlx::query(
-        "DELETE FROM chat_project_clarifications WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3",
-    )
-    .bind(install_id)
-    .bind(conversation_id)
-    .bind(thread_id)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-/// Deletes expired pending clarifications (called from `worker::prune_rows`).
-pub(crate) async fn prune_clarifications(pool: &PgPool) -> AppResult<()> {
-    sqlx::query("DELETE FROM chat_project_clarifications WHERE expires_at < now()")
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
-/// Matches a user's reply to a pending clarification against ONLY `candidates` (which must
-/// already be filtered to projects the speaker can read).
-///
-/// Returns `Some((candidate_idx, None))` when the reply only names a project (`"System"`,
-/// `"in Platform"`, `"the System project."`), signaling that the saved `original_text` should run.
-/// Returns `Some((candidate_idx, Some(updated_text)))` when the reply gives an explicit directive
-/// with updated ask text (`"in System, open a thread for deploys"`).
-pub(crate) fn match_clarification_reply(
-    reply_text: &str,
-    candidates: &[ProjectCandidate],
-) -> Option<(usize, Option<String>)> {
-    let trimmed = reply_text.trim();
-    if trimmed.is_empty() || candidates.is_empty() {
-        return None;
-    }
-    let normalized = trimmed
-        .trim_end_matches(|c: char| matches!(c, '.' | '!' | '?' | ',' | ':' | ' '))
-        .to_lowercase();
-
-    // 1. Bare project name or short prepositional answer -> resume saved original_text.
-    let mut bare_match: Option<(usize, usize)> = None;
-    let mut bare_tied = false;
-    for (idx, candidate) in candidates.iter().enumerate() {
-        let mut names = vec![candidate.name.trim().to_lowercase()];
-        let slug = candidate.slug.trim().to_lowercase();
-        if !slug.is_empty() && slug != names[0] {
-            names.push(slug);
-        }
-        let mut matched_len: Option<usize> = None;
-        for name in names {
-            if name.len() < 2 {
-                continue;
-            }
-            let exact_forms = [
-                name.clone(),
-                format!("in {name}"),
-                format!("for {name}"),
-                format!("under {name}"),
-                format!("project {name}"),
-                format!("the {name} project"),
-                format!("in project {name}"),
-                format!("in the {name} project"),
-                format!("for project {name}"),
-                format!("for the {name} project"),
-            ];
-            if exact_forms.iter().any(|form| normalized == *form) {
-                matched_len = Some(matched_len.map_or(name.len(), |prev| prev.max(name.len())));
-            }
-        }
-        if let Some(len) = matched_len {
-            match bare_match {
-                None => {
-                    bare_match = Some((idx, len));
-                    bare_tied = false;
-                }
-                Some((_, prev_len)) if len > prev_len => {
-                    bare_match = Some((idx, len));
-                    bare_tied = false;
-                }
-                Some((_, prev_len)) if len == prev_len => {
-                    bare_tied = true;
-                }
-                _ => {}
-            }
-        }
-    }
-    if !bare_tied
-        && let Some((idx, _)) = bare_match
-    {
-        return Some((idx, None));
-    }
-
-    // 2. Explicit directive with updated ask text (e.g. "in System, open a thread for deploys").
-    explicit_project_override(trimmed, candidates).map(|idx| (idx, Some(trimmed.to_owned())))
-}
-
-/// Pure decision combiner for Jev's project routing answers.
+/// Pure decision combiner for Jev's ambient project routing answers.
 pub(crate) fn decide_from_answers(
     answers: &Answers,
     candidates: &[ProjectCandidate],
@@ -903,10 +584,6 @@ pub(crate) fn decide_from_answers(
         };
     }
 
-    let is_write_p = match answers.get(WRITE_QUESTION) {
-        Some(Answer::YesNo(p)) if p.is_finite() => *p,
-        _ => 0.0,
-    };
     let probs: &BTreeMap<String, f64> = match answers.get(PROJECT_QUESTION) {
         Some(Answer::Choice(map)) => map,
         _ => {
@@ -933,28 +610,13 @@ pub(crate) fn decide_from_answers(
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     let (top_idx, p1) = ranked[0];
-    let (second_idx, p2) = ranked[1];
+    let (_, p2) = ranked[1];
     let margin = p1 - p2;
-    let confident = p1 >= CONFIDENCE_MIN && margin >= MARGIN_MIN;
 
-    if confident {
+    if p1 >= CONFIDENCE_MIN && margin >= MARGIN_MIN {
         return RouteOutcome::Routed {
             project_id: candidates[top_idx].id,
             reason: RouteReason::JevConfident,
-        };
-    }
-
-    if is_write_p >= WRITE_THRESHOLD {
-        let options = vec![
-            candidates[top_idx].name.clone(),
-            candidates[second_idx].name.clone(),
-        ];
-        let candidate_ids: Vec<Uuid> = candidates.iter().map(|c| c.id).collect();
-        let reply = clarification_text(&options);
-        return RouteOutcome::Clarify {
-            options,
-            candidate_ids,
-            reply,
         };
     }
 
@@ -971,223 +633,236 @@ pub(crate) fn decide_from_answers(
     }
 }
 
-/// Resolves the target project for an inbound Slack `@mention` or DM that is NOT already pinned
-/// to an existing `chat_asks` thread.
+/// Deterministic home-project rule for an inbound Slack `@mention` or DM that is not pinned to an
+/// existing `chat_asks` thread (no model call, no clarification):
+/// 0. In an external (Slack Connect) channel (`external && !direct`) with mapped projects: the
+///    channel mapping is an allow-list, not a default. If none of the mapped projects are readable
+///    by the speaker, return [`RouteOutcome::ChannelAccessDenied`] instead of falling through to
+///    an unrelated internal project; otherwise resolve strictly within the readable mapped set.
+/// 1. Explicit project named in `message_text` (matched only against `all_readable`).
+/// 2. In an internal channel (`!direct`): mapped projects in `all_readable` (one -> that one;
+///    several -> `link_home_project_id` if among them, else first by name; none -> fall through,
+///    since an internal channel mapping is a default rather than a fence).
+/// 3. `link_home_project_id` if active and readable.
+/// 4. `install_default_project_id` if active and readable.
+/// 5. First readable active project by name; none -> [`RouteOutcome::NoReadableProject`].
+pub(crate) fn resolve_home_project(
+    message_text: &str,
+    direct: bool,
+    external: bool,
+    mapped_channel_projects: &[Uuid],
+    link_home_project_id: Option<Uuid>,
+    install_default_project_id: Option<Uuid>,
+    all_readable: &[ProjectCandidate],
+) -> RouteOutcome {
+    if all_readable.is_empty() {
+        return RouteOutcome::NoReadableProject;
+    }
+
+    // 0. External (Slack Connect) channel with mapped projects: enforce mapped allow-list.
+    if external && !direct && !mapped_channel_projects.is_empty() {
+        let mapped_readable: Vec<ProjectCandidate> = all_readable
+            .iter()
+            .filter(|c| mapped_channel_projects.contains(&c.id))
+            .cloned()
+            .collect();
+        if mapped_readable.is_empty() {
+            return RouteOutcome::ChannelAccessDenied;
+        }
+        if let Some(idx) = explicit_project_override(message_text, &mapped_readable) {
+            return RouteOutcome::Routed {
+                project_id: mapped_readable[idx].id,
+                reason: RouteReason::ExplicitOverride,
+            };
+        }
+        if mapped_readable.len() == 1 {
+            return RouteOutcome::Routed {
+                project_id: mapped_readable[0].id,
+                reason: RouteReason::ChannelDirect,
+            };
+        }
+        if let Some(home_id) = link_home_project_id
+            && mapped_readable.iter().any(|c| c.id == home_id)
+        {
+            return RouteOutcome::Routed {
+                project_id: home_id,
+                reason: RouteReason::ChannelDirect,
+            };
+        }
+        return RouteOutcome::Routed {
+            project_id: mapped_readable[0].id,
+            reason: RouteReason::ChannelDirect,
+        };
+    }
+
+    // 1. Explicit project name in the message.
+    if let Some(idx) = explicit_project_override(message_text, all_readable) {
+        return RouteOutcome::Routed {
+            project_id: all_readable[idx].id,
+            reason: RouteReason::ExplicitOverride,
+        };
+    }
+
+    // 2. Channel-mapped readable projects (internal non-DM channels).
+    if !direct && !mapped_channel_projects.is_empty() {
+        let mapped_readable: Vec<&ProjectCandidate> = all_readable
+            .iter()
+            .filter(|c| mapped_channel_projects.contains(&c.id))
+            .collect();
+        if mapped_readable.len() == 1 {
+            return RouteOutcome::Routed {
+                project_id: mapped_readable[0].id,
+                reason: RouteReason::ChannelDirect,
+            };
+        }
+        if mapped_readable.len() > 1 {
+            if let Some(home_id) = link_home_project_id
+                && mapped_readable.iter().any(|c| c.id == home_id)
+            {
+                return RouteOutcome::Routed {
+                    project_id: home_id,
+                    reason: RouteReason::ChannelDirect,
+                };
+            }
+            return RouteOutcome::Routed {
+                project_id: mapped_readable[0].id,
+                reason: RouteReason::ChannelDirect,
+            };
+        }
+    }
+
+    // 3. Single readable project fast path.
+    if all_readable.len() == 1 {
+        return RouteOutcome::Routed {
+            project_id: all_readable[0].id,
+            reason: RouteReason::SingleProject,
+        };
+    }
+
+    // 4. Link's home project if active and readable.
+    if let Some(home_id) = link_home_project_id
+        && all_readable.iter().any(|c| c.id == home_id)
+    {
+        return RouteOutcome::Routed {
+            project_id: home_id,
+            reason: RouteReason::LinkHome,
+        };
+    }
+
+    // 5. Install default if active and readable, else first readable by name.
+    match fallback_project(install_default_project_id, all_readable) {
+        Some((project_id, reason)) => RouteOutcome::Routed { project_id, reason },
+        None => RouteOutcome::NoReadableProject,
+    }
+}
+
+/// Resolves the home project for an inbound Slack `@mention` or DM that is NOT already pinned to an
+/// existing `chat_asks` thread, using the deterministic fixed home-project rule (zero model calls).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_for_message(
     state: &AppState,
     install: &Install,
     actor_id: Uuid,
     org_id: Uuid,
+    link_home_project_id: Option<Uuid>,
+    external: bool,
     message: &Message,
-    event_id: &str,
 ) -> AppResult<RouteOutcome> {
-    resolve_for_message_with(
-        state,
-        install,
-        actor_id,
-        org_id,
-        message,
-        event_id,
-        |prompt_state, questions, attribution| {
-            call_jev(state, org_id, install.project_id, prompt_state, questions, attribution)
-        },
-    )
-    .await
-}
-
-/// Same as [`resolve_for_message`], with an injectable Jev runner for deterministic testing.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn resolve_for_message_with<F, Fut>(
-    state: &AppState,
-    install: &Install,
-    actor_id: Uuid,
-    org_id: Uuid,
-    message: &Message,
-    event_id: &str,
-    jev_runner: F,
-) -> AppResult<RouteOutcome>
-where
-    F: FnOnce(String, Vec<Question>, Value) -> Fut,
-    Fut: Future<Output = Result<JevCallResult, JevCallError>>,
-{
-    let all_readable = readable_candidates(state, actor_id, org_id, None).await?;
-    // 1. Channel-first routing (deterministic, 0 latency) for non-DM channels. A project the
-    //    speaker names explicitly wins over the channel's link: the channel is a default, not a
-    //    fence, and the name is matched only against projects the speaker can read.
-    let (candidates, from_channel_mapping) = if !message.direct {
-        let mapped =
-            mapped_projects_for_channel(&state.pool, install.id, org_id, &message.conversation)
-                .await?;
-        if !mapped.is_empty() {
-            if let Some(idx) = explicit_project_override(&message.text, &all_readable) {
-                return Ok(RouteOutcome::Routed {
-                    project_id: all_readable[idx].id,
-                    reason: RouteReason::ExplicitOverride,
-                });
-            }
-            let readable: Vec<ProjectCandidate> = all_readable
-                .into_iter()
-                .filter(|candidate| mapped.contains(&candidate.id))
-                .collect();
-            if readable.is_empty() {
-                return Ok(RouteOutcome::ChannelAccessDenied);
-            }
-            if readable.len() == 1 {
-                return Ok(RouteOutcome::Routed {
-                    project_id: readable[0].id,
-                    reason: RouteReason::ChannelDirect,
-                });
-            }
-            (readable, true)
-        } else {
-            (all_readable, false)
-        }
-    } else {
-        (all_readable, false)
-    };
-
-    if candidates.is_empty() {
-        return Ok(RouteOutcome::NoReadableProject);
-    }
-
-    // 2. 1-project fast path (0 ms, 0 tokens).
-    if candidates.len() == 1 {
-        return Ok(RouteOutcome::Routed {
-            project_id: candidates[0].id,
-            reason: RouteReason::SingleProject,
-        });
-    }
-
-    // 3. Explicit user override (e.g. "in Platform, ...").
-    if let Some(idx) = explicit_project_override(&message.text, &candidates) {
-        return Ok(RouteOutcome::Routed {
-            project_id: candidates[idx].id,
-            reason: RouteReason::ExplicitOverride,
-        });
-    }
-
-    // 4. Flat-DM short-window context for unthreaded top-level DM messages.
-    let recent_dm_turns = if message.direct && !message.in_thread {
-        let readable_ids: Vec<Uuid> = candidates.iter().map(|c| c.id).collect();
-        recent_flat_dm_turns(
-            &state.pool,
-            install,
-            &message.conversation,
-            &message.user,
-            &readable_ids,
-        )
-        .await?
+    let all_readable = readable_rows(state, actor_id, org_id, None).await?;
+    let mapped = if !message.direct {
+        mapped_projects_for_channel(&state.pool, install.id, org_id, &message.conversation).await?
     } else {
         Vec::new()
     };
+    Ok(resolve_home_project(
+        &message.text,
+        message.direct,
+        external,
+        &mapped,
+        link_home_project_id,
+        install.project_id,
+        &all_readable,
+    ))
+}
 
-    // 5. Call Jev through the shared model broker.
-    let prompt_state = routing_state(&message.text, message.direct, &recent_dm_turns, &candidates);
-    let questions = routing_questions(&candidates);
-    let attribution = json!({
-        "organization": org_id,
-        "project": install.project_id,
-        "channel": message.conversation,
-        "tier": "project_routing",
-    });
-
-    let started = Instant::now();
-    let result = jev_runner(prompt_state.clone(), questions, attribution).await;
-    let latency_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
-
-    let mut detail = json!({
-        "channel_mapped": from_channel_mapping,
-        "candidate_count": candidates.len(),
-        "recent_dm_turns": recent_dm_turns.len(),
-    });
-
-    let (outcome_label, route_outcome, provider_name, model_name, input_tokens, cost_usd, failure) =
-        match result {
-            Ok(call) => {
-                let mut named = Some((call.provider.clone(), call.model.clone()));
-                super::ambient::billed(&mut named, &mut detail, &call.decision);
-                let (prov, modl) = named.unwrap_or_default();
-                detail["answers"] = super::ambient::decide::answers_json(&call.decision.answers);
-                let route = decide_from_answers(&call.decision.answers, &candidates, install.project_id);
-                match &route {
-                    RouteOutcome::Routed { project_id, reason } => {
-                        detail["chosen_project_id"] = json!(project_id);
-                        detail["reason"] = json!(reason.as_str());
-                    }
-                    RouteOutcome::Clarify { options, .. } => {
-                        detail["clarify_options"] = json!(options);
-                    }
-                    _ => {}
-                }
-                (
-                    "decided",
-                    route,
-                    prov,
-                    modl,
-                    call.decision.input_tokens,
-                    call.decision.cost_usd,
-                    None,
-                )
-            }
-            Err(err) => {
-                tracing::warn!(
-                    install = %install.id,
-                    error = %err.message,
-                    "project routing Jev call failed; using fallback project"
-                );
-                let fallback = match fallback_project(install.project_id, &candidates) {
-                    Some((project_id, reason)) => {
-                        detail["chosen_project_id"] = json!(project_id);
-                        detail["reason"] = json!(reason.as_str());
-                        RouteOutcome::Routed { project_id, reason }
-                    }
-                    None => RouteOutcome::NoReadableProject,
-                };
-                (
-                    "failed",
-                    fallback,
-                    err.provider.unwrap_or_default(),
-                    err.model.unwrap_or_default(),
-                    None,
-                    None,
-                    Some(truncate_chars(&err.message, 500)),
-                )
-            }
-        };
-
-    let chosen_project = match &route_outcome {
-        RouteOutcome::Routed { project_id, .. } => Some(*project_id),
-        _ => install.project_id,
-    };
-    let should_engage = matches!(route_outcome, RouteOutcome::Routed { .. });
-    let excerpt = truncate_chars(&prompt_state, 8000);
-    if let Err(error) = sqlx::query(
-        "INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,outcome,should_engage,suggested_mode,posted,provider,model,latency_ms,input_tokens,detail,excerpt,failure,project_id,cost_usd) \
-         VALUES($1,$2,$3,$4,$5,'project_routing',$6,$7,NULL,false,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT DO NOTHING",
-    )
-    .bind(Uuid::new_v4())
-    .bind(install.id)
-    .bind(&message.conversation)
-    .bind(&message.thread)
-    .bind(event_id)
-    .bind(outcome_label)
-    .bind(should_engage)
-    .bind(&provider_name)
-    .bind(&model_name)
-    .bind(latency_ms)
-    .bind(input_tokens)
-    .bind(&detail)
-    .bind(&excerpt)
-    .bind(&failure)
-    .bind(chosen_project)
-    .bind(cost_usd)
-    .execute(&state.pool)
-    .await
-    {
-        tracing::warn!(install = %install.id, %event_id, %error, "project routing decision not recorded");
+/// Formats the subtle Slack reply footer from the projects cited during a turn (home project first,
+/// then alphabetically by name, at most [`FOOTER_MAX_PROJECTS`] names then `+N`). Falls back to
+/// `home_name` when no resources were cited in `intelligence_context_sources`.
+pub(crate) fn format_project_cue(
+    home_project_id: Uuid,
+    cited: &[(Uuid, String)],
+    home_name: Option<&str>,
+) -> Option<String> {
+    let mut unique: Vec<(Uuid, String)> = Vec::new();
+    for (id, name) in cited {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || unique.iter().any(|(seen, _)| seen == id) {
+            continue;
+        }
+        unique.push((*id, trimmed.to_owned()));
     }
+    if unique.is_empty() {
+        return home_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|name| format!("Project: {name}"));
+    }
+    unique.sort_by(|a, b| {
+        let a_home = a.0 == home_project_id;
+        let b_home = b.0 == home_project_id;
+        b_home
+            .cmp(&a_home)
+            .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    if unique.len() == 1 {
+        return Some(format!("Project: {}", unique[0].1));
+    }
+    let shown: Vec<&str> = unique
+        .iter()
+        .take(FOOTER_MAX_PROJECTS)
+        .map(|(_, name)| name.as_str())
+        .collect();
+    if unique.len() > FOOTER_MAX_PROJECTS {
+        let extra = unique.len() - FOOTER_MAX_PROJECTS;
+        Some(format!("Projects: {} +{extra}", shown.join(", ")))
+    } else {
+        Some(format!("Projects: {}", shown.join(", ")))
+    }
+}
 
-    Ok(route_outcome)
+/// Computes the Slack reply footer cue for a completed turn in a multi-project organization:
+/// distinct projects from `intelligence_context_sources` observed at or after `turn_started_at`.
+/// Returns `Ok(None)` for single-project organizations.
+pub(crate) async fn cited_project_cue(
+    pool: &PgPool,
+    org_id: Uuid,
+    conversation_id: Uuid,
+    home_project_id: Uuid,
+    turn_started_at: DateTime<Utc>,
+) -> AppResult<Option<String>> {
+    if !multi_project_org(pool, org_id).await? {
+        return Ok(None);
+    }
+    let rows = sqlx::query(
+        "SELECT DISTINCT p.id, p.name          FROM intelligence_context_sources s          JOIN resources r ON r.id = s.source_id          JOIN projects p ON p.id = r.project_id          WHERE s.org_id = $1            AND s.conversation_id = $2            AND s.observed_at >= $3          ORDER BY p.name, p.id",
+    )
+    .bind(org_id)
+    .bind(conversation_id)
+    .bind(turn_started_at)
+    .fetch_all(pool)
+    .await?;
+    let cited: Vec<(Uuid, String)> = rows
+        .into_iter()
+        .map(|r| (r.get("id"), r.get("name")))
+        .collect();
+    let home_name = if cited.is_empty() {
+        project_name(pool, home_project_id).await?
+    } else {
+        None
+    };
+    Ok(format_project_cue(home_project_id, &cited, home_name.as_deref()))
 }
 
 /// Resolves the target project for an ambient channel burst:
@@ -1221,7 +896,7 @@ pub(crate) async fn resolve_for_ambient(
     if let Some(idx) = explicit_project_override(burst_text, &candidates) {
         return Ok(Some(candidates[idx].id));
     }
-    let prompt_state = routing_state(burst_text, false, &[], &candidates);
+    let prompt_state = routing_state(burst_text, false, &candidates);
     let questions = routing_questions(&candidates);
     let attribution = json!({
         "organization": org_id,
@@ -1255,16 +930,12 @@ pub(crate) async fn resolve_for_ambient(
     }
 }
 
-pub(crate) struct JevCallResult {
-    pub provider: String,
-    pub model: String,
-    pub decision: provider::Decision,
+struct JevCallResult {
+    decision: provider::Decision,
 }
 
-pub(crate) struct JevCallError {
-    pub provider: Option<String>,
-    pub model: Option<String>,
-    pub message: String,
+struct JevCallError {
+    message: String,
 }
 
 async fn call_jev(
@@ -1278,12 +949,8 @@ async fn call_jev(
     let resolved = settings::resolve(&state.pool, org_id, default_project_id)
         .await
         .map_err(|f| JevCallError {
-            provider: f.provider,
-            model: f.model,
             message: f.message,
         })?;
-    let provider_name = resolved.provider.kind().as_str().to_owned();
-    let model_name = resolved.provider.model().to_owned();
     let decision = provider::decide(
         resolved.provider.as_ref(),
         resolved.key.as_ref().map(|k| k.as_str()),
@@ -1292,16 +959,8 @@ async fn call_jev(
         attribution,
     )
     .await
-    .map_err(|message| JevCallError {
-        provider: Some(provider_name.clone()),
-        model: Some(model_name.clone()),
-        message,
-    })?;
-    Ok(JevCallResult {
-        provider: provider_name,
-        model: model_name,
-        decision,
-    })
+    .map_err(|message| JevCallError { message })?;
+    Ok(JevCallResult { decision })
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -1414,72 +1073,280 @@ mod tests {
     }
 
     #[test]
-    fn match_clarification_reply_handles_bare_names_and_updated_asks() {
-        let candidates = vec![
-            candidate("System", "system", None, &[]),
-            candidate("Platform", "platform", None, &[]),
-        ];
-        assert_eq!(match_clarification_reply("System", &candidates), Some((0, None)));
-        assert_eq!(match_clarification_reply("platform.", &candidates), Some((1, None)));
-        assert_eq!(match_clarification_reply("in Platform!", &candidates), Some((1, None)));
+    fn resolve_home_project_follows_fixed_rule_table() {
+        let alpha = candidate("Alpha", "alpha", None, &[]);
+        let beta = candidate("Beta", "beta", None, &[]);
+        let gamma = candidate("Gamma", "gamma", None, &[]);
+        let all = vec![alpha.clone(), beta.clone(), gamma.clone()];
+
+        // 0. No readable projects.
         assert_eq!(
-            match_clarification_reply("in System, open a thread for deploys", &candidates),
-            Some((0, Some("in System, open a thread for deploys".into())))
+            resolve_home_project("hi", true, false, &[], Some(alpha.id), Some(beta.id), &[]),
+            RouteOutcome::NoReadableProject
         );
-        assert_eq!(match_clarification_reply("never mind, check billing", &candidates), None);
+
+        // 1. Explicit named project wins over channel mapping and link home on internal channels.
+        assert_eq!(
+            resolve_home_project(
+                "in Gamma, check deploys",
+                false,
+                false,
+                &[alpha.id],
+                Some(beta.id),
+                Some(alpha.id),
+                &all,
+            ),
+            RouteOutcome::Routed {
+                project_id: gamma.id,
+                reason: RouteReason::ExplicitOverride,
+            }
+        );
+
+        // 2a. Channel mapped to one readable project -> that project.
+        assert_eq!(
+            resolve_home_project(
+                "what changed?",
+                false,
+                false,
+                &[beta.id],
+                Some(gamma.id),
+                Some(alpha.id),
+                &all,
+            ),
+            RouteOutcome::Routed {
+                project_id: beta.id,
+                reason: RouteReason::ChannelDirect,
+            }
+        );
+
+        // 2b. Channel mapped to several readable projects -> link home if among them.
+        assert_eq!(
+            resolve_home_project(
+                "what changed?",
+                false,
+                false,
+                &[alpha.id, gamma.id],
+                Some(gamma.id),
+                Some(alpha.id),
+                &all,
+            ),
+            RouteOutcome::Routed {
+                project_id: gamma.id,
+                reason: RouteReason::ChannelDirect,
+            }
+        );
+
+        // 2c. Channel mapped to several readable projects, link home NOT among them -> first by name.
+        assert_eq!(
+            resolve_home_project(
+                "what changed?",
+                false,
+                false,
+                &[beta.id, gamma.id],
+                Some(alpha.id),
+                Some(gamma.id),
+                &all,
+            ),
+            RouteOutcome::Routed {
+                project_id: beta.id,
+                reason: RouteReason::ChannelDirect,
+            }
+        );
+
+        // 2d. Internal channel mapped only to unreadable project -> falls through to link home (default, not fence).
+        let secret = Uuid::new_v4();
+        assert_eq!(
+            resolve_home_project(
+                "what changed?",
+                false,
+                false,
+                &[secret],
+                Some(gamma.id),
+                Some(beta.id),
+                &all,
+            ),
+            RouteOutcome::Routed {
+                project_id: gamma.id,
+                reason: RouteReason::LinkHome,
+            }
+        );
+
+        // 2e. External (Slack Connect) channel mapped only to unreadable project -> ChannelAccessDenied
+        // (even when the speaker can read other projects or names an unmapped internal project).
+        assert_eq!(
+            resolve_home_project(
+                "what changed?",
+                false,
+                true,
+                &[secret],
+                Some(gamma.id),
+                Some(beta.id),
+                &all,
+            ),
+            RouteOutcome::ChannelAccessDenied
+        );
+        assert_eq!(
+            resolve_home_project(
+                "in Gamma, what changed?",
+                false,
+                true,
+                &[secret],
+                Some(gamma.id),
+                Some(beta.id),
+                &all,
+            ),
+            RouteOutcome::ChannelAccessDenied
+        );
+
+        // 2f. External channel mapped to a readable project stays fenced to mapped projects even if
+        // the speaker names an unmapped internal project.
+        assert_eq!(
+            resolve_home_project(
+                "in Gamma, what changed?",
+                false,
+                true,
+                &[beta.id],
+                Some(gamma.id),
+                Some(alpha.id),
+                &all,
+            ),
+            RouteOutcome::Routed {
+                project_id: beta.id,
+                reason: RouteReason::ChannelDirect,
+            }
+        );
+
+        // 3. Single readable project fast path.
+        assert_eq!(
+            resolve_home_project("hi", true, false, &[], None, None, std::slice::from_ref(&beta)),
+            RouteOutcome::Routed {
+                project_id: beta.id,
+                reason: RouteReason::SingleProject,
+            }
+        );
+
+        // 4. DM / unmapped channel -> link home if readable.
+        assert_eq!(
+            resolve_home_project("hi", true, false, &[], Some(gamma.id), Some(beta.id), &all),
+            RouteOutcome::Routed {
+                project_id: gamma.id,
+                reason: RouteReason::LinkHome,
+            }
+        );
+
+        // 5. Link home unreadable -> install default if readable.
+        assert_eq!(
+            resolve_home_project("hi", true, false, &[], Some(secret), Some(beta.id), &all),
+            RouteOutcome::Routed {
+                project_id: beta.id,
+                reason: RouteReason::FallbackDefault,
+            }
+        );
+
+        // 6. Both link home and install default unreadable -> first readable by name.
+        assert_eq!(
+            resolve_home_project("hi", true, false, &[], Some(secret), Some(secret), &all),
+            RouteOutcome::Routed {
+                project_id: alpha.id,
+                reason: RouteReason::FallbackFirst,
+            }
+        );
     }
 
     #[test]
-    fn decide_from_answers_clarifies_on_low_confidence_or_tied_write_but_falls_back_on_read() {
+    fn format_project_cue_handles_single_multiple_overflow_and_fallback() {
+        let system = Uuid::new_v4();
+        let platform = Uuid::new_v4();
+        let billing = Uuid::new_v4();
+        let docs = Uuid::new_v4();
+        let infra = Uuid::new_v4();
+        let mobile = Uuid::new_v4();
+
+        // Empty cited falls back to home_name, or None when absent.
+        assert_eq!(format_project_cue(system, &[], None), None);
+        assert_eq!(
+            format_project_cue(system, &[], Some("System")),
+            Some("Project: System".into())
+        );
+
+        // Single cited project (even if not home).
+        assert_eq!(
+            format_project_cue(system, &[(platform, "Platform".into())], Some("System")),
+            Some("Project: Platform".into())
+        );
+
+        // Multiple cited projects: home first, then alphabetical, deduplicated.
+        assert_eq!(
+            format_project_cue(
+                system,
+                &[
+                    (platform, "Platform".into()),
+                    (billing, "Billing".into()),
+                    (system, "System".into()),
+                    (platform, "Platform".into()),
+                ],
+                Some("System"),
+            ),
+            Some("Projects: System, Billing, Platform".into())
+        );
+
+        // More than 4 cited projects: first 4 then +N.
+        assert_eq!(
+            format_project_cue(
+                system,
+                &[
+                    (mobile, "Mobile".into()),
+                    (infra, "Infra".into()),
+                    (docs, "Docs".into()),
+                    (platform, "Platform".into()),
+                    (billing, "Billing".into()),
+                    (system, "System".into()),
+                ],
+                Some("System"),
+            ),
+            Some("Projects: System, Billing, Docs, Infra +2".into())
+        );
+    }
+
+    #[test]
+    fn decide_from_answers_picks_confident_best_guess_or_fallback() {
         let c0 = candidate("System", "system", Some("Core studio"), &["gethamster/oss-system"]);
         let c1 = candidate("Platform", "platform", Some("Infra"), &["gethamster/platform"]);
         let candidates = vec![c0.clone(), c1.clone()];
 
-        // Confident write -> routes directly.
-        let confident_write = choice_answers(&[("p0", 0.12), ("p1", 0.88)], 0.90);
+        let confident = choice_answers(&[("p0", 0.12), ("p1", 0.88)], 0.90);
         assert_eq!(
-            decide_from_answers(&confident_write, &candidates, Some(c0.id)),
+            decide_from_answers(&confident, &candidates, Some(c0.id)),
             RouteOutcome::Routed {
                 project_id: c1.id,
                 reason: RouteReason::JevConfident,
             }
         );
 
-        // Tied write -> 1-line clarification.
-        let tied_write = choice_answers(&[("p0", 0.52), ("p1", 0.48)], 0.85);
+        // Tied -> falls back to default_project_id if readable, never clarifies.
+        let tied = choice_answers(&[("p0", 0.51), ("p1", 0.49)], 0.85);
         assert_eq!(
-            decide_from_answers(&tied_write, &candidates, Some(c0.id)),
-            RouteOutcome::Clarify {
-                options: vec!["System".into(), "Platform".into()],
-                candidate_ids: vec![c0.id, c1.id],
-                reply: "Which project should this go in: **System** or **Platform**? Reply with the project name.".into(),
-            }
-        );
-
-        // Tied read -> falls back to default_project_id if readable.
-        let tied_read = choice_answers(&[("p0", 0.51), ("p1", 0.49)], 0.15);
-        assert_eq!(
-            decide_from_answers(&tied_read, &candidates, Some(c1.id)),
+            decide_from_answers(&tied, &candidates, Some(c1.id)),
             RouteOutcome::Routed {
                 project_id: c1.id,
                 reason: RouteReason::FallbackDefault,
             }
         );
 
-        // Tied read with archived/unreadable default -> falls back to first readable candidate.
+        // Tied with archived/unreadable default -> falls back to first readable candidate.
         let archived_default = Uuid::new_v4();
         assert_eq!(
-            decide_from_answers(&tied_read, &candidates, Some(archived_default)),
+            decide_from_answers(&tied, &candidates, Some(archived_default)),
             RouteOutcome::Routed {
                 project_id: c0.id,
                 reason: RouteReason::FallbackFirst,
             }
         );
 
-        // Ambiguous-but-leaning read (0.55 vs 0.45) -> best guess.
-        let leaning_read = choice_answers(&[("p0", 0.45), ("p1", 0.55)], 0.10);
+        // Ambiguous-but-leaning (0.55 vs 0.45) -> best guess.
+        let leaning = choice_answers(&[("p0", 0.45), ("p1", 0.55)], 0.10);
         assert_eq!(
-            decide_from_answers(&leaning_read, &candidates, Some(c0.id)),
+            decide_from_answers(&leaning, &candidates, Some(c0.id)),
             RouteOutcome::Routed {
                 project_id: c1.id,
                 reason: RouteReason::JevBestGuess,
@@ -1488,7 +1355,7 @@ mod tests {
     }
 
     #[test]
-    fn routing_state_includes_rich_context_and_recent_dm_turns() {
+    fn routing_state_includes_rich_context() {
         let c0 = candidate(
             "System",
             "system",
@@ -1501,13 +1368,7 @@ mod tests {
             Some("Cloud infra"),
             &["gethamster/oss-sre"],
         );
-        let turns = vec![RecentDmTurn {
-            project_id: c1.id,
-            project_name: "Platform".into(),
-            text: "How is the egress proxy rollout going?".into(),
-        }];
-        let state = routing_state("yes, check staging too", true, &turns, &[c0, c1]);
-        assert!(state.contains("Previous DM (project \"Platform\"): How is the egress proxy rollout going?"));
+        let state = routing_state("yes, check staging too", false, &[c0, c1]);
         assert!(state.contains("[p0] System — Description: Studio and agent harness — Repositories: gethamster/oss-system"));
         assert!(state.contains("[p1] Platform — Description: Cloud infra — Repositories: gethamster/oss-sre"));
     }
@@ -1519,34 +1380,37 @@ mod tests {
             "single-project reply without images uses plain text"
         );
         let blocks =
-            crate::chat::slack::ask_reply_blocks("All green.", &[], None, Some("Platform"))
-            .expect("multi-project reply builds blocks");
+            crate::chat::slack::ask_reply_blocks("All green.", &[], None, Some("Project: Platform"))
+                .expect("multi-project reply builds blocks");
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0]["type"], "markdown");
         assert_eq!(blocks[0]["text"], "All green.");
         assert_eq!(blocks[1]["type"], "context");
         assert_eq!(blocks[1]["elements"][0]["text"], "Project: Platform");
+
+        let multi = crate::chat::slack::ask_reply_blocks(
+            "All green.",
+            &[],
+            None,
+            Some("Projects: System, Platform"),
+        )
+        .expect("multi-project cited cue builds blocks");
+        assert_eq!(multi[1]["elements"][0]["text"], "Projects: System, Platform");
     }
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn postgres_multi_project_slack_routing_covers_all_paths() -> anyhow::Result<()> {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-
-        studio_db::test_util::isolated("slack_auto_project_routing", |pool| async move {
+    async fn postgres_multi_project_slack_home_rule_and_cited_footer() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("slack_home_rule_and_footer", |pool| async move {
             let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
 
-            // Create org admin (owns all projects) and a regular member with scoped read access.
             let admin = Uuid::new_v4();
             let member = Uuid::new_v4();
-            let single_reader = Uuid::new_v4();
+            let nobody = Uuid::new_v4();
             for (id, name) in [
                 (admin, "Admin User"),
                 (member, "Scoped Member"),
-                (single_reader, "Single Project Reader"),
+                (nobody, "No Access User"),
             ] {
                 sqlx::query("INSERT INTO users(id,name,email) VALUES($1,$2,$3)")
                     .bind(id)
@@ -1556,7 +1420,7 @@ mod tests {
                     .await?;
             }
             let org = state.authz.bootstrap_org(admin).await?;
-            for id in [member, single_reader] {
+            for id in [member, nobody] {
                 sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
                     .bind(org)
                     .bind(id)
@@ -1570,8 +1434,6 @@ mod tests {
                 creator: Uuid,
                 name: &str,
                 slug: &str,
-                desc: &str,
-                repo: &str,
             ) -> anyhow::Result<Uuid> {
                 let id = Uuid::new_v4();
                 sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
@@ -1582,657 +1444,213 @@ mod tests {
                     .execute(pool)
                     .await?;
                 sqlx::query(
-                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
-                     VALUES($1,$2,$1,$2,'project',$3,$4)",
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id)                      VALUES($1,$2,$1,$2,'project','{}'::jsonb,$3)",
                 )
                 .bind(id)
                 .bind(org)
-                .bind(json!({"description": desc}))
                 .bind(creator)
-                .execute(pool)
-                .await?;
-                let repo_id = Uuid::new_v4();
-                sqlx::query(
-                    "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) \
-                     VALUES($1,'routing-test','our-git','token',$2,'organization',$3,'Our Git',$4,'default','active')",
-                )
-                .bind(repo_id)
-                .bind(format!("source-{repo_id}"))
-                .bind(org)
-                .bind(format!("our-git-{repo_id}"))
-                .execute(pool)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) \
-                     VALUES($1,$2,$3,'main',true)",
-                )
-                .bind(repo_id)
-                .bind(id)
-                .bind(repo)
                 .execute(pool)
                 .await?;
                 Ok(id)
             }
 
-            let system = create_project(
-                &pool,
-                org,
-                admin,
-                "System",
-                "system",
-                "Core Studio and agent harness",
-                "gethamster/oss-system",
-            )
-            .await?;
-            let platform = create_project(
-                &pool,
-                org,
-                admin,
-                "Platform",
-                "platform",
-                "Cloud infra and egress proxies",
-                "gethamster/oss-sre",
-            )
-            .await?;
-            let billing = create_project(
-                &pool,
-                org,
-                admin,
-                "Billing",
-                "billing",
-                "Credits and Stripe invoicing",
-                "gethamster/oss-billing",
-            )
-            .await?;
-            let restricted = create_project(
-                &pool,
-                org,
-                admin,
-                "Secret Security",
-                "secret-security",
-                "Confidential incident response",
-                "gethamster/secret-sec",
-            )
-            .await?;
+            let platform = create_project(&pool, org, admin, "Platform", "platform").await?;
+            let secret = create_project(&pool, org, admin, "Secret", "secret").await?;
+            let system = create_project(&pool, org, admin, "System", "system").await?;
 
-            // Grant `member` read access to System, Platform, Billing (NOT Secret Security).
-            for proj in [system, platform, billing] {
+            // Grant member read on Platform and System only (NOT Secret).
+            let reader_role: Uuid = sqlx::query_scalar(
+                "SELECT id FROM authz_roles WHERE org_id=$1 AND name='Read only' LIMIT 1",
+            )
+            .bind(org)
+            .fetch_one(&pool)
+            .await?;
+            for project_id in [platform, system] {
                 sqlx::query(
-                    "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) \
-                     SELECT $1,$2,$3,'user',$4,id,'allow','explicit' \
-                     FROM authz_roles WHERE org_id=$2 AND name='Contributor'",
+                    "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+                     VALUES($1,$2,$3,'user',$4,$5,'allow')",
                 )
                 .bind(Uuid::new_v4())
                 .bind(org)
-                .bind(proj)
+                .bind(project_id)
                 .bind(member)
+                .bind(reader_role)
                 .execute(&pool)
                 .await?;
             }
-            // Grant `single_reader` read access ONLY to Platform.
-            sqlx::query(
-                "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) \
-                 SELECT $1,$2,$3,'user',$4,id,'allow','explicit' \
-                 FROM authz_roles WHERE org_id=$2 AND name='Contributor'",
-            )
-            .bind(Uuid::new_v4())
-            .bind(org)
-            .bind(platform)
-            .bind(single_reader)
-            .execute(&pool)
-            .await?;
+            sqlx::query("UPDATE organizations SET auth_revision = auth_revision + 1 WHERE id = $1")
+                .bind(org)
+                .execute(&pool)
+                .await?;
 
-            // Install Slack with default thread_list_channel = C_SHARED (System + Billing inherit it),
-            // Platform overridden to C_PLAT, Secret Security overridden to C_SECRET.
             let install_id = Uuid::new_v4();
             sqlx::query(
-                "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) \
-                 VALUES($1,$2,'slack','T1','UBOT','token-ref',9,$3,'C_SHARED')",
+                "INSERT INTO chat_installs(id,org_id,project_id,provider,workspace_id,app_user_id,token_reference,app_version,thread_list_channel) \
+                 VALUES($1,$2,$3,'slack','T1','UAPP','token-ref',9,'C_DEFAULT')",
             )
             .bind(install_id)
             .bind(org)
             .bind(system)
             .execute(&pool)
             .await?;
-            for (proj, ch) in [(platform, "C_PLAT"), (restricted, "C_SECRET")] {
-                sqlx::query(
-                    "INSERT INTO slack_thread_list_project_channels(install_id,project_id,channel_id) \
-                     VALUES($1,$2,$3)",
-                )
-                .bind(install_id)
-                .bind(proj)
-                .bind(ch)
-                .execute(&pool)
-                .await?;
-            }
+
+            // Map C_PLATFORM -> Platform, C_SECRET -> Secret, C_SHARED -> Platform + System.
+            sqlx::query(
+                "INSERT INTO slack_thread_list_project_channels(install_id,project_id,channel_id)                  VALUES($1,$2,'C_PLATFORM'),($1,$3,'C_SECRET')",
+            )
+            .bind(install_id)
+            .bind(platform)
+            .bind(secret)
+            .execute(&pool)
+            .await?;
 
             let install = Install {
                 id: install_id,
-                provider: crate::chat::Provider::Slack,
-                app_user_id: "UBOT".into(),
-                token: "xoxb-test".into(),
                 project_id: Some(system),
-                app_version: 9,
+                provider: crate::chat::Provider::Slack,
+                app_user_id: "UAPP".into(),
+                token: String::new(),
+                app_version: 2,
             };
 
-            let msg = |conv: &str, thread: &str, in_thread: bool, direct: bool, text: &str| {
-                Message {
-                    user: "UMEMBER".into(),
-                    conversation: conv.into(),
-                    thread: thread.into(),
-                    in_thread,
-                    text: text.into(),
-                    direct,
-                    mention: !direct,
-                    mentions_other: false,
-                    files: Vec::new(),
-                }
+            let msg = |conv: &str, direct: bool, text: &str| Message {
+                conversation: conv.into(),
+                thread: "1.1".into(),
+                in_thread: false,
+                user: "UMEMBER".into(),
+                text: text.into(),
+                direct,
+                mention: !direct,
+                mentions_other: false,
+                files: vec![],
             };
 
-            // 1. Channel-first routing: C_PLAT maps ONLY to Platform -> 0 Jev calls!
-            let calls = Arc::new(AtomicUsize::new(0));
-            let c1 = calls.clone();
-            let outcome = resolve_for_message_with(
-                &state,
-                &install,
-                member,
-                org,
-                &msg("C_PLAT", "1.1", false, false, "why is staging slow?"),
-                "ev-chan-direct",
-                move |_, _, _| {
-                    c1.fetch_add(1, Ordering::SeqCst);
-                    async { unreachable!("Jev must not be called for 1-project channel") }
-                },
-            )
-            .await?;
+            // 1. Channel mapped to Platform -> Platform.
             assert_eq!(
-                outcome,
-                RouteOutcome::Routed {
-                    project_id: platform,
-                    reason: RouteReason::ChannelDirect,
-                }
-            );
-            assert_eq!(calls.load(Ordering::SeqCst), 0);
-
-            // 1b. A project the speaker names wins over the channel's link, 0 Jev calls. A name
-            //     the speaker cannot read is not recognised: the channel's project stays.
-            let outcome = resolve_for_message_with(
-                &state,
-                &install,
-                member,
-                org,
-                &msg("C_PLAT", "1.11", false, false, "fix the invoice email, this lives in the billing project"),
-                "ev-chan-named",
-                |_, _, _| async { unreachable!("Jev must not be called for a named project") },
-            )
-            .await?;
-            assert_eq!(
-                outcome,
-                RouteOutcome::Routed {
-                    project_id: billing,
-                    reason: RouteReason::ExplicitOverride,
-                }
-            );
-            let outcome = resolve_for_message_with(
-                &state,
-                &install,
-                member,
-                org,
-                &msg("C_PLAT", "1.12", false, false, "open the incident in secret security"),
-                "ev-chan-named-unreadable",
-                |_, _, _| async { unreachable!("Jev must not be called for 1-project channel") },
-            )
-            .await?;
-            assert_eq!(
-                outcome,
-                RouteOutcome::Routed {
-                    project_id: platform,
-                    reason: RouteReason::ChannelDirect,
-                }
-            );
-            assert_eq!(
-                named_project(&state, member, org, "this lives in the billing project").await?,
-                Some(billing)
-            );
-            assert_eq!(
-                named_project(&state, member, org, "this lives in the secret security project").await?,
-                None
+                resolve_for_message(&state, &install, member, org, Some(system), false, &msg("C_PLATFORM", false, "status?")).await?,
+                RouteOutcome::Routed { project_id: platform, reason: RouteReason::ChannelDirect }
             );
 
-            // 2. Permission boundary on channel: C_SECRET maps ONLY to Secret Security -> denied, 0 Jev calls!
-            let c2 = calls.clone();
-            let outcome = resolve_for_message_with(
-                &state,
-                &install,
-                member,
-                org,
-                &msg("C_SECRET", "1.2", false, false, "what happened?"),
-                "ev-chan-denied",
-                move |_, _, _| {
-                    c2.fetch_add(1, Ordering::SeqCst);
-                    async { unreachable!("Jev must not be called for denied channel") }
-                },
-            )
-            .await?;
-            assert_eq!(outcome, RouteOutcome::ChannelAccessDenied);
-            assert_eq!(calls.load(Ordering::SeqCst), 0);
-
-            // Billing works on invoice emails in a shared thread and on a private one; only the
-            // shared thread's title reaches the routing model.
-            for (title, private) in [("Invoice email layout", false), ("Private pricing talks", true)] {
-                let thread = Uuid::new_v4();
-                sqlx::query(
-                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,data,creator_id) \
-                     VALUES($1,$2,$3,$3,'thread',$4,'{}',$5)",
-                )
-                .bind(thread)
-                .bind(org)
-                .bind(billing)
-                .bind(private)
-                .bind(admin)
-                .execute(&pool)
-                .await?;
-                sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,'')")
-                    .bind(thread)
-                    .bind(title)
-                    .execute(&pool)
-                    .await?;
-            }
-
-            // 3. Shared channel (C_SHARED has Billing + System, NOT Platform or Secret Security):
-            //    Jev is called narrowed to ONLY [Billing, System]!
-            let c3 = calls.clone();
-            let seen_prompt = Arc::new(std::sync::Mutex::new(String::new()));
-            let sp = seen_prompt.clone();
-            let outcome = resolve_for_message_with(
-                &state,
-                &install,
-                member,
-                org,
-                &msg("C_SHARED", "1.3", false, false, "why did invoice fail?"),
-                "ev-shared",
-                move |prompt, questions, _| {
-                    c3.fetch_add(1, Ordering::SeqCst);
-                    *sp.lock().unwrap() = prompt;
-                    assert_eq!(questions.len(), 2);
-                    // Options ordered by name: p0=Billing, p1=System
-                    async {
-                        Ok(JevCallResult {
-                            provider: "typesafe".into(),
-                            model: "jev-1.14.0".into(),
-                            decision: provider::Decision {
-                                answers: choice_answers(&[("p0", 0.91), ("p1", 0.09)], 0.10),
-                                ..provider::Decision::default()
-                            },
-                        })
-                    }
-                },
-            )
-            .await?;
+            // 2. Explicit named project overrides channel mapping on internal channel.
             assert_eq!(
-                outcome,
-                RouteOutcome::Routed {
-                    project_id: billing,
-                    reason: RouteReason::JevConfident,
-                }
+                resolve_for_message(&state, &install, member, org, Some(platform), false, &msg("C_PLATFORM", false, "in System, status?")).await?,
+                RouteOutcome::Routed { project_id: system, reason: RouteReason::ExplicitOverride }
             );
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
-            {
-                let prompt = seen_prompt.lock().unwrap();
-                assert!(prompt.contains("Billing") && prompt.contains("gethamster/oss-billing"));
-                assert!(prompt.contains("System") && prompt.contains("gethamster/oss-system"));
-                assert!(!prompt.contains("Platform"), "shared channel narrows out other channels");
-                assert!(!prompt.contains("Secret Security"), "restricted project never leaks");
-                assert!(prompt.contains("Recent threads: Invoice email layout"));
-                assert!(!prompt.contains("Private pricing talks"), "private threads stay out");
-            }
 
-            // 4. 1-project fast path: single_reader only reads Platform -> 0 Jev calls in DM!
-            let c4 = calls.clone();
-            let outcome = resolve_for_message_with(
-                &state,
-                &install,
-                single_reader,
-                org,
-                &msg("D1", "2.1", false, true, "status update?"),
-                "ev-single",
-                move |_, _, _| {
-                    c4.fetch_add(1, Ordering::SeqCst);
-                    async { unreachable!("Jev must not be called for 1-project reader") }
-                },
-            )
-            .await?;
+            // 3a. Internal channel mapped to unreadable Secret -> falls through to link home (System), no ChannelAccessDenied.
             assert_eq!(
-                outcome,
-                RouteOutcome::Routed {
-                    project_id: platform,
-                    reason: RouteReason::SingleProject,
-                }
+                resolve_for_message(&state, &install, member, org, Some(system), false, &msg("C_SECRET", false, "status?")).await?,
+                RouteOutcome::Routed { project_id: system, reason: RouteReason::LinkHome }
             );
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-            // 5. Explicit override ("in Platform, ...") skips Jev!
-            let c5 = calls.clone();
-            let outcome = resolve_for_message_with(
-                &state,
-                &install,
-                member,
-                org,
-                &msg("D2", "2.2", false, true, "in Platform, check the egress rollout"),
-                "ev-override",
-                move |_, _, _| {
-                    c5.fetch_add(1, Ordering::SeqCst);
-                    async { unreachable!("Explicit override must skip Jev") }
-                },
-            )
-            .await?;
+            // 3b. External (Slack Connect) channel mapped to unreadable Secret -> ChannelAccessDenied
+            // (never falls through to an unrelated internal project).
             assert_eq!(
-                outcome,
-                RouteOutcome::Routed {
-                    project_id: platform,
-                    reason: RouteReason::ExplicitOverride,
-                }
+                resolve_for_message(&state, &install, member, org, Some(system), true, &msg("C_SECRET", false, "status?")).await?,
+                RouteOutcome::ChannelAccessDenied
             );
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-            // 6. Flat-DM short-window context: seed one recent DM turn (2 min ago, Platform)
-            //    and one stale DM turn (25 min ago, Billing), plus a restricted project turn.
-            let conn_id = Uuid::new_v4();
-            let link_id = Uuid::new_v4();
-            sqlx::query(
-                "INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) \
-                 VALUES($1,$2,$3,$4,'slack','Slack',now()+interval '1 hour')",
-            )
-            .bind(conn_id)
-            .bind(member)
-            .bind(org)
-            .bind(system)
-            .execute(&pool)
-            .await?;
-            sqlx::query(
-                "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
-                 VALUES($1,$2,'UMEMBER',$3,$4)",
-            )
-            .bind(link_id)
-            .bind(install_id)
-            .bind(member)
-            .bind(conn_id)
-            .execute(&pool)
-            .await?;
-
-            for (ev_id, thread_ts, proj, text, age_mins) in [
-                ("ev-dm-recent", "3.1", platform, "How is egress proxy rollout going?", 2),
-                ("ev-dm-stale", "3.0", billing, "Old invoice question", 25),
-                ("ev-dm-secret", "3.2", restricted, "Secret incident details", 1),
-            ] {
-                let conv = Uuid::new_v4();
-                sqlx::query(
-                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) \
-                     VALUES($1,$2,$3,$3,'conversation',true,$4)",
-                )
-                .bind(conv)
-                .bind(org)
-                .bind(proj)
-                .bind(member)
-                .execute(&pool)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) \
-                     VALUES($1,$2,$3,$4,$5,'system-agent')",
-                )
-                .bind(conv)
-                .bind(org)
-                .bind(proj)
-                .bind(member)
-                .bind(format!("op-{ev_id}"))
-                .execute(&pool)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO chat_events(install_id,event_id,envelope,state) \
-                     VALUES($1,$2,$3,'done')",
-                )
-                .bind(install_id)
-                .bind(ev_id)
-                .bind(json!({"event": {"type": "message", "channel": "D_FLAT", "channel_type": "im", "user": "UMEMBER", "ts": thread_ts, "text": text}}))
-                .execute(&pool)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state,updated_at) \
-                     VALUES($1,'D_FLAT',$2,$3,$4,$5,'answered',now()-make_interval(mins=>$6))",
-                )
-                .bind(install_id)
-                .bind(thread_ts)
-                .bind(link_id)
-                .bind(conv)
-                .bind(ev_id)
-                .bind(age_mins)
-                .execute(&pool)
-                .await?;
-            }
-
-            // Thread continuity check: existing ask thread `3.1` is pinned to `platform`.
-            let ask_row = crate::chat::worker::tests::thread_ask_project(&pool, install_id, "D_FLAT", "3.1", "UMEMBER").await?;
-            assert_eq!(ask_row, Some(platform), "existing thread stays pinned to its ask project");
-
-            // Flat DM follow-up sees recent Platform turn, excludes stale Billing turn & restricted turn.
-            let dm_prompt = Arc::new(std::sync::Mutex::new(String::new()));
-            let dp = dm_prompt.clone();
-            let outcome = resolve_for_message_with(
-                &state,
-                &install,
-                member,
-                org,
-                &msg("D_FLAT", "3.9", false, true, "yes, check staging too"),
-                "ev-dm-followup",
-                move |prompt, _, _| {
-                    *dp.lock().unwrap() = prompt;
-                    // Candidates ordered by name: p0=Billing, p1=Platform, p2=System
-                    async {
-                        Ok(JevCallResult {
-                            provider: "typesafe".into(),
-                            model: "jev-1.14.0".into(),
-                            decision: provider::Decision {
-                                answers: choice_answers(
-                                    &[("p0", 0.05), ("p1", 0.90), ("p2", 0.05)],
-                                    0.10,
-                                ),
-                                ..provider::Decision::default()
-                            },
-                        })
-                    }
-                },
-            )
-            .await?;
             assert_eq!(
-                outcome,
-                RouteOutcome::Routed {
-                    project_id: platform,
-                    reason: RouteReason::JevConfident,
-                }
+                resolve_for_message(&state, &install, member, org, Some(system), true, &msg("C_SECRET", false, "in System, status?")).await?,
+                RouteOutcome::ChannelAccessDenied
             );
-            {
-                let prompt = dm_prompt.lock().unwrap();
-                assert!(prompt.contains("How is egress proxy rollout going?"));
-                assert!(!prompt.contains("Old invoice question"), "stale DM turn outside window excluded");
-                assert!(!prompt.contains("Secret incident details"), "unreadable project turn excluded");
-                assert!(!prompt.contains("Secret Security"), "restricted project never leaks in DM");
-            }
 
-            // 7. Low-confidence write -> 1-line clarification recorded in chat_decisions.
-            let outcome = resolve_for_message_with(
-                &state,
-                &install,
-                member,
-                org,
-                &msg("D_FLAT", "4.1", false, true, "open a thread to fix deploys"),
-                "ev-write-tie",
-                move |_, _, _| async {
-                    Ok(JevCallResult {
-                        provider: "typesafe".into(),
-                        model: "jev-1.14.0".into(),
-                        decision: provider::Decision {
-                            answers: choice_answers(
-                                &[("p0", 0.04), ("p1", 0.48), ("p2", 0.48)],
-                                0.92,
-                            ),
-                            ..provider::Decision::default()
-                        },
-                    })
-                },
-            )
-            .await?;
+            // 4. DM uses link home project directly (zero Jev calls).
             assert_eq!(
-                outcome,
-                RouteOutcome::Clarify {
-                    options: vec!["Platform".into(), "System".into()],
-                    candidate_ids: vec![billing, platform, system],
-                    reply: "Which project should this go in: **Platform** or **System**? Reply with the project name.".into(),
-                }
+                resolve_for_message(&state, &install, member, org, Some(platform), false, &msg("D1", true, "open a thread")).await?,
+                RouteOutcome::Routed { project_id: platform, reason: RouteReason::LinkHome }
             );
-            let recorded_routing: i64 = sqlx::query_scalar(
+
+            // 5. User with no readable projects -> NoReadableProject.
+            assert_eq!(
+                resolve_for_message(&state, &install, nobody, org, None, false, &msg("D2", true, "hi")).await?,
+                RouteOutcome::NoReadableProject
+            );
+
+            // 6. Zero chat_decisions rows of kind 'project_routing' were written.
+            let decision_rows: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM chat_decisions WHERE install_id=$1 AND kind='project_routing'",
             )
             .bind(install_id)
             .fetch_one(&pool)
             .await?;
-            assert!(
-                recorded_routing >= 3,
-                "project_routing decisions must be persisted in chat_decisions (found {recorded_routing})"
-            );
+            assert_eq!(decision_rows, 0, "no project_routing decision rows written");
 
-            // 7b. Pending clarification follow-up:
-            // (a) Channel thread reply with bare "System" (no @Hamster) is admitted by ingress::follows_up
-            //     and resolves to System with the saved original ask text.
-            save_clarification(
-                &pool,
-                install_id,
-                "C_SHARED",
-                "5.1",
-                "UMEMBER",
-                "open a thread to fix deploys",
-                &[platform, system],
+            // 7. Cited-projects footer from intelligence_context_sources.
+            let conv_id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
+                 VALUES($1,$2,$3,$3,'conversation','{}'::jsonb,$4)",
             )
+            .bind(conv_id)
+            .bind(org)
+            .bind(system)
+            .bind(member)
+            .execute(&pool)
             .await?;
-            let bare_channel_reply = Message {
-                user: "UMEMBER".into(),
-                conversation: "C_SHARED".into(),
-                thread: "5.1".into(),
-                in_thread: true,
-                text: "System".into(),
-                direct: false,
-                mention: false,
-                mentions_other: false,
-                files: Vec::new(),
-            };
-            assert!(
-                crate::chat::ingress::follows_up(&pool, install_id, &bare_channel_reply).await?,
-                "channel thread reply to pending clarification must be admitted without @mention"
-            );
-            let pending_chan = find_pending_clarification(
-                &pool,
-                install_id,
-                "C_SHARED",
-                "5.1",
-                "UMEMBER",
-                false,
+            sqlx::query(
+                "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation) \
+                 VALUES($1,$2,$3,$4,'test:cited-footer')",
             )
-            .await?
-            .expect("pending channel clarification found for speaker");
-            let readable_chan = readable_candidates(
-                &state,
-                member,
-                org,
-                Some(&pending_chan.candidate_project_ids),
-            )
+            .bind(conv_id)
+            .bind(org)
+            .bind(system)
+            .bind(member)
+            .execute(&pool)
             .await?;
-            let (idx, updated) =
-                match_clarification_reply(&bare_channel_reply.text, &readable_chan)
-                    .expect("bare 'System' matches clarification candidate");
-            assert_eq!(readable_chan[idx].id, system);
-            assert_eq!(updated, None);
-            assert_eq!(pending_chan.original_text, "open a thread to fix deploys");
-            clear_clarification(&pool, install_id, "C_SHARED", "5.1").await?;
-            assert!(
-                !crate::chat::ingress::follows_up(&pool, install_id, &bare_channel_reply).await?,
-                "cleared clarification no longer admits unmentioned channel replies"
-            );
-
-            // (b) Flat DM reply with bare "Platform" resolves to Platform with saved original ask.
-            save_clarification(
-                &pool,
-                install_id,
-                "D_FLAT",
-                "6.1",
-                "UMEMBER",
-                "create a decision for egress allowlists",
-                &[platform, system, restricted],
-            )
-            .await?;
-            let pending_dm =
-                find_pending_clarification(&pool, install_id, "D_FLAT", "6.2", "UMEMBER", true)
-                    .await?
-                    .expect("pending flat-DM clarification found");
-            let readable_dm = readable_candidates(
-                &state,
-                member,
-                org,
-                Some(&pending_dm.candidate_project_ids),
-            )
-            .await?;
-            // (c) Permission & hijack boundary: another user cannot read this clarification,
-            //     and naming an unreadable project ("Secret Security") never matches.
-            assert!(
-                find_pending_clarification(&pool, install_id, "D_FLAT", "6.2", "UOTHER", true)
-                    .await?
-                    .is_none(),
-                "another speaker cannot hijack a pending clarification"
-            );
+            let turn_start = Utc::now();
+            // No sources yet -> falls back to home project.
             assert_eq!(
-                match_clarification_reply("Secret Security", &readable_dm),
-                None,
-                "unreadable project cannot be selected via clarification"
+                cited_project_cue(&pool, org, conv_id, system, turn_start).await?,
+                Some("Project: System".into())
             );
-            let (dm_idx, dm_updated) = match_clarification_reply("Platform", &readable_dm)
-                .expect("bare 'Platform' matches flat-DM clarification");
-            assert_eq!(readable_dm[dm_idx].id, platform);
-            assert_eq!(dm_updated, None);
-            assert_eq!(
-                pending_dm.original_text,
-                "create a decision for egress allowlists"
-            );
-            clear_clarification(&pool, install_id, "D_FLAT", "6.1").await?;
 
-            // 8. Archived default_project_id + Jev failure -> graceful fallback to first readable non-archived project (Billing).
-            sqlx::query("UPDATE projects SET archived_at = now() WHERE id = $1")
-                .bind(system)
+            // Insert one older source (before turn_start) in Secret and two current sources in Platform & System.
+            let old_res = Uuid::new_v4();
+            let plat_res = Uuid::new_v4();
+            let sys_res = Uuid::new_v4();
+            for (rid, pid) in [(old_res, secret), (plat_res, platform), (sys_res, system)] {
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id)                      VALUES($1,$2,$3,$3,'thread','{}'::jsonb,$4)",
+                )
+                .bind(rid)
+                .bind(org)
+                .bind(pid)
+                .bind(admin)
                 .execute(&pool)
                 .await?;
-            let outcome = resolve_for_message_with(
-                &state,
-                &install,
-                member,
-                org,
-                &msg("D_FLAT", "4.2", false, true, "status?"),
-                "ev-archived-default",
-                move |_, _, _| async {
-                    Err(JevCallError {
-                        provider: Some("typesafe".into()),
-                        model: Some("jev-1.14.0".into()),
-                        message: "timeout".into(),
-                    })
-                },
+            }
+            sqlx::query(
+                "INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision,observed_at)                  VALUES($1,$2,$3,1,$4,1,$5 - interval '5 minutes'),                        ($1,$2,$6,1,$4,1,$5 + interval '1 second')",
             )
+            .bind(org)
+            .bind(conv_id)
+            .bind(old_res)
+            .bind(member)
+            .bind(turn_start)
+            .bind(plat_res)
+            .execute(&pool)
             .await?;
+            // Only Platform cited in this turn -> "Project: Platform" (older Secret ignored).
             assert_eq!(
-                outcome,
-                RouteOutcome::Routed {
-                    project_id: billing,
-                    reason: RouteReason::FallbackFirst,
-                }
+                cited_project_cue(&pool, org, conv_id, system, turn_start).await?,
+                Some("Project: Platform".into())
             );
 
-            // Verify multi_project_org reflects non-archived count.
-            assert!(multi_project_org(&pool, org).await?);
+            // Add System source in this turn -> "Projects: System, Platform" (home first).
+            sqlx::query(
+                "INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision,observed_at)                  VALUES($1,$2,$3,1,$4,1,$5 + interval '2 seconds')",
+            )
+            .bind(org)
+            .bind(conv_id)
+            .bind(sys_res)
+            .bind(member)
+            .bind(turn_start)
+            .execute(&pool)
+            .await?;
+            assert_eq!(
+                cited_project_cue(&pool, org, conv_id, system, turn_start).await?,
+                Some("Projects: System, Platform".into())
+            );
 
             Ok(())
         })

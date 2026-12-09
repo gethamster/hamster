@@ -308,7 +308,7 @@ function ThreadListChannel({ orgId, appName, projects, busy, act }: {
         {overrideCount > 0 && <span className="rounded-full bg-surface-control px-1.5 py-0.5 text-xs font-normal text-foreground">{overrideCount} custom</span>}
       </button>
       {overridesOpen && <div className="mt-2.5 grid gap-2" role="region" aria-label="Route specific projects to different channels">
-        <p className="m-0 text-xs text-muted-foreground">Mentions in a project&apos;s own channel automatically go to that project. DMs and mentions elsewhere route automatically.</p>
+        <p className="m-0 text-xs text-muted-foreground">A project&apos;s own channel is that project&apos;s default. Chief searches every project the conversation can read.</p>
         <div className="divide-y rounded-lg border bg-surface-control/40">
           {projects.map(project => {
             const draft = projectDrafts[project.id];

@@ -431,8 +431,7 @@ pub(crate) async fn follows_up(
         return Ok(true);
     }
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3) \
-             OR EXISTS(SELECT 1 FROM chat_project_clarifications WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND expires_at>now())",
+        "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3)",
     )
     .bind(install)
     .bind(&message.conversation)

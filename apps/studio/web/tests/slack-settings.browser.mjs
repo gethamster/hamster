@@ -304,7 +304,7 @@ async function run(theme) {
     await perProjectToggle.click();
     const perProjectRegion = slack.getByRole('region', { name: 'Route specific projects to different channels', exact: true });
     await perProjectRegion.waitFor();
-    await perProjectRegion.getByText("Mentions in a project's own channel automatically go to that project. DMs and mentions elsewhere route automatically.", { exact: true }).waitFor();
+    await perProjectRegion.getByText("A project's own channel is that project's default. Chief searches every project the conversation can read.", { exact: true }).waitFor();
     const exampleProjectSelect = perProjectRegion.getByRole('combobox', { name: 'Example project channel', exact: true });
     const otherProjectSelect = perProjectRegion.getByRole('combobox', { name: 'Other project channel', exact: true });
     assert.deepEqual(
