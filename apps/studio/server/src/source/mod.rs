@@ -7,6 +7,7 @@ pub(crate) mod export;
 pub(crate) mod export_cache;
 mod export_errors;
 mod export_hosts;
+mod export_import;
 mod export_pulls;
 pub(crate) mod follow;
 mod import_remote;
@@ -18,7 +19,7 @@ mod catalog;
 mod git;
 mod git_mirror;
 mod imports;
-mod landing;
+pub(crate) mod landing;
 mod merge;
 mod patch_budget;
 pub use merge::run;
@@ -77,11 +78,15 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{id}/approve", post(submissions::approve))
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export",
-            put(export::save).delete(export::remove),
+            put(export::save).patch(export::set_mode).delete(export::remove),
         )
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export/force-sync",
             post(export::force_sync),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export/import",
+            post(export_import::import),
         )
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/github/refresh",

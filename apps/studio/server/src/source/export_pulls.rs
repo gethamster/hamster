@@ -4,9 +4,10 @@
 //! mirrored branch after merge or rejection. It reads nothing back.
 use super::{
     change_title,
-    export::{Kind, QUICK, TRANSFER, development, git, parse_remote, pinned, with_pin},
+    export::{Kind, QUICK, SyncMode, TRANSFER, development, git, parse_remote, pinned, with_pin},
     export_cache, export_errors,
     export_hosts::{self as hosts, Pull},
+    export_import,
 };
 use crate::{
     AppState,
@@ -92,7 +93,10 @@ pub(super) async fn claim(state: &AppState) -> AppResult<Option<ClaimedPull>> {
              AND (x.attempted_at IS NULL OR x.failures=0 OR x.attempted_at
                    < now() - interval '30 seconds' * power(2, least(x.failures,7)))
              AND CASE WHEN l.state IN ('pending','approved','held')
-                   THEN NOT COALESCE(x.open,false) OR x.head_sha IS DISTINCT FROM l.head_sha
+                   THEN NOT COALESCE(x.open,false)
+                        OR x.head_sha IS DISTINCT FROM l.head_sha
+                        OR (COALESCE(x.open,false) AND t.imported_at IS NOT NULL
+                            AND (x.attempted_at IS NULL OR x.attempted_at < t.imported_at))
                    ELSE (COALESCE(x.open,false) OR x.remote_branch IS NOT NULL OR COALESCE(x.failures,0) > 0)
                         AND NOT (l.state='merged' AND (t.state<>'current'
                                  OR (latest_merged.commit_sha IS NOT NULL
@@ -225,10 +229,10 @@ async fn attempt(
                  WHERE a.target_kind='change'
                    AND a.target_id='submission:'||s.id::text
                    AND a.removed_at IS NULL AND m.state='ready') AS evidence_count,
-                t.project_id,t.kind,t.remote,t.secret_reference,
+                t.project_id,t.kind,t.remote,t.secret_reference,t.sync_mode,t.imported_at,t.pushed_sha,
                 r.base_branch,c.public_config->>'remote' AS our_remote,
                 COALESCE(w.title,e.data->>'title') AS thread_title,
-                x.number,x.url,x.open,x.head_sha AS pushed,x.remote_branch
+                x.number,x.url,x.open,x.head_sha AS pushed,x.remote_branch,x.attempted_at
          FROM source_export_pulls x
          JOIN source_export_targets t ON t.repository_id=x.repository_id
          JOIN our_git_repositories r ON r.id=t.repository_id
@@ -262,8 +266,75 @@ async fn attempt(
     let head: String = row.get("head_sha");
     let base: String = row.get("base_branch");
     let submission: String = row.get("state");
+    let sync_mode = SyncMode::parse(row.get("sync_mode")).unwrap_or_default();
 
     if matches!(submission.as_str(), "pending" | "approved" | "held") {
+        // Layer B retry: after an import, re-check an already-open mirrored PR on the host
+        // so squash/rebase merges close the change even if the API failed at import time.
+        let imported_at: Option<chrono::DateTime<chrono::Utc>> = row.get("imported_at");
+        let attempted_at: Option<chrono::DateTime<chrono::Utc>> = row.get("attempted_at");
+        let needs_import_check = imported_at.is_some_and(|imp| {
+            attempted_at.is_none_or(|att| att < imp)
+        });
+        if needs_import_check
+            && row.get::<bool, _>("open")
+            && let (Some(number), Some(pushed_head), Some(imported_tip)) = (
+                row.get::<Option<String>, _>("number"),
+                row.get::<Option<String>, _>("pushed"),
+                row.get::<Option<String>, _>("pushed_sha"),
+            )
+        {
+            let mut client = hosts::Client::new(kind, &remote, &token, development)?;
+            let pull_state = match client.pull_state(&number).await? {
+                Ok(ps) => ps,
+                Err(response) => return Err(api_error(&response).into()),
+            };
+            if pull_state.merged {
+                let cache = export_cache::lock(repository).await;
+                let our_remote: Option<String> = row.get("our_remote");
+                let recorded = if let Some(our_remote) = our_remote.as_deref() {
+                    let branch_ref = format!("refs/heads/{base}");
+                    match export_cache::fetch_into_cache(
+                        &cache,
+                        our_remote,
+                        &branch_ref,
+                        "refs/heads/export",
+                    )
+                    .await
+                    {
+                        Ok(_) => export_import::record_if_host_merged(
+                            state,
+                            cache.path(),
+                            submission_id,
+                            &head,
+                            &pushed_head,
+                            &base,
+                            &imported_tip,
+                            kind,
+                            &pull_state,
+                        )
+                        .await
+                        .unwrap_or(false),
+                        Err(_) => false,
+                    }
+                } else {
+                    false
+                };
+                export_cache::finish_use(cache).await;
+                if recorded {
+                    let stored_rb: Option<String> = row.get("remote_branch");
+                    let rb = stored_rb
+                        .or_else(|| source_branch.is_empty().then(|| format!("threads/{thread}")));
+                    if let Some(ref rb) = rb
+                        && is_safe_mirrored_branch(rb, &base)
+                    {
+                        let _ = delete_remote_branch(rb, kind, &remote, &token, development).await;
+                    }
+                    return Ok(Some(Done::Closed));
+                }
+            }
+        }
+
         let remote_branch = remote_branch_name(thread, source_branch);
         if !is_safe_mirrored_branch(&remote_branch, &base) {
             return Err(AppError::Unavailable(
@@ -322,6 +393,7 @@ async fn attempt(
             &change_url,
             &thread_url,
             evidence_count,
+            sync_mode,
         );
 
         // A re-submission updates the pull request Hamster already opened.
@@ -399,9 +471,11 @@ async fn attempt(
         let mut client = hosts::Client::new(kind, &remote, &token, development)?;
         if submission == "merged" {
             let merge: Option<String> = row.get("merge_sha");
-            let text = format!("Merged in {PRODUCT_NAME} as {}.", merge.unwrap_or_default());
-            if let Some(response) = client.finish_merged(&number, &text).await? {
-                return Err(api_error(&response).into());
+            if let Some(merge_sha) = merge.filter(|sha| !sha.is_empty()) {
+                let text = format!("Merged in {PRODUCT_NAME} as {merge_sha}.");
+                if let Some(response) = client.finish_merged(&number, &text).await? {
+                    return Err(api_error(&response).into());
+                }
             }
         } else {
             let response = client.close_pull(&number).await?;
@@ -501,13 +575,14 @@ pub(super) fn pr_title(own_title: Option<&str>, thread_title: Option<&str>) -> S
 }
 
 /// Build a rich mirrored PR body with the change's description (safely truncated),
-/// links to the Hamster change and thread, evidence summary if present, and the
-/// do-not-merge notice.
+/// links to the Hamster change and thread, evidence summary if present, and a
+/// mode-appropriate merge notice.
 pub(super) fn pr_body(
     description: Option<&str>,
     change_url: &str,
     thread_url: &str,
     evidence_count: i64,
+    sync_mode: SyncMode,
 ) -> String {
     let mut sections = Vec::new();
     if let Some(desc) = description.map(str::trim).filter(|s| !s.is_empty()) {
@@ -527,9 +602,14 @@ pub(super) fn pr_body(
         ));
     }
     lines.push(String::new());
-    lines.push(format!(
-        "Do not merge it here. After the merge in {PRODUCT_NAME}, the base branch here gets the same commits."
-    ));
+    lines.push(match sync_mode {
+        SyncMode::MirrorOnly => format!(
+            "Do not merge it here. After the merge in {PRODUCT_NAME}, the base branch here gets the same commits."
+        ),
+        SyncMode::TwoWay => format!(
+            "You can merge here or in {PRODUCT_NAME}. A merge here skips review in {PRODUCT_NAME}."
+        ),
+    });
     sections.push(lines.join("\n"));
     sections.join("\n\n")
 }

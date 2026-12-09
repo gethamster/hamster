@@ -16,7 +16,15 @@ use std::{future::Future, time::Duration};
 pub const OUR_GIT_CREATE: &str = "source.our_git.create";
 pub const EXPORT_CONNECT: &str = "source.export.connect";
 pub const EXPORT_REMOVE: &str = "source.export.remove";
-pub const OPERATIONS: [&str; 3] = [OUR_GIT_CREATE, EXPORT_CONNECT, EXPORT_REMOVE];
+pub const EXPORT_MODE: &str = "source.export.mode";
+pub const EXPORT_IMPORT: &str = "source.export.import";
+pub const OPERATIONS: [&str; 5] = [
+    OUR_GIT_CREATE,
+    EXPORT_CONNECT,
+    EXPORT_REMOVE,
+    EXPORT_MODE,
+    EXPORT_IMPORT,
+];
 
 /// How long `read source?wait=export` holds, and how often it looks again.
 const WAIT_CAP: Duration = Duration::from_secs(45);
@@ -92,18 +100,77 @@ pub(super) async fn execute(
             });
             Ok(result)
         }
+        EXPORT_MODE => {
+            let mode = args["mode"].as_str().unwrap_or_default();
+            let mut result = agent::export_mode(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                grant.project_id,
+                mode,
+            )
+            .await?;
+            result["guidance"] = json!(mode_guidance(&result));
+            result["readAfter"] = json!({
+                "tool": "read",
+                "path": "source",
+            });
+            Ok(result)
+        }
+        EXPORT_IMPORT => {
+            let mut result =
+                agent::export_import(state, grant.actor_id, grant.org_id, grant.project_id).await?;
+            result["guidance"] = json!(import_guidance(&result));
+            result["readAfter"] = json!({
+                "tool": "read",
+                "path": "source",
+            });
+            Ok(result)
+        }
         _ => Err(AppError::Invalid("Unsupported source operation.".into())),
     }
 }
 
-const SAVED: &str = "The export is connected and its first push has started. Do not repeat the access token in any message. Call read with readAfter.path: it waits up to 45 seconds and ends with the export's state.";
+const SAVED: &str = "The export is connected in mirror_only mode and its first push has started. Change the sync mode later with update source/export/mode?mode=two_way. Do not repeat the access token in any message. Call read with readAfter.path: it waits up to 45 seconds and ends with the export's state.";
 
 /// What the agent tells the person, and what it does next.
 fn connect_guidance(result: &Value) -> String {
     let host = result["host"].as_str().unwrap_or_default();
     format!(
-        "Nothing is connected yet. The repository on {host} must be empty: no README and no files. Send the person connectUrl first: they check that the host shown is {host}, paste an access token that can write repository contents and pull requests, and save. Then call read with readAfter.path: it waits up to 45 seconds and ends with the export's state. Say once that they can paste the token in this chat instead, and that it then stays in this chat's history, so a token for this one repository with a short expiry is best. Only if they paste it, call this path again with the token as body. Never put the token in a path or an address, and never repeat it."
+        "Nothing is connected yet. The repository on {host} must be empty: no README and no files. New exports start in mirror_only mode; change it later with update source/export/mode?mode=two_way. Send the person connectUrl first: they check that the host shown is {host}, paste an access token that can write repository contents and pull requests, and save. Then call read with readAfter.path: it waits up to 45 seconds and ends with the export's state. Say once that they can paste the token in this chat instead, and that it then stays in this chat's history, so a token for this one repository with a short expiry is best. Only if they paste it, call this path again with the token as body. Never put the token in a path or an address, and never repeat it."
     )
+}
+
+fn mode_guidance(result: &Value) -> String {
+    match result["syncMode"].as_str() {
+        Some("two_way") => "Sync mode is now two_way. Commits made on the other Git host will be brought into Our Git automatically without force, then pushed back. A merge on the other host skips review in Hamster.".into(),
+        _ => "Sync mode is now mirror_only. Our Git owns the base branch; commits made on the other Git host pause the export until imported or force-synced.".into(),
+    }
+}
+
+fn import_guidance(result: &Value) -> String {
+    let outcome = result["import"]["outcome"].as_str().unwrap_or_default();
+    match outcome {
+        "conflict" => {
+            let branch = result["import"]["branch"].as_str().unwrap_or_default();
+            let paths: Vec<String> = result["import"]["conflicts"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let listed = crate::source::landing::listed(&paths);
+            format!(
+                "The remote commits conflict with Our Git in {listed}. They were pushed to branch {branch} in Our Git. Fetch {branch}, merge the base branch into it, resolve the conflicts, push, then raise it on a thread with create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch={branch}&head=<sha>&title=<title> (attach evidence or a description covering it if screens changed). After that change merges, the export continues."
+            )
+        }
+        "up_to_date" => "Our Git and the other Git host are already at the same commit.".into(),
+        _ => "Imported commits from the other Git host into Our Git. The export is up to date.".into(),
+    }
 }
 
 /// Hold `read source` until the project's export to `args.remote` has finished its first

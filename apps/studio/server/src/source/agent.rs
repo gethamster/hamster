@@ -212,10 +212,47 @@ pub(crate) async fn export_save(
         kind,
         address.as_str(),
         token,
+        None,
     )
     .await?;
     saved["host"] = json!(address.host_str().unwrap_or_default());
     Ok(saved)
+}
+
+/// Set the selected repository's export sync mode (`mirror_only` or `two_way`).
+pub(crate) async fn export_mode(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    mode: &str,
+) -> AppResult<Value> {
+    require_admin(state, actor, org).await?;
+    let mode = export::SyncMode::parse(mode).ok_or_else(|| {
+        AppError::Invalid("Use one of: mirror_only, two_way.".into())
+    })?;
+    let Some(repository) = selected_repository(state, org, project).await? else {
+        return Err(AppError::NotConfigured(
+            "This project has no Our Git repository. Create one first, then connect the export."
+                .into(),
+        ));
+    };
+    export::set_mode_in(state, user(actor), org, project, repository, mode).await
+}
+
+/// Import commits from the selected repository's remote host into Our Git without force.
+pub(crate) async fn export_import(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Value> {
+    let Some(repository) = selected_repository(state, org, project).await? else {
+        return Err(AppError::NotConfigured(
+            "This project has no Our Git repository.".into(),
+        ));
+    };
+    super::export_import::import_in(state, user(actor), org, project, repository).await
 }
 
 /// Remove the selected repository's export target and revoke its token. Whether one was
