@@ -142,7 +142,8 @@ pub(super) async fn resolve(
                 tracing::warn!(%error, %conversation, "delivery repository check failed; no thread started");
                 AppError::Unavailable("Delivery could not check repository ownership. Try again in a few minutes.".into())
             })?;
-        match choose(home, &brief, &candidates, &repositories, &decision.answers) {
+        match tracing::info_span!("delivery_project", %conversation, organization = %context.organization_id)
+            .in_scope(|| choose(home, &brief, &candidates, &repositories, &decision.answers)) {
             Ok(project) => project,
             Err(receipt) => return Ok(Resolution::Clarify(receipt)),
         }
@@ -243,54 +244,102 @@ fn choose(
     repositories: &[String],
     answers: &Answers,
 ) -> Result<Uuid, Value> {
-    let yes = |key: &str| match answers.get(key) {
-        Some(Answer::YesNo(p)) if p.is_finite() && (0.8..=1.0).contains(p) => Some(true),
-        Some(Answer::YesNo(p)) if p.is_finite() && (0.0..=0.2).contains(p) => Some(false),
-        _ => None,
-    };
-    let complete = yes("complete") == Some(true);
-    let source = yes("source");
-    let mut required = Vec::new();
-    let mut certain = complete && source.is_some();
-    for (index, repository) in repositories.iter().enumerate() {
-        match yes(&format!("r{index}")) {
-            Some(true) => required.push(repository),
-            Some(false) => {}
-            None => certain = false,
-        }
-    }
-    // Contradictory, incomplete, tied or unavailable evidence starts no delivery.
-    certain &= match source {
-        Some(true) => !required.is_empty(),
-        Some(false) => required.is_empty(),
-        None => false,
-    };
+    // A definite "incomplete" can mean required source is outside the accessible
+    // catalog, so the named repositories alone would produce a partial delivery.
+    let incomplete =
+        matches!(answers.get("complete"), Some(Answer::YesNo(p)) if (0.0..=0.2).contains(p));
+    let required: Vec<_> = repositories
+        .iter()
+        .enumerate()
+        .filter_map(
+            |(index, repository)| match answers.get(&format!("r{index}")) {
+                Some(Answer::YesNo(p)) if (0.8..=1.0).contains(p) => Some(repository),
+                _ => None,
+            },
+        )
+        .collect();
     let eligible: Vec<_> = candidates
         .iter()
         .filter(|candidate| {
-            required
-                .iter()
-                .all(|name| candidate.repositories.iter().any(|repo| repo == *name))
+            !required.is_empty()
+                && required
+                    .iter()
+                    .all(|name| candidate.repositories.iter().any(|repo| repo == *name))
         })
         .collect();
-    if certain {
-        if let Some(index) = explicit_project_override(brief, candidates) {
-            let named = &candidates[index];
-            if eligible.iter().any(|candidate| candidate.id == named.id) {
-                return Ok(named.id);
-            }
-        } else if let [only] = eligible.as_slice() {
-            return Ok(only.id);
-        } else if let Some(current) = eligible.iter().find(|candidate| candidate.id == home) {
-            return Ok(current.id);
-        }
+    let named = explicit_project_override(brief, candidates).map(|index| candidates[index].id);
+    // Honor an explicit choice only when it holds the named set, then prefer home.
+    // Uncertain scores and unsuitable overrides must not veto a qualifying project.
+    let chosen = eligible
+        .iter()
+        .find(|candidate| Some(candidate.id) == named)
+        .or_else(|| eligible.iter().find(|candidate| candidate.id == home))
+        .or_else(|| match eligible.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        })
+        .map(|candidate| candidate.id)
+        .or_else(|| {
+            (required.is_empty()
+                && matches!(answers.get("source"), Some(Answer::YesNo(p)) if (0.0..=0.2).contains(p)))
+            .then_some(home)
+        })
+        .filter(|_| !incomplete);
+    let (detail, message, next_step) = if incomplete {
+        (
+            "repositories_incomplete",
+            "No delivery started because some required source could not be identified in the accessible projects.",
+            "Identify the missing source and the project that holds it before calling create_thread again.",
+        )
+    } else if required.is_empty() {
+        (
+            "repositories_unidentified",
+            "No delivery started because the required repositories were not identified.",
+            "Name the required repositories in the delivery brief, then call create_thread again.",
+        )
+    } else if eligible.is_empty() {
+        (
+            "repositories_unavailable",
+            "No delivery started because no accessible project contains every required repository.",
+            "Ask the member which project should hold all the required repositories.",
+        )
+    } else {
+        (
+            "project_ambiguous",
+            "No delivery started because several accessible projects contain the required repositories.",
+            "Ask the member which project to use, then name that project in the delivery brief.",
+        )
+    };
+    let catalog: Vec<_> = candidates
+        .iter()
+        .map(|candidate| {
+            json!({
+                "project": candidate.id, "repositories": candidate.repositories,
+            })
+        })
+        .collect();
+    tracing::info!(
+        %home,
+        repositories = ?repositories,
+        scores = %crate::chat::ambient::decide::answers_json(answers),
+        required_repositories = ?required,
+        candidates = %json!(catalog),
+        explicit_override = ?named,
+        chosen_project = ?chosen,
+        decision = if chosen.is_some() { "ready" } else { detail },
+        "delivery project routing"
+    );
+    if let Some(project) = chosen {
+        return Ok(project);
     }
     Err(json!({
         "started": false,
         "reason": "delivery_project_required",
+        "routingReason": detail,
+        "detail": message,
         "requiredRepositories": required,
         "projects": candidates.iter().map(|p| json!({"name":p.name,"repositories":p.repositories,"description":p.description,"recentThreads":p.recent_threads})).collect::<Vec<_>>(),
-        "nextStep": "No delivery started. The required repositories could not be placed in one accessible project. Use the request and available project context to identify all required code in the delivery brief, then call create_thread again. If ownership is genuinely unclear, ask the member which project holds the code. Do not substitute partial work or ask for new repository access when an accessible project already contains the code. A channel's default project is for answers, not evidence of code ownership."
+        "nextStep": next_step
     }))
 }
 

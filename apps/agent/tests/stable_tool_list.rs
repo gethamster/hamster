@@ -1,6 +1,7 @@
 //! Chief's tool definitions are the first bytes of every cached prompt. They come from
 //! the actor's role, not live grants, so a grant change mid-conversation leaves them
-//! byte-identical; the change is enforced when a tool is called instead.
+//! byte-identical; the change is enforced when a tool is called instead. The same
+//! Studio callback fixture checks knowledge search against a sandbox working copy.
 use adam::{
     BoxError, ConnectionAuthError, RuntimeSandboxSession, SessionAuth, SessionContext, SessionInfo,
     SkillHandle, TokenResult, ToolAuthOptions, ToolAuthProvider, ToolContext, ToolError,
@@ -32,12 +33,16 @@ struct Peer {
     capabilities: Vec<String>,
     contexts: usize,
     executed: Vec<String>,
+    knowledge: Vec<Value>,
 }
 type SharedPeer = Arc<Mutex<Peer>>;
 
 async fn operation(peer: SharedPeer, Json(body): Json<Value>) -> Json<Value> {
     let mut peer = peer.lock().unwrap();
     let capability = body["capability"].as_str().unwrap().to_owned();
+    if capability == "knowledge.read" {
+        return Json(json!({"revision":"prefix-proof", "files":peer.knowledge, "next":null}));
+    }
     if capability != "context" {
         peer.executed.push(capability);
         return Json(json!({"ok":true}));
@@ -45,7 +50,7 @@ async fn operation(peer: SharedPeer, Json(body): Json<Value>) -> Json<Value> {
     peer.contexts += 1;
     Json(json!({
         "organizationId":ORG, "actorId":ACTOR, "initiatingActorId":ACTOR,
-        "conversationId":CONVERSATION, "audience":[ACTOR], "projectId":null,
+        "conversationId":CONVERSATION, "audience":[ACTOR], "projectId":ORG,
         "resourceId":null, "policyRevision":1,
         "externalGrantId":null, "capabilities":peer.capabilities,
     }))
@@ -103,13 +108,18 @@ async fn definitions(
 struct Call {
     session: SessionInfo,
     abort: adam::CancelToken,
+    sandbox: Option<Arc<dyn RuntimeSandboxSession>>,
 }
 impl SessionContext for Call {
     fn session(&self) -> &SessionInfo {
         &self.session
     }
     fn get_sandbox(&self) -> BoxFuture<'_, Result<Arc<dyn RuntimeSandboxSession>, BoxError>> {
-        Box::pin(async { Err("no sandbox in this proof".into()) })
+        Box::pin(async {
+            self.sandbox
+                .clone()
+                .ok_or_else(|| "no sandbox in this proof".into())
+        })
     }
     fn get_skill(&self, _identifier: &str) -> Result<Box<dyn SkillHandle>, BoxError> {
         Err("no skills in this proof".into())
@@ -142,7 +152,7 @@ impl ToolContext for Call {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_grant_change_keeps_definitions_and_refuses_the_denied_call() {
+async fn chief_tools_keep_definitions_enforce_grants_and_filter_knowledge_search() {
     let peer: SharedPeer = Arc::new(Mutex::new(Peer {
         capabilities: [
             "workspace.orient",
@@ -154,6 +164,7 @@ async fn a_grant_change_keeps_definitions_and_refuses_the_denied_call() {
         .to_vec(),
         contexts: 0,
         executed: vec![],
+        knowledge: vec![],
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -230,6 +241,7 @@ async fn a_grant_change_keeps_definitions_and_refuses_the_denied_call() {
             parent: None,
         },
         abort: Default::default(),
+        sandbox: None,
     });
     let adam::ToolExecution::Inline(execute) = &tools["people_list"].execution else {
         panic!("Studio tools run inline");
@@ -250,5 +262,190 @@ async fn a_grant_change_keeps_definitions_and_refuses_the_denied_call() {
         peer.lock().unwrap().executed.is_empty(),
         "a denied call never reaches Studio's owning operation"
     );
+    knowledge_search_filters_prefix_in_execute(&peer, &auth).await;
     server.abort();
+}
+
+// Exercise the real knowledge_files entrypoint against a Studio HTTP fixture and a
+// sandbox working copy, so accepting prefix in the schema alone cannot pass this proof.
+async fn knowledge_search_filters_prefix_in_execute(peer: &SharedPeer, auth: &SessionAuthContext) {
+    let file = |path: &str, content: &str| {
+        json!({
+            "id":uuid::Uuid::new_v4(), "path":path, "content":content,
+        })
+    };
+    {
+        let mut peer = peer.lock().unwrap();
+        peer.capabilities = vec!["knowledge.read".into()];
+        peer.knowledge = vec![
+            file("decisions/routing.md", "Match this route"),
+            file("notes/routing.md", "Match this route too"),
+            file("decisions/unrelated.md", "Other content"),
+        ];
+    }
+    let call = Call {
+        session: SessionInfo {
+            id: SESSION.into(),
+            auth: SessionAuth {
+                current: Some(auth.clone()),
+                initiator: None,
+            },
+            turn: SessionTurn {
+                id: "search".into(),
+                sequence: 3,
+            },
+            parent: None,
+        },
+        abort: Default::default(),
+        sandbox: Some(Arc::new(KnowledgeSandbox::default())),
+    };
+    let client = system_agent::client::StudioClient::from_session(auth, SESSION).unwrap();
+    for (prefix, expected) in [
+        (Some("decisions/"), vec!["decisions/routing.md"]),
+        (None, vec!["decisions/routing.md", "notes/routing.md"]),
+        (Some("missing/"), vec![]),
+    ] {
+        let input = serde_json::from_value(json!({
+            "action":"search", "query":"ROUTE", "prefix":prefix,
+        }))
+        .unwrap();
+        let result = system_agent::knowledge_files::execute(client.clone(), &call, input)
+            .await
+            .unwrap();
+        let actual: Vec<_> = result["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(actual, expected, "prefix={prefix:?}");
+    }
+}
+
+#[derive(Default)]
+struct KnowledgeSandbox(Mutex<BTreeMap<String, bytes::Bytes>>);
+struct Lease;
+impl adam::sandbox::SandboxOperationLease for Lease {
+    fn generation(&self) -> u64 {
+        1
+    }
+}
+impl adam::SandboxSession for KnowledgeSandbox {
+    fn id(&self) -> &str {
+        "knowledge-prefix-proof"
+    }
+    fn resolve_path(&self, path: &str) -> String {
+        path.into()
+    }
+    fn acquire_operation_lease(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<Box<dyn adam::sandbox::SandboxOperationLease>>, BoxError>>
+    {
+        Box::pin(async {
+            Ok(Some(
+                Box::new(Lease) as Box<dyn adam::sandbox::SandboxOperationLease>
+            ))
+        })
+    }
+    fn run(
+        &self,
+        options: adam::SandboxRunOptions,
+    ) -> BoxFuture<'_, Result<adam::SandboxCommandResult, BoxError>> {
+        Box::pin(async move {
+            let files = self.0.lock().unwrap();
+            let paths: Vec<_> = files
+                .keys()
+                .filter_map(|path| path.strip_prefix("/workspace/knowledge/drafts/"))
+                .collect();
+            let stdout = if options.shell_command().unwrap().contains("wc -l") {
+                paths.len().to_string()
+            } else {
+                format!(
+                    "{}\n__end_of_page__\n",
+                    paths
+                        .iter()
+                        .map(|p| format!("knowledge/drafts/{p}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            };
+            Ok(adam::SandboxCommandResult {
+                exit_code: 0,
+                stdout,
+                stderr: String::new(),
+            })
+        })
+    }
+    fn read_binary_file(
+        &self,
+        path: &str,
+    ) -> BoxFuture<'_, Result<Option<bytes::Bytes>, BoxError>> {
+        let result = self.0.lock().unwrap().get(path).cloned();
+        Box::pin(async move { Ok(result) })
+    }
+    fn write_text_file(&self, path: &str, text: String) -> BoxFuture<'_, Result<(), BoxError>> {
+        self.0.lock().unwrap().insert(path.into(), text.into());
+        Box::pin(async { Ok(()) })
+    }
+    fn remove_path(
+        &self,
+        options: adam::sandbox::SandboxRemovePathOptions,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|path, _| !path.starts_with(&options.path));
+        Box::pin(async { Ok(()) })
+    }
+    fn spawn(
+        &self,
+        _: adam::SandboxRunOptions,
+    ) -> BoxFuture<'_, Result<Box<dyn adam::SandboxProcess>, BoxError>> {
+        unimplemented!()
+    }
+    fn read_file(
+        &self,
+        _: &str,
+    ) -> BoxFuture<
+        '_,
+        Result<
+            Option<futures::stream::BoxStream<'static, Result<bytes::Bytes, BoxError>>>,
+            BoxError,
+        >,
+    > {
+        unimplemented!()
+    }
+    fn read_text_file(
+        &self,
+        _: adam::sandbox::SandboxReadTextFileOptions,
+    ) -> BoxFuture<'_, Result<Option<String>, BoxError>> {
+        unimplemented!()
+    }
+    fn write_file(
+        &self,
+        _: &str,
+        _: futures::stream::BoxStream<'static, Result<bytes::Bytes, BoxError>>,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        unimplemented!()
+    }
+    fn write_binary_file(&self, _: &str, _: bytes::Bytes) -> BoxFuture<'_, Result<(), BoxError>> {
+        unimplemented!()
+    }
+    fn set_network_policy(
+        &self,
+        _: adam::SandboxNetworkPolicy,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        unimplemented!()
+    }
+}
+impl RuntimeSandboxSession for KnowledgeSandbox {
+    fn delete(
+        &self,
+        _: adam::sandbox::SandboxDeleteOptions,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        unimplemented!()
+    }
+    fn stop(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+        unimplemented!()
+    }
 }
