@@ -51,7 +51,8 @@ try {
     if (!before) {
       const guide = await page.getByTestId('first-run-guide').innerText();
       assert.match(guide, /Describe what you want built\. Chief checks what the team already knows and opens a thread\./);
-      assert.match(guide, /Connect your agent\s+Recommended\s+Use Hamster from Claude Code, Codex or Cursor/);
+      assert.match(guide, /Connect your agent\s+Recommended\s+Use Hamster from your own agent: start deliveries, follow threads, get updates and work with the team’s decisions\.\s+Live updates in always-on agents:\s+Grok Bot\s+Capy\s+Orca\s+Duet\s+Duo\s+Muse/);
+      assert.doesNotMatch(guide, /Claude Code|Codex|Cursor/);
       assert.match(guide, /Build in Hamster\s+Ready\s+Hamster builds the change on the thread with this instance’s built-in coding\./);
       assert.doesNotMatch(guide, /\bplan(?:ning)?\b|On your computer|Build on your computer|while you connect your code/i);
       assert.doesNotMatch(guide, /(^|\n)In Hamster/, 'No In Hamster column');

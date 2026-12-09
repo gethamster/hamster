@@ -10,7 +10,16 @@ import { LocalDevelopmentStep } from '../LocalDevelopmentStep';
 import { Providers, type ProvidersHeader } from '../Providers';
 import type { FirstRunStatus } from '../first-run';
 
-export const AGENT_STEP = 'Use Hamster from Claude Code, Codex or Cursor: start deliveries, follow threads, get updates, and work with the team’s decisions.';
+export const AGENT_STEP = 'Use Hamster from your own agent: start deliveries, follow threads, get updates and work with the team’s decisions.';
+const ALWAYS_ON_AGENTS = ['Grok Bot', 'Capy', 'Orca', 'Duet', 'Duo', 'Muse'];
+
+/** Always-on agents get live updates over webhooks, so everything reaches the member in one place. */
+function LiveUpdates() {
+  return <div className="mb-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" aria-label="Live updates in always-on agents">
+    <span>Live updates in always-on agents:</span>
+    {ALWAYS_ON_AGENTS.map(name => <Badge key={name} variant="outline" className="font-normal text-muted-foreground">{name}</Badge>)}
+  </div>;
+}
 
 function buildStep(status: FirstRunStatus) {
   if (status.hostedCoding) return { ready: true, text: 'Hamster builds the change on the thread with this instance’s built-in coding.' };
@@ -19,11 +28,12 @@ function buildStep(status: FirstRunStatus) {
 }
 
 /** One setup step: its title and status, one line on what it gives, and at most one action at its bottom. */
-function SetupStep({ title, status, done, description, action }: { title: string; status: string; done: boolean; description: string; action?: ReactNode }) {
+function SetupStep({ title, status, done, description, detail, action }: { title: string; status: string; done: boolean; description: string; detail?: ReactNode; action?: ReactNode }) {
   return <Item size="sm" className="items-stretch self-stretch px-0">
     <ItemContent className="h-full">
       <ItemTitle className="flex flex-wrap items-center gap-2">{title}<Badge variant={done ? 'secondary' : 'outline'}>{done && <Check aria-hidden="true" />}{status}</Badge></ItemTitle>
       <ItemDescription className="line-clamp-none">{description}</ItemDescription>
+      {detail}
       {action}
     </ItemContent>
   </Item>;
@@ -49,7 +59,7 @@ export function SetupSteps({ orgId, status, connectGuideUrl }: { orgId: string; 
   const close = () => { setOpen(null); void queryClient.invalidateQueries({ queryKey: ['first-run'] }); };
   return <>
     <div className="grid items-start gap-3 sm:grid-cols-2" aria-label="Setup">
-      <SetupStep title="Connect your agent" done={status.localAgentConnected} status={status.localAgentConnected ? 'Connected' : 'Recommended'} description={AGENT_STEP}
+      <SetupStep title="Connect your agent" done={status.localAgentConnected} status={status.localAgentConnected ? 'Connected' : 'Recommended'} description={AGENT_STEP} detail={<LiveUpdates />}
         action={!status.localAgentConnected && <StepAction onClick={() => setOpen('agent')}><Code2 aria-hidden="true" />Connect your agent</StepAction>} />
       <SetupStep title="Build in Hamster" done={build.ready} status={build.ready ? 'Ready' : 'Needs a subscription'} description={build.text}
         action={!build.ready && <StepAction onClick={() => setOpen('subscription')}><Plug aria-hidden="true" />Connect a subscription</StepAction>} />
