@@ -25,7 +25,7 @@ that adds the repository's own rules) and runs these hooks from its own
 | `claude/` | The Claude Code marketplace (`hamster-oss`) and plugin (`hamster-oss`): its manifest and hooks. The build copies the skill and scripts into the plugin. |
 | `codex/hooks.json` | The four Codex hooks (session start, the pre-edit gate, after each tool, stop), merged into `~/.codex/hooks.json` at install. |
 | `cursor/hooks.json` | The Cursor hooks (session start, the pre-edit gate on `Write`, stop), merged into `~/.cursor/hooks.json` at install. |
-| `antigravity/hooks.json` | The four Antigravity hooks (session start, the pre-edit gate on its file-editing tools, after each tool, stop), added to `~/.gemini/config/hooks.json` at install. |
+| `antigravity/hooks.json` | The five Antigravity hooks (session start, before each invocation, the pre-edit gate on its file-editing tools, after each tool, stop), added to `~/.gemini/config/hooks.json` at install. |
 
 ## When the hooks speak
 

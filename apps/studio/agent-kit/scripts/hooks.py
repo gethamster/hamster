@@ -81,6 +81,7 @@ OLD_WORK_DIR = ".supabuild"
 WORK_FILE = "work.md"
 NAGS_FILE = ".nags.json"
 PROGRESS_FILE = ".progress.json"
+PENDING_NUDGE_FILE = ".pending-nudge.json"
 # How a progress comment reads (skill step 3): every reminder repeats it.
 COMMENT_STYLE = (
     "Keep it to a few sentences, as a teammate would say it: what changed for people, "
@@ -2032,13 +2033,82 @@ def stop_output(reasons):
     }
 
 
+def stage_pending_nudge(root, payload, context, now):
+    """Atomically stage an Antigravity PostToolUse nudge for the next PreInvocation."""
+    folder = ensure_work_dir(root)
+    path = folder / PENDING_NUDGE_FILE
+    data = {
+        "conversationId": str(payload.get("conversationId") or ""),
+        "nudge": context,
+        "enqueuedAt": stamp(now),
+    }
+    tmp = folder / f".pending-nudge.{os.getpid()}.{id(data)}.tmp"
+    try:
+        tmp.write_text(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def _find_pending_nudge(payload):
+    """Locate `.pending-nudge.json` without running git or reading manifests/instances."""
+    seen = set()
+    for raw in (payload.get("cwd"), workspace_of(payload), os.getcwd()):
+        if not raw:
+            continue
+        cur = Path(raw)
+        if cur in seen:
+            continue
+        seen.add(cur)
+        for candidate in (cur, *cur.parents):
+            for folder in (WORK_DIR, OLD_WORK_DIR):
+                path = candidate / folder / PENDING_NUDGE_FILE
+                if path.is_file():
+                    return path
+            if (candidate / ".git").exists():
+                break
+    return None
+
+
+def pop_pending_nudge(payload):
+    """Pop a staged Antigravity nudge for the matching conversation, or return {}."""
+    path = _find_pending_nudge(payload)
+    if path is None:
+        return {}
+    pending = _load_json(path)
+    pending_conv = str(pending.get("conversationId") or "").strip()
+    current_conv = str(payload.get("conversationId") or "").strip()
+    if pending_conv and current_conv and pending_conv != current_conv:
+        return {}
+    try:
+        path.unlink()
+    except OSError:
+        return {}
+    nudge = str(pending.get("nudge") or "").strip()
+    if not nudge:
+        return {}
+    return {
+        "injectSteps": [
+            {
+                "systemMessage": {
+                    "systemMessage": nudge,
+                }
+            }
+        ],
+        "terminationBehavior": "",
+    }
+
+
 # --------------------------------------------------------------------- main
 
 
 def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("event", choices=["start", "post", "pre", "stop", "signed-in", "repos",
-                                          "install", "uninstall", "doctor", "check"])
+    parser.add_argument("event", choices=["start", "post", "pre", "pre-inv", "stop", "signed-in",
+                                          "repos", "install", "uninstall", "doctor", "check"])
     parser.add_argument("--client", choices=["claude", "claude-code", "codex", "cursor", "antigravity"],
                         default="claude")
     parser.add_argument("--url", help="MCP address, for signed-in, repos and check")
@@ -2078,6 +2148,8 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
         payload = json.loads(raw) if raw.strip() else {}
     except ValueError:
         payload = {}
+    if args.event == "pre-inv":
+        return pop_pending_nudge(payload)
     if args.event == "post" and tool_event(payload) is None and not idle_due(
             payload.get("cwd") or workspace_of(payload) or os.getcwd(), now):
         return None  # most tool calls: decided without git or files
@@ -2102,6 +2174,7 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
         if not context:
             return None
         if args.client == "antigravity":
+            stage_pending_nudge(root, payload, context, now)
             return {}
         return {"hookSpecificOutput": {"hookEventName": "PostToolUse",
                                        "additionalContext": context}}

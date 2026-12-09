@@ -7,6 +7,13 @@
         "timeout": 10
       }
     ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": ": hamster-oss-kit; IFS= read -r p; case $p in *'\"cwd\"'*) d=${p#*'\"cwd\"'}; d=${d#*'\"'}; d=${d%%'\"'*} ;; *) d=\"$PWD\" ;; esac; while :; do [ -f \"$d/.hamster-oss/.pending-nudge.json\" ] || [ -f \"$d/.supabuild/.pending-nudge.json\" ] && break; [ -e \"$d/.git\" ] || [ \"$d\" = \"/\" ] || [ -z \"$d\" ] && { printf '{}\\n'; exit 0; }; d=\"${d%/*}\"; [ -n \"$d\" ] || d=\"/\"; done; command -v python3 >/dev/null 2>&1 && printf '%s\\n' \"$p\" | python3 \"{{HOOKS_PY}}\" pre-inv --client antigravity || printf '{}\\n'",
+        "timeout": 10
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "^(write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content)$",

@@ -13,10 +13,12 @@ writes is in its own guide; the words follow these rules.
 
 ## Progress comments
 
-Post a short comment after each step of the work: something people can now see or use,
-or a change of plan. One comment per step, not one per small commit, and about 10 minutes
-apart at least. People read these to follow along, so write them the way a teammate would
-say it in chat:
+Break larger work into logical milestones rather than holding 15–20 uncommitted files until
+the end: verify and commit each milestone, and immediately post a short comment describing
+what is done (something people can now see or use, or a change of plan) and what is next.
+One comment per milestone, not one per tiny fixup commit, and about 10 minutes apart at
+least. People read these to follow along, so write them the way a teammate would say it in
+chat:
 
 - A few sentences, at most about 600 characters.
 - What changed for people, what is next, and anything someone needs to decide.
