@@ -320,7 +320,9 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
   const isProposed =
     standing?.toLowerCase() === "proposed" ||
     (!standing && card.status?.label?.toLowerCase() === "proposed");
-  const effectiveProjectId = textOf(card.projectId) ?? textOf(projectId);
+  const effectiveProjectId = textOf(card.projectId) ?? textOf(card.data?.projectId) ?? textOf(projectId);
+  const projectName = textOf(card.data?.projectName);
+  const showProjectBadge = !!projectName && (!projectId || effectiveProjectId !== projectId);
   const canAct =
     isProposed &&
     !settled &&
@@ -429,6 +431,9 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
       link={link}
     >
       <div className="space-y-2">
+        {showProjectBadge && (
+          <div className="text-xs font-medium text-muted-foreground">[{projectName}]</div>
+        )}
         {rationale && <p className="text-xs leading-relaxed text-muted-foreground">{rationale}</p>}
         {confirmingReject && canAct && rejectTarget && (
           <form
@@ -581,6 +586,7 @@ export function ThreadCard({ card }: { card: Descriptor }) {
 
   const status = card.status ?? (state ? { label: state, tone: state } : undefined);
   const extraLink = changeUrl ? { url: changeUrl, label: "Review change" } : undefined;
+  const projectName = textOf(card.data?.projectName);
 
   return (
     <CardShell
@@ -592,6 +598,9 @@ export function ThreadCard({ card }: { card: Descriptor }) {
       extraLink={extraLink}
     >
       <div className="space-y-1">
+        {projectName && (
+          <div className="text-xs font-medium text-muted-foreground">[{projectName}]</div>
+        )}
         {progress && <p className="text-xs leading-relaxed text-muted-foreground">{progress}</p>}
         {phase && phase !== state && (
           <div className="text-xs text-muted-foreground">Stage: {phase}</div>
