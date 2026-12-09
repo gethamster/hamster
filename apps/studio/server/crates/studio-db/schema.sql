@@ -2474,6 +2474,40 @@ CREATE TABLE public.knowledge_file_publications (
 );
 
 --
+-- Name: knowledge_maintenance_projects; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.knowledge_maintenance_projects (
+    project_id uuid NOT NULL,
+    granted_by uuid NOT NULL,
+    enabled boolean NOT NULL,
+    comparisons bigint NOT NULL,
+    next_review timestamp with time zone DEFAULT now() NOT NULL,
+    cursor_id uuid,
+    model_calls bigint DEFAULT 0 NOT NULL,
+    last_review timestamp with time zone,
+    CONSTRAINT knowledge_maintenance_projects_comparisons_check CHECK (((comparisons >= 1) AND (comparisons <= 12)))
+);
+
+--
+-- Name: knowledge_maintenance_reviews; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.knowledge_maintenance_reviews (
+    id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    survivor uuid NOT NULL,
+    other_id uuid NOT NULL,
+    fingerprint text NOT NULL,
+    reviewed_revision uuid NOT NULL,
+    result_revision uuid,
+    undone_revision uuid,
+    reason text NOT NULL,
+    model_used boolean NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: local_auth_attempts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6065,6 +6099,27 @@ ALTER TABLE ONLY public.knowledge_file_publications
     ADD CONSTRAINT knowledge_file_publications_project_id_actor_id_operation_i_key UNIQUE (project_id, actor_id, operation_id);
 
 --
+-- Name: knowledge_maintenance_projects knowledge_maintenance_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.knowledge_maintenance_projects
+    ADD CONSTRAINT knowledge_maintenance_projects_pkey PRIMARY KEY (project_id);
+
+--
+-- Name: knowledge_maintenance_reviews knowledge_maintenance_reviews_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.knowledge_maintenance_reviews
+    ADD CONSTRAINT knowledge_maintenance_reviews_pkey PRIMARY KEY (id);
+
+--
+-- Name: knowledge_maintenance_reviews knowledge_maintenance_reviews_project_id_fingerprint_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.knowledge_maintenance_reviews
+    ADD CONSTRAINT knowledge_maintenance_reviews_project_id_fingerprint_key UNIQUE (project_id, fingerprint);
+
+--
 -- Name: local_auth_attempts local_auth_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7885,6 +7940,30 @@ CREATE INDEX knowledge_file_acceptances_file ON public.knowledge_file_acceptance
 --
 
 CREATE INDEX knowledge_file_acceptances_file_action_accepted ON public.knowledge_file_acceptances USING btree (file_id, action, accepted_at DESC);
+
+--
+-- Name: knowledge_maintenance_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX knowledge_maintenance_due ON public.knowledge_maintenance_projects USING btree (next_review) WHERE enabled;
+
+--
+-- Name: knowledge_maintenance_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX knowledge_maintenance_recent ON public.knowledge_maintenance_reviews USING btree (project_id, created_at DESC);
+
+--
+-- Name: knowledge_maintenance_result; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX knowledge_maintenance_result ON public.knowledge_maintenance_reviews USING btree (project_id, result_revision) WHERE (result_revision IS NOT NULL);
+
+--
+-- Name: knowledge_maintenance_undone; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX knowledge_maintenance_undone ON public.knowledge_maintenance_reviews USING btree (project_id, undone_revision) WHERE (undone_revision IS NOT NULL);
 
 --
 -- Name: mcp_card_approvals_expires_at; Type: INDEX; Schema: public; Owner: -
@@ -10062,6 +10141,27 @@ ALTER TABLE ONLY public.knowledge_file_publications
 
 ALTER TABLE ONLY public.knowledge_file_publications
     ADD CONSTRAINT knowledge_file_publications_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.resources(id);
+
+--
+-- Name: knowledge_maintenance_projects knowledge_maintenance_projects_granted_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.knowledge_maintenance_projects
+    ADD CONSTRAINT knowledge_maintenance_projects_granted_by_fkey FOREIGN KEY (granted_by) REFERENCES public.users(id);
+
+--
+-- Name: knowledge_maintenance_projects knowledge_maintenance_projects_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.knowledge_maintenance_projects
+    ADD CONSTRAINT knowledge_maintenance_projects_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: knowledge_maintenance_reviews knowledge_maintenance_reviews_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.knowledge_maintenance_reviews
+    ADD CONSTRAINT knowledge_maintenance_reviews_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.resources(id) ON DELETE CASCADE;
 
 --
 -- Name: local_auth_grants local_auth_grants_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

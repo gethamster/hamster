@@ -313,6 +313,11 @@ impl Graph {
         self.nodes.get(&id).and_then(|n| n.concept.as_ref()?.status)
     }
 
+    /// Ordinary searches omit archived records before ranking. History remains explicitly searchable.
+    pub fn search_current(&self, query: &str, standing: Option<&str>, types: &[String], limit: usize) -> Vec<(Uuid, f64)> {
+        self.search(query, Some(standing.unwrap_or("current")), types, limit)
+    }
+
     /// BM25 over title, applicability, type, rationale and body, over documents of one of
     /// `types` (any type when empty, ignoring case) before ranking and the limit.
     pub fn search(
@@ -327,7 +332,11 @@ impl Graph {
         let mut scored: Vec<(Uuid, f64)> = self
             .nodes
             .values()
-            .filter(|node| standing.is_none_or(|s| self.standing(node.id) == s))
+            .filter(|node| match standing {
+                Some("current") => self.standing(node.id) != "historical",
+                Some(s) => self.standing(node.id) == s,
+                None => true,
+            })
             .filter(|node| {
                 types.is_empty()
                     || node
@@ -381,6 +390,20 @@ impl Graph {
 
     pub fn standing(&self, id: Uuid) -> &'static str {
         okf::standing(self.status(id))
+    }
+
+    /// Resolve the recorded successor only within the reader's graph at this revision.
+    pub fn successor(&self, mut id: Uuid) -> Option<Uuid> {
+        let mut seen = BTreeSet::new();
+        while self.status(id) == Some(Status::Superseded) {
+            if !seen.insert(id) {
+                return None;
+            }
+            let (metadata, _) = okf::split(&self.nodes.get(&id)?.content).ok()?;
+            id = metadata.get(okf::EXTENSION)?.get("superseded_by")?.as_str()?.parse().ok()?;
+        }
+        (self.nodes.contains_key(&id) && !seen.is_empty()
+            && matches!(self.standing(id), "accepted" | "reference")).then_some(id)
     }
 
     pub fn outgoing(&self, id: Uuid) -> impl Iterator<Item = &Edge> {

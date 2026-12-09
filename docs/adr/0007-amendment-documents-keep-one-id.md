@@ -26,3 +26,10 @@ supersedes it (`knowledge_files/amend.rs` published `<path>-amendment-<hex>.md`)
 Unchanged: agents publish proposals only, and every decision is recorded at the revision the
 person read. No table or migration was added. Under ADR 0015 a pending version maps to a
 proposed `Document` with an edge to the document it revises.
+
+
+## Project knowledge maintenance
+
+Decision `60b1a5cd` adds standing project authority for routine repairs. A project administrator who can edit and approve guidance can enable it in Settings → Knowledge, choose a comparison budget and undo an individual repair. A project without a grant keeps its existing publication and approval behavior.
+
+A revision can consolidate several records. Once it takes effect, a historical record links to the surviving document and retains its own versions. An accepted decision may give exact partial replacements in `supabuild.replaces_passages`, using the target document ID, the unique `before` passage and an `after` passage quoted in the decision body. The maintainer checks the current versions and the project audience before committing. A merge can bring a topic up for comparison. Binding wording requires an accepted decision as its source.

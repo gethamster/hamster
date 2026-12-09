@@ -1,6 +1,8 @@
 # Notes a local session publishes
 
-Each is one `create knowledge/<path>?key=<key>` with the OKF Markdown as body. When the
+Before creating a record, search for the question it answers across decisions, scopes, methods, lessons and notes. Read likely matches. Revise the existing record when the audience and scope agree. For a known passage, go straight to its current version. If several records cover the same ground, preserve the clearest identity, useful evidence and release-specific exceptions. Retire redundant records under the applicable permissions once the survivor is effective. Create a new record only for a distinct question or when no existing record is a suitable home.
+
+A genuinely new record is one `create knowledge/<path>?key=<key>` with the OKF Markdown as body. When the
 work file has `thread:`, add `&thread=<threadId>`, so the note shows on that thread; the
 result's `thread` says it is there. Read `ontology/knowledge` once before the first write
 in a conversation. Use a stable key built from the path, so a retry applies once. Read
