@@ -753,6 +753,7 @@ async function runCell(browser, cell) {
       const frameHeight = await page.locator('#app-frame').evaluate(element => element.getBoundingClientRect().height);
       check(Math.abs(frameHeight - 2 - facts.docHeight) <= 4, `frame height ${frameHeight} isn't content-driven (${facts.docHeight})`);
     } else {
+      check(!facts.nestedScroll.length, `nested scroll: ${facts.nestedScroll.join(', ')}`);
       check(facts.clearanceOk, `content ends at ${Math.round(facts.contentBottom)} of ${facts.viewHeight}: under ${FULLSCREEN_CLEARANCE}px composer clearance`);
       check(!facts.stretchedRows.length, `rows stretched into free space: ${facts.stretchedRows.join(', ')}`);
       if (facts.footerBackground) check(facts.footerBackground === facts.viewBackground, `footer paints ${facts.footerBackground} over a ${facts.viewBackground} view`);
