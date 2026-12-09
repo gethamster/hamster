@@ -571,6 +571,8 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     revisions(&w).await?;
     linked_document_permissions(&w, &conversations[0], &conversations[2]).await?;
 
+    automatic_maintenance(&w).await?;
+
     // Revocation: B loses project access (the participant grant B gained as a participant,
     // and the Editor grant from setup); drafts and publication stop at once.
     let mut tx = pool.begin().await?;
@@ -620,6 +622,139 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     println!(
         "LIFECYCLE_PROOF {}",
         json!({"decision":decision,"replacement":replacement,"control":control,"binding":binding})
+    );
+    Ok(())
+}
+
+/// An ungranted project is untouched. With a grant the original URLs work,
+/// the ordinary search has one answer, and undo is idempotent.
+async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
+    let a = Uuid::from_u128(21);
+    let b = Uuid::from_u128(22);
+    let hidden = Uuid::from_u128(23);
+    let bytes = okf(
+        "reference",
+        "Quokka storage versioning",
+        "",
+        "Enable versioning on the repaired bucket.",
+    );
+    let docs = [a, b, hidden]
+        .into_iter()
+        .map(|id| json!({"id":id,"path":format!("documents/{id}.md"),"content":bytes}))
+        .collect();
+    w.publish(&w.a, "quokka-guidance", docs).await?;
+    let mut tx = w.state.pool.begin().await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id,data) VALUES($1,$2,$3,$3,'document',true,$4,$5)")
+        .bind(hidden).bind(w.org).bind(w.project).bind(w.owner).bind(json!({"format":"okf","fileId":hidden,"projectId":w.project})).execute(&mut *tx).await?;
+    w.state
+        .authz
+        .grant_owner_in_tx(&mut tx, w.org, hidden, w.owner)
+        .await?;
+    tx.commit().await?;
+    let base = w.head().await?;
+    maintenance::tick(&w.state).await?;
+    assert_eq!(w.head().await?, base);
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt;
+    let token = "m".repeat(43);
+    let csrf = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,$4,'smoke',now()+interval '1 hour')")
+        .bind(Uuid::new_v4()).bind(w.owner).bind(digest(token.as_bytes())).bind(&csrf).execute(&w.state.pool).await?;
+    let cookie = format!(
+        "studio-session-{}={token}",
+        &digest(b"http://localhost")[..12]
+    );
+    let path = format!("/api/v1/projects/{}/knowledge/maintenance", w.project);
+    let http = |method: &str, path: &str, body: String| {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("cookie", &cookie)
+            .header("origin", "http://localhost")
+            .header("x-studio-csrf", &csrf)
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let app = studio::router().with_state(w.state.clone());
+    let granted = app
+        .clone()
+        .oneshot(http(
+            "PUT",
+            &path,
+            json!({"enabled":true,"comparisons":1}).to_string(),
+        ))
+        .await?;
+    let status = granted.status();
+    let receipt: Value =
+        serde_json::from_slice(&to_bytes(granted.into_body(), 1024 * 1024).await?)?;
+    assert!(status.is_success(), "{receipt}");
+    assert_eq!(receipt["enabled"], true);
+    let (x, y) = tokio::join!(maintenance::tick(&w.state), maintenance::tick(&w.state));
+    x?;
+    y?;
+    let old = w.agent(&w.a, "knowledge.get", json!({"id":b})).await?;
+    assert_eq!(old["document"]["standing"], "historical", "{old}");
+    assert_eq!(old["document"]["successor"]["id"], json!(a));
+    assert!(
+        w.agent(&w.b, "knowledge.get", json!({"id":hidden}))
+            .await
+            .is_err()
+    );
+    let (_, hidden_bytes, _) =
+        file_unchecked(&w.state, w.project, w.head().await?, hidden, &w.storage)
+            .await?
+            .expect("private file remains");
+    assert_eq!(hidden_bytes, bytes);
+    let hits = w
+        .agent(
+            &w.b,
+            "knowledge.search",
+            json!({"query":"quokka","types":["reference"]}),
+        )
+        .await?;
+    assert_eq!(hits["results"].as_array().unwrap().len(), 1, "{hits}");
+    let review: Uuid =
+        sqlx::query_scalar("SELECT id FROM knowledge_maintenance_reviews WHERE project_id=$1")
+            .bind(w.project)
+            .fetch_one(&w.state.pool)
+            .await?;
+    assert!(
+        maintenance::undo(&w.state, w.org, w.project, w.b.actor_id, review)
+            .await
+            .is_err()
+    );
+    let read = app
+        .clone()
+        .oneshot(http("GET", &path, String::new()))
+        .await?;
+    let metrics: Value = serde_json::from_slice(&to_bytes(read.into_body(), 1024 * 1024).await?)?;
+    assert_eq!(metrics["compared"], 1, "{metrics}");
+    assert_eq!(metrics["modelCalls"], 0);
+    assert_eq!(metrics["repairs"][0]["id"], json!(review));
+    let reverted = app
+        .oneshot(http(
+            "POST",
+            &format!("{path}/{review}/undo"),
+            String::new(),
+        ))
+        .await?;
+    assert!(reverted.status().is_success());
+    let undo: Value = serde_json::from_slice(&to_bytes(reverted.into_body(), 1024 * 1024).await?)?;
+    let retry = maintenance::undo(&w.state, w.org, w.project, w.owner, review).await?;
+    assert_eq!(undo["revision"], retry["revision"]);
+    let original = w.agent(&w.a, "knowledge.get", json!({"id":b})).await?;
+    assert_eq!(original["document"]["content"], bytes);
+    println!(
+        "MAINTENANCE_PROOF compared={} repaired={} model_calls={} search_hits={} undo_replayed={}",
+        metrics["compared"],
+        metrics["repaired"],
+        metrics["modelCalls"],
+        hits["results"].as_array().unwrap().len(),
+        retry["replayed"]
     );
     Ok(())
 }

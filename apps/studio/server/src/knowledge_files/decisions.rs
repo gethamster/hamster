@@ -127,12 +127,11 @@ pub(super) fn duplicate_guard(
     for file in added {
         if let Some(existing) = repeated(&graph, file, &before) {
             return Err(AppError::Conflict(format!(
-                "Decision \"{}\" ({}, document {}) is already {}. Nothing was published. Ask the person to choose Replace it or Keep both. Replace it revises document {} when it is proposed, or publishes a proposal that supersedes {} when it is accepted. Keep both publishes this decision with a references link to {}.",
+                "Decision \"{}\" ({}, document {}) is already {}. Nothing was published. For the same question and audience, revise document {} in place. An accepted decision stays effective until its pending version is accepted. When intent is ambiguous, offer Replace it or Keep both. For a distinct question, publish it with a references link to {}.",
                 existing.title,
                 existing.path,
                 existing.id,
                 existing.standing,
-                existing.id,
                 existing.id,
                 existing.id
             )));

@@ -171,6 +171,11 @@ pub fn seeded_by_words(seed: &Seed) -> bool {
 /// Accepted records that replace `id` through `supersedes`, following superseded
 /// intermediates. Bounded by `MAX_DEPTH`.
 fn effective_replacements(graph: &Graph, id: Uuid) -> Vec<Uuid> {
+    if let Some(current) = graph.successor(id)
+        && graph.status(current) == Some(Status::Accepted)
+    {
+        return vec![current];
+    }
     let mut found = Vec::new();
     let mut seen = BTreeSet::from([id]);
     let mut frontier = vec![id];

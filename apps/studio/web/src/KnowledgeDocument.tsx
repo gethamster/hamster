@@ -49,6 +49,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
   useEffect(() => { if (version) setSection("versions"); }, [version]);
   const [showPending, setShowPending] = useState(false);
   const pending = view.pending;
+  const successor = view.document.successor;
   // The page always shows the current version; old versions are read only in the history.
   const decidable = view.canDecide && view.document.standing === "proposed";
   const accepted = view.canDecide && view.document.standing === "accepted";
@@ -95,10 +96,14 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
       <div className="px-2"><PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
         label="Document title" placeholder="Untitled" readOnly={draft.locked} />} /></div>
       <DocumentByline type={view.document.type} standing={view.document.standing} proposedBy={view.proposedBy} waitingOn={view.waitingOn} viewerId={currentUserId} threads={documentThreadList(view).filter(thread => thread.threadId !== currentThreadId)} />
+      {successor && <div className="px-2">
+        <Button variant="link" onClick={() => open(successor.id)}>Open current guidance · {successor.title}</Button>
+        {successor.content && <MarkdownView content={documentBody(splitFrontmatter(successor.content).body).body} frontmatter={false} />}
+      </div>}
       {view.document.term && <TermFacts term={view.document.term} />}
       {view.document.term && view.document.term.represents.length > 0 && <TermAnchors active={active} projectId={projectId} termId={view.document.id} />}
-      <div className="px-2"><InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
-        readOnly={draft.locked} renderValue={content => <MarkdownView content={documentBody(splitFrontmatter(content).body).body} frontmatter={false} />} /></div>
+      {!successor?.content && <div className="px-2"><InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
+        readOnly={draft.locked} renderValue={content => <MarkdownView content={documentBody(splitFrontmatter(content).body).body} frontmatter={false} />} /></div>}
       {pending && <PendingChanges pending={pending} current={view.document} showDiff={showPending} onToggleDiff={() => setShowPending(value => !value)} />}
       {view.measure && <LessonMeasureCard measure={view.measure} />}
     </>}
