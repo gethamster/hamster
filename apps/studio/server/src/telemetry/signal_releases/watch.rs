@@ -5,8 +5,8 @@
 //!
 //! Releases builds the newest commit and skips the merges in between, so a build contains a
 //! change when its commit is a merge Studio recorded on the same repository and branch at or
-//! after that change's own merge. The watcher asks Releases for a project's recent builds once
-//! per pass ([`INTERVAL`]), never once per change, and only while a change merged in the last
+//! after that change's own merge. The watcher resolves the project's scopes once and asks
+//! Releases for each relevant scope's recent builds once per pass ([`INTERVAL`]), never once per change, and only while a change merged in the last
 //! [`WATCH_FOR`] is not yet live there. An instance without Releases records nothing.
 //!
 //! It also tells a thread what a release check found (decision "Agents help each other's
@@ -39,9 +39,9 @@ const CHECKS_FOR: &str = "6 hours";
 /// with margin. It bounds the read: without it every pass would ask of every change ever
 /// merged when it went live.
 const MERGED_WITHIN: &str = "48 hours";
-/// Recent builds read per project each pass.
+/// Recent builds read per Releases scope each pass.
 const BUILDS: &str = "50";
-/// Build details read per project each pass, newest candidate first.
+/// Build details read per Releases scope each pass, newest candidate first.
 const DETAILS: usize = 6;
 const LOCK: &str = "studio.release-watch";
 /// The failure each project last logged: Releases refusing a project fails every pass.
@@ -74,8 +74,6 @@ struct Waiting {
     id: Uuid,
     project_id: Uuid,
     org_id: Uuid,
-    backend_tenant_id: Option<String>,
-    backend_project_id: Option<String>,
     repository_id: String,
     branch_ref: String,
     merged_at: DateTime<Utc>,
@@ -86,7 +84,7 @@ struct Waiting {
 /// The merged changes still watched, by project.
 async fn waiting(state: &AppState) -> AppResult<Vec<Waiting>> {
     Ok(sqlx::query_as(&format!(
-        "SELECT s.id,s.project_id,p.org_id,p.backend_tenant_id,p.backend_project_id,r.repository_id,r.branch_ref,r.merged_at,
+        "SELECT s.id,s.project_id,p.org_id,r.repository_id,r.branch_ref,r.merged_at,
            EXISTS(SELECT 1 FROM thread_activity a WHERE a.org_id=p.org_id AND a.kind='change' AND a.subject_id='submission:'||s.id::text AND a.data->>'state'='published') AS published,
            live.at IS NOT NULL AS deployed
          FROM {} JOIN projects p ON p.id=s.project_id
@@ -125,28 +123,48 @@ async fn watch(state: &AppState) -> AppResult<()> {
 
 async fn watch_project(state: &AppState, waiting: &[Waiting]) -> AppResult<()> {
     let first = &waiting[0];
-    let client = match (&first.backend_tenant_id, &first.backend_project_id) {
-        (Some(tenant), Some(backend)) => Client::configured(first.org_id, tenant, backend)?,
-        (None, None) => Client::configured(
+    let (scopes, _) =
+        crate::managed_releases::project_scopes(state, first.org_id, first.project_id).await?;
+    let mut shipped = BTreeMap::new();
+    let mut checked = Vec::new();
+    for scope in scopes {
+        if scope.repository_id.as_ref().is_some_and(|repository| {
+            !waiting
+                .iter()
+                .any(|change| &change.repository_id == repository)
+        }) {
+            continue;
+        }
+        let Some(client) = Client::configured(
             first.org_id,
-            &first.org_id.to_string(),
-            &first.project_id.to_string(),
-        )?,
-        _ => None,
-    };
-    let Some(client) = client else {
-        return Ok(());
-    };
-    let builds: Vec<Build> =
-        serde_json::from_value(client.get_query(&["builds"], &[("limit", BUILDS)]).await?)
-            .map_err(|_| invalid_receipt())?;
-    let (reached, checked) = reached(state, &client, first.project_id, builds).await?;
+            &scope.backend_tenant_id,
+            &scope.backend_project_id,
+        )?
+        else {
+            continue;
+        };
+        let builds: Vec<Build> =
+            serde_json::from_value(client.get_query(&["builds"], &[("limit", BUILDS)]).await?)
+                .map_err(|_| invalid_receipt())?;
+        let builds = builds
+            .into_iter()
+            .filter(|build| {
+                scope
+                    .repository_id
+                    .as_deref()
+                    .is_none_or(|repository| build.source.repository_id == repository)
+            })
+            .collect();
+        let (reached, results) = reached(state, &client, first.project_id, builds).await?;
+        shipped.extend(reached);
+        checked.extend(results);
+    }
     let mut conn = state.pool.acquire().await?;
     let _ = tell_checks(&mut conn, first.org_id, waiting, &checked).await?;
     for change in waiting.iter().filter(|change| !change.deployed) {
         let place = (change.repository_id.clone(), change.branch_ref.clone());
         let covers = |stage: &'static str| {
-            reached
+            shipped
                 .get(&(place.0.clone(), place.1.clone(), stage))
                 .filter(|shipped| shipped.merged >= change.merged_at)
         };
@@ -667,3 +685,7 @@ pub(crate) async fn waiting_for_test(state: &AppState) -> AppResult<(usize, std:
     let watched = waiting(state).await?.len();
     Ok((watched, started.elapsed()))
 }
+
+#[cfg(test)]
+#[path = "watch_tests.rs"]
+mod scope_tests;
