@@ -47,7 +47,7 @@ export function LinkCard({ card }: { card: Descriptor }) {
       {summary && <div className="text-xs text-muted-foreground">{summary}</div>}
     </div>
     {link && <a href={link.url} target={isExternal ? "_blank" : undefined} rel={isExternal ? "noopener noreferrer" : undefined}
-      className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-secondary px-2.5 py-1.5 text-xs font-medium text-secondary-foreground transition-colors hover:bg-secondary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-secondary px-2.5 py-1.5 text-xs font-medium text-secondary-foreground transition-colors hover:bg-secondary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
       <span>{link.label}</span>
       <ExternalLink className="size-3.5 shrink-0" aria-hidden />
     </a>}
@@ -80,7 +80,7 @@ export function InlineCard(props: Props) {
 /** Compact static placeholder left under an earlier turn once the single live card moves below. */
 export function InlineCardReceipt({ kind, provider, onJump }: { kind: InlineCardKind; provider?: string; onJump: () => void }) {
   return <button type="button" data-chief-inline-card-receipt={kind} onClick={onJump}
-    className="mt-2 flex w-full items-center gap-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    className="mt-2 flex w-full cursor-pointer items-center gap-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
     <FolderGit2 className="size-4 shrink-0" aria-hidden />
     <span>{inlineCardReceiptLabel(kind, provider)}</span>
     <ArrowDown className="ml-auto size-3.5 shrink-0" aria-hidden />

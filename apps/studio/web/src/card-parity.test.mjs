@@ -131,6 +131,17 @@ test("Studio Web Chief InlineCard registry and inlineCardOf match cards/parity.j
   assert.match(chiefCardsSource, /revision:\s*target\.revision/);
   assert.match(chiefCardsSource, /failure\.status\s*===\s*409/);
 
+  // Studio Web Chief omits generic "Open in Hamster" links via its surface capability while ThreadsCard renders all returned rows in a scrollable container.
+  assert.match(chiefCardsSource, /STUDIO_WEB_CARD_SURFACE\s*=\s*\{\s*showOpenInHamster:\s*false\s*,?\s*\}/);
+  assert.match(chiefCardsSource, /overflow-y-auto/);
+  const threadsCardMatch = chiefCardsSource.match(/export function ThreadsCard\b[\s\S]*?^export function ThreadCard\b/m);
+  assert.ok(threadsCardMatch, "ThreadsCard definition must exist");
+  assert.doesNotMatch(threadsCardMatch[0], /\.slice\(\s*0\s*,\s*6\s*\)/, "ThreadsCard must not truncate returned threads to 6 rows");
+
+  // Markdown links in Chief responses show pointer cursor on hover (overriding @layer base cursor: default).
+  const markdownCss = fs.readFileSync(path.resolve(here, "./markdown-view.css"), "utf8");
+  assert.match(markdownCss, /\.markdown-view\s+a\s*\{[^}]*cursor:\s*pointer;/);
+
   // Unsafe URLs (including protocol-relative //, /\ and ASCII control-char bypasses) are stripped so unsafe links never render as hrefs.
   for (const badUrl of ["javascript:alert(1)", "//evil.example/phish", "/\\evil.example/phish", "/\t/evil.example/phish", "/\n/evil.example/phish"]) {
     const unsafe = inlineCardOf({
