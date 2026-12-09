@@ -873,8 +873,13 @@ pub(crate) fn ask_reply_blocks(
             }],
         }));
     }
-    if let Some(project) = cue {
-        blocks.push(context(format!("Project: {}", escaped(project))));
+    if let Some(cue) = cue {
+        let label = if cue.starts_with("Project: ") || cue.starts_with("Projects: ") {
+            escaped(cue)
+        } else {
+            format!("Project: {}", escaped(cue))
+        };
+        blocks.push(context(label));
     }
     Some(blocks)
 }

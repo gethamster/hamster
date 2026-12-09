@@ -153,7 +153,6 @@ async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
         .await?;
     super::ambient::prune(pool).await?;
     super::prompts::prune(pool).await?;
-    super::project_routing::prune_clarifications(pool).await?;
     super::unfurl::prune(pool).await?;
     sqlx::query("DELETE FROM chat_link_offers WHERE expires_at<now()-interval '1 day'")
         .execute(pool)
@@ -745,7 +744,7 @@ async fn route(
             return Ok(true);
         }
     }
-    let (mut message, unsure) = apply_named(state, message);
+    let (message, unsure) = apply_named(state, message);
     // Tier 0, rule 0.2: in a muted channel or thread the app drops everything but a direct
     // message. A person who mentions it gets one private note on how to unmute.
     if !message.direct
@@ -828,22 +827,8 @@ async fn route(
             return Ok(false);
         }
     }
-    let pending_clarification = if ask.is_none() {
-        super::project_routing::find_pending_clarification(
-            &state.pool,
-            install.id,
-            &message.conversation,
-            &message.thread,
-            &message.user,
-            message.direct && !message.in_thread,
-        )
-        .await?
-    } else {
-        None
-    };
     // A plain reply from someone outside the ask joins it only when Tier 1 judges it addressed
-    // to the app; outside an ask thread it is only admitted when answering this speaker's own
-    // pending project clarification.
+    // to the app.
     let mut judged = false;
     if !message.direct && !message.mention && (ask.is_none() || !own) {
         if let Some(row) = &ask {
@@ -855,7 +840,7 @@ async fn route(
                 return Ok(false);
             }
             judged = true;
-        } else if pending_clarification.is_none() {
+        } else {
             return Ok(false);
         }
     }
@@ -1056,75 +1041,23 @@ async fn route(
             return Ok(false);
         }
     }
-    let clarified_project = if pinned_project.is_none()
-        && let Some(pending) = pending_clarification
-    {
-        let readable = super::project_routing::readable_candidates(
-            state,
-            active.actor_id,
-            active.org_id,
-            Some(&pending.candidate_project_ids),
-        )
-        .await?;
-        match super::project_routing::match_clarification_reply(&message.text, &readable) {
-            Some((idx, updated_text)) => {
-                super::project_routing::clear_clarification(
-                    &state.pool,
-                    install.id,
-                    &pending.conversation_id,
-                    &pending.thread_id,
-                )
-                .await?;
-                message.text = updated_text.unwrap_or(pending.original_text);
-                Some(readable[idx].id)
-            }
-            None if !message.direct && !message.mention => return Ok(false),
-            None => {
-                super::project_routing::clear_clarification(
-                    &state.pool,
-                    install.id,
-                    &pending.conversation_id,
-                    &pending.thread_id,
-                )
-                .await?;
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let project = if let Some(pinned) = renamed_project.or(pinned_project).or(clarified_project) {
+    let project = if let Some(pinned) = renamed_project.or(pinned_project) {
         pinned
     } else {
+        let external = !message.direct
+            && super::audience::conversation_is_external(install, &message.conversation).await;
         match super::project_routing::resolve_for_message(
             state,
             install,
             active.actor_id,
             active.org_id,
+            Some(active.home_project_id),
+            external,
             &message,
-            event_id,
         )
         .await?
         {
             super::project_routing::RouteOutcome::Routed { project_id, .. } => project_id,
-            super::project_routing::RouteOutcome::Clarify {
-                candidate_ids,
-                reply,
-                ..
-            } => {
-                super::project_routing::save_clarification(
-                    &state.pool,
-                    install.id,
-                    &message.conversation,
-                    &message.thread,
-                    &message.user,
-                    &message.text,
-                    &candidate_ids,
-                )
-                .await?;
-                say(install, &message, &reply).await?;
-                return Ok(true);
-            }
             super::project_routing::RouteOutcome::ChannelAccessDenied => {
                 tell(
                     install,
@@ -2060,7 +1993,7 @@ async fn answer_link(state: &AppState, install: Uuid, link: Uuid) -> AppResult<O
 /// Reads one due open ask and posts its answer once it has one. Returns whether there was one.
 async fn next_answer(state: &AppState) -> AppResult<bool> {
     let Some(row) = sqlx::query(
-        "UPDATE chat_asks SET next_check_at=now()+CASE WHEN state='waiting' THEN interval '30 seconds' ELSE interval '5 seconds' END WHERE (install_id,conversation_id,thread_id)=(SELECT install_id,conversation_id,thread_id FROM chat_asks WHERE state IN ('working','waiting') AND next_check_at<=now() ORDER BY next_check_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,conversation_id,thread_id,link_id,invocation_id,state,updated_at<now()-interval '60 seconds' AS stale_status,started_at<now()-make_interval(hours=>$1) AS expired",
+        "UPDATE chat_asks SET next_check_at=now()+CASE WHEN state='waiting' THEN interval '30 seconds' ELSE interval '5 seconds' END WHERE (install_id,conversation_id,thread_id)=(SELECT install_id,conversation_id,thread_id FROM chat_asks WHERE state IN ('working','waiting') AND next_check_at<=now() ORDER BY next_check_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,conversation_id,thread_id,link_id,invocation_id,state,started_at,updated_at<now()-interval '60 seconds' AS stale_status,started_at<now()-make_interval(hours=>$1) AS expired",
     )
     .bind(ASK_LIMIT_HOURS)
     .fetch_optional(&state.pool)
@@ -2139,17 +2072,17 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         }
         Err((_, error)) => return Err(error),
     };
-    let project_cue = if super::project_routing::multi_project_org(&state.pool, grant.org_id)
-        .await
-        .unwrap_or(false)
-    {
-        super::project_routing::project_name(&state.pool, grant.project_id)
-            .await
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
+    let turn_started_at: chrono::DateTime<chrono::Utc> = row.get("started_at");
+    let project_cue = super::project_routing::cited_project_cue(
+        &state.pool,
+        grant.org_id,
+        invocation,
+        grant.project_id,
+        turn_started_at,
+    )
+    .await
+    .ok()
+    .flatten();
     match result["status"].as_str() {
         Some("completed") => {
             remember_deliveries(state, &install, &ask, link, &result).await?;
@@ -2754,7 +2687,11 @@ fn ask_reply_fallback(
         }
     }
     if let Some(project) = project_cue.map(str::trim).filter(|s| !s.is_empty()) {
-        out.push_str(&format!("\n\n_Project: {project}_"));
+        if project.starts_with("Project: ") || project.starts_with("Projects: ") {
+            out.push_str(&format!("\n\n_{project}_"));
+        } else {
+            out.push_str(&format!("\n\n_Project: {project}_"));
+        }
     }
     out
 }
@@ -3453,17 +3390,6 @@ pub(in crate::chat) mod tests {
         sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
             .bind(link).bind(install).bind(user).bind(member).bind(connection).execute(pool).await?;
         Ok((member, link))
-    }
-
-    pub(in crate::chat) async fn thread_ask_project(
-        pool: &sqlx::PgPool,
-        install: Uuid,
-        conversation: &str,
-        thread: &str,
-        user: &str,
-    ) -> anyhow::Result<Option<Uuid>> {
-        let row = super::thread_ask(pool, install, conversation, thread, user).await?;
-        Ok(row.and_then(|r| r.get::<Option<Uuid>, _>("ask_project_id")))
     }
 
     #[tokio::test]
