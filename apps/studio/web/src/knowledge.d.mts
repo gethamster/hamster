@@ -28,3 +28,5 @@ export function listedDocuments<T extends { type?: string | null }>(items: T[], 
 export type PendingChanges = { linesAdded?: number; linesRemoved?: number; sections?: string[]; changed?: string; titleBefore?: string | null; titleAfter?: string | null };
 export function pendingChangeLines(changes?: PendingChanges | null): string[];
 export function reasonItems(reason?: string | null): string[];
+export const KNOWLEDGE_LIST_STALE_TIME_MS: number;
+export const KNOWLEDGE_DOCUMENT_STALE_TIME_MS: number;
