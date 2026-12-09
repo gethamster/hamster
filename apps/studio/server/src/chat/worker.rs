@@ -2027,6 +2027,22 @@ fn failed_ask(error: &Value) -> String {
     text
 }
 
+/// The ask's original linked account, while its explicit delegation remains live. Never
+/// substitute a newer link or another member's connection to recover a read failure.
+async fn answer_link(state: &AppState, install: Uuid, link: Uuid) -> AppResult<Option<(Uuid, Uuid)>> {
+    Ok(sqlx::query_as(
+        "SELECT c.id, c.org_id FROM chat_links l \
+         JOIN agent_connections c ON c.id=l.connection_id AND c.actor_id=l.actor_id \
+         JOIN chat_installs i ON i.id=l.install_id AND i.org_id=c.org_id \
+         WHERE l.id=$1 AND l.install_id=$2 AND l.revoked_at IS NULL \
+         AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL",
+    )
+    .bind(link)
+    .bind(install)
+    .fetch_optional(&state.pool)
+    .await?)
+}
+
 /// Reads one due open ask and posts its answer once it has one. Returns whether there was one.
 async fn next_answer(state: &AppState) -> AppResult<bool> {
     let Some(row) = sqlx::query(
@@ -2069,15 +2085,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             .await?;
         return Ok(true);
     }
-    let link_row: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT l.connection_id, c.org_id \
-         FROM chat_links l \
-         JOIN agent_connections c ON c.id = l.connection_id \
-         WHERE l.id=$1 AND l.revoked_at IS NULL",
-    )
-    .bind(link)
-    .fetch_optional(&state.pool)
-    .await?;
+    let link_row = answer_link(state, ask.install, link).await?;
     let read = match link_row {
         Some((connection, org_id)) => {
             match agent_access::conversation_grant(state, connection, org_id, invocation).await {
@@ -2088,20 +2096,34 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                     json!({"invocationId": invocation}),
                 )
                 .await
-                .map(|result| (grant, result)),
-                Err(error) => Err(error),
+                .map(|result| (grant, result))
+                .map_err(|error| ("chief.get", error)),
+                Err(error) => Err(("conversation_grant", error)),
             }
         }
-        None => Err(AppError::Unauthorized),
+        None => Err(("answer_link", AppError::Unauthorized)),
     };
     let (grant, result) = match read {
         Ok(read) => read,
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
-            ask.post_once(state, &install, ask.state, "failed",
-                "I can no longer read this ask as you, because your link to Hamster ended. Send me a message to link again.").await?;
+        Err((
+            stage,
+            error @ (AppError::Unauthorized | AppError::Forbidden | AppError::NotFound),
+        )) => {
+            // An unavailable conversation or lost permission is not proof that the member
+            // unlinked. Re-read the link too: it may have ended while Chief was being read.
+            let ended = answer_link(state, ask.install, link).await?.is_none();
+            tracing::warn!(?error, stage, install=%ask.install, invocation=%invocation, link=%link,
+                link_ended=ended, "chat ask read refused");
+            let text = if ended {
+                "I can no longer read this ask because your link to Hamster ended. Send me a direct message to link again."
+            } else {
+                "Your linked account cannot read this ask. Ask an admin of this instance to check your access."
+            };
+            ask.post_once(state, &install, ask.state, "failed", text)
+                .await?;
             return Ok(true);
         }
-        Err(error) => return Err(error),
+        Err((_, error)) => return Err(error),
     };
     let project_cue = if super::project_routing::multi_project_org(&state.pool, grant.org_id)
         .await
@@ -2133,7 +2155,11 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             } else {
                 None
             };
-            let text = format!("{}{}", answer(&result), media.text);
+            let text = bounded_answer(
+                &format!("{}{}", answer(&result), media.text),
+                state.config.origin(),
+                invocation,
+            );
             let reply_action = if picker.is_some() || read_card.is_some() {
                 None
             } else {
@@ -2729,29 +2755,31 @@ async fn post_ask(
     action: Option<&super::slack::AskActionButton>,
     project_cue: Option<&str>,
 ) -> AppResult<()> {
+    let fallback = ask_reply_fallback(text, action, project_cue);
     let block_action = buttons(install).then_some(action).flatten();
-    if let Some(blocks) = super::slack::ask_reply_blocks(text, images, block_action, project_cue) {
-        // When interactivity is unavailable on an older Slack app, keep the safe markdown link
-        // in the body fallback instead of silently dropping it.
-        if action.is_none() || block_action.is_some() {
-            match super::slack::api::post_in_thread(
+    let blocks = super::slack::ask_reply_blocks(text, images, block_action, project_cue)
+        // An app without interactivity keeps the action as a safe link in its text.
+        .filter(|_| action.is_none() || block_action.is_some())
+        .unwrap_or_default();
+    let body = if blocks.is_empty() { &fallback } else { text };
+    match super::slack::api::post_in_thread(&install.token, conversation, thread, body, blocks)
+        .await
+    {
+        // Slack also expands markdown_text into blocks. A definite block rejection must
+        // bypass that renderer as well; retrying the same markdown can never deliver it.
+        Err(error) if super::slack::refused_blocks(&error) => {
+            super::slack::api::post_in_thread_mrkdwn(
                 &install.token,
                 conversation,
                 thread,
-                text,
-                blocks,
+                &fallback,
+                Vec::new(),
             )
             .await
-            {
-                Ok(()) => return Ok(()),
-                Err(error) if super::slack::refused_blocks(&error) => {}
-                Err(error) => return Err(error),
-            }
+            .map(drop)
         }
+        result => result,
     }
-    let fallback = ask_reply_fallback(text, action, project_cue);
-    super::slack::api::post_in_thread(&install.token, conversation, thread, &fallback, Vec::new())
-        .await
 }
 
 /// An open ask, as `next_answer` read it.
@@ -2893,6 +2921,19 @@ impl Ask {
         }
         Ok(())
     }
+}
+
+/// Keep a long answer useful in Slack, with the full, access-checked conversation one click away.
+fn bounded_answer(text: &str, origin: &str, invocation: Uuid) -> String {
+    const PREVIEW_MAX: usize = 6_000;
+    if adam_channel_slack::limits::js_length(text) <= PREVIEW_MAX {
+        return text.to_owned();
+    }
+    let preview = adam_channel_slack::limits::truncate_with_ellipsis(text, PREVIEW_MAX);
+    format!(
+        "{preview}\n\n[Read the full answer in Hamster]({}/#system&conversation={invocation})",
+        origin.trim_end_matches('/')
+    )
 }
 
 fn answer(result: &Value) -> String {
@@ -4334,3 +4375,7 @@ pub(in crate::chat) mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod followup_tests;
