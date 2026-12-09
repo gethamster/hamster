@@ -428,7 +428,10 @@ async fn connect(
     }
     .await;
     match made {
-        Ok(Some(replaced)) => revoke_secrets(replaced).await,
+        Ok(Some(replaced)) => {
+            super::slack::invalidate_install_caches(install);
+            revoke_secrets(replaced).await;
+        }
         Ok(None) => revoke_secrets(vec![(install, vec![token_ref])]).await,
         Err(error) => {
             revoke_secrets(vec![(install, vec![token_ref])]).await;

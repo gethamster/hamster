@@ -50,8 +50,15 @@ export type ChatThreadList = {
   /** Optional per-project overrides (specific private channel or Off). */
   projectChannels?: ProjectThreadListChannel[];
 };
-export const loadChatThreadList = (org: string, signal?: AbortSignal) =>
-  request<ChatThreadList>(`/api/v1/admin/organizations/${org}/chat/slack/thread-list`, { signal });
+export const loadChatThreadList = (
+  org: string,
+  signal?: AbortSignal,
+  options?: { refresh?: boolean },
+) =>
+  request<ChatThreadList>(
+    `/api/v1/admin/organizations/${org}/chat/slack/thread-list${options?.refresh ? '?refresh=true' : ''}`,
+    { signal },
+  );
 export const saveChatThreadList = (
   org: string,
   channel: string | null,

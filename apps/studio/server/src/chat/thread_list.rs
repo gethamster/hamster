@@ -7,9 +7,10 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     routing::get,
 };
+use futures::stream::{self, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
@@ -5283,59 +5284,93 @@ async fn validate_slack_list_channel(install: &super::Install, channel_id: &str)
     Ok(())
 }
 
+const CHANNEL_NOTICE_CONCURRENCY: usize = 5;
+const BOT_LOOKUP_CONCURRENCY: usize = 8;
+
+#[derive(Default, Deserialize)]
+struct ShowQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
 async fn show(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, provider)): Path<(Uuid, String)>,
+    Query(query): Query<ShowQuery>,
 ) -> AppResult<Json<Value>> {
     let provider = setup::admin(&state, &user, org, &provider).await?;
     let install_id = active_install(&state.pool, org, provider).await?;
+    if query.refresh {
+        super::slack::invalidate_private_channels(install_id);
+    }
     let stored = channel(&state.pool, install_id).await?;
     let overrides = project_channel_overrides(&state.pool, install_id).await?;
-    let loaded = match super::install(&state, install_id).await? {
+    let mut unique_channels = Vec::new();
+    let mut seen_channels = HashSet::new();
+    if let Some(id) = stored.as_ref()
+        && seen_channels.insert(id.clone())
+    {
+        unique_channels.push(id.clone());
+    }
+    for (_, ch) in &overrides {
+        if let Some(id) = ch
+            && seen_channels.insert(id.clone())
+        {
+            unique_channels.push(id.clone());
+        }
+    }
+    let (options, options_error, notices) = match super::install(&state, install_id).await? {
         Some(install) => {
-            let channels = super::slack::private_channels(&install.token).await;
-            Some((install, channels))
+            let channels_fut =
+                super::slack::private_channels_cached(install.id, &install.token);
+            let notices_fut = async {
+                let pairs: Vec<(String, (Option<String>, i64))> =
+                    stream::iter(unique_channels)
+                        .map(|channel_id| {
+                            let state = &state;
+                            let install = &install;
+                            async move {
+                                let notice =
+                                    channel_notice(state, install, Some(&channel_id)).await?;
+                                AppResult::Ok((channel_id, notice))
+                            }
+                        })
+                        .buffer_unordered(CHANNEL_NOTICE_CONCURRENCY)
+                        .try_collect()
+                        .await?;
+                AppResult::Ok(pairs.into_iter().collect::<HashMap<_, _>>())
+            };
+            let (channels_res, notices_res) = tokio::join!(channels_fut, notices_fut);
+            let notices = notices_res?;
+            let (options, options_error) = match channels_res {
+                Ok(channels) => (
+                    json!(
+                        channels
+                            .iter()
+                            .map(|(id, name)| json!({"id": id, "name": name}))
+                            .collect::<Vec<_>>()
+                    ),
+                    None,
+                ),
+                Err(error) => (json!([]), Some(error.to_string())),
+            };
+            (options, options_error, notices)
         }
-        None => None,
+        None => (json!([]), None, HashMap::new()),
     };
-    let mut notices: HashMap<String, (Option<String>, i64)> = HashMap::new();
-    let (options, options_error, problem, unlinked) = match &loaded {
-        Some((install, Ok(channels))) => {
-            let options = json!(
-                channels
-                    .iter()
-                    .map(|(id, name)| json!({"id": id, "name": name}))
-                    .collect::<Vec<_>>()
-            );
-            let (problem, unlinked) = channel_notice(&state, install, stored.as_deref()).await?;
-            if let Some(id) = stored.as_deref() {
-                notices.insert(id.to_owned(), (problem.clone(), unlinked));
-            }
-            (options, None, problem, unlinked)
-        }
-        Some((install, Err(error))) => {
-            let (problem, unlinked) = channel_notice(&state, install, stored.as_deref()).await?;
-            if let Some(id) = stored.as_deref() {
-                notices.insert(id.to_owned(), (problem.clone(), unlinked));
-            }
-            (json!([]), Some(error.to_string()), problem, unlinked)
-        }
-        None => (json!([]), None, None, 0),
-    };
+    let (problem, unlinked) = stored
+        .as_deref()
+        .and_then(|id| notices.get(id).cloned())
+        .unwrap_or((None, 0));
     let mut project_channels = Vec::with_capacity(overrides.len());
     for (project_id, ch) in overrides {
         match ch {
             Some(channel_id) => {
-                let (p_problem, p_unlinked) = if let Some(cached) = notices.get(&channel_id) {
-                    cached.clone()
-                } else if let Some((install, _)) = &loaded {
-                    let result = channel_notice(&state, install, Some(&channel_id)).await?;
-                    notices.insert(channel_id.clone(), result.clone());
-                    result
-                } else {
-                    (None, 0)
-                };
+                let (p_problem, p_unlinked) = notices
+                    .get(&channel_id)
+                    .cloned()
+                    .unwrap_or((None, 0));
                 let mut entry = json!({
                     "projectId": project_id,
                     "mode": ProjectChannelMode::Channel,
@@ -5400,26 +5435,35 @@ async fn unlinked_humans(
     else {
         return Ok(0);
     };
+    let candidates: Vec<String> = members
+        .into_iter()
+        .filter(|member| member != &install.app_user_id)
+        .collect();
+    if candidates.is_empty() {
+        return Ok(0);
+    }
+    let linked: HashSet<String> = sqlx::query_scalar(
+        "SELECT external_user_id FROM chat_links WHERE install_id=$1 \
+         AND external_user_id = ANY($2) AND revoked_at IS NULL",
+    )
+    .bind(install.id)
+    .bind(&candidates)
+    .fetch_all(&state.pool)
+    .await?
+    .into_iter()
+    .collect();
+    let unlinked_candidates: Vec<String> = candidates
+        .into_iter()
+        .filter(|member| !linked.contains(member))
+        .collect();
     let mut count = 0i64;
-    for member in members {
-        if member == install.app_user_id {
-            continue;
+    let mut checks = stream::iter(unlinked_candidates)
+        .map(|member| async move { install.provider.is_bot(install, &member).await })
+        .buffer_unordered(BOT_LOOKUP_CONCURRENCY);
+    while let Some(is_bot) = checks.try_next().await? {
+        if !is_bot {
+            count += 1;
         }
-        let linked: Option<Uuid> = sqlx::query_scalar(
-            "SELECT actor_id FROM chat_links WHERE install_id=$1 AND external_user_id=$2 \
-             AND revoked_at IS NULL LIMIT 1",
-        )
-        .bind(install.id)
-        .bind(&member)
-        .fetch_optional(&state.pool)
-        .await?;
-        if linked.is_some() {
-            continue;
-        }
-        if install.provider.is_bot(install, &member).await? {
-            continue;
-        }
-        count += 1;
     }
     Ok(count)
 }

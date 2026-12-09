@@ -10,7 +10,249 @@ use crate::error::{AppError, AppResult};
 use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    future::Future,
+    hash::Hash,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
 use studio_core::PRODUCT_NAME;
+use tokio::sync::watch;
+use uuid::Uuid;
+
+const PRIVATE_CHANNELS_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+const PRIVATE_CHANNELS_CACHE_MAX_ENTRIES: usize = 512;
+const BOT_LOOKUP_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const BOT_LOOKUP_CACHE_MAX_ENTRIES: usize = 10_000;
+
+struct CacheEntry<V> {
+    fetched_at: Instant,
+    value: V,
+}
+
+struct InFlight<V> {
+    generation: u64,
+    rx: watch::Receiver<Option<Result<V, String>>>,
+}
+
+struct CacheState<K, V> {
+    generation: u64,
+    entries: HashMap<K, CacheEntry<V>>,
+    in_flight: HashMap<K, InFlight<V>>,
+}
+
+struct TtlSingleFlightCache<K, V> {
+    ttl: Duration,
+    max_entries: usize,
+    state: Mutex<CacheState<K, V>>,
+}
+
+struct InFlightGuard<'a, K: Eq + Hash + Clone, V> {
+    cache: &'a TtlSingleFlightCache<K, V>,
+    key: K,
+    generation: u64,
+    armed: bool,
+}
+
+impl<K: Eq + Hash + Clone, V> Drop for InFlightGuard<'_, K, V> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut state = self
+            .cache
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state
+            .in_flight
+            .get(&self.key)
+            .is_some_and(|flight| flight.generation == self.generation)
+        {
+            state.in_flight.remove(&self.key);
+        }
+    }
+}
+
+enum LookupOutcome<V> {
+    Hit(V),
+    Wait(watch::Receiver<Option<Result<V, String>>>),
+    Lead(u64, watch::Sender<Option<Result<V, String>>>),
+}
+
+impl<K, V> TtlSingleFlightCache<K, V>
+where
+    K: Eq + Hash + Clone,
+    V: Clone,
+{
+    fn new(ttl: Duration, max_entries: usize) -> Self {
+        Self {
+            ttl,
+            max_entries: max_entries.max(1),
+            state: Mutex::new(CacheState {
+                generation: 0,
+                entries: HashMap::new(),
+                in_flight: HashMap::new(),
+            }),
+        }
+    }
+
+    async fn get_or_try_insert<F, Fut>(&self, key: K, mut fetch: F) -> AppResult<V>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = AppResult<V>>,
+    {
+        loop {
+            let outcome = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(entry) = state.entries.get(&key) {
+                    if entry.fetched_at.elapsed() < self.ttl {
+                        LookupOutcome::Hit(entry.value.clone())
+                    } else {
+                        state.entries.remove(&key);
+                        Self::join_or_lead(&mut state, &key)
+                    }
+                } else {
+                    Self::join_or_lead(&mut state, &key)
+                }
+            };
+
+            match outcome {
+                LookupOutcome::Hit(value) => return Ok(value),
+                LookupOutcome::Wait(mut rx) => match rx.wait_for(|item| item.is_some()).await {
+                    Ok(guard) => match guard.as_ref().expect("wait_for matched Some") {
+                        Ok(value) => return Ok(value.clone()),
+                        Err(message) => return Err(AppError::Unavailable(message.clone())),
+                    },
+                    Err(_) => {
+                        // Leader was cancelled before completing; retry once.
+                        continue;
+                    }
+                },
+                LookupOutcome::Lead(generation, tx) => {
+                    let mut guard = InFlightGuard {
+                        cache: self,
+                        key: key.clone(),
+                        generation,
+                        armed: true,
+                    };
+                    let result = fetch().await;
+                    guard.armed = false;
+                    {
+                        let mut state = self
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if state
+                            .in_flight
+                            .get(&key)
+                            .is_some_and(|flight| flight.generation == generation)
+                        {
+                            state.in_flight.remove(&key);
+                        }
+                        if let Ok(value) = &result
+                            && state.generation == generation
+                        {
+                            if state.entries.len() >= self.max_entries
+                                && !state.entries.contains_key(&key)
+                            {
+                                let ttl = self.ttl;
+                                state
+                                    .entries
+                                    .retain(|_, entry| entry.fetched_at.elapsed() < ttl);
+                                if state.entries.len() >= self.max_entries
+                                    && let Some(oldest_key) = state
+                                        .entries
+                                        .iter()
+                                        .min_by_key(|(_, entry)| entry.fetched_at)
+                                        .map(|(k, _)| k.clone())
+                                {
+                                    state.entries.remove(&oldest_key);
+                                }
+                            }
+                            state.entries.insert(
+                                key,
+                                CacheEntry {
+                                    fetched_at: Instant::now(),
+                                    value: value.clone(),
+                                },
+                            );
+                        }
+                    }
+                    match result {
+                        Ok(value) => {
+                            let _ = tx.send(Some(Ok(value.clone())));
+                            return Ok(value);
+                        }
+                        Err(error) => {
+                            let _ = tx.send(Some(Err(error.to_string())));
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn join_or_lead(state: &mut CacheState<K, V>, key: &K) -> LookupOutcome<V> {
+        if let Some(flight) = state.in_flight.get(key) {
+            LookupOutcome::Wait(flight.rx.clone())
+        } else {
+            let (tx, rx) = watch::channel(None);
+            let generation = state.generation;
+            state
+                .in_flight
+                .insert(key.clone(), InFlight { generation, rx });
+            LookupOutcome::Lead(generation, tx)
+        }
+    }
+
+    fn invalidate(&self, key: &K) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.generation = state.generation.wrapping_add(1);
+        state.entries.remove(key);
+        state.in_flight.remove(key);
+    }
+
+    fn invalidate_where<P: Fn(&K) -> bool>(&self, predicate: P) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.generation = state.generation.wrapping_add(1);
+        state.entries.retain(|key, _| !predicate(key));
+        state.in_flight.retain(|key, _| !predicate(key));
+    }
+}
+
+static PRIVATE_CHANNELS_CACHE: LazyLock<TtlSingleFlightCache<Uuid, Vec<(String, String)>>> =
+    LazyLock::new(|| {
+        TtlSingleFlightCache::new(
+            PRIVATE_CHANNELS_CACHE_TTL,
+            PRIVATE_CHANNELS_CACHE_MAX_ENTRIES,
+        )
+    });
+
+static BOT_LOOKUP_CACHE: LazyLock<TtlSingleFlightCache<(Uuid, String), bool>> =
+    LazyLock::new(|| TtlSingleFlightCache::new(BOT_LOOKUP_CACHE_TTL, BOT_LOOKUP_CACHE_MAX_ENTRIES));
+
+/// Invalidates cached private channels for `install_id`.
+pub(crate) fn invalidate_private_channels(install_id: Uuid) {
+    PRIVATE_CHANNELS_CACHE.invalidate(&install_id);
+}
+
+/// Invalidates all process-local Slack API caches associated with `install_id`.
+pub(crate) fn invalidate_install_caches(install_id: Uuid) {
+    PRIVATE_CHANNELS_CACHE.invalidate(&install_id);
+    BOT_LOOKUP_CACHE.invalidate_where(|(id, _)| *id == install_id);
+}
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
@@ -391,6 +633,17 @@ pub(crate) async fn private_members(
     }
 }
 
+/// Private channels the app is already in, served from a 5-minute TTL single-flight cache keyed
+/// by `install_id`. Errors are never cached.
+pub(crate) async fn private_channels_cached(
+    install_id: Uuid,
+    token: &str,
+) -> AppResult<Vec<(String, String)>> {
+    PRIVATE_CHANNELS_CACHE
+        .get_or_try_insert(install_id, || private_channels(token))
+        .await
+}
+
 /// Private channels the app is already in. Public channels, direct messages, group direct
 /// messages, archived channels, and channels shared outside this workspace are left out.
 pub(crate) async fn private_channels(token: &str) -> AppResult<Vec<(String, String)>> {
@@ -688,6 +941,17 @@ pub(crate) fn grouped_image_blocks(
 pub(crate) fn refused_blocks(error: &AppError) -> bool {
     let error = error.to_string();
     error.contains("invalid_blocks") || error.contains("downloading image failed")
+}
+
+/// Whether `user` is an app or bot user (`users:read`), cached per `(install_id, user)` for
+/// 30 minutes with single-flight deduplication. Errors are never cached.
+pub(crate) async fn is_bot_cached(install_id: Uuid, token: &str, user: &str) -> AppResult<bool> {
+    if user == "USLACKBOT" {
+        return Ok(true);
+    }
+    BOT_LOOKUP_CACHE
+        .get_or_try_insert((install_id, user.to_owned()), || is_bot(token, user))
+        .await
 }
 
 /// Whether `user` is an app or bot user (`users:read`). Slackbot counts as a bot.
@@ -3264,5 +3528,309 @@ mod tests {
             }]
         });
         assert!(action(&form(bad)).is_none());
+    }
+
+    #[tokio::test]
+    async fn ttl_cache_hit_expiry_and_invalidation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = TtlSingleFlightCache::<Uuid, Vec<(String, String)>>::new(
+            Duration::from_millis(40),
+            16,
+        );
+        let install_a = Uuid::new_v4();
+        let install_b = Uuid::new_v4();
+        let calls = AtomicUsize::new(0);
+
+        // First fetch populates cache; second hits cache without calling fetcher.
+        let first = cache
+            .get_or_try_insert(install_a, || async {
+                let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(vec![(format!("C{n}"), format!("chan-{n}"))])
+            })
+            .await
+            .unwrap();
+        let second = cache
+            .get_or_try_insert(install_a, || async {
+                let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(vec![(format!("C{n}"), format!("chan-{n}"))])
+            })
+            .await
+            .unwrap();
+        assert_eq!(first, vec![("C1".to_owned(), "chan-1".to_owned())]);
+        assert_eq!(second, first);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Populate install_b, then invalidate only install_a.
+        let b_first = cache
+            .get_or_try_insert(install_b, || async {
+                let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(vec![(format!("C{n}"), format!("chan-{n}"))])
+            })
+            .await
+            .unwrap();
+        assert_eq!(b_first, vec![("C2".to_owned(), "chan-2".to_owned())]);
+
+        cache.invalidate(&install_a);
+        let a_after_inv = cache
+            .get_or_try_insert(install_a, || async {
+                let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(vec![(format!("C{n}"), format!("chan-{n}"))])
+            })
+            .await
+            .unwrap();
+        assert_eq!(a_after_inv, vec![("C3".to_owned(), "chan-3".to_owned())]);
+
+        // install_b is still cached.
+        let b_still_cached = cache
+            .get_or_try_insert(install_b, || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![("CX".to_owned(), "unexpected".to_owned())])
+            })
+            .await
+            .unwrap();
+        assert_eq!(b_still_cached, b_first);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        // After TTL expires, install_a fetches again.
+        tokio::time::sleep(Duration::from_millis(55)).await;
+        let a_expired = cache
+            .get_or_try_insert(install_a, || async {
+                let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(vec![(format!("C{n}"), format!("chan-{n}"))])
+            })
+            .await
+            .unwrap();
+        assert_eq!(a_expired, vec![("C4".to_owned(), "chan-4".to_owned())]);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn ttl_cache_single_flight_deduplicates_concurrent_fetches() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::sync::Notify;
+
+        let cache = Arc::new(TtlSingleFlightCache::<Uuid, Vec<(String, String)>>::new(
+            Duration::from_secs(60),
+            16,
+        ));
+        let install_id = Uuid::new_v4();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(Notify::new());
+        let started = Arc::new(Notify::new());
+
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let cache = Arc::clone(&cache);
+            let calls = Arc::clone(&calls);
+            let gate = Arc::clone(&gate);
+            let started = Arc::clone(&started);
+            tasks.push(tokio::spawn(async move {
+                cache
+                    .get_or_try_insert(install_id, || {
+                        let calls = Arc::clone(&calls);
+                        let gate = Arc::clone(&gate);
+                        let started = Arc::clone(&started);
+                        async move {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            started.notify_one();
+                            gate.notified().await;
+                            Ok(vec![("C1".to_owned(), "general-private".to_owned())])
+                        }
+                    })
+                    .await
+            }));
+        }
+
+        started.notified().await;
+        // Let the other three tasks enqueue behind the leader.
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        gate.notify_waiters();
+
+        for task in tasks {
+            let value = task.await.unwrap().unwrap();
+            assert_eq!(value, vec![("C1".to_owned(), "general-private".to_owned())]);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn ttl_cache_does_not_cache_errors() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache =
+            TtlSingleFlightCache::<Uuid, Vec<(String, String)>>::new(Duration::from_secs(60), 16);
+        let install_id = Uuid::new_v4();
+        let calls = AtomicUsize::new(0);
+
+        let err = cache
+            .get_or_try_insert(install_id, || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err(AppError::Unavailable("Slack rate limited".into()))
+            })
+            .await
+            .expect_err("error must propagate");
+        assert!(err.to_string().contains("Slack rate limited"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Next call must retry instead of serving a cached error.
+        let ok = cache
+            .get_or_try_insert(install_id, || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![("C1".to_owned(), "recovered".to_owned())])
+            })
+            .await
+            .unwrap();
+        assert_eq!(ok, vec![("C1".to_owned(), "recovered".to_owned())]);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn ttl_cache_invalidation_while_in_flight_does_not_poison_cache() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::sync::Notify;
+
+        let cache = Arc::new(TtlSingleFlightCache::<Uuid, String>::new(
+            Duration::from_secs(60),
+            16,
+        ));
+        let install_id = Uuid::new_v4();
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let c1 = Arc::clone(&cache);
+        let s1 = Arc::clone(&started);
+        let r1 = Arc::clone(&release);
+        let calls1 = Arc::clone(&calls);
+        let stale_task = tokio::spawn(async move {
+            c1.get_or_try_insert(install_id, || {
+                let s1 = Arc::clone(&s1);
+                let r1 = Arc::clone(&r1);
+                let calls1 = Arc::clone(&calls1);
+                async move {
+                    calls1.fetch_add(1, Ordering::SeqCst);
+                    s1.notify_one();
+                    r1.notified().await;
+                    Ok("stale".to_owned())
+                }
+            })
+            .await
+        });
+
+        started.notified().await;
+        // Invalidate while the first fetch is still in flight.
+        cache.invalidate(&install_id);
+        release.notify_one();
+        assert_eq!(stale_task.await.unwrap().unwrap(), "stale");
+
+        // Subsequent lookup must fetch fresh data instead of seeing "stale".
+        let fresh = cache
+            .get_or_try_insert(install_id, || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok("fresh".to_owned())
+            })
+            .await
+            .unwrap();
+        assert_eq!(fresh, "fresh");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn ttl_cache_evicts_oldest_when_at_capacity() {
+        let cache = TtlSingleFlightCache::<u32, u32>::new(Duration::from_secs(60), 2);
+        assert_eq!(cache.get_or_try_insert(1, || async { Ok(10) }).await.unwrap(), 10);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(cache.get_or_try_insert(2, || async { Ok(20) }).await.unwrap(), 20);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(cache.get_or_try_insert(3, || async { Ok(30) }).await.unwrap(), 30);
+
+        // Key 1 was oldest and should have been evicted; keys 2 and 3 remain cached.
+        assert_eq!(cache.get_or_try_insert(1, || async { Ok(100) }).await.unwrap(), 100);
+        assert_eq!(cache.get_or_try_insert(3, || async { Ok(300) }).await.unwrap(), 30);
+    }
+
+    #[tokio::test]
+    async fn bot_lookup_cache_concurrent_fetch_and_install_invalidation() {
+        use futures::stream::{self, StreamExt, TryStreamExt};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let cache = Arc::new(TtlSingleFlightCache::<(Uuid, String), bool>::new(
+            Duration::from_secs(60),
+            64,
+        ));
+        let install_a = Uuid::new_v4();
+        let install_b = Uuid::new_v4();
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        // Concurrent batch lookup with duplicates and bots vs humans.
+        let users = vec!["U1", "U2", "UBOT1", "U1", "U3", "UBOT1"];
+        let results: Vec<bool> = stream::iter(users)
+            .map(|uid| {
+                let cache = Arc::clone(&cache);
+                let calls = Arc::clone(&calls);
+                async move {
+                    cache
+                        .get_or_try_insert((install_a, uid.to_owned()), || {
+                            let calls = Arc::clone(&calls);
+                            async move {
+                                calls.fetch_add(1, Ordering::SeqCst);
+                                tokio::time::sleep(Duration::from_millis(5)).await;
+                                Ok(uid.starts_with("UBOT"))
+                            }
+                        })
+                        .await
+                }
+            })
+            .buffer_unordered(8)
+            .try_collect()
+            .await
+            .unwrap();
+        let humans = results.iter().filter(|is_bot| !**is_bot).count();
+        assert_eq!(humans, 4); // U1 (x2), U2, U3
+        // Only 4 unique users fetched despite 6 lookups.
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+
+        // Populate install_b, then invalidate only install_a.
+        assert!(
+            !cache
+                .get_or_try_insert((install_b, "U1".to_owned()), || async {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(false)
+                })
+                .await
+                .unwrap()
+        );
+        cache.invalidate_where(|(id, _)| *id == install_a);
+
+        // install_b stays cached; install_a refetches.
+        assert!(
+            !cache
+                .get_or_try_insert((install_b, "U1".to_owned()), || async {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(true)
+                })
+                .await
+                .unwrap()
+        );
+        assert!(
+            cache
+                .get_or_try_insert((install_a, "U1".to_owned()), || async {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(true)
+                })
+                .await
+                .unwrap()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 6);
     }
 }

@@ -221,7 +221,10 @@ async fn connect(
     }
     .await;
     match saved {
-        Ok(replaced) => revoke_secrets(replaced).await,
+        Ok(replaced) => {
+            super::slack::invalidate_install_caches(install);
+            revoke_secrets(replaced).await;
+        }
         Err(error) => {
             revoke_secrets(stored).await;
             return Err(error);
@@ -375,6 +378,7 @@ async fn end_links(tx: &mut sqlx::PgConnection, installs: &[Uuid]) -> AppResult<
 /// A replaced or removed install's secrets are deleted; a failure leaves an unused secret, logged.
 pub(super) async fn revoke_secrets(installs: Secrets) {
     for (install, references) in installs {
+        super::slack::invalidate_install_caches(install);
         for reference in references {
             if let Err(error) = secret_store::revoke(install, &reference).await {
                 tracing::warn!(%install, %error, "could not delete a replaced chat app secret");
