@@ -68,6 +68,7 @@
     "test:dev-components": "node tests/dev-components.browser.mjs && node tests/dev-components.browser.mjs --preview",
     "test:github-app": "node tests/github-app.browser.mjs",
     "test:github-installations-return": "node tests/github-installations-return.browser.mjs",
+    "test:github-connect-existing-installation": "node tests/github-connect-existing-installation.browser.mjs",
     "test:github-project-manage-repos": "node tests/github-project-manage-repos.browser.mjs",
     "test:slack-settings": "node tests/slack-settings.browser.mjs",
     "test:account-security": "node tests/account-security.browser.mjs",
