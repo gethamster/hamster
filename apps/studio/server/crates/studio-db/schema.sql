@@ -1016,6 +1016,7 @@ CREATE TABLE public.chat_ask_audiences (
     audience uuid[] NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     external boolean DEFAULT true NOT NULL,
+    fallback boolean DEFAULT true NOT NULL,
     CONSTRAINT chat_ask_audiences_audience_check CHECK ((cardinality(audience) <= 501)),
     CONSTRAINT chat_ask_audiences_creation_operation_check CHECK (((char_length(creation_operation) >= 1) AND (char_length(creation_operation) <= 256)))
 );

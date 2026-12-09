@@ -13,6 +13,9 @@ pub mod organization;
 pub mod outbound_connections;
 pub mod outreach;
 pub mod presentation;
+pub(crate) mod projects;
+#[cfg(test)]
+mod projects_smoke;
 pub mod research;
 pub(crate) mod runtime_affinity;
 mod slow_call;
@@ -411,6 +414,8 @@ const RETRIED_READS: &[&str] = &[
     "goals.get",
     "organization.list",
     "organization.directory",
+    "projects.search",
+    "projects.read",
     "research.list",
     "research.read",
     "research.search",
@@ -707,6 +712,8 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "organization.create_project",
         "organization.update_unit",
         "organization.update_project",
+        "projects.search",
+        "projects.read",
         "research.list",
         "research.fetch",
         "research.read",
@@ -1089,7 +1096,17 @@ async fn native_operation_inner(
         && result.get("card").is_none()
         && result.get("error").is_none()
     {
-        let can_decide = if input.capability == "knowledge.get"
+        let card_project_id = if input.capability == "projects.read" {
+            result
+                .get("project")
+                .and_then(|p| p.get("id"))
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .or(context.project_id)
+        } else {
+            context.project_id
+        };
+        let can_decide = if matches!(input.capability.as_str(), "knowledge.get" | "projects.read")
             && result
                 .get("document")
                 .and_then(|doc| doc.get("standing"))
@@ -1101,19 +1118,35 @@ async fn native_operation_inner(
                 .and_then(|doc| doc.get("canDecide"))
                 .is_none()
         {
-            match context.project_id {
-                Some(project_id) => Some(
-                    state
-                        .authz
-                        .check(
-                            context.actor_id,
-                            context.organization_id,
-                            project_id,
-                            "approve",
-                        )
-                        .await
-                        .is_ok(),
-                ),
+            match card_project_id {
+                Some(project_id) => {
+                    let check_state = if Some(project_id) != context.project_id
+                        && let Some(grant) = state.authz.external_grant_id()
+                    {
+                        AppState {
+                            authz: std::sync::Arc::new(state.authz.within_project(
+                                context.organization_id,
+                                project_id,
+                                grant,
+                            )),
+                            ..state.clone()
+                        }
+                    } else {
+                        state.clone()
+                    };
+                    Some(
+                        check_state
+                            .authz
+                            .check(
+                                context.actor_id,
+                                context.organization_id,
+                                project_id,
+                                "approve",
+                            )
+                            .await
+                            .is_ok(),
+                    )
+                }
                 None => Some(false),
             }
         } else {
@@ -1123,7 +1156,7 @@ async fn native_operation_inner(
             &input.capability,
             &result,
             state.config.origin(),
-            context.project_id,
+            card_project_id,
             can_decide,
         ) && let Ok(card) = serde_json::to_value(descriptor)
         {
@@ -1237,6 +1270,7 @@ pub async fn execute(
             crate::integrations::inspect_signals(state, context, input.thread_id).await
         }
         "research" => research::execute(state, context, capability, args).await,
+        "projects" => projects::execute(state, context, capability, args).await,
         "organization" => organization::execute(state, context, capability, args).await,
         "goals" => goals::execute(state, context, capability, args).await,
         "memory" => memory::execute(state, context, capability, args).await,

@@ -1,0 +1,979 @@
+//! Real PostgreSQL integration tests for audience-scoped cross-project search,
+//! `AllowedProjects`, zero existence leakage, Slack fences, `sources::capture`/`revalidate`,
+//! `can_decide` on non-home proposed decisions, `audience_moved()` `fallback` transitions,
+//! and `host_context::stable` `chat_ask_audiences` repository directory.
+
+use super::{
+    ExecutionContext,
+    projects::{AllowedProjects, directory_for_conversation, read_with_storage, search_with_storage},
+    sources,
+};
+use crate::{
+    AppState,
+    error::AppError,
+    knowledge_files::Storage,
+};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::{sync::Arc, time::Duration};
+use uuid::Uuid;
+
+fn test_state(pool: PgPool, authz: crate::authz::Authorization) -> AppState {
+    AppState {
+        pool,
+        config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse().expect("bind"),
+            database_url: String::new(),
+            public_origin: "https://studio.example".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "projects-smoke".into(),
+            smoke_token: None,
+            local_container: false,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+        }),
+        authz: Arc::new(authz),
+    }
+}
+
+async fn insert_user(pool: &PgPool, name: &str) -> anyhow::Result<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+        .bind(id)
+        .bind(name)
+        .execute(pool)
+        .await?;
+    Ok(id)
+}
+
+async fn add_member_with_role(
+    state: &AppState,
+    org: Uuid,
+    _actor: Uuid,
+    target: Uuid,
+    role_name: &str,
+) -> anyhow::Result<()> {
+    sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true) ON CONFLICT DO NOTHING")
+        .bind(org)
+        .bind(target)
+        .execute(&state.pool)
+        .await?;
+    let role_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND name=$2 LIMIT 1")
+            .bind(org)
+            .bind(role_name)
+            .fetch_one(&state.pool)
+            .await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+         VALUES($1,$2,$3,'user',$4,$5,'allow')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(org)
+    .bind(org)
+    .bind(target)
+    .bind(role_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE organizations SET auth_revision = auth_revision + 1 WHERE id = $1")
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn create_project(
+    pool: &PgPool,
+    org: Uuid,
+    creator: Uuid,
+    name: &str,
+    slug: &str,
+    private: bool,
+    archived: bool,
+) -> anyhow::Result<Uuid> {
+    let project = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO projects(id,org_id,name,slug,archived_at) \
+         VALUES($1,$2,$3,$4,CASE WHEN $5 THEN now() ELSE NULL END)",
+    )
+    .bind(project)
+    .bind(org)
+    .bind(name)
+    .bind(slug)
+    .bind(archived)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,private) \
+         VALUES($1,$2,$1,$2,'project',$3,$4)",
+    )
+    .bind(project)
+    .bind(org)
+    .bind(creator)
+    .bind(private)
+    .execute(pool)
+    .await?;
+    Ok(project)
+}
+
+async fn grant_project_role(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    _granter: Uuid,
+    target: Uuid,
+    role_name: &str,
+) -> anyhow::Result<()> {
+    let role_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND name=$2 LIMIT 1")
+            .bind(org)
+            .bind(role_name)
+            .fetch_one(&state.pool)
+            .await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+         VALUES($1,$2,$3,'user',$4,$5,'allow')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(org)
+    .bind(project)
+    .bind(target)
+    .bind(role_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE organizations SET auth_revision = auth_revision + 1 WHERE id = $1")
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn insert_thread(
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    creator: Uuid,
+    title: &str,
+    brief: &str,
+) -> anyhow::Result<Uuid> {
+    let thread = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) \
+         VALUES($1,$2,$3,$3,'thread',$4)",
+    )
+    .bind(thread)
+    .bind(org)
+    .bind(project)
+    .bind(creator)
+    .execute(pool)
+    .await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,$3)")
+        .bind(thread)
+        .bind(title)
+        .bind(brief)
+        .execute(pool)
+        .await?;
+    Ok(thread)
+}
+
+async fn insert_conversation(
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    creator: Uuid,
+    op: &str,
+) -> anyhow::Result<Uuid> {
+    let conv = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) \
+         VALUES($1,$2,$3,$3,'conversation',$4)",
+    )
+    .bind(conv)
+    .bind(org)
+    .bind(project)
+    .bind(creator)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) \
+         VALUES($1,$2,$3,$4,$5,'system-agent')",
+    )
+    .bind(conv)
+    .bind(org)
+    .bind(project)
+    .bind(creator)
+    .bind(op)
+    .execute(pool)
+    .await?;
+    Ok(conv)
+}
+
+async fn insert_connection(
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+    client_id: &str,
+) -> anyhow::Result<Uuid> {
+    let conn_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,now() + interval '1 day')",
+    )
+    .bind(conn_id)
+    .bind(org)
+    .bind(project)
+    .bind(actor)
+    .bind(client_id)
+    .bind(format!("test-{client_id}"))
+    .bind(format!("hash-{conn_id}"))
+    .execute(pool)
+    .await?;
+    Ok(conn_id)
+}
+
+async fn insert_chat_link_and_ask(
+    pool: &PgPool,
+    org: Uuid,
+    home_project: Uuid,
+    actor: Uuid,
+    conn_id: Uuid,
+    conversation_id: Uuid,
+    channel_id: &str,
+    mapped_channel_projects: &[Uuid],
+) -> anyhow::Result<Uuid> {
+    let install_id: Uuid = match sqlx::query_scalar(
+        "SELECT id FROM chat_installs WHERE org_id=$1 AND provider='slack' AND revoked_at IS NULL LIMIT 1",
+    )
+    .bind(org)
+    .fetch_optional(pool)
+    .await?
+    {
+        Some(existing) => existing,
+        None => {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO chat_installs(id,org_id,project_id,provider,workspace_id,app_user_id,token_reference) \
+                 VALUES($1,$2,$3,'slack',$4,'UBOT','secret:test-slack-token')",
+            )
+            .bind(id)
+            .bind(org)
+            .bind(home_project)
+            .bind(format!("T{id}"))
+            .execute(pool)
+            .await?;
+            id
+        }
+    };
+    let link_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+         VALUES($1,$2,$3,$4,$5)",
+    )
+    .bind(link_id)
+    .bind(install_id)
+    .bind(format!("U-{conn_id}"))
+    .bind(actor)
+    .bind(conn_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id) \
+         VALUES($1,$2,'1700000000.000100',$3,$4,'ev-1')",
+    )
+    .bind(install_id)
+    .bind(channel_id)
+    .bind(link_id)
+    .bind(conversation_id)
+    .execute(pool)
+    .await?;
+    for &pid in mapped_channel_projects {
+        sqlx::query(
+            "INSERT INTO slack_thread_list_project_channels(install_id,project_id,channel_id) \
+             VALUES($1,$2,$3) \
+             ON CONFLICT (install_id, project_id) DO UPDATE SET channel_id=excluded.channel_id",
+        )
+        .bind(install_id)
+        .bind(pid)
+        .bind(channel_id)
+        .execute(pool)
+        .await?;
+    }
+    Ok(install_id)
+}
+
+async fn publish_knowledge_doc(
+    pool: &PgPool,
+    storage: &Storage,
+    _org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+    doc_id: Uuid,
+    path: &str,
+    content: &str,
+) -> anyhow::Result<Uuid> {
+    let revision = Uuid::new_v4();
+    let doc_ref = storage.seed_in_memory(
+        &format!("projects/{project}/files/{doc_id}"),
+        content.as_bytes().to_vec(),
+    );
+    let manifest = json!({
+        "schema_version": 1,
+        "project_id": project,
+        "revision": revision,
+        "parent_revision": Value::Null,
+        "files": [{
+            "id": doc_id,
+            "path": path,
+            "object": doc_ref,
+        }]
+    });
+    let manifest_ref = storage.seed_in_memory(
+        &format!("projects/{project}/manifests/{revision}.json"),
+        serde_json::to_vec(&manifest)?,
+    );
+    let manifest_ref_json = serde_json::to_value(&manifest_ref)?;
+    sqlx::query(
+        "INSERT INTO knowledge_file_publications(project_id,revision,parent_revision,actor_id,operation_id,request_sha256,manifest_ref) \
+         VALUES($1,$2,NULL,$3,$4,$5,$6)",
+    )
+    .bind(project)
+    .bind(revision)
+    .bind(actor)
+    .bind(format!("op-{revision}"))
+    .bind(manifest_ref.sha256())
+    .bind(&manifest_ref_json)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO knowledge_file_heads(project_id,revision) \
+         VALUES($1,$2) \
+         ON CONFLICT (project_id) DO UPDATE SET revision=excluded.revision",
+    )
+    .bind(project)
+    .bind(revision)
+    .execute(pool)
+    .await?;
+    Ok(revision)
+}
+
+fn make_ctx(
+    org: Uuid,
+    actor: Uuid,
+    project: Uuid,
+    conversation: Uuid,
+    audience: Vec<Uuid>,
+    external_grant_id: Option<Uuid>,
+) -> ExecutionContext {
+    ExecutionContext {
+        actor_id: actor,
+        initiating_actor_id: actor,
+        organization_id: org,
+        resource_id: Some(project),
+        conversation_id: Some(conversation),
+        project_id: Some(project),
+        policy_revision: 1,
+        capabilities: vec!["projects.search".into(), "projects.read".into()],
+        audience,
+        external_grant_id,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_cross_project_search_audiences_fences_and_leakage() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("cross_project_search_smoke", exercise).await
+}
+
+async fn exercise(pool: PgPool) -> anyhow::Result<()> {
+    let authz = crate::authz::Authorization::new(pool.clone()).await?;
+    let state = test_state(pool.clone(), authz);
+
+    let alice = insert_user(&pool, "Alice").await?;
+    let bob = insert_user(&pool, "Bob").await?;
+    let carol = insert_user(&pool, "Carol").await?;
+    let org = state.authz.bootstrap_org(alice).await?;
+
+    // Create a custom read-only-without-git_read role so Carol has `read` on Open
+    // without `git_read` or `approve`.
+    sqlx::query(
+        "INSERT INTO authz_roles(id,org_id,name,actions,builtin) VALUES($1,$2,'ReadNoGit',ARRAY['read'],false)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(org)
+    .execute(&pool)
+    .await?;
+
+    // Bob is Read only at org level (read + git_read on Open org projects);
+    // Carol has ReadNoGit at org level (read only, no git_read, no approve).
+    add_member_with_role(&state, org, alice, bob, "Read only").await?;
+    add_member_with_role(&state, org, alice, carol, "ReadNoGit").await?;
+
+    let open = create_project(&pool, org, alice, "Open", "open", false, false).await?;
+    let restricted_a =
+        create_project(&pool, org, alice, "RestrictedA", "restricted-a", true, false).await?;
+    let restricted_ab =
+        create_project(&pool, org, alice, "RestrictedAB", "restricted-ab", true, false).await?;
+    let archived = create_project(&pool, org, alice, "Archived", "archived", false, true).await?;
+
+    // Private projects: Alice gets Admin on both; Bob gets Read only on RestrictedAB only; Carol gets neither.
+    grant_project_role(&state, org, restricted_a, alice, alice, "Admin").await?;
+    grant_project_role(&state, org, restricted_ab, alice, alice, "Admin").await?;
+    grant_project_role(&state, org, restricted_ab, alice, bob, "Read only").await?;
+    // Give Alice and Bob Admin/Contributor on Open.
+    grant_project_role(&state, org, open, alice, alice, "Admin").await?;
+    grant_project_role(&state, org, open, alice, bob, "Contributor").await?;
+
+    let storage = Storage::in_memory("cross-project-smoke");
+
+    // 1. Web 1:1 (Alice alone) -> Open, RestrictedA, RestrictedAB (Archived excluded).
+    let web_conv = insert_conversation(&pool, org, open, alice, "web-alice").await?;
+    let web_ctx = make_ctx(org, alice, open, web_conv, vec![alice], None);
+    let web_allowed = AllowedProjects::load(&state, &web_ctx).await?;
+    let web_ids: Vec<Uuid> = web_allowed.projects().iter().map(|p| p.id).collect();
+    assert_eq!(web_ids, vec![open, restricted_a, restricted_ab]);
+    assert!(!web_allowed.contains(archived));
+
+    // 2. Slack DM 1:1 (verified chat link, no chat_ask_audiences row) -> Open, RestrictedA, RestrictedAB.
+    let dm_conv = insert_conversation(&pool, org, restricted_a, alice, "slack-dm-alice").await?;
+    let dm_conn = insert_connection(&pool, org, restricted_a, alice, "slack").await?;
+    insert_chat_link_and_ask(&pool, org, restricted_a, alice, dm_conn, dm_conv, "D12345", &[])
+        .await?;
+    let dm_ctx = make_ctx(org, alice, restricted_a, dm_conv, vec![alice], Some(dm_conn));
+    let dm_fenced = AppState {
+        authz: Arc::new(state.authz.within_project(org, restricted_a, dm_conn)),
+        ..state.clone()
+    };
+    let dm_allowed = AllowedProjects::load(&dm_fenced, &dm_ctx).await?;
+    assert_eq!(
+        dm_allowed.projects().iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![restricted_a, open, restricted_ab]
+    );
+
+    // 3. Slack private channel (fallback = false, external = false, audience = {Alice, Bob}, home = RestrictedAB)
+    //    -> RestrictedAB and Open both allowed; RestrictedA excluded.
+    let priv_conv = insert_conversation(&pool, org, restricted_ab, alice, "slack-priv-ab").await?;
+    let priv_conn = insert_connection(&pool, org, restricted_ab, alice, "slack").await?;
+    insert_chat_link_and_ask(
+        &pool,
+        org,
+        restricted_ab,
+        alice,
+        priv_conn,
+        priv_conv,
+        "G_PRIV",
+        &[],
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
+         VALUES($1,$2,'slack-priv-ab',$3,false,false)",
+    )
+    .bind(org)
+    .bind(alice)
+    .bind(vec![alice, bob])
+    .execute(&pool)
+    .await?;
+    let priv_ctx = make_ctx(
+        org,
+        alice,
+        restricted_ab,
+        priv_conv,
+        vec![alice, bob],
+        Some(priv_conn),
+    );
+    let priv_fenced = AppState {
+        authz: Arc::new(state.authz.within_project(org, restricted_ab, priv_conn)),
+        ..state.clone()
+    };
+    let priv_allowed = AllowedProjects::load(&priv_fenced, &priv_ctx).await?;
+    assert_eq!(
+        priv_allowed.projects().iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![restricted_ab, open]
+    );
+
+    // 4. Slack public / part-unlinked channel (fallback = true, external = false, audience = {Alice, Bob},
+    //    home = RestrictedA) -> home (RestrictedA) + Open ONLY; RestrictedAB excluded because Carol cannot read it!
+    let pub_conv = insert_conversation(&pool, org, restricted_a, alice, "slack-pub-fb").await?;
+    let pub_conn = insert_connection(&pool, org, restricted_a, alice, "slack").await?;
+    insert_chat_link_and_ask(&pool, org, restricted_a, alice, pub_conn, pub_conv, "C_PUB", &[])
+        .await?;
+    sqlx::query(
+        "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
+         VALUES($1,$2,'slack-pub-fb',$3,false,true)",
+    )
+    .bind(org)
+    .bind(alice)
+    .bind(vec![alice, bob])
+    .execute(&pool)
+    .await?;
+    let pub_ctx = make_ctx(
+        org,
+        alice,
+        restricted_a,
+        pub_conv,
+        vec![alice, bob],
+        Some(pub_conn),
+    );
+    let pub_allowed = AllowedProjects::load(&state, &pub_ctx).await?;
+    assert_eq!(
+        pub_allowed.projects().iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![open],
+        "RestrictedA is not readable by Bob and RestrictedAB is not readable by all active org members"
+    );
+
+    // When home = RestrictedAB and audience = {Alice, Bob} with fallback = true:
+    // home (RestrictedAB) stays, Open stays, any other restricted project is excluded.
+    let pub_conv2 = insert_conversation(&pool, org, restricted_ab, alice, "slack-pub-fb2").await?;
+    let pub_conn2 = insert_connection(&pool, org, restricted_ab, alice, "slack").await?;
+    insert_chat_link_and_ask(&pool, org, restricted_ab, alice, pub_conn2, pub_conv2, "C_PUB2", &[])
+        .await?;
+    sqlx::query(
+        "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
+         VALUES($1,$2,'slack-pub-fb2',$3,false,true)",
+    )
+    .bind(org)
+    .bind(alice)
+    .bind(vec![alice, bob])
+    .execute(&pool)
+    .await?;
+    let pub_ctx2 = make_ctx(
+        org,
+        alice,
+        restricted_ab,
+        pub_conv2,
+        vec![alice, bob],
+        Some(pub_conn2),
+    );
+    let pub_allowed2 = AllowedProjects::load(&state, &pub_ctx2).await?;
+    assert_eq!(
+        pub_allowed2.projects().iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![restricted_ab, open]
+    );
+
+    // 5. Slack Connect (external = true): channel mapped to Open only -> Open only; unmapped -> home only.
+    let ext_conv = insert_conversation(&pool, org, restricted_ab, alice, "slack-ext-mapped").await?;
+    let ext_conn = insert_connection(&pool, org, restricted_ab, alice, "slack").await?;
+    insert_chat_link_and_ask(
+        &pool,
+        org,
+        restricted_ab,
+        alice,
+        ext_conn,
+        ext_conv,
+        "C_EXT_MAPPED",
+        &[open],
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
+         VALUES($1,$2,'slack-ext-mapped',$3,true,false)",
+    )
+    .bind(org)
+    .bind(alice)
+    .bind(vec![alice, bob])
+    .execute(&pool)
+    .await?;
+    let ext_ctx = make_ctx(
+        org,
+        alice,
+        restricted_ab,
+        ext_conv,
+        vec![alice, bob],
+        Some(ext_conn),
+    );
+    let ext_allowed = AllowedProjects::load(&state, &ext_ctx).await?;
+    assert_eq!(
+        ext_allowed.projects().iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![open]
+    );
+
+    let ext_unmapped_conv =
+        insert_conversation(&pool, org, restricted_ab, alice, "slack-ext-unmapped").await?;
+    let ext_unmapped_conn = insert_connection(&pool, org, restricted_ab, alice, "slack").await?;
+    insert_chat_link_and_ask(
+        &pool,
+        org,
+        restricted_ab,
+        alice,
+        ext_unmapped_conn,
+        ext_unmapped_conv,
+        "C_EXT_UNMAPPED",
+        &[],
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
+         VALUES($1,$2,'slack-ext-unmapped',$3,true,false)",
+    )
+    .bind(org)
+    .bind(alice)
+    .bind(vec![alice, bob])
+    .execute(&pool)
+    .await?;
+    let ext_unmapped_ctx = make_ctx(
+        org,
+        alice,
+        restricted_ab,
+        ext_unmapped_conv,
+        vec![alice, bob],
+        Some(ext_unmapped_conn),
+    );
+    let ext_unmapped_allowed = AllowedProjects::load(&state, &ext_unmapped_ctx).await?;
+    assert_eq!(
+        ext_unmapped_allowed
+            .projects()
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
+        vec![restricted_ab]
+    );
+
+    // 6. Ordinary MCP connection (non-chat external grant covering only Open) -> Open only.
+    let mcp_conv = insert_conversation(&pool, org, open, alice, "mcp-alice").await?;
+    let mcp_conn = insert_connection(&pool, org, open, alice, "claude-code").await?;
+    let mcp_ctx = make_ctx(org, alice, open, mcp_conv, vec![alice], Some(mcp_conn));
+    let mcp_allowed = AllowedProjects::load(&state, &mcp_ctx).await?;
+    assert_eq!(
+        mcp_allowed.projects().iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![open]
+    );
+
+    // 7. Zero existence leakage + sources::capture / sources::revalidate under Slack grant
+    //    for BOTH a thread hit and a knowledge hit!
+    let _secret_thread = insert_thread(
+        &pool,
+        org,
+        restricted_a,
+        alice,
+        "Zirconium secret roadmap",
+        "Only visible in RestrictedA",
+    )
+    .await?;
+    let open_thread = insert_thread(
+        &pool,
+        org,
+        open,
+        alice,
+        "Quartz cross-project thread",
+        "Visible in Open project",
+    )
+    .await?;
+
+    let open_doc_id = Uuid::new_v4();
+    let proposed_decision_md = "\
+---
+type: decision
+title: 'Quartz proposed decision'
+supabuild:
+  status: proposed
+  applies_to: [chief]
+  rationale: 'Test proposed decision in non-home project.'
+---
+
+# Quartz proposed decision
+
+Quartz decision content in Open project.
+";
+    publish_knowledge_doc(
+        &pool,
+        &storage,
+        org,
+        open,
+        alice,
+        open_doc_id,
+        "decisions/quartz.md",
+        proposed_decision_md,
+    )
+    .await?;
+
+    // Search for "zirconium" (exists only in RestrictedA) as Alice with audience {Alice, Bob}:
+    // must be byte-identical to searching for a nonexistent word.
+    let secret_res = search_with_storage(
+        &priv_fenced,
+        &priv_ctx,
+        json!({ "query": "zirconium" }),
+        &storage,
+        Duration::from_secs(3),
+    )
+    .await?;
+    let missing_res = search_with_storage(
+        &priv_fenced,
+        &priv_ctx,
+        json!({ "query": "nonexistentwordxyz" }),
+        &storage,
+        Duration::from_secs(3),
+    )
+    .await?;
+    assert_eq!(
+        serde_json::to_string(&secret_res)?,
+        serde_json::to_string(&missing_res)?,
+        "disallowed project content must be byte-identical to nonexistent query"
+    );
+    assert!(secret_res.get("projects").is_none(), "no top-level projects list");
+    assert!(!serde_json::to_string(&secret_res)?.contains(&restricted_a.to_string()));
+    assert!(!serde_json::to_string(&secret_res)?.contains("RestrictedA"));
+
+    // projects.read with disallowed projectId returns NotFound, identical to random UUID.
+    let disallowed_read = read_with_storage(
+        &priv_fenced,
+        &priv_ctx,
+        json!({ "projectId": restricted_a, "kind": "thread", "id": open_thread }),
+        &storage,
+    )
+    .await;
+    let random_read = read_with_storage(
+        &priv_fenced,
+        &priv_ctx,
+        json!({ "projectId": Uuid::new_v4(), "kind": "thread", "id": open_thread }),
+        &storage,
+    )
+    .await;
+    assert!(matches!(disallowed_read, Err(AppError::NotFound)));
+    assert!(matches!(random_read, Err(AppError::NotFound)));
+
+    // Search for "quartz" under Slack grant fenced to RestrictedAB: hits exist ONLY in Open.
+    let hit_res = search_with_storage(
+        &priv_fenced,
+        &priv_ctx,
+        json!({ "query": "quartz" }),
+        &storage,
+        Duration::from_secs(3),
+    )
+    .await?;
+    assert!(hit_res.get("projects").is_none(), "no top-level projects list");
+    let results_arr = hit_res["results"].as_array().expect("results array");
+    assert_eq!(results_arr.len(), 2, "expected 1 knowledge hit + 1 thread hit in Open: {hit_res}");
+    assert!(results_arr.iter().all(|r| r["project"]["id"] == json!(open)));
+    assert!(results_arr.iter().all(|r| r["label"] == "[Open]"));
+
+    // sources::capture must succeed under the fenced Slack state and record ONLY Open's hits
+    // (NOT RestrictedAB, which had no hits!).
+    sources::capture(&priv_fenced, &priv_ctx, &hit_res).await?;
+    let captured_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT source_id FROM intelligence_context_sources WHERE conversation_id=$1",
+    )
+    .bind(priv_conv)
+    .fetch_all(&pool)
+    .await?;
+    assert!(captured_ids.contains(&open_thread));
+    assert!(!captured_ids.contains(&restricted_ab), "non-hit allowed project must not be captured");
+
+    // Next turn under the fenced Slack state passes sources::revalidate!
+    sources::revalidate(&priv_fenced, &priv_ctx).await?;
+
+    // 8. projects.read on non-home proposed decision:
+    //    - succeeds under fenced Slack state (read-only verified chat link, zero rows added to agent_connection_projects)
+    //    - can_decide is true for Alice (Admin on Open) and false for Carol (Viewer on Open).
+    let read_doc = read_with_storage(
+        &priv_fenced,
+        &priv_ctx,
+        json!({ "projectId": open, "kind": "knowledge", "id": open_doc_id }),
+        &storage,
+    )
+    .await?;
+    assert_eq!(read_doc["project"]["id"], json!(open));
+    assert_eq!(read_doc["document"]["standing"], "proposed");
+    let coverage_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_connection_projects WHERE connection_id=$1 AND project_id=$2",
+    )
+    .bind(priv_conn)
+    .bind(open)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(coverage_rows, 0, "verified chat link reads must not mutate agent_connection_projects");
+
+    // Check can_decide + card descriptor using item's non-home projectId:
+    let alice_can_decide = priv_allowed
+        .state_for(&priv_fenced, open)?
+        .authz
+        .check(alice, org, open, "approve")
+        .await
+        .is_ok();
+    assert!(alice_can_decide, "Alice has approve on Open");
+    let carol_can_decide = state
+        .authz
+        .check(carol, org, open, "approve")
+        .await
+        .is_ok();
+    assert!(!carol_can_decide, "Carol is Viewer on Open and cannot approve");
+    let card_alice = crate::cards::chief::descriptor_for_capability_for_actor(
+        "projects.read",
+        &read_doc,
+        state.config.origin(),
+        Some(open),
+        Some(alice_can_decide),
+    )
+    .expect("decision card for projects.read");
+    assert!(
+        card_alice.link.url.contains(&open.to_string()),
+        "card link must target non-home projectId"
+    );
+    assert!(
+        !card_alice.actions.is_empty() && card_alice.actions.iter().all(|a| a.allowed),
+        "approver gets allowed decision actions"
+    );
+    let card_carol = crate::cards::chief::descriptor_for_capability_for_actor(
+        "projects.read",
+        &read_doc,
+        state.config.origin(),
+        Some(open),
+        Some(carol_can_decide),
+    )
+    .expect("decision card for projects.read");
+    assert!(
+        !card_carol.actions.is_empty() && card_carol.actions.iter().all(|a| !a.allowed),
+        "non-approver gets disallowed decision actions"
+    );
+
+    // 9. projects.search partial-failure tolerance:
+    //    Point RestrictedAB's knowledge head at a missing manifest so it fails while Open succeeds.
+    let bad_rev = Uuid::new_v4();
+    let bad_ref = json!({
+        "store": "cross-project-smoke",
+        "key": "missing/manifest.json",
+        "version": "v1",
+        "sha256": "deadbeef"
+    });
+    sqlx::query(
+        "INSERT INTO knowledge_file_publications(project_id,revision,parent_revision,actor_id,operation_id,request_sha256,manifest_ref) \
+         VALUES($1,$2,NULL,$3,'op-bad','deadbeef',$4)",
+    )
+    .bind(restricted_ab)
+    .bind(bad_rev)
+    .bind(alice)
+    .bind(&bad_ref)
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO knowledge_file_heads(project_id,revision) VALUES($1,$2)")
+        .bind(restricted_ab)
+        .bind(bad_rev)
+        .execute(&pool)
+        .await?;
+    let partial_res = search_with_storage(
+        &priv_fenced,
+        &priv_ctx,
+        json!({ "query": "quartz", "kinds": ["knowledge"] }),
+        &storage,
+        Duration::from_secs(3),
+    )
+    .await?;
+    assert_eq!(partial_res["truncated"], json!(true), "partial failure must set truncated: true");
+    assert_eq!(
+        partial_res["results"].as_array().map(Vec::len),
+        Some(1),
+        "healthy Open project hit must still be returned"
+    );
+    assert!(!serde_json::to_string(&partial_res)?.contains(&restricted_ab.to_string()));
+
+    // 10. audience_moved() catches fallback: false -> true even when audience and external are identical.
+    let kept: Option<(Vec<Uuid>, bool, bool)> = sqlx::query_as(
+        "SELECT a.audience, a.external, a.fallback \
+         FROM agent_conversations c \
+         JOIN chat_ask_audiences a \
+           ON a.org_id=c.org_id AND a.actor_id=c.creator_id AND a.creation_operation=c.creation_operation \
+         WHERE c.id=$1",
+    )
+    .bind(priv_conv)
+    .fetch_optional(&pool)
+    .await?;
+    assert_eq!(kept, Some((vec![alice, bob], false, false)));
+    assert_ne!(
+        kept,
+        Some((vec![alice, bob], false, true)),
+        "fallback: false -> true must register as audience moved"
+    );
+
+    // 11. host_context::stable directory_for_conversation respects chat_ask_audiences and git_read:
+    //     Add a repo to Open and a repo to RestrictedA.
+    sqlx::query(
+        "INSERT INTO github_installations(org_id,installation_id,account_login,account_type) \
+         VALUES($1,1,'gethamster','Organization')",
+    )
+    .bind(org)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO project_repositories(org_id,project_id,installation_id,repository_id,full_name,default_branch) \
+         VALUES($1,$2,1,101,'gethamster/open-repo','main'),($1,$3,1,102,'gethamster/secret-repo','main')",
+    )
+    .bind(org)
+    .bind(open)
+    .bind(restricted_a)
+    .execute(&pool)
+    .await?;
+
+    // Alice's 1:1 web conversation sees both Open (open-repo) and RestrictedA (secret-repo).
+    let dir_web = directory_for_conversation(&state, org, alice, Some(open), web_conv, None).await?;
+    assert!(
+        dir_web
+            .iter()
+            .any(|e| e.id == restricted_a && e.repositories == vec!["gethamster/secret-repo"]),
+        "1:1 directory includes speaker's private project and repo: {dir_web:?}"
+    );
+
+    // Alice's shared Slack channel conversation (audience = {Alice, Bob}) omits RestrictedA & secret-repo,
+    // and includes Open + open-repo (since both Alice and Bob have git_read on Open).
+    let dir_shared = directory_for_conversation(
+        &priv_fenced,
+        org,
+        alice,
+        Some(restricted_ab),
+        priv_conv,
+        Some(priv_conn),
+    )
+    .await?;
+    assert!(
+        !dir_shared.iter().any(|e| e.id == restricted_a),
+        "shared channel directory must never include speaker's private project"
+    );
+    let open_entry = dir_shared
+        .iter()
+        .find(|e| e.id == open)
+        .expect("Open in shared directory");
+    assert_eq!(open_entry.repositories, vec!["gethamster/open-repo"]);
+
+    // In a shared channel that includes Carol (Viewer without git_read on Open), Open is listed
+    // but `gethamster/open-repo` is omitted because Carol lacks `git_read`.
+    let carol_conv = insert_conversation(&pool, org, open, alice, "slack-with-carol").await?;
+    let carol_conn = insert_connection(&pool, org, open, alice, "slack").await?;
+    insert_chat_link_and_ask(&pool, org, open, alice, carol_conn, carol_conv, "G_CAROL", &[])
+        .await?;
+    sqlx::query(
+        "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
+         VALUES($1,$2,'slack-with-carol',$3,false,false)",
+    )
+    .bind(org)
+    .bind(alice)
+    .bind(vec![alice, carol])
+    .execute(&pool)
+    .await?;
+    let dir_carol = directory_for_conversation(
+        &state,
+        org,
+        alice,
+        Some(open),
+        carol_conv,
+        Some(carol_conn),
+    )
+    .await?;
+    let open_for_carol = dir_carol
+        .iter()
+        .find(|e| e.id == open)
+        .expect("Open in Carol directory");
+    assert!(
+        open_for_carol.repositories.is_empty(),
+        "repo names must be omitted when an audience member lacks git_read"
+    );
+
+    Ok(())
+}

@@ -173,10 +173,49 @@ pub(super) async fn execute(
             ));
         }
     };
-    let project = ctx.project_id.ok_or(AppError::Forbidden)?;
-    let mut tx = state.pool.begin().await?;
-    let source = resolve(state, &mut tx, ctx, project, id).await?;
-    tx.commit().await?;
+    // Resolve the repository in the home project first, then across other allowed projects.
+    let (resolved_state, resolved_ctx, project, source) = {
+        let mut found = None;
+        if let Some(home) = ctx.project_id {
+            let mut tx = state.pool.begin().await?;
+            match resolve(state, &mut tx, ctx, home, id).await {
+                Ok(source) => {
+                    tx.commit().await?;
+                    found = Some((state.clone(), ctx.clone(), home, source));
+                }
+                Err(AppError::NotFound) => {
+                    tx.commit().await?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if let Some(hit) = found {
+            hit
+        } else {
+            let allowed = crate::intelligence::projects::AllowedProjects::load(state, ctx).await?;
+            let mut cross = None;
+            for proj in allowed.projects() {
+                if Some(proj.id) == ctx.project_id {
+                    continue;
+                }
+                let proj_state = allowed.state_for(state, proj.id)?;
+                let proj_ctx = allowed.context_for(ctx, proj.id)?;
+                let mut tx = state.pool.begin().await?;
+                match resolve(&proj_state, &mut tx, &proj_ctx, proj.id, id).await {
+                    Ok(source) => {
+                        tx.commit().await?;
+                        cross = Some((proj_state, proj_ctx, proj.id, source));
+                        break;
+                    }
+                    Err(AppError::NotFound | AppError::Forbidden) => {
+                        tx.commit().await?;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            cross.ok_or(AppError::NotFound)?
+        }
+    };
     let started = Instant::now();
     let read = async {
         let (remote, authorization) = source.read_only_origin().await?;
@@ -204,7 +243,7 @@ pub(super) async fn execute(
             error => error,
         })?;
     let mut tx = state.pool.begin().await?;
-    let current = resolve(state, &mut tx, ctx, project, id).await?;
+    let current = resolve(&resolved_state, &mut tx, &resolved_ctx, project, id).await?;
     if current.binding != source.binding || current.access_project_id != source.access_project_id {
         return Err(AppError::Conflict(
             "The connected repository changed. List sources and retry.".into(),
@@ -282,17 +321,50 @@ pub(in super::super) async fn revalidate(
             return Err(AppError::Forbidden);
         }
     } else {
-        let sources = project_sources_in(tx, project, ctx.organization_id).await?;
+        let home_sources = project_sources_in(tx, project, ctx.organization_id).await?;
+        let mut unresolved = Vec::new();
         for (repository_id, provider, access_project) in retained {
-            let source = sources
-                .iter()
-                .find(|source| {
-                    source.binding.repository_id == repository_id
-                        && provider_slug(source.binding.provider) == provider
-                        && source.access_project_id == access_project
-                })
-                .ok_or(AppError::Forbidden)?;
-            authorize(state, tx, ctx, project, source).await?;
+            if let Some(source) = home_sources.iter().find(|source| {
+                source.binding.repository_id == repository_id
+                    && provider_slug(source.binding.provider) == provider
+                    && source.access_project_id == access_project
+            }) {
+                authorize(state, tx, ctx, project, source).await?;
+            } else {
+                unresolved.push((repository_id, provider, access_project));
+            }
+        }
+        if !unresolved.is_empty() {
+            let allowed = crate::intelligence::projects::AllowedProjects::load(state, ctx).await?;
+            let mut candidate_sources: Vec<(AppState, ExecutionContext, Uuid, Vec<ProjectSource>)> =
+                Vec::new();
+            for proj in allowed.projects() {
+                if proj.id == project {
+                    continue;
+                }
+                let proj_state = allowed.state_for(state, proj.id)?;
+                let proj_ctx = allowed.context_for(ctx, proj.id)?;
+                let sources = project_sources_in(tx, proj.id, ctx.organization_id).await?;
+                candidate_sources.push((proj_state, proj_ctx, proj.id, sources));
+            }
+            for (repository_id, provider, access_project) in unresolved {
+                let mut matched = false;
+                for (proj_state, proj_ctx, proj_id, sources) in &candidate_sources {
+                    if let Some(source) = sources.iter().find(|source| {
+                        source.binding.repository_id == repository_id
+                            && provider_slug(source.binding.provider) == provider
+                            && source.access_project_id == access_project
+                    }) {
+                        knowledge::guard(proj_state, tx, proj_ctx, *proj_id, "read", true).await?;
+                        authorize(proj_state, tx, proj_ctx, *proj_id, source).await?;
+                        matched = true;
+                        break;
+                    }
+                }
+                if !matched {
+                    return Err(AppError::Forbidden);
+                }
+            }
         }
     }
     Ok(())

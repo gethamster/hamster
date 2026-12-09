@@ -91,6 +91,36 @@ impl Storage {
     pub(super) fn identity(&self) -> &str {
         &self.identity
     }
+    #[cfg(test)]
+    pub(crate) fn in_memory(identity: &str) -> Self {
+        Self {
+            store: Arc::new(object_store::memory::InMemory::new()),
+            identity: identity.to_owned(),
+            configuration: Arc::new(Configuration {
+                endpoint: format!("memory://{identity}"),
+                bucket: identity.to_owned(),
+                region: "test".to_owned(),
+                access_key: String::new(),
+                secret_key: String::new(),
+            }),
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn seed_in_memory(&self, key: &str, bytes: Vec<u8>) -> ObjectRef {
+        let reference = ObjectRef {
+            store: self.identity.clone(),
+            key: key.to_owned(),
+            version: "v1".into(),
+            sha256: digest(&bytes),
+        };
+        let cache_key = reference.cache_key();
+        let read = READ.get_or_init(Default::default);
+        if let Ok(mut guard) = read.lock() {
+            guard.bytes = guard.bytes.saturating_add(bytes.len());
+            guard.objects.insert(cache_key, Arc::from(bytes));
+        }
+        reference
+    }
 
     /// Configure the owning service, never the agent workload, with S3 credentials.
     pub fn configured() -> AppResult<Self> {

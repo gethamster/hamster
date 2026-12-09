@@ -40,21 +40,27 @@ pub(super) async fn resolve(
         authz: Arc::new(state.authz.across_projects()),
         ..state.clone()
     };
-    let chat: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM chat_asks a \
-         JOIN chat_links l ON l.id=a.link_id \
-         JOIN chat_installs i ON i.id=l.install_id \
-         JOIN agent_connections c ON c.id=l.connection_id \
-         WHERE a.invocation_id=$1 AND l.connection_id=$2 AND l.actor_id=$3 \
-         AND i.org_id=$4 AND c.org_id=$4 AND c.actor_id=$3 AND l.revoked_at IS NULL AND i.revoked_at IS NULL \
-         AND c.revoked_at IS NULL AND c.expires_at>now())",
-    )
-    .bind(conversation)
-    .bind(context.external_grant_id)
-    .bind(context.actor_id)
-    .bind(context.organization_id)
-    .fetch_one(&state.pool)
-    .await?;
+    let chat = match context.external_grant_id {
+        Some(grant) => {
+            agent_access::is_verified_chat_link(
+                &state.pool,
+                conversation,
+                grant,
+                context.actor_id,
+                context.organization_id,
+            )
+            .await?
+        }
+        None => false,
+    };
+    let explicit_project = match args.get("projectId").and_then(Value::as_str) {
+        Some(raw) => Some(
+            Uuid::parse_str(raw)
+                .map_err(|_| AppError::Invalid("Invalid projectId.".into()))?,
+        ),
+        None => None,
+    };
+    let separate = args.get("separate").and_then(Value::as_bool).unwrap_or(false);
     let rows = crate::chat::project_routing::readable_candidates(
         &broad,
         context.actor_id,
@@ -75,43 +81,63 @@ pub(super) async fn resolve(
             Err(AppError::Forbidden | AppError::NotFound) => continue,
             Err(error) => return Err(error),
         }
-        // Use the checkout owner's catalog: selection, provider precedence, tenant and any
-        // transferred repository's access project must agree with what Delivery can read.
-        let mut tx = state.pool.begin().await?;
-        let sources =
-            crate::source::project_sources_in(&mut tx, candidate.id, context.organization_id)
-                .await?;
-        candidate.repositories.clear();
-        for source in sources {
-            let mut readable = true;
-            for actor in std::iter::once(&context.actor_id).chain(&context.audience) {
-                match crate::source::require_repository_access_in(
-                    &broad,
-                    &mut tx,
-                    *actor,
-                    context.organization_id,
-                    candidate.id,
-                    &source.binding,
-                    "git_read",
-                )
-                .await
-                {
-                    Ok(()) => {}
-                    Err(AppError::Forbidden | AppError::NotFound) => {
-                        readable = false;
-                        break;
+        // Skip per-repository loading when Chief named an explicit target project.
+        if explicit_project.is_none() {
+            // Use the checkout owner's catalog: selection, provider precedence, tenant and any
+            // transferred repository's access project must agree with what Delivery can read.
+            let mut tx = state.pool.begin().await?;
+            let sources =
+                crate::source::project_sources_in(&mut tx, candidate.id, context.organization_id)
+                    .await?;
+            candidate.repositories.clear();
+            for source in sources {
+                let mut readable = true;
+                for actor in std::iter::once(&context.actor_id).chain(&context.audience) {
+                    match crate::source::require_repository_access_in(
+                        &broad,
+                        &mut tx,
+                        *actor,
+                        context.organization_id,
+                        candidate.id,
+                        &source.binding,
+                        "git_read",
+                    )
+                    .await
+                    {
+                        Ok(()) => {}
+                        Err(AppError::Forbidden | AppError::NotFound) => {
+                            readable = false;
+                            break;
+                        }
+                        Err(error) => return Err(error),
                     }
-                    Err(error) => return Err(error),
+                }
+                if readable {
+                    candidate.repositories.push(source.binding.full_name);
                 }
             }
-            if readable {
-                candidate.repositories.push(source.binding.full_name);
-            }
+            tx.commit().await?;
         }
-        tx.commit().await?;
         candidates.push(candidate);
     }
-    let project = if let Some(thread) = existing.first() {
+    let project = if let Some(requested) = explicit_project {
+        if !candidates.iter().any(|candidate| candidate.id == requested) {
+            return Err(AppError::NotFound);
+        }
+        if !separate
+            && let Some(thread) = existing.first()
+        {
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2",
+            )
+            .bind(thread)
+            .bind(context.organization_id)
+            .fetch_one(&state.pool)
+            .await?
+        } else {
+            requested
+        }
+    } else if let Some(thread) = existing.first() {
         sqlx::query_scalar::<_, Uuid>("SELECT project_id FROM resources WHERE id=$1 AND org_id=$2")
             .bind(thread)
             .bind(context.organization_id)

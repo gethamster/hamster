@@ -152,9 +152,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio native operations and model auth. L30: ES384 proofs; L31: team.pickup; L32: web.search/fetch, signed turns, provenance and limits; L33: gated endpointCapable chat/responses selection; L34: retry-safe web.search.report records one completed search and up to ten URLs in the signed conversation/turn.",
+      "summary": "Studio native ops & model auth. L30: ES384 proofs; L31: team.pickup; L32: web.search/fetch; L33: endpointCapable transport; L34: web.search.report; L35: projects.search/read & optional projectId on research.list/team.delegate.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 34},
+      "serves": {"min": 30, "max": 35},
       "consumers": {
         "agent": {"speaks": 32}
       }

@@ -584,6 +584,10 @@ fn resolve_node_links(
 
 type Cache = Mutex<VecDeque<((Uuid, Uuid, String), Arc<Graph>)>>;
 static CACHE: OnceLock<Cache> = OnceLock::new();
+const CACHE_CAPACITY: usize = 256;
+
+type InFlight = Mutex<HashMap<(Uuid, Uuid, String), Arc<tokio::sync::OnceCell<Arc<Graph>>>>>;
+static IN_FLIGHT: OnceLock<InFlight> = OnceLock::new();
 
 type FilteredCache = Mutex<VecDeque<((Uuid, Uuid, String, Vec<Uuid>), Arc<Graph>)>>;
 static FILTERED_CACHE: OnceLock<FilteredCache> = OnceLock::new();
@@ -606,7 +610,8 @@ pub fn cached_graph(project: Uuid, revision: Uuid, storage: &str) -> Option<Arc<
         })
 }
 
-/// Retains at most sixteen immutable revisions. Caller-specific permissions are never cached.
+/// Retains up to [`CACHE_CAPACITY`] immutable revisions. Caller-specific permissions are never cached.
+#[cfg(test)]
 pub fn cached(
     project: Uuid,
     revision: Uuid,
@@ -618,10 +623,72 @@ pub fn cached(
     }
     let graph = Arc::new(build());
     if let Ok(mut cache) = CACHE.get_or_init(Default::default).lock() {
+        if let Some(pos) = cache
+            .iter()
+            .position(|((p, r, s), _)| *p == project && *r == revision && s == storage)
+        {
+            cache.remove(pos);
+        }
         cache.push_front(((project, revision, storage.to_owned()), graph.clone()));
-        cache.truncate(16);
+        cache.truncate(CACHE_CAPACITY);
     }
     graph
+}
+
+/// Returns a cached immutable graph or deduplicates concurrent cold builds per
+/// `(project, revision, storage)` so parallel cross-project searches do not build the same
+/// revision twice.
+pub async fn get_or_build<F, Fut>(
+    project: Uuid,
+    revision: Uuid,
+    storage: &str,
+    build: F,
+) -> crate::error::AppResult<Arc<Graph>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = crate::error::AppResult<Graph>>,
+{
+    if let Some(hit) = cached_graph(project, revision, storage) {
+        return Ok(hit);
+    }
+    let key = (project, revision, storage.to_owned());
+    let cell = {
+        let mut map = IN_FLIGHT
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.entry(key.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::OnceCell::new()))
+            .clone()
+    };
+    let result = cell
+        .get_or_try_init(|| async {
+            if let Some(hit) = cached_graph(project, revision, storage) {
+                return Ok(hit);
+            }
+            let graph = Arc::new(build().await?);
+            if let Ok(mut cache) = CACHE.get_or_init(Default::default).lock() {
+                if let Some(pos) = cache
+                    .iter()
+                    .position(|((p, r, s), _)| *p == project && *r == revision && s == storage)
+                {
+                    cache.remove(pos);
+                }
+                cache.push_front((key.clone(), graph.clone()));
+                cache.truncate(CACHE_CAPACITY);
+            }
+            Ok(graph)
+        })
+        .await
+        .cloned();
+    if let Ok(mut map) = IN_FLIGHT.get_or_init(Default::default).lock()
+        && map
+            .get(&key)
+            .is_some_and(|existing| Arc::ptr_eq(existing, &cell))
+    {
+        map.remove(&key);
+    }
+    result
 }
 
 /// Derives or reuses an immutable filtered subgraph for an exact `(project, revision, storage,
@@ -661,4 +728,43 @@ pub fn cached_filtered(
         cache.truncate(FILTERED_CACHE_CAPACITY);
     }
     graph
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn get_or_build_deduplicates_concurrent_cold_builds() {
+        let project = Uuid::new_v4();
+        let revision = Uuid::new_v4();
+        let storage = format!("single-flight-test-{project}");
+        let builds = Arc::new(AtomicUsize::new(0));
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let storage = storage.clone();
+            let builds = builds.clone();
+            handles.push(tokio::spawn(async move {
+                get_or_build(project, revision, &storage, || async move {
+                    builds.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    Ok(Graph::build(revision, Vec::new()))
+                })
+                .await
+            }));
+        }
+
+        let mut first = None;
+        for handle in handles {
+            let graph = handle.await.unwrap().unwrap();
+            if let Some(ref existing) = first {
+                assert!(Arc::ptr_eq(existing, &graph));
+            } else {
+                first = Some(graph);
+            }
+        }
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+    }
 }

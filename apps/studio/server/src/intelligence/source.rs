@@ -466,10 +466,21 @@ async fn list_changes(
         .limit
         .unwrap_or(DEFAULT_CHANGES_LIMIT)
         .clamp(1, MAX_CHANGES_LIMIT);
-    let member = member(state, ctx, input.project_id).await?;
-    audience_git_read(state, ctx, member.project_id).await?;
+    let (scoped_state, scoped_ctx) = if let Some(pid) = input.project_id
+        && Some(pid) != ctx.project_id
+    {
+        let allowed = super::projects::AllowedProjects::load(state, ctx).await?;
+        (
+            allowed.state_for(state, pid)?,
+            allowed.context_for(ctx, pid)?,
+        )
+    } else {
+        (state.clone(), ctx.clone())
+    };
+    let member = member(&scoped_state, &scoped_ctx, input.project_id).await?;
+    audience_git_read(&scoped_state, &scoped_ctx, member.project_id).await?;
     let mut listed = crate::source::changes_for_actor(
-        state,
+        &scoped_state,
         member.actor_id,
         member.org_id,
         member.project_id,
@@ -477,13 +488,13 @@ async fn list_changes(
         Some(limit),
     )
     .await?;
-    let origin = state.config.origin();
+    let origin = scoped_state.config.origin();
     let mut visible = Vec::new();
     for mut change in listed["changes"].as_array().cloned().unwrap_or_default() {
         if let Some(thread_id) = change["threadId"]
             .as_str()
             .and_then(|id| Uuid::parse_str(id).ok())
-            && super::workspace::audience_read(state, ctx, thread_id)
+            && super::workspace::audience_read(&scoped_state, &scoped_ctx, thread_id)
                 .await
                 .is_err()
         {
@@ -508,10 +519,21 @@ async fn get_change(state: &AppState, ctx: &ExecutionContext, args: Value) -> Ap
     if change_id.is_empty() {
         return Err(AppError::Invalid("Provide changeId.".into()));
     }
-    let member = member(state, ctx, input.project_id).await?;
-    audience_git_read(state, ctx, member.project_id).await?;
+    let (scoped_state, scoped_ctx) = if let Some(pid) = input.project_id
+        && Some(pid) != ctx.project_id
+    {
+        let allowed = super::projects::AllowedProjects::load(state, ctx).await?;
+        (
+            allowed.state_for(state, pid)?,
+            allowed.context_for(ctx, pid)?,
+        )
+    } else {
+        (state.clone(), ctx.clone())
+    };
+    let member = member(&scoped_state, &scoped_ctx, input.project_id).await?;
+    audience_git_read(&scoped_state, &scoped_ctx, member.project_id).await?;
     let mut change = crate::source::change_for_actor(
-        state,
+        &scoped_state,
         member.actor_id,
         member.org_id,
         member.project_id,
@@ -522,10 +544,10 @@ async fn get_change(state: &AppState, ctx: &ExecutionContext, args: Value) -> Ap
         .as_str()
         .and_then(|id| Uuid::parse_str(id).ok())
     {
-        super::workspace::audience_read(state, ctx, thread_id).await?;
+        super::workspace::audience_read(&scoped_state, &scoped_ctx, thread_id).await?;
     }
     let (discussion, reviewers) = {
-        let mut conn = state.pool.acquire().await?;
+        let mut conn = scoped_state.pool.acquire().await?;
         let discussion = crate::thread_conversation::subject_entries(
             &mut conn,
             member.org_id,
@@ -538,7 +560,7 @@ async fn get_change(state: &AppState, ctx: &ExecutionContext, args: Value) -> Ap
         (discussion, reviewers)
     };
     let studio_url =
-        crate::system_mcp::links::change(state.config.origin(), member.project_id, change_id);
+        crate::system_mcp::links::change(scoped_state.config.origin(), member.project_id, change_id);
     bound_change_detail(&mut change, studio_url, input.include_diff, discussion, reviewers);
     change["projectId"] = json!(member.project_id);
     Ok(change)
