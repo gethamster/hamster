@@ -7,6 +7,13 @@
         "timeout": 10
       }
     ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": ": hamster-oss; d=\"$PWD\"; while :; do [ -f \"$d/.hamster-oss/.pending-nudge.json\" ] || [ -f \"$d/.supabuild/.pending-nudge.json\" ] && break; [ -e \"$d/.git\" ] || [ \"$d\" = \"/\" ] && { printf '{}\\n'; exit 0; }; d=\"${d%/*}\"; [ -n \"$d\" ] || d=\"/\"; done; command -v python3 >/dev/null 2>&1 && python3 \"$d/apps/studio/agent-kit/scripts/hooks.py\" pre-inv --client antigravity --project-hook || printf '{}\\n'",
+        "timeout": 10
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "^(write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content)$",

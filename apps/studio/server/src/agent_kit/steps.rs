@@ -139,7 +139,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             "{HOME}, ~/.cursor/skills/hamster-oss and the three Hamster OSS hooks in ~/.cursor/hooks.json"
         ),
         "antigravity" => format!(
-            "{HOME}, ~/.gemini/config/skills/hamster-oss and the four Hamster OSS hooks in ~/.gemini/config/hooks.json"
+            "{HOME}, ~/.gemini/config/skills/hamster-oss and the five Hamster OSS hooks in ~/.gemini/config/hooks.json"
         ),
         _ => format!("{HOME} and the Claude Code plugin hamster-oss"),
     };
