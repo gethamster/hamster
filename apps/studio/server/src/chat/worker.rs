@@ -1044,17 +1044,29 @@ async fn route(
     let project = if let Some(pinned) = renamed_project.or(pinned_project) {
         pinned
     } else {
+        let external = !message.direct
+            && super::audience::conversation_is_external(install, &message.conversation).await;
         match super::project_routing::resolve_for_message(
             state,
             install,
             active.actor_id,
             active.org_id,
             Some(active.home_project_id),
+            external,
             &message,
         )
         .await?
         {
             super::project_routing::RouteOutcome::Routed { project_id, .. } => project_id,
+            super::project_routing::RouteOutcome::ChannelAccessDenied => {
+                tell(
+                    install,
+                    &message,
+                    "You cannot read the project mapped to this channel. Ask an admin of this instance for access.",
+                )
+                .await?;
+                return Ok(true);
+            }
             super::project_routing::RouteOutcome::NoReadableProject => {
                 tell(
                     install,

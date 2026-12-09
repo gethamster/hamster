@@ -103,6 +103,9 @@ pub(crate) enum RouteOutcome {
         project_id: Uuid,
         reason: RouteReason,
     },
+    /// An external (Slack Connect) channel is mapped to 1+ projects, none of which the speaker can
+    /// read: refuse access instead of falling through to an unrelated internal project.
+    ChannelAccessDenied,
     /// The speaker cannot read any active project in the organization.
     NoReadableProject,
 }
@@ -632,16 +635,21 @@ pub(crate) fn decide_from_answers(
 
 /// Deterministic home-project rule for an inbound Slack `@mention` or DM that is not pinned to an
 /// existing `chat_asks` thread (no model call, no clarification):
+/// 0. In an external (Slack Connect) channel (`external && !direct`) with mapped projects: the
+///    channel mapping is an allow-list, not a default. If none of the mapped projects are readable
+///    by the speaker, return [`RouteOutcome::ChannelAccessDenied`] instead of falling through to
+///    an unrelated internal project; otherwise resolve strictly within the readable mapped set.
 /// 1. Explicit project named in `message_text` (matched only against `all_readable`).
-/// 2. In a channel (`!direct`): mapped projects in `all_readable` (one -> that one; several ->
-///    `link_home_project_id` if among them, else first by name; none -> fall through, since a
-///    channel mapping is a default rather than a fence).
+/// 2. In an internal channel (`!direct`): mapped projects in `all_readable` (one -> that one;
+///    several -> `link_home_project_id` if among them, else first by name; none -> fall through,
+///    since an internal channel mapping is a default rather than a fence).
 /// 3. `link_home_project_id` if active and readable.
 /// 4. `install_default_project_id` if active and readable.
 /// 5. First readable active project by name; none -> [`RouteOutcome::NoReadableProject`].
 pub(crate) fn resolve_home_project(
     message_text: &str,
     direct: bool,
+    external: bool,
     mapped_channel_projects: &[Uuid],
     link_home_project_id: Option<Uuid>,
     install_default_project_id: Option<Uuid>,
@@ -649,6 +657,42 @@ pub(crate) fn resolve_home_project(
 ) -> RouteOutcome {
     if all_readable.is_empty() {
         return RouteOutcome::NoReadableProject;
+    }
+
+    // 0. External (Slack Connect) channel with mapped projects: enforce mapped allow-list.
+    if external && !direct && !mapped_channel_projects.is_empty() {
+        let mapped_readable: Vec<ProjectCandidate> = all_readable
+            .iter()
+            .filter(|c| mapped_channel_projects.contains(&c.id))
+            .cloned()
+            .collect();
+        if mapped_readable.is_empty() {
+            return RouteOutcome::ChannelAccessDenied;
+        }
+        if let Some(idx) = explicit_project_override(message_text, &mapped_readable) {
+            return RouteOutcome::Routed {
+                project_id: mapped_readable[idx].id,
+                reason: RouteReason::ExplicitOverride,
+            };
+        }
+        if mapped_readable.len() == 1 {
+            return RouteOutcome::Routed {
+                project_id: mapped_readable[0].id,
+                reason: RouteReason::ChannelDirect,
+            };
+        }
+        if let Some(home_id) = link_home_project_id
+            && mapped_readable.iter().any(|c| c.id == home_id)
+        {
+            return RouteOutcome::Routed {
+                project_id: home_id,
+                reason: RouteReason::ChannelDirect,
+            };
+        }
+        return RouteOutcome::Routed {
+            project_id: mapped_readable[0].id,
+            reason: RouteReason::ChannelDirect,
+        };
     }
 
     // 1. Explicit project name in the message.
@@ -659,7 +703,7 @@ pub(crate) fn resolve_home_project(
         };
     }
 
-    // 2. Channel-mapped readable projects (non-DM channels).
+    // 2. Channel-mapped readable projects (internal non-DM channels).
     if !direct && !mapped_channel_projects.is_empty() {
         let mapped_readable: Vec<&ProjectCandidate> = all_readable
             .iter()
@@ -714,12 +758,14 @@ pub(crate) fn resolve_home_project(
 
 /// Resolves the home project for an inbound Slack `@mention` or DM that is NOT already pinned to an
 /// existing `chat_asks` thread, using the deterministic fixed home-project rule (zero model calls).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_for_message(
     state: &AppState,
     install: &Install,
     actor_id: Uuid,
     org_id: Uuid,
     link_home_project_id: Option<Uuid>,
+    external: bool,
     message: &Message,
 ) -> AppResult<RouteOutcome> {
     let all_readable = readable_rows(state, actor_id, org_id, None).await?;
@@ -731,6 +777,7 @@ pub(crate) async fn resolve_for_message(
     Ok(resolve_home_project(
         &message.text,
         message.direct,
+        external,
         &mapped,
         link_home_project_id,
         install.project_id,
@@ -1034,14 +1081,15 @@ mod tests {
 
         // 0. No readable projects.
         assert_eq!(
-            resolve_home_project("hi", true, &[], Some(alpha.id), Some(beta.id), &[]),
+            resolve_home_project("hi", true, false, &[], Some(alpha.id), Some(beta.id), &[]),
             RouteOutcome::NoReadableProject
         );
 
-        // 1. Explicit named project wins over channel mapping and link home.
+        // 1. Explicit named project wins over channel mapping and link home on internal channels.
         assert_eq!(
             resolve_home_project(
                 "in Gamma, check deploys",
+                false,
                 false,
                 &[alpha.id],
                 Some(beta.id),
@@ -1059,6 +1107,7 @@ mod tests {
             resolve_home_project(
                 "what changed?",
                 false,
+                false,
                 &[beta.id],
                 Some(gamma.id),
                 Some(alpha.id),
@@ -1074,6 +1123,7 @@ mod tests {
         assert_eq!(
             resolve_home_project(
                 "what changed?",
+                false,
                 false,
                 &[alpha.id, gamma.id],
                 Some(gamma.id),
@@ -1091,6 +1141,7 @@ mod tests {
             resolve_home_project(
                 "what changed?",
                 false,
+                false,
                 &[beta.id, gamma.id],
                 Some(alpha.id),
                 Some(gamma.id),
@@ -1102,11 +1153,12 @@ mod tests {
             }
         );
 
-        // 2d. Channel mapped only to unreadable project -> falls through to link home (default, not fence).
+        // 2d. Internal channel mapped only to unreadable project -> falls through to link home (default, not fence).
         let secret = Uuid::new_v4();
         assert_eq!(
             resolve_home_project(
                 "what changed?",
+                false,
                 false,
                 &[secret],
                 Some(gamma.id),
@@ -1119,9 +1171,54 @@ mod tests {
             }
         );
 
+        // 2e. External (Slack Connect) channel mapped only to unreadable project -> ChannelAccessDenied
+        // (even when the speaker can read other projects or names an unmapped internal project).
+        assert_eq!(
+            resolve_home_project(
+                "what changed?",
+                false,
+                true,
+                &[secret],
+                Some(gamma.id),
+                Some(beta.id),
+                &all,
+            ),
+            RouteOutcome::ChannelAccessDenied
+        );
+        assert_eq!(
+            resolve_home_project(
+                "in Gamma, what changed?",
+                false,
+                true,
+                &[secret],
+                Some(gamma.id),
+                Some(beta.id),
+                &all,
+            ),
+            RouteOutcome::ChannelAccessDenied
+        );
+
+        // 2f. External channel mapped to a readable project stays fenced to mapped projects even if
+        // the speaker names an unmapped internal project.
+        assert_eq!(
+            resolve_home_project(
+                "in Gamma, what changed?",
+                false,
+                true,
+                &[beta.id],
+                Some(gamma.id),
+                Some(alpha.id),
+                &all,
+            ),
+            RouteOutcome::Routed {
+                project_id: beta.id,
+                reason: RouteReason::ChannelDirect,
+            }
+        );
+
         // 3. Single readable project fast path.
         assert_eq!(
-            resolve_home_project("hi", true, &[], None, None, std::slice::from_ref(&beta)),
+            resolve_home_project("hi", true, false, &[], None, None, std::slice::from_ref(&beta)),
             RouteOutcome::Routed {
                 project_id: beta.id,
                 reason: RouteReason::SingleProject,
@@ -1130,7 +1227,7 @@ mod tests {
 
         // 4. DM / unmapped channel -> link home if readable.
         assert_eq!(
-            resolve_home_project("hi", true, &[], Some(gamma.id), Some(beta.id), &all),
+            resolve_home_project("hi", true, false, &[], Some(gamma.id), Some(beta.id), &all),
             RouteOutcome::Routed {
                 project_id: gamma.id,
                 reason: RouteReason::LinkHome,
@@ -1139,7 +1236,7 @@ mod tests {
 
         // 5. Link home unreadable -> install default if readable.
         assert_eq!(
-            resolve_home_project("hi", true, &[], Some(secret), Some(beta.id), &all),
+            resolve_home_project("hi", true, false, &[], Some(secret), Some(beta.id), &all),
             RouteOutcome::Routed {
                 project_id: beta.id,
                 reason: RouteReason::FallbackDefault,
@@ -1148,7 +1245,7 @@ mod tests {
 
         // 6. Both link home and install default unreadable -> first readable by name.
         assert_eq!(
-            resolve_home_project("hi", true, &[], Some(secret), Some(secret), &all),
+            resolve_home_project("hi", true, false, &[], Some(secret), Some(secret), &all),
             RouteOutcome::Routed {
                 project_id: alpha.id,
                 reason: RouteReason::FallbackFirst,
@@ -1430,31 +1527,42 @@ mod tests {
 
             // 1. Channel mapped to Platform -> Platform.
             assert_eq!(
-                resolve_for_message(&state, &install, member, org, Some(system), &msg("C_PLATFORM", false, "status?")).await?,
+                resolve_for_message(&state, &install, member, org, Some(system), false, &msg("C_PLATFORM", false, "status?")).await?,
                 RouteOutcome::Routed { project_id: platform, reason: RouteReason::ChannelDirect }
             );
 
-            // 2. Explicit named project overrides channel mapping.
+            // 2. Explicit named project overrides channel mapping on internal channel.
             assert_eq!(
-                resolve_for_message(&state, &install, member, org, Some(platform), &msg("C_PLATFORM", false, "in System, status?")).await?,
+                resolve_for_message(&state, &install, member, org, Some(platform), false, &msg("C_PLATFORM", false, "in System, status?")).await?,
                 RouteOutcome::Routed { project_id: system, reason: RouteReason::ExplicitOverride }
             );
 
-            // 3. Internal channel mapped to unreadable Secret -> falls through to link home (System), no ChannelAccessDenied.
+            // 3a. Internal channel mapped to unreadable Secret -> falls through to link home (System), no ChannelAccessDenied.
             assert_eq!(
-                resolve_for_message(&state, &install, member, org, Some(system), &msg("C_SECRET", false, "status?")).await?,
+                resolve_for_message(&state, &install, member, org, Some(system), false, &msg("C_SECRET", false, "status?")).await?,
                 RouteOutcome::Routed { project_id: system, reason: RouteReason::LinkHome }
+            );
+
+            // 3b. External (Slack Connect) channel mapped to unreadable Secret -> ChannelAccessDenied
+            // (never falls through to an unrelated internal project).
+            assert_eq!(
+                resolve_for_message(&state, &install, member, org, Some(system), true, &msg("C_SECRET", false, "status?")).await?,
+                RouteOutcome::ChannelAccessDenied
+            );
+            assert_eq!(
+                resolve_for_message(&state, &install, member, org, Some(system), true, &msg("C_SECRET", false, "in System, status?")).await?,
+                RouteOutcome::ChannelAccessDenied
             );
 
             // 4. DM uses link home project directly (zero Jev calls).
             assert_eq!(
-                resolve_for_message(&state, &install, member, org, Some(platform), &msg("D1", true, "open a thread")).await?,
+                resolve_for_message(&state, &install, member, org, Some(platform), false, &msg("D1", true, "open a thread")).await?,
                 RouteOutcome::Routed { project_id: platform, reason: RouteReason::LinkHome }
             );
 
             // 5. User with no readable projects -> NoReadableProject.
             assert_eq!(
-                resolve_for_message(&state, &install, nobody, org, None, &msg("D2", true, "hi")).await?,
+                resolve_for_message(&state, &install, nobody, org, None, false, &msg("D2", true, "hi")).await?,
                 RouteOutcome::NoReadableProject
             );
 
