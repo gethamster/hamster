@@ -55,6 +55,10 @@
     "subagent_execution_failed": {
       "reason": "A helper agent that Chief started failed.",
       "next": "Send a message to continue."
+    },
+    "session_effect_outcome_unknown": {
+      "reason": "Chief stopped before it could confirm the result of an operation.",
+      "next": "Ask the people who run this Hamster installation to check the interrupted operation before continuing."
     }
   },
   "unknown": {
