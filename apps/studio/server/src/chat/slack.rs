@@ -1134,6 +1134,10 @@ pub(crate) const SOURCE_REPOS_BLOCK_ID: &str = "source_repos_picker";
 pub(crate) const SOURCE_REPOS_CHECKBOXES_ACTION_ID: &str = "source_repos_select";
 /// Slack `action_id` for saving selected repositories on an inline `CardKind::Source` card.
 pub(crate) const SOURCE_REPOS_SAVE_ACTION_ID: &str = "source_repos_save";
+/// Slack `action_id` for accepting a proposed knowledge document from the Work Object Flexpane.
+pub(crate) const FLEXPANE_DECISION_ACCEPT_ACTION_ID: &str = "flexpane_decision_accept";
+/// Slack `action_id` for rejecting a proposed knowledge document from the Work Object Flexpane.
+pub(crate) const FLEXPANE_DECISION_REJECT_ACTION_ID: &str = "flexpane_decision_reject";
 /// Maximum byte length of a single Slack checkbox option value.
 pub(crate) const SOURCE_VALUE_MAX: usize = VALUE_MAX;
 
@@ -1172,12 +1176,72 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     {
         return None;
     }
-    let conversation = click.channel_id.as_deref()?;
-    let message_ts = click.message_ts.as_deref()?;
-    let clicked_at = raw_action.get("action_ts")?.as_str()?;
     if click.user_id.is_empty() {
         return None;
     }
+    let clicked_at = raw_action
+        .get("action_ts")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    // Work Object Flexpane actions arrive as `block_actions` without `channel` or `message`.
+    if action_id == FLEXPANE_DECISION_ACCEPT_ACTION_ID
+        || action_id == FLEXPANE_DECISION_REJECT_ACTION_ID
+    {
+        // Fail closed on workspace identity: `ingress::click` checks `envelope["team"]`.
+        let team = click
+            .team_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                click
+                    .raw
+                    .get("user")
+                    .and_then(|u| u.get("team_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })?;
+        let trigger_id = click
+            .raw
+            .get("trigger_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let value = action.value.as_deref()?.trim();
+        let mut parts = value.split(':');
+        let project_id = Uuid::parse_str(parts.next()?).ok()?;
+        let doc_id = Uuid::parse_str(parts.next()?).ok()?;
+        let revision = Uuid::parse_str(parts.next()?).ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        let id = format!("wo_decision:{doc_id}:{clicked_at}:{}", click.user_id);
+        if id.len() > 128 {
+            return None;
+        }
+        let decision_action = if action_id == FLEXPANE_DECISION_ACCEPT_ACTION_ID {
+            "accept"
+        } else {
+            "reject"
+        };
+        return Some((
+            id,
+            json!({
+                "kind": super::unfurl::FlexpaneDecisionClick::KIND,
+                "action": decision_action,
+                "user": click.user_id,
+                "triggerId": trigger_id,
+                "projectId": project_id,
+                "docId": doc_id,
+                "revision": revision,
+                "team": team,
+            }),
+        ));
+    }
+    let conversation = click.channel_id.as_deref()?;
+    let message_ts = click.message_ts.as_deref()?;
     let id = format!("action:{message_ts}:{clicked_at}:{}", click.user_id);
     if id.len() > 128 {
         return None;
@@ -3535,6 +3599,113 @@ mod tests {
             }]
         });
         assert!(action(&form(bad)).is_none());
+    }
+
+    #[test]
+    fn action_parses_flexpane_decision_clicks_and_fails_closed_without_team_id() {
+        let project_id = uuid::Uuid::new_v4();
+        let doc_id = uuid::Uuid::new_v4();
+        let revision = uuid::Uuid::new_v4();
+        let value = format!("{project_id}:{doc_id}:{revision}");
+        let form = |payload: Value| {
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("payload", &payload.to_string())
+                .finish()
+                .into_bytes()
+        };
+
+        // Accept click from Flexpane has no `channel` and no `message`.
+        let accept = json!({
+            "type": "block_actions",
+            "user": {"id": "U1"},
+            "team": {"id": "T1"},
+            "trigger_id": "TRIG_ACCEPT",
+            "actions": [{
+                "type": "button",
+                "action_id": FLEXPANE_DECISION_ACCEPT_ACTION_ID,
+                "value": value,
+                "action_ts": "1700.10"
+            }]
+        });
+        let (id, envelope) = action(&form(accept)).expect("accept flexpane click parsed");
+        assert_eq!(id, format!("wo_decision:{doc_id}:1700.10:U1"));
+        assert_eq!(envelope["team"], "T1");
+        let parsed = crate::chat::unfurl::FlexpaneDecisionClick::of(&envelope)
+            .expect("FlexpaneDecisionClick parsed");
+        assert_eq!(parsed.action, "accept");
+        assert_eq!(parsed.user, "U1");
+        assert_eq!(parsed.trigger_id, "TRIG_ACCEPT");
+        assert_eq!(parsed.project_id, project_id);
+        assert_eq!(parsed.doc_id, doc_id);
+        assert_eq!(parsed.revision, revision);
+
+        // Reject click falling back to `user.team_id` when top-level `team` is absent.
+        let reject = json!({
+            "type": "block_actions",
+            "user": {"id": "U2", "team_id": "T_USER"},
+            "trigger_id": "TRIG_REJECT",
+            "actions": [{
+                "type": "button",
+                "action_id": FLEXPANE_DECISION_REJECT_ACTION_ID,
+                "value": value,
+                "action_ts": "1700.11"
+            }]
+        });
+        let (id, envelope) = action(&form(reject)).expect("reject flexpane click parsed");
+        assert_eq!(id, format!("wo_decision:{doc_id}:1700.11:U2"));
+        assert_eq!(envelope["team"], "T_USER");
+        let parsed = crate::chat::unfurl::FlexpaneDecisionClick::of(&envelope)
+            .expect("FlexpaneDecisionClick parsed");
+        assert_eq!(parsed.action, "reject");
+
+        // Missing both `team.id` and `user.team_id` MUST fail closed (return None).
+        let no_team = json!({
+            "type": "block_actions",
+            "user": {"id": "U1"},
+            "trigger_id": "TRIG_NO_TEAM",
+            "actions": [{
+                "type": "button",
+                "action_id": FLEXPANE_DECISION_ACCEPT_ACTION_ID,
+                "value": value,
+                "action_ts": "1700.12"
+            }]
+        });
+        assert!(action(&form(no_team)).is_none());
+
+        // Missing trigger_id is rejected.
+        let no_trigger = json!({
+            "type": "block_actions",
+            "user": {"id": "U1"},
+            "team": {"id": "T1"},
+            "actions": [{
+                "type": "button",
+                "action_id": FLEXPANE_DECISION_ACCEPT_ACTION_ID,
+                "value": value,
+                "action_ts": "1700.13"
+            }]
+        });
+        assert!(action(&form(no_trigger)).is_none());
+
+        // Malformed values (wrong segment count or non-UUID) are rejected.
+        for bad_val in [
+            format!("{project_id}:{doc_id}"),
+            format!("{project_id}:{doc_id}:{revision}:extra"),
+            "not:a:uuid".to_owned(),
+        ] {
+            let bad = json!({
+                "type": "block_actions",
+                "user": {"id": "U1"},
+                "team": {"id": "T1"},
+                "trigger_id": "TRIG_BAD",
+                "actions": [{
+                    "type": "button",
+                    "action_id": FLEXPANE_DECISION_ACCEPT_ACTION_ID,
+                    "value": bad_val,
+                    "action_ts": "1700.14"
+                }]
+            });
+            assert!(action(&form(bad)).is_none(), "value {bad_val} must be rejected");
+        }
     }
 
     #[tokio::test]
