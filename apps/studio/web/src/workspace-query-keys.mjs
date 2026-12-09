@@ -45,6 +45,34 @@ export function releasesSourceProviderKey(orgId, projectId, userId) {
  * @param {string | null | undefined} orgId
  * @param {string | null | undefined} projectId
  * @param {string | null | undefined} userId
+ * @param {string | null | undefined} repositoryId
+ */
+export function releasesBuildsKey(orgId, projectId, userId, repositoryId) {
+  return /** @type {const} */ (["releases", "builds", ...queryScope(orgId, projectId, userId), repositoryId || ""]);
+}
+
+/**
+ * @param {string | null | undefined} orgId
+ * @param {string | null | undefined} projectId
+ * @param {string | null | undefined} userId
+ * @param {string | null | undefined} repositoryId
+ * @param {string | null | undefined} buildId
+ */
+export function releasesBuildDetailKey(orgId, projectId, userId, repositoryId, buildId) {
+  return /** @type {const} */ (["releases", "build", ...queryScope(orgId, projectId, userId), repositoryId || "", buildId || ""]);
+}
+
+/**
+ * @param {string | null | undefined} userId
+ */
+export function systemReleasesKey(userId) {
+  return /** @type {const} */ (["system", "releases", userId || ""]);
+}
+
+/**
+ * @param {string | null | undefined} orgId
+ * @param {string | null | undefined} projectId
+ * @param {string | null | undefined} userId
  * @param {string | null | undefined} url
  */
 export function signalsQueryKey(orgId, projectId, userId, url) {
