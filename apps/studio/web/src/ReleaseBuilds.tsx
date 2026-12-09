@@ -4,8 +4,10 @@ import { EvidenceSection } from './EvidenceSection';
 import { buildTarget } from './evidence.mjs';
 import { navigateReleases } from './release-changes';
 import { Field, formClass } from './admin/AdminControls';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, X } from 'lucide-react';
+import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { EmptyList } from './components/EmptyList';
@@ -18,8 +20,8 @@ import { SearchInput } from './components/SearchInput';
 import { LoadingPulse } from './components/LoadingPulse';
 import { loadReleases, saveReleaseSettings, loadBuildDetails, artifactDownload, type ReleaseOverview, type ReleaseConfiguration, type ReleaseBuild, type BuildSettings, type BuildDetails } from './managed-releases';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
-import { startVisibilityPoll } from './visibility-poll.mjs';
 import { toast } from './components/ui/sonner';
+import { releasesBuildDetailKey, releasesBuildsKey } from './workspace-query-keys.mjs';
 
 const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed', superseded: 'Superseded' };
 const stateTone: Record<ReleaseBuild['state'], StatusTone> = { queued: 'waiting', running: 'waiting', succeeded: 'done', failed: 'attention', superseded: 'ended' };
@@ -73,11 +75,33 @@ function editable(config: ReleaseConfiguration | null, canCreate = false): Build
   } : null;
 }
 
+function hasActiveBuilds(overview: ReleaseOverview | undefined): boolean {
+  return !!overview?.builds?.some(build => build.state === 'queued' || build.state === 'running');
+}
+
+function hasActiveBuildDetail(detail: BuildDetails | undefined): boolean {
+  if (!detail) return false;
+  if (detail.build.state === 'queued' || detail.build.state === 'running') return true;
+  if (detail.actions?.some(action => action.state === 'queued' || action.state === 'running')) return true;
+  if (detail.publications?.some(pub => pub.state === 'queued' || pub.state === 'running')) return true;
+  return false;
+}
+
 export function ReleaseBuilds({ orgId, projectId, selected = null, repository = null, active = true }: { orgId: string; projectId: string; selected?: string | null; repository?: string | null; active?: boolean }) {
-  const [data, setData] = useState<ReleaseOverview | null>(null);
+  const { session } = useAuth();
+  const userId = session.user.id;
+  const queryClient = useQueryClient();
+  const storedRepository = !repository && !selected ? (remembered(projectId).repository ?? null) : null;
+  const cachedStoredOverview = storedRepository
+    ? queryClient.getQueryData<ReleaseOverview>(releasesBuildsKey(orgId, projectId, userId, storedRepository))
+    : undefined;
+  const effectiveRepository = repository ?? (cachedStoredOverview?.repositories?.some(item => item.repositoryId === storedRepository) ? storedRepository : null);
+
+  const buildsKey = useMemo(() => releasesBuildsKey(orgId, projectId, userId, effectiveRepository), [orgId, projectId, userId, effectiveRepository]);
+  const detailKey = useMemo(() => releasesBuildDetailKey(orgId, projectId, userId, effectiveRepository, selected), [orgId, projectId, userId, effectiveRepository, selected]);
+
   const [form, setForm] = useState<BuildSettings | null>(null);
   const [checks, setChecks] = useState('');
-  const [details, setDetails] = useState<Record<string, BuildDetails>>({});
   const [loadError, setLoadError] = useState('');
   const [saveError, setSaveError] = useState('');
   const saveErrorId = useId();
@@ -87,73 +111,145 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
   const [statuses, setStatuses] = useState<string[]>(() => remembered(projectId).statuses ?? []);
   const alive = useRef(true);
   const dirtyState = useRef(false);
-  const pending = useRef(false);
-  const generation = useRef(0);
-  const refreshed = useRef({ key: '', at: 0 });
   const saving = useRef(false);
-  // A ref, because the poll closure outlives this render.
-  const shown = useRef({ data, details });
-  shown.current = { data, details };
-  function accept(value: ReleaseOverview, replaceForm = true) {
-    const next = value.configurationEditable === false ? null : editable(value.available ? value.configuration : null, value.available && !!value.source);
-    setData(value); if (replaceForm || value.configurationEditable === false) { setForm(next); setChecks(next?.requiredChecks.join(', ') ?? ''); }
-  }
+  const startedRead = useRef(false);
+  const formRepo = useRef<string | null>(null);
+
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
-  async function refresh(started: boolean, signal?: AbortSignal) {
-    if (pending.current || saving.current) return;
-    pending.current = true;
-    const current = generation.current;
-    try {
-      if (selected) {
-        const detail = await loadBuildDetails(orgId, projectId, selected, signal, repository);
-        if (signal?.aborted || !alive.current || current !== generation.current) return;
-        setDetails({ [selected]: detail });
-      } else {
-        const value = await loadReleases(orgId, projectId, signal, repository);
-        if (signal?.aborted || !alive.current || current !== generation.current) return;
-        accept(value, !dirtyState.current);
+
+  const buildsQuery = useQuery<ReleaseOverview>({
+    queryKey: buildsKey,
+    enabled: active && !selected,
+    staleTime: 60_000,
+    retry: false,
+    refetchOnWindowFocus: 'always',
+    refetchInterval: active && !selected ? query => (typeof document !== 'undefined' && document.hidden ? false : hasActiveBuilds(query.state.data) ? 5000 : false) : false,
+    placeholderData: (previousData, previousQuery) => {
+      const prevKey = previousQuery?.queryKey;
+      if (
+        Array.isArray(prevKey) &&
+        prevKey[0] === 'releases' &&
+        prevKey[1] === 'builds' &&
+        prevKey[2] === (orgId || '') &&
+        prevKey[3] === (projectId || '') &&
+        prevKey[4] === (userId || '')
+      ) {
+        return previousData;
       }
-      refreshed.current = { key: `${repository ?? ''}:${selected ?? ''}`, at: Date.now() };
-      setLoadError('');
-    } catch (failure) {
-      if (!signal?.aborted && alive.current && current === generation.current) {
-        const outcome = failedReadOutcome(failure, { shown: !!(selected ? shown.current.details[selected] : shown.current.data), started });
-        if (outcome === 'refused') { setData(null); setDetails({}); setForm(null); setChecks(''); setLoadError(userMessage(failure)); }
-        else if (outcome === 'in-place') setLoadError(userMessage(failure));
-        else if (outcome === 'toast') toast.error(userMessage(failure), { id: 'builds:load' });
+      return undefined;
+    },
+    queryFn: async ({ signal }) => {
+      const started = startedRead.current;
+      startedRead.current = false;
+      try {
+        const value = await loadReleases(orgId, projectId, signal, effectiveRepository);
+        if (!alive.current || signal.aborted) return value;
+        setLoadError('');
+        return value;
+      } catch (failure) {
+        if (!signal.aborted && alive.current) {
+          const shown = queryClient.getQueryData(buildsKey) !== undefined;
+          const outcome = failedReadOutcome(failure, { shown, started });
+          if (outcome === 'refused') {
+            queryClient.removeQueries({ queryKey: buildsKey, exact: true });
+            setForm(null);
+            setChecks('');
+            setLoadError(userMessage(failure));
+          } else if (outcome === 'in-place') {
+            setLoadError(userMessage(failure));
+          } else if (outcome === 'toast') {
+            toast.error(userMessage(failure), { id: 'builds:load' });
+          }
+        }
+        throw failure;
       }
-    } finally {
-      if (current === generation.current) pending.current = false;
-    }
-  }
+    },
+  });
+
+  const detailQuery = useQuery<BuildDetails>({
+    queryKey: detailKey,
+    enabled: active && !!selected,
+    staleTime: 60_000,
+    retry: false,
+    refetchOnWindowFocus: 'always',
+    refetchInterval: active && !!selected ? query => (typeof document !== 'undefined' && document.hidden ? false : hasActiveBuildDetail(query.state.data) ? 5000 : false) : false,
+    queryFn: async ({ signal }) => {
+      const started = startedRead.current;
+      startedRead.current = false;
+      try {
+        const value = await loadBuildDetails(orgId, projectId, selected!, signal, effectiveRepository);
+        if (!alive.current || signal.aborted) return value;
+        setLoadError('');
+        return value;
+      } catch (failure) {
+        if (!signal.aborted && alive.current) {
+          const shown = queryClient.getQueryData(detailKey) !== undefined;
+          const outcome = failedReadOutcome(failure, { shown, started });
+          if (outcome === 'refused') {
+            queryClient.removeQueries({ queryKey: detailKey, exact: true });
+            setLoadError(userMessage(failure));
+          } else if (outcome === 'in-place') {
+            setLoadError(userMessage(failure));
+          } else if (outcome === 'toast') {
+            toast.error(userMessage(failure), { id: 'builds:load' });
+          }
+        }
+        throw failure;
+      }
+    },
+  });
+
+  const data = buildsQuery.data ?? null;
   const configuration = data?.configuration;
   const dirty = !!(form && (!configuration ? form.mode !== 'disabled' : (form.mode !== configuration.mode || form.recipe !== configuration.recipe || (form.publicationMethod ?? 'destination') !== (configuration.publicationMethod ?? 'destination') || form.platform !== configuration.platform || (form.environment ?? '') !== (configuration.environment ?? '') || (form.mode !== 'disabled' && data?.variablesChanged) || JSON.stringify(checks.split(',').map(value => value.trim()).filter(Boolean)) !== JSON.stringify(configuration.requiredChecks))));
   dirtyState.current = dirty;
+
+  useEffect(() => {
+    if (!data || buildsQuery.isPlaceholderData || saving.current) return;
+    const repoKey = effectiveRepository ?? '';
+    const repoChanged = formRepo.current !== repoKey;
+    const next = data.configurationEditable === false ? null : editable(data.available ? data.configuration : null, data.available && !!data.source);
+    if (repoChanged || !dirtyState.current || data.configurationEditable === false) {
+      formRepo.current = repoKey;
+      setForm(next);
+      setChecks(next?.requiredChecks.join(', ') ?? '');
+    }
+  }, [data, buildsQuery.isPlaceholderData, effectiveRepository]);
+
+  function retryLoad() {
+    startedRead.current = true;
+    if (selected) void detailQuery.refetch();
+    else void buildsQuery.refetch();
+  }
+
   useEffect(() => {
     if (!active) return;
-    const stop = startVisibilityPoll({
-      intervalMs: 5000,
-      immediate: refreshed.current.key !== `${repository ?? ''}:${selected ?? ''}` || Date.now() - refreshed.current.at >= 5000,
-      run: signal => refresh(false, signal),
-    });
-    return () => {
-      generation.current++;
-      pending.current = false;
-      stop();
+    const onVisibility = () => {
+      if (document.hidden || saving.current) return;
+      if (selected) void detailQuery.refetch();
+      else void buildsQuery.refetch();
     };
-  }, [orgId, projectId, active, selected, repository]);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [active, selected, buildsQuery.refetch, detailQuery.refetch]);
+
   async function save() {
     if (!form || busy || !dirty) return;
-    generation.current++;
-    pending.current = false;
     saving.current = true;
     setBusy(true); setSaveError('');
+    await queryClient.cancelQueries({ queryKey: buildsKey });
     try {
-      const configuration = await saveReleaseSettings(orgId, projectId, { ...form, requiredChecks: checks.split(',').map(value => value.trim()).filter(Boolean) }, repository);
-      if (alive.current) { setData(current => current && { ...current, configuration, variablesChanged: false }); setForm(editable(configuration)); setChecks(configuration.requiredChecks.join(', ')); toast.success('Release settings saved.', { id: 'builds:settings' }); }
+      const configuration = await saveReleaseSettings(orgId, projectId, { ...form, requiredChecks: checks.split(',').map(value => value.trim()).filter(Boolean) }, effectiveRepository);
+      if (alive.current) {
+        queryClient.setQueryData<ReleaseOverview>(buildsKey, current => current ? { ...current, configuration, variablesChanged: false } : current);
+        void queryClient.invalidateQueries({ queryKey: buildsKey, refetchType: 'none' });
+        setForm(editable(configuration));
+        setChecks(configuration.requiredChecks.join(', '));
+        toast.success('Release settings saved.', { id: 'builds:settings' });
+      }
     } catch (failure) { if (alive.current) setSaveError(userMessage(failure)); }
     finally { saving.current = false; if (alive.current) setBusy(false); }
   }
@@ -166,9 +262,9 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
   const builds = (data?.builds ?? []).filter(build => (!statuses.length || statuses.includes(build.state))
     && [build.id, build.source.commit_sha, build.source.branch_ref, stateLabel[build.state], build.change?.title ?? '', build.change?.author ?? '', ...(build.change?.files ?? []), build.configuration?.recipe ?? ''].some(value => value.toLowerCase().includes(query.trim().toLowerCase())));
   const close = () => { setSaveError(''); setSettingsOpen(false); navigateReleases(projectId, { build: null }); };
-  const detail = selected ? details[selected] : null;
+  const detail = selected ? (detailQuery.data ?? null) : null;
   return <section className="grid min-w-0 gap-4 [&>*]:min-w-0" aria-label="Builds" aria-busy={busy}>
-    {loadError && <ReleaseNotice action={<Button variant="outline" size="sm" disabled={busy} onClick={() => void refresh(true)}>Try again</Button>}>{loadError}</ReleaseNotice>}
+    {loadError && <ReleaseNotice action={<Button variant="outline" size="sm" disabled={busy} onClick={retryLoad}>Try again</Button>}>{loadError}</ReleaseNotice>}
     {settingsOpen ? <>
       <DetailHeader actions={<Button variant="ghost" size="icon-sm" aria-label="Close build settings" onClick={close}><X /></Button>}><DetailTitle>Build settings</DetailTitle></DetailHeader>
     <BuildConnection org={orgId} project={projectId} />
@@ -200,7 +296,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
       ]} pickers={(data?.repositories?.length ?? 0) > 1 ? [{
         ariaLabel: 'Repository', value: repository ?? '',
         onChange: id => {
-          setData(null); setForm(null); setDetails({}); setSettingsOpen(false);
+          setSettingsOpen(false);
           remember(projectId, { repository: id || null });
           navigateReleases(projectId, { view: 'builds', build: null, repository: id || null });
         },

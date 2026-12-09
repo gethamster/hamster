@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, Check, Circle, X } from 'lucide-react';
 import { request } from './api';
+import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
 import { EmptyList } from './components/EmptyList';
 import { DetailRow } from './components/DetailRow';
@@ -11,6 +13,7 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { EvidenceDisclosure } from './components/EvidenceDisclosure';
 import { CommitId, DetailHeader, ReleaseNotice, SectionTitle } from './release-parts';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { systemReleasesKey } from './workspace-query-keys.mjs';
 type Component = { id: string; version: string; sourceCommit: string; artifacts: { target: string; sha256: string; version?: string; sourceCommit?: string }[] };
 type Track = { id: string; digest: string; releaseId: string; generation: number; components: Component[]; targets: string[]; featureFlags: Record<string, boolean> };
 type Promotion = { id: string; source: string; destination: string; state: string; reason?: string; updatedAt?: string; at?: string };
@@ -20,40 +23,70 @@ const names: Record<string, string> = { 'developer-preview': 'Developer preview'
 const label = (value: string) => names[value] ?? value.replaceAll('_', ' ').replaceAll('-', ' ');
 const changed = (current: Component, other?: Component) => !other || current.version !== other.version || current.sourceCommit !== other.sourceCommit || JSON.stringify(current.artifacts) !== JSON.stringify(other.artifacts);
 export function SystemReleaseTracks({ selected, onSelect, active: visible = true }: { selected: string | null; onSelect: (track: string) => void; active?: boolean }) {
- const [data,setData]=useState<Overview|null>(null), [error,setError]=useState(''), [busy,setBusy]=useState(false);
+ const { session } = useAuth();
+ const userId = session.user.id;
+ const queryClient = useQueryClient();
+ const tracksKey = useMemo(() => systemReleasesKey(userId), [userId]);
+ const [error, setError] = useState('');
  const [artifactComponent, setArtifactComponent] = useState<string | null>(null);
  useEffect(() => { setArtifactComponent(null); }, [selected]);
- const pending=useRef(false), generation=useRef(0), refreshedAt=useRef(0);
- // A ref, because the poll closure outlives this render.
- const shown=useRef(data); shown.current=data;
- async function refresh(started:boolean,signal?:AbortSignal) {
-  if(pending.current)return;pending.current=true;setBusy(true);const current=++generation.current;
-  try {const value=await request<Overview>('/api/v1/system/releases',{signal});if(current===generation.current&&!signal?.aborted){setData(value);setError('');refreshedAt.current=Date.now()}}
-  catch(failure){if(current===generation.current&&!signal?.aborted){const outcome=failedReadOutcome(failure,{shown:!!shown.current,started});if(outcome==='refused'){setData(null);setError(userMessage(failure))}else if(outcome==='in-place')setError(userMessage(failure))}}
-  finally{if(current===generation.current){pending.current=false;setBusy(false)}}
- }
+ const alive = useRef(true);
+ const startedRead = useRef(false);
  useEffect(() => {
-  if (!visible) { setBusy(false); return; }
-  const controller = new AbortController();
-  const poll = () => { if (!document.hidden) void refresh(false, controller.signal); };
-  if (Date.now() - refreshedAt.current >= 10000) poll();
-  const timer = window.setInterval(poll, 10000);
-  document.addEventListener('visibilitychange', poll);
-  return () => {
-   generation.current++;
-   pending.current = false;
-   controller.abort();
-   clearInterval(timer);
-   document.removeEventListener('visibilitychange', poll);
+  alive.current = true;
+  return () => { alive.current = false; };
+ }, []);
+ const tracksQuery = useQuery({
+  queryKey: tracksKey,
+  enabled: visible,
+  staleTime: 60_000,
+  retry: false,
+  refetchOnWindowFocus: 'always',
+  refetchInterval: visible ? () => (typeof document !== 'undefined' && document.hidden ? false : 10_000) : false,
+  queryFn: async ({ signal }) => {
+   const started = startedRead.current;
+   startedRead.current = false;
+   try {
+    const value = await request<Overview>('/api/v1/system/releases', { signal });
+    if (!alive.current || signal.aborted) return value;
+    setError('');
+    return value;
+   } catch (failure) {
+    if (!signal.aborted && alive.current) {
+     const shown = queryClient.getQueryData(tracksKey) !== undefined;
+     const outcome = failedReadOutcome(failure, { shown, started });
+     if (outcome === 'refused') {
+      queryClient.removeQueries({ queryKey: tracksKey, exact: true });
+      setError(userMessage(failure));
+     } else if (outcome === 'in-place') {
+      setError(userMessage(failure));
+     }
+    }
+    throw failure;
+   }
+  },
+ });
+ const data = tracksQuery.data ?? null;
+ const busy = tracksQuery.isFetching;
+ const retryLoad = () => {
+  startedRead.current = true;
+  void tracksQuery.refetch();
+ };
+ useEffect(() => {
+  if (!visible) return;
+  const onVisibility = () => {
+   if (!document.hidden) void tracksQuery.refetch();
   };
- }, [visible]);
+  document.addEventListener('visibilitychange', onVisibility);
+  return () => document.removeEventListener('visibilitychange', onVisibility);
+ }, [visible, tracksQuery.refetch]);
  const tracks=useMemo(()=>order.flatMap(id=>data?.tracks?.filter(track=>track.id===id)??[]),[data]);
  const active=tracks.find(track=>track.id===selected)??tracks[0];
  const previous=tracks.find(track=>track.id===order[order.indexOf(active?.id??'')+1]);
  const removed=previous?.components.filter(component=>!active?.components.some(current=>current.id===component.id))??[];
  return <div className="grid min-w-0 gap-6 [&>*]:min-w-0" aria-busy={busy}>
   {data?.policy==='automatic'&&<p className="m-0 text-sm text-muted-foreground">Automatic promotion</p>}
-  {error&&<ReleaseNotice action={<Button variant="outline" size="sm" disabled={busy} onClick={()=>void refresh(true)}>Try again</Button>}>{error}</ReleaseNotice>}
+  {error&&<ReleaseNotice action={<Button variant="outline" size="sm" disabled={busy} onClick={retryLoad}>Try again</Button>}>{error}</ReleaseNotice>}
   {!data&&!error&&<LoadingPulse label="Loading tracks…" />}
   {data&&!data.available&&<EmptyList message="System tracks aren’t connected to this installation."/>}
   {data?.available&&<>
