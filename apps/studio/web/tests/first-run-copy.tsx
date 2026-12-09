@@ -16,7 +16,7 @@ function Fixture() {
   const composer = <ChatComposer label="Message Chief" value={draft} submitLabel="Send message" textareaProps={{ id: 'system-message', placeholder: 'Ask Chief anything…', onChange: event => setDraft(event.target.value) }} onSubmit={() => {}} />;
   return <main className="mx-auto max-w-3xl p-6">
     {hidden ? <ChiefStart composer={composer} waiting={0} onSuggestion={setDraft} onShowWaiting={() => {}} /> : <>
-      <FirstRunGuide userId="copy-check" orgId="example" projectId="example" status={status} connectGuideUrl="https://example.test/connect" onSourceSaved={() => {}} onStartThread={() => setDraft('Describe the idea: ')} onBrowserOnly={() => setHidden(true)} onHide={() => setHidden(true)} busy={false} />
+      <FirstRunGuide userId="copy-check" orgId="example" projectId="example" status={status} connectGuideUrl="https://example.test/connect" onSourceSaved={() => {}} onBrowserOnly={() => setHidden(true)} onHide={() => setHidden(true)} busy={false} />
       {composer}
     </>}
   </main>;

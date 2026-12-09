@@ -1,1 +1,1 @@
-export const START_THREAD_DESCRIPTION = 'Describe the idea. In Hamster, Chief checks what the team already knows and opens a thread for it. On your computer, your agent does the same from your session.';
+export const START_THREAD_DESCRIPTION = 'Describe what you want built. Chief checks what the team already knows and opens a thread.';

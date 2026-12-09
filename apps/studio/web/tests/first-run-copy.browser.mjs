@@ -47,7 +47,8 @@ try {
     };
     await capture('guide');
     if (!before) {
-      assert.match(await page.getByTestId('first-run-guide').innerText(), /Start a thread/);
+      assert.match(await page.getByTestId('first-run-guide').innerText(), /Describe what you want built\. Chief checks what the team already knows and opens a thread\.\s+In Hamster/);
+      assert.equal(await page.getByRole('button', { name: /Start a thread|Describe the idea/ }).count(), 0, 'No thread toggle or prefill button');
       const guide = await page.getByTestId('first-run-guide').innerText();
       assert.match(guide, /On your computer\s+Your agent builds in your checkout, with the team’s threads and decisions\./);
       assert.match(guide, /Ready: builds on the thread with this instance’s built-in coding session\./);
@@ -65,8 +66,6 @@ try {
       const collapse = page.getByRole('button', { name: 'Collapse setup guide' });
       assert.equal(await collapse.getAttribute('aria-expanded'), 'true');
       assert.equal(await page.getByRole('heading', { name: 'Get started with Hamster OSS' }).locator('button').count(), 0);
-      await page.getByRole('button', { name: 'Describe the idea' }).click();
-      assert.equal(await page.getByRole('textbox', { name: 'Message Chief', exact: true }).inputValue(), 'Describe the idea: ');
     }
     const local = page.getByRole('button', { name: before ? 'Build on your computer' : 'Connect your agent', exact: true });
     await local.click();
