@@ -1,6 +1,120 @@
 use super::*;
 use std::{io::Write, sync::Arc};
 
+async fn signup_projection_case(
+    failures: [usize; 2],
+    expected_calls: [usize; 2],
+) -> anyhow::Result<()> {
+    studio_db::test_util::isolated("signup_projection", move |pool| async move {
+        let state = super::super::identity_tests::state(pool.clone()).await?;
+        let fixture = signup_fixture(true).await?;
+        *fixture.session_failures.lock().await = failures;
+        let started = std::time::Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            register(
+                &state,
+                &fixture.client,
+                SignupInput {
+                    email: "owner@example.test".into(),
+                    name: None,
+                    password: "fixture-current-password".into(),
+                    login_token: "fixture-binding".into(),
+                    setup_token: Some("disposable-first-owner-setup-token".into()),
+                },
+            ),
+        )
+        .await
+        .expect("a persistent not-found must fail within the retry bound");
+        let elapsed = started.elapsed();
+        let calls = fixture_calls(&fixture.client).await?;
+        let created = calls
+            .iter()
+            .filter(|call| call["method"] == "POST" && call["path"] == "/v2/sessions")
+            .count();
+        let read = calls
+            .iter()
+            .filter(|call| {
+                call["method"] == "GET"
+                    && call["path"]
+                        .as_str()
+                        .is_some_and(|path| path.starts_with("/v2/sessions/"))
+            })
+            .count();
+        eprintln!(
+            "signup projection failures={failures:?}, calls={:?}, elapsed_ms={}",
+            [created, read],
+            elapsed.as_millis()
+        );
+        assert_eq!(
+            [created, read],
+            expected_calls,
+            "only the lagging call retries"
+        );
+        assert_eq!(
+            calls_ending(&calls, "/v2/users/human").len(),
+            1,
+            "account creation must never retry"
+        );
+        assert_eq!(fixture.users.lock().await.len(), 1);
+        if failures.iter().any(|count| *count >= 5) {
+            assert!(matches!(result, Err(AppError::NotFound)), "{result:?}");
+            assert!(
+                elapsed >= Duration::from_millis(1500),
+                "four bounded backoffs"
+            );
+            let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM browser_sessions")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(
+                sessions, 0,
+                "failed provider proof issues no browser session"
+            );
+        } else {
+            let response = result?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let owner = signup_session(&state, response).await?;
+            let first: Uuid =
+                sqlx::query_scalar("SELECT id FROM users WHERE email='owner@example.test'")
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!(owner.user_id, first);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_signup_projection_create_recovers() -> anyhow::Result<()> {
+    signup_projection_case([1, 0], [2, 1]).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_signup_projection_read_recovers() -> anyhow::Result<()> {
+    signup_projection_case([0, 1], [1, 2]).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_signup_projection_create_is_bounded() -> anyhow::Result<()> {
+    signup_projection_case([usize::MAX, 0], [5, 0]).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_signup_projection_read_is_bounded() -> anyhow::Result<()> {
+    signup_projection_case([0, usize::MAX], [1, 5]).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_signup_projection_first_success_never_retries() -> anyhow::Result<()> {
+    signup_projection_case([0, 0], [1, 1]).await
+}
+
 #[test]
 fn local_authentication_policy_prefers_modern_setting_and_defaults_to_denial() {
     assert!(local_authentication_allowed(
@@ -3159,6 +3273,7 @@ async fn postgres_pending_invitations_name_their_person() -> anyhow::Result<()> 
 struct SignupFixture {
     client: ZitadelClient,
     users: Arc<tokio::sync::Mutex<Vec<Value>>>,
+    session_failures: Arc<tokio::sync::Mutex<[usize; 2]>>,
     _credential: tempfile::NamedTempFile,
     _setup: tempfile::NamedTempFile,
     server: tokio::task::JoinHandle<std::io::Result<()>>,
@@ -3187,6 +3302,8 @@ async fn signup_fixture_with_policy(
     let fail_next_password = Arc::new(tokio::sync::Mutex::new(None));
     let calls = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
     let passwords = Arc::new(PasswordRefusalFixture::default());
+    let session_failures = Arc::new(tokio::sync::Mutex::new([0usize; 2]));
+    let failures = session_failures.clone();
     let app = fixture_mail_and_grants(users.clone()).fallback(move |request: axum::extract::Request| {
             let fixture = fixture.clone();
             let policy_status = policy_status.clone();
@@ -3196,6 +3313,7 @@ async fn signup_fixture_with_policy(
             let fail_next_password = fail_next_password.clone();
             let calls = calls.clone();
             let passwords = passwords.clone();
+            let failures = failures.clone();
             async move {
                 let path = request.uri().path().to_owned();
                 let method = request.method().clone();
@@ -3208,6 +3326,18 @@ async fn signup_fixture_with_policy(
                 }
                 calls.push(json!({"method": method.as_str(), "path": path, "body": body}));
                 drop(calls);
+                let session_step = match (method.as_str(), path.as_str()) {
+                    ("POST", "/v2/sessions") => Some(0),
+                    ("GET", path) if path.starts_with("/v2/sessions/") => Some(1),
+                    _ => None,
+                };
+                if let Some(step) = session_step {
+                    let mut failures = failures.lock().await;
+                    if failures[step] > 0 {
+                        failures[step] -= 1;
+                        return (StatusCode::NOT_FOUND, Json(json!({})));
+                    }
+                }
                 let mut users = fixture.lock().await;
                 if let Some(response) = password_fixture_reply(&passwords, &method, &path, &body).await {
                     return response;
@@ -3453,6 +3583,7 @@ async fn signup_fixture_with_policy(
     Ok(SignupFixture {
         client: z,
         users,
+        session_failures,
         _credential: credential,
         _setup: setup,
         server,
