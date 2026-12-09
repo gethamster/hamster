@@ -115,7 +115,7 @@ async fn begin_for(
     Ok(Reservation::Held(Lease { until, was_pending }))
 }
 /// Reserves immutable input without claiming dispatch. The caller commits its admission.
-pub(super) async fn reserve_in_tx(
+pub(crate) async fn reserve_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     org: Uuid,
     resource: Uuid,

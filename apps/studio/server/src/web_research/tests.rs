@@ -241,7 +241,101 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .to_string()
         .contains("did not come")
     );
+    report_http(&state, &ctx).await?;
     Ok(())
+}
+
+async fn report_http(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<()> {
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    let secret = "web-report-isolated-fixture-signing-secret";
+    // SAFETY: this ignored database probe runs alone with --test-threads=1.
+    #[allow(unsafe_code)]
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", secret);
+    }
+    let conversation = ctx.conversation_id.unwrap();
+    sqlx::query(
+        "UPDATE agent_conversations SET harness_session_id='web-report-session' WHERE id=$1",
+    )
+    .bind(conversation)
+    .execute(&state.pool)
+    .await?;
+    let claims = json!({"iss":"adam","aud":"studio-tools","iat":chrono::Utc::now().timestamp(),
+        "organization_id":ctx.organization_id,"actor_id":ctx.actor_id,"conversation_id":conversation,
+        "session_id":"web-report-session","turn_id":"reported-ask"});
+    let proof = crate::identity_fixture::proof(&claims, secret.as_bytes())?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let app = crate::intelligence::router().with_state(state.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let result = async {
+        let client = reqwest::Client::new();
+        let endpoint = format!("{origin}/internal/agent/conversations/{conversation}/operations");
+        let request = |capability: &str, arguments: Value| client.post(&endpoint)
+            .bearer_auth(identity.token("runtime"))
+            .header("x-adam-tool-assertion", &proof)
+            .json(&json!({"capability":capability,"arguments":arguments}));
+        let url = "https://example.com/";
+        let report = json!({"searchId":Uuid::new_v4(),"urls":[url,format!("{url}#section")]});
+        let started = std::time::Instant::now();
+        let (first, duplicate) = tokio::join!(
+            request("web.search.report", report.clone()).send(),
+            request("web.search.report", report.clone()).send(),
+        );
+        for response in [first?, duplicate?] {
+            let status = response.status();
+            let body = response.text().await?;
+            assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+        }
+        let elapsed = started.elapsed().as_millis();
+        let usage: (i64, i64) = sqlx::query_as("SELECT searches,fetches FROM web_research_usage WHERE conversation_id=$1 AND ask_id='reported-ask'")
+            .bind(conversation).fetch_one(&state.pool).await?;
+        assert_eq!(usage, (1, 0), "concurrent retries count once");
+        let urls: i64 = sqlx::query_scalar("SELECT count(*) FROM web_research_urls WHERE conversation_id=$1 AND url=$2 AND source='search'")
+            .bind(conversation).bind(url).fetch_one(&state.pool).await?;
+        assert_eq!(urls, 1);
+        let response = request("web.fetch", json!({"url":url})).send().await?;
+        let status = response.status();
+        let page: Value = response.json().await?;
+        assert_eq!(status, reqwest::StatusCode::OK, "{page}");
+        assert!(page["content"].as_str().unwrap().contains("Example Domain"));
+        let unrelated = request("web.fetch", json!({"url":"https://example.com/unrelated"})).send().await?;
+        assert_eq!(unrelated.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(unrelated.text().await?.contains("did not come from this conversation"));
+        let other = conversation_row(state, ctx.actor_id, ctx.organization_id).await?;
+        let mut other_ctx = ctx.clone();
+        other_ctx.conversation_id = Some(other);
+        assert!(execute(state, &other_ctx, "other-ask", "web.fetch", json!({"url":url})).await.unwrap_err().to_string().contains("did not come"));
+        let mut changed = report.clone();
+        changed["urls"] = json!(["https://example.com/changed"]);
+        assert_eq!(request("web.search.report", changed).send().await?.status(), reqwest::StatusCode::CONFLICT);
+        let mut scoped = report.clone();
+        scoped["conversationId"] = json!(other);
+        assert_eq!(request("web.search.report", scoped).send().await?.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(request("web.search.report", json!({"searchId":Uuid::new_v4(),"urls":vec![url;11]})).send().await?.status(), reqwest::StatusCode::BAD_REQUEST);
+        let unsigned = client.post(&endpoint).json(&json!({"capability":"web.search.report","arguments":report})).send().await?;
+        assert_eq!(unsigned.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let mut no_turn = claims.clone();
+        no_turn.as_object_mut().unwrap().remove("turn_id");
+        let no_turn = client.post(&endpoint).bearer_auth(identity.token("runtime"))
+            .header("x-adam-tool-assertion", crate::identity_fixture::proof(&no_turn, secret.as_bytes())?)
+            .json(&json!({"capability":"web.search.report","arguments":report})).send().await?;
+        assert_eq!(no_turn.status(), reqwest::StatusCode::FORBIDDEN);
+        sqlx::query("UPDATE web_research_usage SET searches=20 WHERE conversation_id=$1 AND ask_id='reported-ask'")
+            .bind(conversation).execute(&state.pool).await?;
+        let limited = request("web.search.report", json!({"searchId":Uuid::new_v4(),"urls":["https://example.com/over-limit"]})).send().await?;
+        assert_eq!(limited.status(), reqwest::StatusCode::BAD_REQUEST);
+        let remembered: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM web_research_urls WHERE conversation_id=$1 AND url='https://example.com/over-limit')")
+            .bind(conversation).fetch_one(&state.pool).await?;
+        assert!(!remembered, "a refused report commits no URLs");
+        println!("Authenticated HTTP report: 200; concurrent duplicate: 200; searches: 1; canonical URLs: 1; receipt round trip: {elapsed} ms");
+        println!("Public page fetch: 200, Example Domain; unrelated URL: 400; other conversation: refused; changed retry: 409; oversized/spoofed report: 400; unsigned: 401; missing turn: 403; limit: 400, no URLs committed");
+        anyhow::Ok(())
+    }.await;
+    server.abort();
+    result
 }
 
 #[test]
