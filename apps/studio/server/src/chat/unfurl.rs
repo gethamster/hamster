@@ -1968,7 +1968,19 @@ pub(crate) async fn handle_flexpane_decision(
             .await;
             Ok(true)
         }
-        Err(crate::error::AppError::Conflict(_)) => {
+        Err(
+            err @ (crate::error::AppError::Conflict(_)
+            | crate::error::AppError::ConflictWithRecovery { .. }
+            | crate::error::AppError::Invalid(_)),
+        ) => {
+            let notice = match &err {
+                crate::error::AppError::Conflict(_) => "This proposal is already decided.",
+                crate::error::AppError::ConflictWithRecovery { message, .. } => message.as_str(),
+                crate::error::AppError::Invalid(_) => {
+                    "This proposal changed after you opened it. Review the latest text before deciding."
+                }
+                _ => unreachable!(),
+            };
             if let Some(metadata) = flexpane_knowledge(
                 state,
                 install_org_id,
@@ -1976,28 +1988,7 @@ pub(crate) async fn handle_flexpane_decision(
                 &public_origin,
                 click.project_id,
                 click.doc_id,
-                Some("This proposal is already decided."),
-            )
-            .await?
-            {
-                let _ = super::slack::api::present_entity_details(
-                    &install.token,
-                    &click.trigger_id,
-                    metadata,
-                )
-                .await;
-            }
-            Ok(true)
-        }
-        Err(crate::error::AppError::Invalid(_)) => {
-            if let Some(metadata) = flexpane_knowledge(
-                state,
-                install_org_id,
-                grant.actor_id,
-                &public_origin,
-                click.project_id,
-                click.doc_id,
-                Some("This proposal changed after you opened it. Review the latest text before deciding."),
+                Some(notice),
             )
             .await?
             {
@@ -4067,12 +4058,17 @@ mod tests {
                     .bind(reader)
                     .execute(&pool)
                     .await?;
-                let mut tx = pool.begin().await?;
-                state
-                    .authz
-                    .grant_participant(&mut tx, org, project, owner, reader, false)
-                    .await?;
-                tx.commit().await?;
+                let reader_grant = sqlx::query(
+                    "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) \
+                     SELECT $1,$2,$3,'user',$4,id,'allow','role' FROM authz_roles WHERE org_id=$2 AND name='Read only'",
+                )
+                .bind(Uuid::new_v4())
+                .bind(org)
+                .bind(project)
+                .bind(reader)
+                .execute(&pool)
+                .await?;
+                assert_eq!(reader_grant.rows_affected(), 1);
 
                 // Linked user with NO access to `project`.
                 let no_access = Uuid::new_v4();
@@ -4186,6 +4182,7 @@ mod tests {
                     "knowledge.publish",
                     &json!({
                         "operationId": "seed-1",
+                        "expectedRevision": null,
                         "files": [
                             {
                                 "id": doc_decision,
