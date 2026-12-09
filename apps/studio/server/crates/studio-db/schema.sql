@@ -3724,9 +3724,19 @@ CREATE TABLE public.source_export_targets (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     last_error text,
+    sync_mode text DEFAULT 'mirror_only'::text NOT NULL,
+    sync_mode_set_by uuid,
+    reason text,
+    reconcile jsonb,
+    import_sha text,
+    import_base_sha text,
+    import_by uuid,
+    imported_at timestamp with time zone,
     CONSTRAINT source_export_targets_kind_check CHECK ((kind = ANY (ARRAY['github'::text, 'gitlab'::text, 'bitbucket'::text, 'gitea'::text]))),
+    CONSTRAINT source_export_targets_reason_check CHECK ((reason = ANY (ARRAY['remote_ahead'::text, 'conflict'::text, 'remote_rewritten'::text, 'unrelated'::text, 'linear_history'::text]))),
     CONSTRAINT source_export_targets_remote_check CHECK (((length(remote) >= 12) AND (length(remote) <= 2048))),
-    CONSTRAINT source_export_targets_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'current'::text, 'diverged'::text, 'failed'::text])))
+    CONSTRAINT source_export_targets_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'current'::text, 'diverged'::text, 'failed'::text]))),
+    CONSTRAINT source_export_targets_sync_mode_check CHECK ((sync_mode = ANY (ARRAY['mirror_only'::text, 'two_way'::text])))
 );
 
 --
@@ -10865,6 +10875,13 @@ ALTER TABLE ONLY public.source_export_targets
     ADD CONSTRAINT source_export_targets_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id);
 
 --
+-- Name: source_export_targets source_export_targets_import_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_targets
+    ADD CONSTRAINT source_export_targets_import_by_fkey FOREIGN KEY (import_by) REFERENCES public.users(id);
+
+--
 -- Name: source_export_targets source_export_targets_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10877,6 +10894,13 @@ ALTER TABLE ONLY public.source_export_targets
 
 ALTER TABLE ONLY public.source_export_targets
     ADD CONSTRAINT source_export_targets_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id) ON DELETE CASCADE;
+
+--
+-- Name: source_export_targets source_export_targets_sync_mode_set_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_targets
+    ADD CONSTRAINT source_export_targets_sync_mode_set_by_fkey FOREIGN KEY (sync_mode_set_by) REFERENCES public.users(id);
 
 --
 -- Name: source_merged_revisions source_merged_revisions_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

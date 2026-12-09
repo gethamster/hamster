@@ -7,10 +7,37 @@ use reqwest::StatusCode;
 use studio_core::PRODUCT_NAME;
 
 pub(super) const DIVERGED: &str = concat!(
-    "The branch on the other Git host has commits that Our Git does not have. Force-sync from ",
+    "The base branch on the other Git host has commits that Our Git does not have. Import them in Settings, or force-sync from ",
     studio_core::product_name!(),
-    " in Settings to overwrite the remote branch, or remove those commits on the remote host."
+    " to overwrite them."
 );
+
+pub(super) const REMOTE_REWRITTEN: &str = concat!(
+    "The base branch on the other Git host was rewritten. Import it in Settings to merge it with Our Git, or force-sync from ",
+    studio_core::product_name!(),
+    " to overwrite it."
+);
+
+pub(super) const UNRELATED: &str = concat!(
+    "The repository on the other Git host has a different history. Force-sync from ",
+    studio_core::product_name!(),
+    " to overwrite it, or connect an empty repository."
+);
+
+pub(super) const LINEAR_HISTORY: &str = "The other Git host requires linear history on the base branch and rejected a merge commit. Turn that rule off for this access token on the other host.";
+
+pub(super) fn conflict(count: usize, branch: &str) -> String {
+    let noun = if count == 1 { "file" } else { "files" };
+    format!(
+        "Commits on the other Git host conflict with Our Git in {count} {noun}. Resolve them on the branch {branch} and raise it as a change."
+    )
+}
+
+pub(super) fn is_linear_history(lower: &str) -> bool {
+    lower.contains("must not contain merge commits")
+        || lower.contains("linear history")
+        || lower.contains("merge commits are not allowed")
+}
 
 pub(super) fn push_failed() -> String {
     format!(
@@ -46,6 +73,9 @@ pub(super) fn classify_git_read(stderr: &str) -> String {
 /// Classify a failed `git push` (base branch, mirrored PR branch, or branch deletion).
 pub(super) fn classify_git_push(stderr: &str, porcelain: &str) -> String {
     let combined = format!("{stderr}\n{porcelain}").to_ascii_lowercase();
+    if is_linear_history(&combined) {
+        return LINEAR_HISTORY.into();
+    }
     if is_protected_branch(&combined) {
         return "The remote branch is protected and rejected the push. Allow this access token to push to the branch on the remote host.".into();
     }
@@ -328,5 +358,15 @@ mod tests {
         assert!(!is_remote_ref_missing(
             "remote: error: GH006: Protected branch update failed"
         ));
+    }
+
+    #[test]
+    fn linear_history_is_named_before_protected_branch() {
+        let stderr = "remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: - Changes must not contain merge commits (secret-token-xyz).\n";
+        let porcelain = "!\trefs/heads/export:refs/heads/main\t[remote rejected] (pre-receive hook declined)\n";
+        let classified = classify_git_push(stderr, porcelain);
+        assert_eq!(classified, LINEAR_HISTORY);
+        assert!(!classified.contains("secret-token-xyz"));
+        assert!(!classified.contains("GH006"));
     }
 }

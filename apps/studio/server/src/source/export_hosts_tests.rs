@@ -770,3 +770,124 @@ async fn bitbucket_server_full_pr_lifecycle_with_version_concurrency() {
     assert_eq!(guard.state, "DECLINED");
     assert_eq!(guard.declined_versions, vec![2]);
 }
+
+#[test]
+fn pull_state_reads_each_hosts_merged_fields() {
+    let gh = HostApi::Github {
+        base: "https://api.github.com/repos/acme/app".into(),
+        owner: "acme".into(),
+    };
+    assert_eq!(
+        parse_pull_state(
+            &gh,
+            &json!({
+                "merged": true,
+                "head": {"sha": "1111111111111111111111111111111111111111"},
+                "merge_commit_sha": "2222222222222222222222222222222222222222",
+                "base": {"ref": "main"},
+            })
+        ),
+        PullState {
+            merged: true,
+            head_sha: Some("1111111111111111111111111111111111111111".into()),
+            merge_sha: Some("2222222222222222222222222222222222222222".into()),
+            base: Some("main".into()),
+        }
+    );
+    assert_eq!(
+        parse_pull_state(&gh, &json!({})),
+        PullState {
+            merged: false,
+            head_sha: None,
+            merge_sha: None,
+            base: None,
+        }
+    );
+
+    let gitea = HostApi::Gitea {
+        base: "https://git.example/api/v1/repos/acme/app".into(),
+    };
+    assert_eq!(
+        parse_pull_state(
+            &gitea,
+            &json!({
+                "merged": true,
+                "head": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                "merge_commit_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "base": {"ref": "main"},
+            })
+        ),
+        PullState {
+            merged: true,
+            head_sha: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+            merge_sha: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
+            base: Some("main".into()),
+        }
+    );
+
+    let gl = HostApi::Gitlab {
+        base: "https://gitlab.com/api/v4/projects/acme%2Fapp".into(),
+    };
+    assert_eq!(
+        parse_pull_state(
+            &gl,
+            &json!({
+                "state": "merged",
+                "sha": "cccccccccccccccccccccccccccccccccccccccc",
+                "squash_commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
+                "merge_commit_sha": null,
+                "target_branch": "main",
+            })
+        ),
+        PullState {
+            merged: true,
+            head_sha: Some("cccccccccccccccccccccccccccccccccccccccc".into()),
+            merge_sha: Some("dddddddddddddddddddddddddddddddddddddddd".into()),
+            base: Some("main".into()),
+        }
+    );
+
+    let bbc = HostApi::BitbucketCloud {
+        base: "https://api.bitbucket.org/2.0/repositories/acme/app".into(),
+    };
+    assert_eq!(
+        parse_pull_state(
+            &bbc,
+            &json!({
+                "state": "MERGED",
+                "source": {"commit": {"hash": "1234567890ab"}},
+                "merge_commit": {"hash": "fedcba098765"},
+                "destination": {"branch": {"name": "main"}},
+            })
+        ),
+        PullState {
+            merged: true,
+            head_sha: Some("1234567890ab".into()),
+            merge_sha: Some("fedcba098765".into()),
+            base: Some("main".into()),
+        }
+    );
+
+    let bbs = HostApi::BitbucketServer {
+        base: "https://bb.example/rest/api/1.0/projects/P/repos/app".into(),
+        project: "P".into(),
+        repo: "app".into(),
+    };
+    assert_eq!(
+        parse_pull_state(
+            &bbs,
+            &json!({
+                "state": "MERGED",
+                "fromRef": {"latestCommit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},
+                "toRef": {"displayId": "main"},
+                "properties": {"mergeCommit": {"id": "ffffffffffffffffffffffffffffffffffffffff"}},
+            })
+        ),
+        PullState {
+            merged: true,
+            head_sha: Some("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee".into()),
+            merge_sha: Some("ffffffffffffffffffffffffffffffffffffffff".into()),
+            base: Some("main".into()),
+        }
+    );
+}
