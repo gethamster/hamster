@@ -1,3 +1,5 @@
+import { ThreadBuildGuide } from "./ThreadBuildGuide";
+import type { FirstRunStatus } from "./first-run";
 import { ThreadQuestions } from "./ThreadArtifactList";
 import { FollowsFrom, ThreadClosure } from "./ThreadClosure";
 import { ThreadWork } from "./ThreadWork";
@@ -106,6 +108,7 @@ type View =
   | "artifacts";
 
 export function Detail({
+  firstRun, connectGuideUrl,
   thread,
   activity,
   command,
@@ -128,6 +131,8 @@ export function Detail({
   inbox,
   needsYou = false,
 }: {
+  firstRun?: FirstRunStatus;
+  connectGuideUrl?: string | null;
   inbox?: ReactNode;
   /** The inbox has items waiting on the reader. */
   needsYou?: boolean;
@@ -883,6 +888,7 @@ export function Detail({
                 );
               })()}
               {placedAt(displayedConversation.messages.length)}
+              {conversation.id === thread.id && <ThreadBuildGuide orgId={thread.orgId} status={firstRun} work={thread.teamWork} connectGuideUrl={connectGuideUrl} />}
               {/* Messages on their way are sent now; one separator covers them when the last message is older. */}
               {bubbles.length > 0 && timed && <ChatTimestamp at={new Date().toISOString()} previousAt={displayedConversation.messages.at(-1)?.at} />}
               {bubbles.map((message, index) => (

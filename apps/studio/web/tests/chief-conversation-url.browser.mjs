@@ -67,6 +67,7 @@ const server = await createServer({
         const path = url.pathname;
         if (path === '/auth/session') return json(res, session);
         if (!path.startsWith('/api/v1/')) return next();
+        if (path.endsWith('/first-run')) return json(res, { sourceConnected: true, localAgentConnected: true, codingSubscription: false, hostedCoding: true, ourGitAvailable: false, ourGitCreationAvailable: false });
         if (path === '/api/v1/threads') return json(res, []);
         if (path === '/api/v1/projects') return json(res, session.projects);
         if (path === '/api/v1/conversations' && req.method === 'GET') {
@@ -160,10 +161,10 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   const base = server.resolvedUrls.local[0];
 
-  // 1. Bare #system opens empty Chief home.
-  await page.goto(`${base}#system`);
+  // 1. The instance root opens empty Chief home.
+  await page.goto(base);
   await page.getByRole('heading', { name: 'What should Chief work on?' }).waitFor();
-  assert.equal(await page.evaluate(() => window.location.hash), '#system');
+  assert.equal(await page.evaluate(() => window.location.hash), '');
 
   // 2. Sending the first message updates URL hash to #system&conversation=<id>.
   const composer = page.getByRole('textbox', { name: 'Message Chief', exact: true });
@@ -190,7 +191,7 @@ try {
   await page.getByText('Synced the Chief URL.', { exact: true }).waitFor();
 
   await page.goBack();
-  await page.waitForFunction(() => window.location.hash === '#system');
+  await page.waitForFunction(() => window.location.hash === '');
   await page.getByRole('heading', { name: 'What should Chief work on?' }).waitFor();
 
   await page.goForward();
