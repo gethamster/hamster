@@ -718,3 +718,44 @@ pub struct GoalsGet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
 }
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResearchList {
+    /// Optional target project ID from `[HOST CONTEXT]`. Omit to list the current project's repositories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectsSearch {
+    /// Search words (1 to 200 characters).
+    pub query: String,
+    /// Optional subset of `knowledge`, `thread`, and `change` (Built-in Git changes only; use `source_changes_list` with `projectId` for GitHub pull requests). Defaults to all three.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<String>>,
+    /// Optional OKF knowledge document type filter (for example `["decision"]` or `["lesson"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<String>,
+    /// Optional knowledge standing filter: `accepted`, `proposed`, `historical`, or `reference`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<String>,
+    /// Optional project IDs to narrow the search. Omit to search every allowed project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_ids: Option<Vec<String>>,
+    /// Maximum hits to return (1 to 25, default 10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectsRead {
+    /// Project ID from a `search` hit's `project.id`.
+    pub project_id: String,
+    /// `knowledge` or `thread`.
+    pub kind: String,
+    /// Document or thread UUID from `search`.
+    pub id: String,
+}
