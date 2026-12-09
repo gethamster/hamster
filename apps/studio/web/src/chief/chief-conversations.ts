@@ -1,6 +1,12 @@
-import { useEffect, useState } from "react";
-import { post, request } from "../api";
+import { useCallback } from "react";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { apiSession, post, request } from "../api";
 import { userMessage } from "../api-errors.mjs";
+import { chiefConversationsKey, chiefEndedQuestionsKey } from "../workspace-query-keys.mjs";
+
+export const CHIEF_CONVERSATIONS_STALE_TIME = 30_000;
+const EMPTY_CONVERSATIONS: ChiefConversation[] = [];
+const EMPTY_ENDED_QUESTIONS: EndedQuestion[] = [];
 
 export type StartedBy = "studio" | "own_agent" | "teammate_agent" | "automation";
 export type Produced = { kind: "thread" | "document"; id: string; title: string; studioUrl?: string };
@@ -29,34 +35,69 @@ export type WaitingQuestion = {
 /** A question that ended unanswered, with why (`reason`) and what the person can do (`step`). */
 export type EndedQuestion = { requestId: string; prompt: string; question?: string; ending?: string; reason?: string; step?: string; endedAt?: string | null };
 
-/** The member's Chief conversations in the project, newest first, reloaded when `revision` moves. */
-export function useChiefConversations(orgId: string, projectId: string, active: boolean, revision: number) {
-  const [state, setState] = useState<{ items: ChiefConversation[]; loaded: boolean; error: string }>({ items: [], loaded: false, error: "" });
-  useEffect(() => {
-    if (!active || !orgId || !projectId) return;
-    const abort = new AbortController();
-    const params = new URLSearchParams({ orgId, chief: "true", projectId });
-    request<ChiefConversation[]>(`/api/v1/conversations?${params}`, { signal: abort.signal })
-      .then(items => setState({ items, loaded: true, error: "" }))
-      .catch(cause => { if (!abort.signal.aborted) setState(current => ({ ...current, loaded: true, error: userMessage(cause) })); });
-    return () => abort.abort();
-  }, [orgId, projectId, active, revision]);
-  return state;
+/** Invalidates the cached Chief conversations list for the given org/project so mutations refresh it. */
+export function invalidateChiefConversations(queryClient: QueryClient, orgId: string, projectId: string) {
+  const userId = apiSession()?.user.id || "";
+  return queryClient.invalidateQueries({ queryKey: chiefConversationsKey(orgId, projectId, userId) });
 }
 
-/** A conversation's questions whose session ended, for `active` conversations only. */
-export function useEndedQuestions(conversationId: string | null, active: boolean, revision: number) {
-  const [questions, setQuestions] = useState<EndedQuestion[]>([]);
-  useEffect(() => {
-    setQuestions([]);
-    if (!active || !conversationId) return;
-    const abort = new AbortController();
-    request<{ endedQuestions?: EndedQuestion[] }>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/ended-questions`, { signal: abort.signal })
-      .then(result => setQuestions(result.endedQuestions ?? []))
-      .catch(() => { if (!abort.signal.aborted) setQuestions([]); });
-    return () => abort.abort();
-  }, [conversationId, active, revision]);
-  return questions;
+/** The member's Chief conversations in the project, newest first, cached via TanStack Query. */
+export function useChiefConversations(orgId: string, projectId: string, active: boolean) {
+  const queryClient = useQueryClient();
+  const userId = apiSession()?.user.id || "";
+  const queryKey = chiefConversationsKey(orgId, projectId, userId);
+  const query = useQuery<ChiefConversation[]>({
+    queryKey,
+    enabled: active && !!orgId && !!projectId,
+    staleTime: CHIEF_CONVERSATIONS_STALE_TIME,
+    queryFn: ({ signal }) => {
+      const params = new URLSearchParams({ orgId, chief: "true", projectId });
+      return request<ChiefConversation[]>(`/api/v1/conversations?${params}`, { signal });
+    },
+  });
+  const invalidate = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey });
+  }, [queryClient, orgId, projectId, userId]);
+  return {
+    items: query.data ?? EMPTY_CONVERSATIONS,
+    loaded: query.isFetched,
+    error: query.error && !query.data ? userMessage(query.error) : "",
+    invalidate,
+  };
+}
+
+/** Invalidates the cached ended questions for a Chief conversation. */
+export function invalidateChiefEndedQuestions(queryClient: QueryClient, orgId: string, projectId: string, conversationId: string | null) {
+  if (!conversationId) return;
+  const userId = apiSession()?.user.id || "";
+  return queryClient.invalidateQueries({ queryKey: chiefEndedQuestionsKey(orgId, projectId, userId, conversationId) });
+}
+
+/** A conversation's questions whose session ended, for `active` conversations only, cached via TanStack Query. */
+export function useEndedQuestions(orgId: string, projectId: string, conversationId: string | null, active: boolean) {
+  const queryClient = useQueryClient();
+  const userId = apiSession()?.user.id || "";
+  const queryKey = chiefEndedQuestionsKey(orgId, projectId, userId, conversationId);
+  const query = useQuery<EndedQuestion[]>({
+    queryKey,
+    enabled: active && !!orgId && !!projectId && !!conversationId,
+    staleTime: CHIEF_CONVERSATIONS_STALE_TIME,
+    queryFn: async ({ signal }) => {
+      const result = await request<{ endedQuestions?: EndedQuestion[] }>(
+        `/api/v1/conversations/${encodeURIComponent(conversationId!)}/ended-questions`,
+        { signal },
+      );
+      return result.endedQuestions ?? EMPTY_ENDED_QUESTIONS;
+    },
+  });
+  const invalidate = useCallback(() => {
+    if (!conversationId) return;
+    void queryClient.invalidateQueries({ queryKey });
+  }, [queryClient, orgId, projectId, userId, conversationId]);
+  return {
+    items: conversationId ? (query.data ?? EMPTY_ENDED_QUESTIONS) : EMPTY_ENDED_QUESTIONS,
+    invalidate,
+  };
 }
 
 /** Dismisses an ended question: it can no longer be answered. */
