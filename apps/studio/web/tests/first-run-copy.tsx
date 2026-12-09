@@ -10,7 +10,7 @@ import '../src/index.css';
 function Fixture() {
   const [hidden, setHidden] = useState(false);
   const [draft, setDraft] = useState('');
-  const status = { sourceConnected: true, localAgentConnected: false, codingSubscription: false, hostedCoding: new URLSearchParams(location.search).get('hosted') !== '0', ourGitAvailable: false, ourGitCreationAvailable: false };
+  const status = { sourceConnected: true, localAgentConnected: false, codingSubscription: new URLSearchParams(location.search).get('subscription') === '1', hostedCoding: new URLSearchParams(location.search).get('hosted') !== '0', ourGitAvailable: false, ourGitCreationAvailable: false };
   const thread = new URLSearchParams(location.search).get('thread');
   if (thread) return <main className="mx-auto max-w-3xl p-6"><ThreadBuildGuide orgId="example" status={status} connectGuideUrl="https://example.test/connect" work={{ attention: { waitingFor: { kind: thread === 'waiting' ? 'coding_subscription' : null } }, activity: { kind: 'active' }, codingModel: 'gemini-3-pro' } as TeamWorkStatus} /></main>;
   const composer = <ChatComposer label="Message Chief" value={draft} submitLabel="Send message" textareaProps={{ id: 'system-message', placeholder: 'Ask Chief anything…', onChange: event => setDraft(event.target.value) }} onSubmit={() => {}} />;

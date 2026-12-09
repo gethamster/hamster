@@ -67,11 +67,26 @@ try {
       await page.getByRole('button', { name: 'Describe the idea' }).click();
       assert.equal(await page.getByRole('textbox', { name: 'Message Chief', exact: true }).inputValue(), 'Describe the idea: ');
     }
-    await page.getByRole('button', { name: before ? 'Build on your computer' : 'Connect your agent', exact: true }).click();
+    const local = page.getByRole('button', { name: before ? 'Build on your computer' : 'Connect your agent', exact: true });
+    await local.click();
     await page.getByText('Connect your agent and install the kit to join threads and raise changes.').waitFor();
+    if (!before) {
+      assert.equal(await local.getAttribute('aria-expanded'), 'true');
+      assert.equal(await local.locator('svg.lucide-chevron-down').count(), 1, 'The toggle shows a chevron');
+      if (width >= 640) {
+        const [column, panel] = await Promise.all([page.getByText('On your computer', { exact: true }).boundingBox(), page.getByText('Connect your agent and install the kit', { exact: false }).boundingBox()]);
+        assert.ok(panel.x >= column.x - 16, 'The agent setup opens under the On your computer column');
+      }
+    }
     await capture('local');
+    if (!before) {
+      await page.goto(`${server.resolvedUrls.local[0]}tests/first-run-copy.html?hosted=0&subscription=1`);
+      await page.getByRole('button', { name: 'Expand setup guide' }).click();
+      assert.match(await page.getByTestId('first-run-guide').innerText(), /Build in Hamster with your coding subscription\./);
+      assert.doesNotMatch(await page.getByTestId('first-run-guide').innerText(), /Connect a coding subscription/);
+    }
     await page.getByRole('button', { name: 'Hide for now' }).click();
-    await page.getByRole('heading', { name: before ? 'What should Chief work on?' : 'Start a thread' }).waitFor();
+    await page.getByRole('heading', { name: 'Start a thread' }).waitFor();
     await capture('opener');
     assert.doesNotMatch(await page.locator('main').innerText(), /\bplan(?:ning)?\b/i);
     await page.close();

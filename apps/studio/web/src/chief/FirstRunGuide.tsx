@@ -58,18 +58,18 @@ export function FirstRunGuide({ userId, orgId, projectId, status, connectGuideUr
               <Item size="sm" className="items-start px-0">
                 <ItemContent>
                   <ItemTitle>In Hamster</ItemTitle>
-                  <ItemDescription className="line-clamp-none">{status.hostedCoding ? 'Build in Hamster with this instance’s built-in coding session.' : 'Connect a coding subscription to build in Hamster.'}</ItemDescription>
+                  <ItemDescription className="line-clamp-none">{status.hostedCoding ? 'Build in Hamster with this instance’s built-in coding session.' : status.codingSubscription ? 'Build in Hamster with your coding subscription.' : 'Connect a coding subscription to build in Hamster.'}</ItemDescription>
                 </ItemContent>
               </Item>
               <Item size="sm" className="items-start px-0">
                 <ItemContent>
                   <ItemTitle>On your computer</ItemTitle>
                   <ItemDescription className="line-clamp-none">Your agent builds in your checkout, with the team’s threads and decisions.</ItemDescription>
-                  <CollapsibleTrigger render={<Button variant="link" size="sm" className="self-start px-0" />}><Code2 aria-hidden="true" />Connect your agent</CollapsibleTrigger>
+                  <CollapsibleTrigger render={<Button variant="link" size="sm" className="self-start px-0" />}><Code2 aria-hidden="true" />Connect your agent<ChevronDown className="group-aria-expanded/button:rotate-180" aria-hidden="true" /></CollapsibleTrigger>
                 </ItemContent>
               </Item>
+              <CollapsibleContent className="rounded-lg border border-border p-3 sm:col-start-2"><LocalDevelopmentStep orgId={orgId} connectGuideUrl={connectGuideUrl} ourGitAvailable={status.ourGitAvailable} /></CollapsibleContent>
             </div>
-            <CollapsibleContent className="pt-2"><LocalDevelopmentStep orgId={orgId} connectGuideUrl={connectGuideUrl} ourGitAvailable={status.ourGitAvailable} /></CollapsibleContent>
           </Collapsible>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
             {status.sourceConnected ? <span className="flex items-center gap-1.5"><Check className="size-3.5" aria-hidden="true" />Code connected</span> : <span />}
