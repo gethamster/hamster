@@ -16,6 +16,9 @@ async fn postgres_slack_delivery_uses_required_repositories_not_answer_project()
 async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
     use axum::{Json, Router, routing::post};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .try_init();
     let identity = crate::identity_fixture::Fixture::start().await?;
     identity.enable_management();
     let state = state(
@@ -82,7 +85,7 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
                             )
                     );
                     assert_eq!(attribution["organization"], json!(org));
-                    assert_eq!(attribution["project"], json!(platform));
+                    assert!([json!(platform), json!(system)].contains(&attribution["project"]));
                     assert_eq!(attribution["tier"], "delivery_project");
                     println!("MODEL_ATTRIBUTION={attribution}");
                     println!("MODEL_REQUEST={request}");
@@ -102,7 +105,16 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
                                 || (key == "complete" && complete)
                                 || instruction.contains("in gethamster/oss-system?")
                                 || instruction.contains("in gethamster/oss-sre?");
-                            (key.clone(), json!({"noul":if yes {1.0} else {0.0}}))
+                            let score = if attribution["project"] == json!(system)
+                                && (key == "complete" || key == "source")
+                            {
+                                0.5
+                            } else if yes {
+                                1.0
+                            } else {
+                                0.0
+                            };
+                            (key.clone(), json!({"noul":score}))
                         })
                         .collect();
                     Json(json!({"answers":answers}))
@@ -124,12 +136,38 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
     // Ordinary connections cannot silently extend their consent to another project.
     let refusal = delegate_as(&state, &chief, request.clone()).await?;
     assert_eq!(refusal["started"], false, "{refusal}");
+    assert_eq!(refusal["routingReason"], "repositories_incomplete");
     assert!(!agent_access::covers(&pool, chief.grant.id, system).await?);
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM team_work")
         .fetch_one(&pool)
         .await?;
     assert_eq!(count, 0);
     println!("UNCOVERED_CONNECTION={refusal}");
+    // The conversation already holds all named source. A Platform mention and uncertain
+    // completeness/source answers must not veto that deterministic catalog match.
+    let system_chief = member(&state, actor, org, system).await?;
+    sqlx::query(
+        "INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)",
+    )
+    .bind(system_chief.grant.id)
+    .bind(org)
+    .bind(platform)
+    .execute(&pool)
+    .await?;
+    let home_request =
+        json!({"title":"in Platform: fix delivery routing", "message":"Fix gethamster/oss-system"});
+    match project_routing::resolve(&state, &system_chief.context, &home_request).await? {
+        project_routing::Resolution::Ready(_, context) => {
+            assert_eq!(context.project_id, Some(system));
+            println!(
+                "HOME_PROJECT_RESULT={}",
+                json!({"project":"System","complete":0.5,"source":0.5,"override":"Platform"})
+            );
+        }
+        project_routing::Resolution::Clarify(receipt) => {
+            panic!("home project must qualify: {receipt}")
+        }
+    }
     let install = Uuid::new_v4();
     let link = Uuid::new_v4();
     sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) VALUES($1,$2,'slack','T_ROUTE','U_BOT','fixture',9,$3,'C_EYAL')")
