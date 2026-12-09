@@ -512,7 +512,12 @@ document's `type` is whatever your team uses; the tools don't define types, and 
 lists the ones in use. Each document has a `standing`: `accepted` is current
 guidance, `proposed` awaits a person's decision, `historical` is rejected or superseded, and
 `reference` is background. Every read is at one published `revision`; omit `?revision=` for
-the current one. Add a new document with `create knowledge/<document path>`: its exact
+the current one. Before creating knowledge, search for the question and topic across types.
+Read likely matches. Revise the existing record for the same audience and scope. For a
+known passage, read its current version directly. When consolidating records, preserve
+the clearest identity and the distinct conditions and evidence. Retire redundant records
+under the caller's authority after the survivor is effective. Create a new record only
+for distinct guidance or when none is a suitable home. Add a new document with `create knowledge/<document path>`: its exact
 content is published as written, as a proposal when it is a decision. A rule or decision the person dictates whole is saved this way, without Chief; when they also say to accept it and may approve, accept it in the same turn with `update knowledge/<documentId>/decision`. Revise an existing document with `create knowledge/<documentId>/revisions`: it keeps its id and
 gains a version; never publish a copy at a new path. Change a reference
 document (no status) whose current text the person wrote with `update knowledge/<documentId>`: it is
@@ -1243,3 +1248,6 @@ that turn and wait for the person's answer before introducing code setup or loca
 | `rate_limited` | Too many `create feedback/hamster` reports of one kind in the last hour | For your own tool trouble, carry on without sending more for now; for the person's words, tell them it was not recorded and they can send it again later. |
 | `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again. This connection reaches only the projects `read projects` lists. A connection lasts 30 days and does not renew; `read /` gives `connection.expiresAt`. |
 | `unavailable` / `internal` | {productName} couldn't complete the call | Retry with the same path, key and body. |
+
+
+An accepted decision can replace specific passages in an earlier accepted record. Include each target in `supabuild.replaces_passages` as `{document, before, after}`. Give its stable document ID, quote the unique old passage verbatim and include the replacement verbatim in the new decision body. Project knowledge maintenance applies the authorized change after acceptance and preserves the other clauses.

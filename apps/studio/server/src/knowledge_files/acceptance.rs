@@ -248,6 +248,7 @@ async fn record_tx(
     let storage = Storage::configured()?;
     // The head moves with every publication in the project. A decision on text that did not
     // change since review applies at the head; one on text that changed names what did.
+    let reviewed = input.revision;
     let input = match head {
         Some(head) if head != input.revision => {
             unchanged_since(
@@ -350,9 +351,16 @@ async fn record_tx(
                 .map(|e| e.to)
         })
         .flatten();
+    if status == Status::Accepted && revised.is_none()
+        && node.concept.as_ref().is_some_and(|c| c.links.iter().any(|link|link.rel==okf::REVISES)) {
+        return Err(AppError::Conflict("The record this proposal revises is no longer effective. Read the current guidance before accepting a replacement.".into()));
+    }
     if let Some(target) = revised {
         let target = &graph.nodes[&target];
         authorize_file(state, &authority, target.id, "approve").await?;
+        if reviewed != input.revision {
+            unchanged_since(state, project, target.id, reviewed, input.revision, &storage).await?;
+        }
         // A reference lesson (a topic proposal, `lesson_topics`) stays reference text.
         let folded = if graph.status(target.id).is_none() {
             without_lifecycle(&as_version_of(&original, target.id)?)?
@@ -379,18 +387,29 @@ async fn record_tx(
         ];
         // Its receipt also shows on the document it changed (`receipts`).
         superseded.push(target.id);
-    } else if status == Status::Accepted {
+    }
+    if status == Status::Accepted {
+        let survivor = revised.unwrap_or(node.id);
         for edge in graph.outgoing(node.id).filter(|e| e.rel == "supersedes") {
             let target = &graph.nodes[&edge.to];
-            if graph.status(edge.to) != Some(Status::Accepted) {
+            if target.id == node.id || superseded.contains(&target.id) {
                 continue;
             }
+            if !matches!(graph.standing(target.id), "accepted" | "reference") {
+                continue;
+            }
+            if revised.is_some_and(|id| graph.status(id).is_none()) && graph.status(target.id)==Some(Status::Accepted) {
+                return Err(invalid("An accepted record needs an accepted replacement. Keep its guidance effective until that replacement is accepted."));
+            }
             authorize_file(state, &authority, target.id, "approve").await?;
+            if reviewed != input.revision {
+                unchanged_since(state, project, target.id, reviewed, input.revision, &storage).await?;
+            }
             let content = okf::with_lifecycle(
                 &target.content,
                 Status::Superseded,
                 &[
-                    ("superseded_by", text(node.id.to_string())),
+                    ("superseded_by", text(survivor.to_string())),
                     ("superseded_at", text(decided_at.clone())),
                 ],
             )
@@ -465,7 +484,7 @@ async fn record_tx(
 
 /// Refuses a decision when document `file` changed between the `reviewed` revision and the
 /// `head`, with a refusal that names its current state: who decided it, or that it changed.
-async fn unchanged_since(
+pub(super) async fn unchanged_since(
     state: &AppState,
     project: Uuid,
     file: Uuid,
