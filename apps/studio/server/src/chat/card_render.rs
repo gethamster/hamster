@@ -545,6 +545,10 @@ pub fn read_card_blocks(card: &Value) -> Option<Vec<Value>> {
         _ => return None,
     }
 
+    if rows.is_empty() && total_count == 0 {
+        return None;
+    }
+
     let mut body = header;
     if !rows.is_empty() {
         body.push('\n');
@@ -884,6 +888,32 @@ mod tests {
             "kind": "decisions",
             "title": "Bad link",
             "link": {"url": "javascript:alert(1)", "label": "Open"}
+        })).is_none());
+
+        // 5. Empty list cards return None so they never post as trailing empty Slack boxes.
+        assert!(read_card_blocks(&json!({
+            "kind": "threads",
+            "title": "Threads",
+            "status": {"label": "0 threads", "tone": "neutral"},
+            "summary": "No threads found.",
+            "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+            "data": {"items": [], "total": 0}
+        })).is_none());
+        assert!(read_card_blocks(&json!({
+            "kind": "decisions",
+            "title": "Decisions",
+            "status": {"label": "All caught up", "tone": "success"},
+            "summary": "No open decisions right now.",
+            "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+            "data": {"items": [], "total": 0}
+        })).is_none());
+        assert!(read_card_blocks(&json!({
+            "kind": "guidance",
+            "title": "Project guidance",
+            "status": {"label": "No binding rules", "tone": "info"},
+            "summary": "No accepted decisions or methods apply to this request.",
+            "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+            "data": {"decisions": [], "methods": [], "decisionsCount": 0, "methodsCount": 0}
         })).is_none());
     }
 }

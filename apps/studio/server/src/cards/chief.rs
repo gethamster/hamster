@@ -323,6 +323,9 @@ fn build_decisions(result: &Value, origin: &str, project_id: Option<Uuid>) -> Op
     }
 
     let total = mine_count + waiting_count + recent_count;
+    if total == 0 {
+        return None;
+    }
     let url = project_id
         .map(|p| links::knowledge_page(origin, p))
         .unwrap_or_else(|| format!("{origin}/#knowledge"));
@@ -350,17 +353,11 @@ fn build_decisions(result: &Value, origin: &str, project_id: Option<Uuid>) -> Op
             "neutral",
             format!("{waiting_count} proposal(s) waiting on teammates."),
         )
-    } else if recent_count > 0 {
+    } else {
         (
             format!("{recent_count} recent"),
             "success",
             format!("No open proposals; {recent_count} recent decision(s)."),
-        )
-    } else {
-        (
-            "All caught up".into(),
-            "success",
-            "No open decisions right now.".into(),
         )
     };
 
@@ -553,6 +550,9 @@ fn build_threads(result: &Value, origin: &str) -> Option<Descriptor> {
         .as_array()
         .or_else(|| result.get("threads").and_then(Value::as_array))?;
     let total = items.len();
+    if total == 0 {
+        return None;
+    }
     let truncated = result["truncated"].as_bool().unwrap_or(false);
     let mut rows = Vec::new();
     for item in items.iter().take(MAX_THREADS_ROWS) {
@@ -589,9 +589,7 @@ fn build_threads(result: &Value, origin: &str) -> Option<Descriptor> {
         return None;
     }
 
-    let summary = if total == 0 {
-        "No threads found.".into()
-    } else if truncated {
+    let summary = if truncated {
         format!("Showing the latest {total} threads (more exist).")
     } else {
         format!("{total} thread(s) in this project.")
@@ -644,6 +642,12 @@ fn build_guidance(result: &Value, origin: &str, project_id: Option<Uuid>) -> Opt
 
     let (decisions, decisions_count) = extract_rows("applicableDecisions");
     let (methods, methods_count) = extract_rows("method");
+    let status_label = match (decisions_count, methods_count) {
+        (0, 0) => return None,
+        (d, 0) => format!("{d} decision(s)"),
+        (0, m) => format!("{m} method(s)"),
+        (d, m) => format!("{d} decisions · {m} methods"),
+    };
     let lessons_count = result
         .get("lessons")
         .and_then(Value::as_array)
@@ -665,17 +669,9 @@ fn build_guidance(result: &Value, origin: &str, project_id: Option<Uuid>) -> Opt
         return None;
     }
 
-    let status_label = match (decisions_count, methods_count) {
-        (0, 0) => "No binding rules".into(),
-        (d, 0) => format!("{d} decision(s)"),
-        (0, m) => format!("{m} method(s)"),
-        (d, m) => format!("{d} decisions · {m} methods"),
-    };
-    let summary = if decisions_count == 0 && methods_count == 0 {
-        "No accepted decisions or methods apply to this request.".into()
-    } else {
-        format!("{decisions_count} decision(s) and {methods_count} method(s) apply before building.")
-    };
+    let summary = format!(
+        "{decisions_count} decision(s) and {methods_count} method(s) apply before building."
+    );
 
     Some(
         Descriptor::v1(CardKind::Guidance, "Project guidance", summary, link)
@@ -877,9 +873,67 @@ fn build_message(capability: &str, result: &Value, origin: &str) -> Option<Descr
     )
 }
 
+/// Returns `true` when a projected list card (`decisions`, `threads`, `guidance`) carries no
+/// items or non-zero counts, so empty list cards are suppressed instead of rendered or allowed to
+/// clobber an earlier card in the same turn.
+fn is_empty_list_card(kind: CardKind, declared: &Value) -> bool {
+    let data = declared.get("data");
+    match kind {
+        CardKind::Decisions => {
+            let items = data
+                .and_then(|d| d.get("items"))
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let total = data
+                .and_then(|d| d.get("total"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let counts: u64 = ["mineCount", "waitingCount", "recentCount"]
+                .iter()
+                .filter_map(|k| data.and_then(|d| d.get(*k)).and_then(Value::as_u64))
+                .sum();
+            items == 0 && total == 0 && counts == 0
+        }
+        CardKind::Threads => {
+            let items = data
+                .and_then(|d| d.get("items"))
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let total = data
+                .and_then(|d| d.get("total"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            items == 0 && total == 0
+        }
+        CardKind::Guidance => {
+            let decisions = data
+                .and_then(|d| d.get("decisions"))
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let methods = data
+                .and_then(|d| d.get("methods"))
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let decisions_count = data
+                .and_then(|d| d.get("decisionsCount"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let methods_count = data
+                .and_then(|d| d.get("methodsCount"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            decisions == 0 && methods == 0 && decisions_count == 0 && methods_count == 0
+        }
+        _ => false,
+    }
+}
+
 /// Projects a raw `output.card` JSON object into a sanitized, safe non-secret card JSON value
 /// suitable for Chief turn summaries (`external_agents/chief.rs`).
 pub fn sanitize_projected_card(parsed_kind: CardKind, declared: &Value) -> Option<Value> {
+    if is_empty_list_card(parsed_kind, declared) {
+        return None;
+    }
     let link = Descriptor::fallback_link_from_json(declared)?;
     let mut card = Map::new();
     card.insert("kind".into(), json!(parsed_kind.name()));
@@ -1432,5 +1486,133 @@ mod tests {
         assert_eq!(elements[0]["action_id"], "open_link");
         assert_eq!(elements[0]["text"]["text"], "Open in Hamster");
         assert_eq!(elements[0]["url"], format!("{ORIGIN}/#threads"));
+    }
+
+    #[test]
+    fn suppresses_empty_list_cards_for_threads_guidance_and_decisions() {
+        let project = Uuid::new_v4();
+
+        // Empty threads (array and object forms) -> None.
+        assert!(
+            descriptor_for_capability("workspace.context", &json!([]), ORIGIN, Some(project))
+                .is_none()
+        );
+        assert!(
+            descriptor_for_capability(
+                "team.status",
+                &json!({"threads": [], "truncated": false}),
+                ORIGIN,
+                Some(project),
+            )
+            .is_none()
+        );
+        assert!(
+            descriptor_for_capability(
+                "team.get",
+                &json!({"threads": [], "truncated": false}),
+                ORIGIN,
+                Some(project),
+            )
+            .is_none()
+        );
+
+        // Empty guidance (no applicable decisions or methods, even if lessons/proposals exist) -> None.
+        assert!(
+            descriptor_for_capability(
+                "knowledge.context",
+                &json!({
+                    "applicableDecisions": [],
+                    "method": [],
+                    "lessons": [{"id": "l-1"}],
+                    "openProposals": [{"id": "p-1"}]
+                }),
+                ORIGIN,
+                Some(project),
+            )
+            .is_none()
+        );
+        assert!(
+            descriptor_for_capability("knowledge.context", &json!({}), ORIGIN, Some(project))
+                .is_none()
+        );
+
+        // Empty decisions (grouped, top-level overview, and flat items forms) -> None.
+        assert!(
+            descriptor_for_capability(
+                "collaboration.decisions",
+                &json!({
+                    "mine": {"items": [], "total": 0},
+                    "waitingOnOthers": {"items": [], "total": 0},
+                    "recent": {"items": [], "total": 0}
+                }),
+                ORIGIN,
+                Some(project),
+            )
+            .is_none()
+        );
+        assert!(
+            descriptor_for_capability(
+                "collaboration.decisions",
+                &json!({"groups": {"mine": [], "waitingOnOthers": [], "recent": []}}),
+                ORIGIN,
+                Some(project),
+            )
+            .is_none()
+        );
+        assert!(
+            descriptor_for_capability(
+                "collaboration.decisions",
+                &json!({"items": [], "total": 0}),
+                ORIGIN,
+                Some(project),
+            )
+            .is_none()
+        );
+        assert!(
+            descriptor_for_capability("collaboration.decisions", &json!({}), ORIGIN, Some(project))
+                .is_none()
+        );
+
+        // Projected empty list cards are also suppressed by sanitize_projected_card.
+        assert!(
+            sanitize_projected_card(
+                CardKind::Threads,
+                &json!({
+                    "kind": "threads",
+                    "title": "Threads",
+                    "status": {"label": "0 threads", "tone": "neutral"},
+                    "summary": "No threads found.",
+                    "link": {"url": format!("{ORIGIN}/#threads"), "label": "Open in Hamster"},
+                    "data": {"items": [], "total": 0, "truncated": false}
+                }),
+            )
+            .is_none()
+        );
+        assert!(
+            sanitize_projected_card(
+                CardKind::Guidance,
+                &json!({
+                    "kind": "guidance",
+                    "title": "Project guidance",
+                    "status": {"label": "No binding rules", "tone": "info"},
+                    "link": {"url": format!("{ORIGIN}/#knowledge"), "label": "Open in Hamster"},
+                    "data": {"decisions": [], "methods": [], "decisionsCount": 0, "methodsCount": 0}
+                }),
+            )
+            .is_none()
+        );
+        assert!(
+            sanitize_projected_card(
+                CardKind::Decisions,
+                &json!({
+                    "kind": "decisions",
+                    "title": "Decisions",
+                    "status": {"label": "All caught up", "tone": "success"},
+                    "link": {"url": format!("{ORIGIN}/#knowledge"), "label": "Open in Hamster"},
+                    "data": {"items": [], "total": 0, "mineCount": 0, "waitingCount": 0, "recentCount": 0}
+                }),
+            )
+            .is_none()
+        );
     }
 }
