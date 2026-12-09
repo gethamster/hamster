@@ -50,7 +50,8 @@ try {
       assert.match(await page.getByTestId('first-run-guide').innerText(), /Start a thread/);
       const guide = await page.getByTestId('first-run-guide').innerText();
       assert.match(guide, /On your computer\s+Your agent builds in your checkout, with the team’s threads and decisions\./);
-      assert.match(guide, /Build in Hamster with this instance’s built-in coding session\./);
+      assert.match(guide, /Ready: builds on the thread with this instance’s built-in coding session\./);
+      assert.equal(await page.getByRole('link', { name: 'Connect a subscription' }).count(), 0, 'No subscription action with built-in coding');
       assert.doesNotMatch(guide, /\bplan(?:ning)?\b|Build on your computer|while you connect your code/i);
       assert.equal(await page.getByRole('button', { name: 'Build on your computer' }).count(), 0, 'One build choice, no repeated section');
     }
@@ -82,8 +83,11 @@ try {
     if (!before) {
       await page.goto(`${server.resolvedUrls.local[0]}tests/first-run-copy.html?hosted=0&subscription=1`);
       await page.getByRole('button', { name: 'Expand setup guide' }).click();
-      assert.match(await page.getByTestId('first-run-guide').innerText(), /Build in Hamster with your coding subscription\./);
-      assert.doesNotMatch(await page.getByTestId('first-run-guide').innerText(), /Connect a coding subscription/);
+      assert.match(await page.getByTestId('first-run-guide').innerText(), /Ready: builds on the thread with your coding subscription\./);
+      assert.equal(await page.getByRole('link', { name: 'Connect a subscription' }).count(), 0, 'No subscription action once connected');
+      await page.goto(`${server.resolvedUrls.local[0]}tests/first-run-copy.html?hosted=0`);
+      await page.getByRole('button', { name: 'Expand setup guide' }).click();
+      assert.equal(await page.getByRole('link', { name: 'Connect a subscription' }).getAttribute('href'), '#settings/personal-inference');
     }
     await page.getByRole('button', { name: 'Hide for now' }).click();
     await page.getByRole('heading', { name: 'Start a thread' }).waitFor();

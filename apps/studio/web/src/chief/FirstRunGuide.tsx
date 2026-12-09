@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Check, ChevronDown, Code2, FolderGit2, MessagesSquare } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, Code2, FolderGit2, MessagesSquare, Plug } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardHeader } from '../components/ui/card';
 import { Item, ItemContent, ItemTitle, ItemDescription } from '../components/ui/item';
@@ -58,7 +58,8 @@ export function FirstRunGuide({ userId, orgId, projectId, status, connectGuideUr
               <Item size="sm" className="items-start px-0">
                 <ItemContent>
                   <ItemTitle>In Hamster</ItemTitle>
-                  <ItemDescription className="line-clamp-none">{status.hostedCoding ? 'Build in Hamster with this instance’s built-in coding session.' : status.codingSubscription ? 'Build in Hamster with your coding subscription.' : 'Connect a coding subscription to build in Hamster.'}</ItemDescription>
+                  <ItemDescription className="line-clamp-none">{status.hostedCoding ? 'Ready: builds on the thread with this instance’s built-in coding session.' : status.codingSubscription ? 'Ready: builds on the thread with your coding subscription.' : 'Builds on the thread with your coding subscription.'}</ItemDescription>
+                  {!status.hostedCoding && !status.codingSubscription && <Button variant="link" size="sm" className="self-start px-0" nativeButton={false} role="link" render={<a href="#settings/personal-inference" />}><Plug aria-hidden="true" />Connect a subscription<ArrowRight aria-hidden="true" /></Button>}
                 </ItemContent>
               </Item>
               <Item size="sm" className="items-start px-0">
