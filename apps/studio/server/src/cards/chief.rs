@@ -444,6 +444,12 @@ fn build_decision(
     if let Some(text) = rationale {
         data["rationale"] = json!(truncate_text(text, MAX_SUMMARY_CHARS));
     }
+    if let Some(pid) = project_id {
+        data["projectId"] = json!(pid.to_string());
+    }
+    if let Some(pname) = non_empty_str(&result["project"]["name"]) {
+        data["projectName"] = json!(truncate_text(pname, 80));
+    }
 
     // Actions describe intent only: the server always re-checks member approve permission
     // at the exact `revision` on execution. Only emit interactive actions when both
@@ -524,6 +530,14 @@ fn build_thread(result: &Value, origin: &str) -> Option<Descriptor> {
     }
     if let Some(change_url) = safe_url(result["sourceChange"]["studioUrl"].as_str()) {
         data["changeUrl"] = json!(change_url);
+    }
+    if let Some(pid) = non_empty_str(&result["project"]["id"])
+        .or_else(|| non_empty_str(&result["projectId"]))
+    {
+        data["projectId"] = json!(pid);
+    }
+    if let Some(pname) = non_empty_str(&result["project"]["name"]) {
+        data["projectName"] = json!(truncate_text(pname, 80));
     }
 
     Some(

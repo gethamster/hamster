@@ -1419,6 +1419,10 @@ pub struct Delegate {
     /// existing thread a paused call named. Omit it otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub separate: Option<bool>,
+    /// Target project ID when starting a thread in a specific project chosen from `search` hits
+    /// or `[HOST CONTEXT]`. Studio validates that the conversation's audience may access it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 /// The coding agents a member can name for a thread. The built-in coding session is not one.
