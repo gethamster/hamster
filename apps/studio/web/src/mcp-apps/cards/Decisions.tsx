@@ -44,6 +44,7 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
   };
   const open = (decision: DecisionRow) => {
     setDetail({ kind: "loading" });
+    window.scrollTo(0, 0);
     void bridge.callTool("show_decision", { document_id: decision.id }).then(result => {
       const next = show(result);
       if (next.kind === "decision") void bridge.updateModelContext(decisionContext(next.document));

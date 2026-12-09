@@ -443,16 +443,6 @@ export function ackOutcome(result) {
   return { done: false, message: `${CARD_WORDS.notRecorded}${message}`, retry: retries(error), refresh: stale(code) };
 }
 
-const DELIVERY_PROBLEMS = {
-  transport_unavailable: "Couldn't reach the delivery workspace",
-  authority_or_session: "Needs a fresh session",
-  legacy_order_unverified: "Message order couldn't be verified",
-  origin_revoked: "Its sender can no longer run this thread",
-  superseded: "Replaced by a newer recovery notice",
-  stopped: "Stopped by a member",
-  change_merged: "Its change was merged, so its work ended",
-};
-
 // Stages that only restate the state beside them; the card then shows the state alone.
 const RESTATED_STAGES = { Working: /^(execution )?in progress$/i, Done: /^(execution complete|verified)$/i };
 
@@ -546,19 +536,6 @@ export function mediaFromMeta(meta, studioOrigin = "") {
   return { rows: mediaRows(items), images: items.map(item => item.image) };
 }
 
-/** The media that is evidence on `change`, as rows, each image with `takenAt`, the head it was taken at when that is
- * not the change's head now. */
-export function changeEvidence(media, change) {
-  if (!change) return [];
-  const taken = image => image.changes.find(entry => entry.changeId === change.id);
-  return media.rows
-    .filter(row => row.some(taken))
-    .map(row => row.map(image => {
-      const head = taken(image)?.headSha ?? "";
-      return { ...image, takenAt: head && change.headSha && head !== change.headSha ? head : "" };
-    }));
-}
-
 const CHANGE_STATES = new Set(Object.keys(changeLabels));
 const count = value => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 
@@ -616,7 +593,6 @@ export function threadCard(data, meta) {
     id: text(item.id),
     sequence: typeof item.sequence === "number" ? item.sequence : null,
     state: text(item.state) || "queued",
-    problem: DELIVERY_PROBLEMS[text(item.failureCode)] ?? (text(item.failureCode) ? "Delivery needs attention" : ""),
   }));
   const studioUrl = text(source.studioUrl);
   let studioOrigin = "";
@@ -640,9 +616,6 @@ export function threadCard(data, meta) {
     work: text(source.state),
     waiting: text(waiting.message),
     actionRequired: waiting.actionRequired === true,
-    progress: text(source.progress),
-    progressBeforeMerge: attention.progressBeforeMerge === true,
-    questions,
     openQuestions,
     deliveries,
     latestDelivery: deliveries.reduce((latest, item) => !latest || (item.sequence ?? 0) >= (latest.sequence ?? 0) ? item : latest, null),
@@ -654,6 +627,9 @@ export function threadCard(data, meta) {
     changes,
     approvals: { submit: text(approval.submit_change), approve: text(approval.approve_change) },
     media: mediaFromMeta(meta, studioOrigin),
+    studioOrigin,
+    // The read itself, which the full page tells its timeline from (`thread-card-timeline.mjs`).
+    read: source,
     // Every item the thread holds, which the card shows only some of (Studio sends at most eight in `_meta`).
     mediaCount: {
       images: list(source.media).filter(item => object(item).kind === "image").length,
@@ -669,7 +645,6 @@ export const THREAD_WORDS = {
   files: (count, additions, deletions) => `${count} ${count === 1 ? "file" : "files"} +${additions} \u2212${deletions}`,
   mergingInto: base => base ? `Merging into ${base}` : "Merging",
   mergedInto: base => base ? `Merged into ${base}` : "Merged",
-  mergedAs: sha => `Merged as ${sha.slice(0, 12)}`,
   submit: surfaceWords.submit,
   submitting: "Submitting…",
   submitted: "Submitted for review",
@@ -686,12 +661,9 @@ export const THREAD_WORDS = {
   needsMerge: (project, canReview) => `${canReview ? "You can review; approving" : "Approving"} needs merge access${project ? ` on ${project}` : ""}.`,
   needsAdmin: "Approving a pull request here needs organization admin access in Hamster.",
   held: "This change needs attention in Hamster.",
-  mediaSection: "Media",
-  evidence: "Evidence",
-  takenAt: sha => `Taken at ${sha.slice(0, 7)}`,
   showMedia: "Show the media",
+  earlier: "Earlier on this thread",
   changes: "Changes",
-  moreFiles: count => `${count} more ${count === 1 ? "file" : "files"} in Hamster`,
   askHelp: "Sends your request to the thread's Chief.",
   closed: { blocked: "This thread is blocked. Open it in Hamster to continue.", failed: "This thread failed. To retry it, ask in this chat.", merged: "This change is merged.", stopped: "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief." },
   answerFirst: "To answer a question, reply in this chat.",
@@ -758,11 +730,6 @@ export function threadActionPlan(card) {
   return plan.slice(0, 2).map((action, index) => ({ ...action, primary: index === 0 }));
 }
 
-/** The agent's progress as the card shows it: progress written before its change merged is the last progress
- * (`attention.progressBeforeMerge`), named as Studio's shared-work panel names it. */
-export function threadProgress(card) {
-  return card.progressBeforeMerge && card.progress ? `Last progress: ${card.progress}` : card.progress;
-}
 
 /** The muted line under the title: what the pill doesn't say. With a change: Delivered, the media, then the
  * files (or where it merged); otherwise the stage when it says more than the pill, open questions and a delivery that

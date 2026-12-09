@@ -880,10 +880,25 @@ async fn admit_external(
                 &status["sourceChanges"],
                 &status["knowledge"],
             );
+            let limit = 20;
+            let entries =
+                crate::thread_conversation::thread_entries(&mut conn, thread, None, limit).await?;
+            // Older entries exist when the newest page came back full, as the conversation
+            // path pages them (`thread_conversation::operations`).
+            status["earlier"] = json!(
+                (entries.len() as i64 == limit)
+                    .then(|| entries.first().map(|entry| entry["at"].clone()))
+                    .flatten()
+            );
             status["conversation"] = json!(crate::thread_conversation::quiet::quieter(
-                crate::thread_conversation::thread_entries(&mut conn, thread, None, 20).await?,
-                &results,
+                entries, &results
             ));
+            // When and from whose conversation with Chief it started; never which conversation.
+            status["origin"] = json!(
+                crate::workspace::thread_origin(&mut conn, grant.org_id, thread)
+                    .await?
+                    .map(|origin| json!({"at": origin.at, "by": origin.by}))
+            );
             status["following"] =
                 crate::thread_conversation::subscription(&mut conn, thread, grant.actor_id).await?;
         }

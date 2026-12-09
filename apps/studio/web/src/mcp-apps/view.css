@@ -291,13 +291,13 @@ html:has(.mcp-apps-card) {
 }
 /* Fullscreen paints the theme surface. A transparent frame leaves button text (the link rows) in the
    dark-theme color on a light host page, so the rows vanish under headings that set their own muted color.
-   The footer paints the same surface, so no band shows between them. */
+   The record and its footer scroll with the page, so nothing is cut off mid-screen; a short one still ends with
+   its footer at the bottom of the window. */
 .mcp-apps-full:has(> .mcp-apps-detail) {
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  height: 100dvh;
-  overflow: hidden;
+  min-height: 100dvh;
   background: var(--background);
   color: var(--text-primary);
 }
@@ -312,15 +312,17 @@ html:has(.mcp-apps-card) {
   flex-direction: column;
   gap: var(--space-3);
   flex: 1;
-  min-height: 0;
 }
-/* The record's last block ends a gap above the footer when scrolled to the end. */
+/* The record's last block ends a gap above the footer. */
 .mcp-apps-detail-body {
   flex: 1;
   align-content: start;
-  min-height: 0;
-  overflow-y: auto;
   padding-bottom: var(--space-6);
+}
+/* A thread's page reads top down like Studio's: its actions follow the last timeline entry, and a thin thread
+   leaves the window's spare room under them, not between. */
+.mcp-apps-detail[data-page="thread"] > .mcp-apps-detail-body {
+  flex: none;
 }
 .mcp-apps-chips {
   display: flex;
@@ -468,10 +470,10 @@ button.mcp-apps-chip {
 .mcp-apps-relation-group + .mcp-apps-relation-group {
   margin-top: var(--space-2);
 }
-/* Relations, which a folded relation chip opens fullscreen on, scrolls to the record's top edge, focused without a
-   ring. */
+/* Relations, which a folded relation chip opens fullscreen on, scrolls to the page's top edge below the host's inset,
+   focused without a ring. */
 .mcp-apps-detail-body > section[tabindex] {
-  scroll-margin-block-start: var(--space-2);
+  scroll-margin-block-start: calc(var(--space-2) + var(--sb-safe-top));
   outline: none;
 }
 /* Fullscreen's facts: labels stacked over values in a narrow view, a label column beside a value column from 480px. */
@@ -722,70 +724,6 @@ button.mcp-apps-strip:focus-visible {
   color: var(--text-secondary);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
-}
-/* Fullscreen's media: each image or video at the column's width, whole, with its caption under it as Studio's
-   walkthrough captions it; a Before / After pair shares the row. */
-.mcp-apps-gallery {
-  grid-template-columns: minmax(0, 1fr);
-  display: grid;
-  gap: var(--space-4);
-  min-width: 0;
-}
-.mcp-apps-gallery-row {
-  grid-template-columns: minmax(0, 1fr);
-  display: grid;
-  align-items: start;
-  gap: var(--space-3);
-}
-.mcp-apps-gallery-row[data-pair] {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.mcp-apps-gallery-row figure {
-  grid-template-columns: minmax(0, 1fr);
-  display: grid;
-  gap: var(--space-1_5);
-  margin: 0;
-}
-.mcp-apps-gallery-row img,
-.mcp-apps-gallery-row video {
-  display: block;
-  width: 100%;
-  height: auto;
-  border-radius: var(--radius-md);
-  outline: 1px solid var(--border);
-  outline-offset: -1px;
-  background: var(--hover-solid);
-}
-/* A single image keeps its own proportions: a phone-sized capture stands at a readable height, not the column's width. */
-.mcp-apps-gallery-row:not([data-pair]) img,
-.mcp-apps-gallery-row:not([data-pair]) video {
-  width: auto;
-  max-width: 100%;
-  max-height: 36rem;
-}
-.mcp-apps-gallery-row figcaption {
-  color: var(--text-secondary);
-  overflow-wrap: anywhere;
-}
-/* A change's files: the path, its added and removed lines muted at the row's end. */
-.mcp-apps-files {
-  display: grid;
-  gap: var(--space-1);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.mcp-apps-files > li {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--space-3);
-  min-width: 0;
-}
-.mcp-apps-file-path {
-  min-width: 0;
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-  overflow-wrap: anywhere;
 }
 
 /* Touch screens get 44px buttons; icon-only buttons are as wide as they are tall. Links sit in running text and
