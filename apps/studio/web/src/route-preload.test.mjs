@@ -27,9 +27,10 @@ test("hash routes resolve to their target lazy route chunk", () => {
   assert.equal(resolveInitialRouteChunk({ pathname: "/", search: "", hash: "#dev/components" }), "mcp-apps-index");
 });
 
-test("root thread list and standalone OAuth routes preload nothing extra", () => {
-  assert.equal(resolveInitialRouteChunk({ pathname: "/", search: "", hash: "" }), null);
+test("root preloads Chief while the explicit thread list and standalone OAuth routes need no chunk", () => {
+  assert.equal(resolveInitialRouteChunk({ pathname: "/", search: "", hash: "" }), "system");
   assert.equal(resolveInitialRouteChunk({ pathname: "/agent-consent", search: "", hash: "" }), null);
   assert.equal(resolveInitialRouteChunk({ pathname: "/git-device", search: "", hash: "" }), null);
+  assert.equal(resolveInitialRouteChunk({ pathname: "/", hash: "#threads" }), null);
   assert.equal(resolveInitialRouteChunk(null), null);
 });
