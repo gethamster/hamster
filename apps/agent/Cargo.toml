@@ -69,6 +69,7 @@ adam-oauth = { git = "https://github.com/gethamster/adam.git", rev = "aa66c14bbf
 adam-build = { git = "https://github.com/gethamster/adam.git", rev = "aa66c14bbfe01f89036b3747a9e881aca3771538" }
 
 [dev-dependencies]
+system-model-broker = { path = "../../packages/model-broker" }
 system-identity = { path = "../../packages/identity", features = ["test-util"] }
 tokio = { version = "1", features = ["test-util"] }
 rcgen = "0.14"

@@ -10,6 +10,10 @@ WORKDIR /src
 COPY --from=override adam-override.toml adam-override.toml
 COPY --from=adam . adam
 COPY packages/identity system/packages/identity
+# Cargo resolves the broker used by the agent's admission regression, even for a binary build.
+COPY packages/model-broker system/packages/model-broker
+COPY packages/provider-library system/packages/provider-library
+COPY packages/sandbox-access/proto system/packages/sandbox-access/proto
 COPY apps/agent system/apps/agent
 # The kit's thread-writing rules, which the coding session's guide includes (apps/agent/build.rs).
 COPY apps/studio/agent-kit/skills/hamster-oss/references/thread-writing.md system/apps/studio/agent-kit/skills/hamster-oss/references/thread-writing.md
