@@ -377,6 +377,54 @@ async fn postgres_new_environment_starts_with_the_hosted_coding_flag() -> anyhow
     outcome
 }
 
+/// A Delivery choice must not select the built-in session's hosted model or budget.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_hosted_coding_keeps_packaged_model_after_delivery_choice() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("coding_delivery_choice", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, chief, thread) = fixture(&pool).await?;
+        // Database tests run in separate processes.
+        unsafe {
+            std::env::set_var("STUDIO_VERTEX_BINDING_JSON", json!({"tenant_id":"tenant-fixture","binding":{
+                "project_id":"system-test","location":"global","model_id":vertex::MODEL,
+                "service_account":"test-vertex@system-test.iam.gserviceaccount.com"}}).to_string());
+            std::env::set_var("STUDIO_VERTEX_POLICY_JSON", DEPLOYED);
+            std::env::set_var("STUDIO_VERTEX_TRANSPORT", "broker");
+            std::env::set_var("STUDIO_VERTEX_BROKER_AUTHORITY", AUTH);
+            std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "tenant-fixture");
+            std::env::set_var("STUDIO_PROVIDER_CREDENTIALS_CONFIG", "unused-by-packaged-coding");
+        }
+        let actor: Uuid = serde_json::from_value(thread["actorId"].clone())?;
+        let provider = Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'tenant-fixture','openrouter','api-key','openrouter','instance',$2,'Delivery','fixture-delivery','fixture-delivery','active',true)")
+            .bind(provider).bind(actor).execute(&pool).await?;
+        // The fixture has no serving sandbox yet, so its thread uses Default.
+        for role in ["system", "delivery"] {
+            sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,role,connection_id,model_id,updated_by) VALUES('tenant-fixture','instance',$1,$2,'another-delivery-model',$3)")
+                .bind(role).bind(provider).bind(actor).execute(&pool).await?;
+        }
+        assert!(crate::provider_models::hosted_coding());
+        let call = request(&thread, Some("coding"));
+        let permit = crate::intelligence::budgets::execute(&state, "budget.reserve", call.clone()).await?;
+        assert!(permit["callPermit"].is_string(), "{permit}");
+        let stored: (String, String) = sqlx::query_as("SELECT model_id,class FROM model_call_permits WHERE call_id=$1")
+            .bind(serde_json::from_value::<Uuid>(call["callId"].clone())?).fetch_one(&pool).await?;
+        assert_eq!(stored, (vertex::MODEL.into(), "coding".into()));
+        // The bypass applies only to coding. The supervisor still follows its choice.
+        assert!(crate::intelligence::budgets::execute(&state, "budget.reserve", request(&thread, None)).await.is_err());
+        // The existing delivery-only and operator gates still apply.
+        assert!(crate::intelligence::budgets::execute(&state, "budget.reserve", request(&chief, Some("coding"))).await.is_err());
+        switch(false);
+        assert!(!crate::provider_models::hosted_coding());
+        assert!(crate::intelligence::budgets::execute(&state, "budget.reserve", request(&thread, Some("coding"))).await.is_err());
+        anyhow::Ok(())
+    }.await;
+    scratch.drop().await?;
+    outcome
+}
+
 /// `team.get` names the operation that answered a question, so the agent can tell Studio's
 /// subscription answer (`subscription-connected:<question>`) from a person's without
 /// reading its text. An unanswered question has no `answerOperation`.
