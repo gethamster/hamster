@@ -508,6 +508,25 @@ pub(crate) async fn readable_by_all(
     Ok(visible)
 }
 
+/// Whether `actor_id` may approve (decide) `doc_id` in `project_id`: checks both
+/// project-level `approve` and file-level `approve` (including governed document policies).
+pub(crate) async fn can_approve(
+    state: &AppState,
+    actor_id: Uuid,
+    org_id: Uuid,
+    project_id: Uuid,
+    doc_id: Uuid,
+) -> AppResult<bool> {
+    let authority = Authority {
+        actor_id,
+        org_id,
+        project_id,
+        grant: None,
+        native: None,
+    };
+    amend::may_approve(state, &authority, doc_id).await
+}
+
 /// Trusted identity supplied by either the existing grant boundary or native context.
 struct Authority<'a> {
     actor_id: Uuid,

@@ -3091,6 +3091,65 @@ pub(crate) fn decision_words(text: &str) -> Option<(&'static str, String)> {
 
 /// Records the member's decision on a proposal exactly as the MCP decision route does: under
 /// their own approve authority, at the revision they were asked about, audited as theirs.
+pub(super) async fn decide_proposal(
+    state: &AppState,
+    grant: &Grant,
+    doc_id: Uuid,
+    asked_revision: Uuid,
+    action: &str,
+    rationale: String,
+    operation: &str,
+) -> AppResult<Value> {
+    // A decision names the project's current knowledge revision, which moves with every other
+    // publication. The member saw the proposal as it was at `asked_revision`: decide at the
+    // current revision only while it is still proposed and its text is unchanged since then.
+    let now = worker::run(state, grant, "knowledge.get", json!({"id": doc_id})).await?;
+    if now["document"]["standing"] != "proposed" {
+        return Err(AppError::Conflict(
+            "This proposal is already decided.".into(),
+        ));
+    }
+    let revision = match now["revision"]
+        .as_str()
+        .and_then(|r| Uuid::parse_str(r).ok())
+    {
+        Some(head) if head == asked_revision => head,
+        Some(head) => {
+            let then = worker::run(
+                state,
+                grant,
+                "knowledge.get",
+                json!({"id": doc_id, "revision": asked_revision}),
+            )
+            .await?;
+            if then["document"]["content"] != now["document"]["content"] {
+                return Err(AppError::Invalid(CHANGED.into()));
+            }
+            head
+        }
+        None => return Err(AppError::Invalid(CHANGED.into())),
+    };
+    let guard = agent_access::operation_guard(state, grant.id).await?;
+    let input = acceptance::Decide {
+        file_id: doc_id,
+        revision,
+        action: action.to_owned(),
+        rationale,
+    };
+    let outcome =
+        acceptance::decide_as_member(state, grant, operation, input, acceptance::Channel::McpApp)
+            .await;
+    agent_access::audit_operation(
+        state,
+        grant,
+        crate::system_mcp::DECIDE_ON_REQUEST_AUDIT,
+        &json!({"operationId": operation}),
+        outcome.is_ok(),
+    )
+    .await?;
+    guard.commit().await.and(outcome)
+}
+
 async fn decide(
     state: &AppState,
     grant: &Grant,
@@ -3109,54 +3168,16 @@ async fn decide(
             .into(),
         ));
     };
-    // A decision names the project's current knowledge revision, which moves with every other
-    // publication. The member saw the proposal as it was at `asked`: decide at the current
-    // revision only while it is still proposed and its text is unchanged since then.
-    let now = worker::run(state, grant, "knowledge.get", json!({"id": prompt.target})).await?;
-    if now["document"]["standing"] != "proposed" {
-        return Err(AppError::Conflict(
-            "This proposal is already decided.".into(),
-        ));
-    }
-    let revision = match now["revision"]
-        .as_str()
-        .and_then(|r| Uuid::parse_str(r).ok())
-    {
-        Some(head) if head == asked => head,
-        Some(head) => {
-            let then = worker::run(
-                state,
-                grant,
-                "knowledge.get",
-                json!({"id": prompt.target, "revision": asked}),
-            )
-            .await?;
-            if then["document"]["content"] != now["document"]["content"] {
-                return Err(AppError::Invalid(CHANGED.into()));
-            }
-            head
-        }
-        None => return Err(AppError::Invalid(CHANGED.into())),
-    };
-    let guard = agent_access::operation_guard(state, grant.id).await?;
-    let input = acceptance::Decide {
-        file_id: prompt.target,
-        revision,
-        action: action.to_owned(),
-        rationale,
-    };
-    let outcome =
-        acceptance::decide_as_member(state, grant, operation, input, acceptance::Channel::McpApp)
-            .await;
-    agent_access::audit_operation(
+    decide_proposal(
         state,
         grant,
-        crate::system_mcp::DECIDE_ON_REQUEST_AUDIT,
-        &json!({"operationId": operation}),
-        outcome.is_ok(),
+        prompt.target,
+        asked,
+        action,
+        rationale,
+        operation,
     )
-    .await?;
-    guard.commit().await.and(outcome)
+    .await
 }
 
 /// Why a proposal is not decided from a message that shows an older text of it.
