@@ -25,6 +25,8 @@
     "apps/agent/src/web_research/openrouter_search_fixture.rs",
     "dagger.json",
     "packages/model-broker",
+    "packages/provider-library",
+    "packages/sandbox-access/proto",
     "scripts/cache-guard.sh"
   ]
 }
