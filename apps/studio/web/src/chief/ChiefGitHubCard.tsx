@@ -79,7 +79,6 @@ export function ChiefGitHubCard({
   const [refreshing, setRefreshing] = useState(false);
   // `null`: follow `openPicker` default; `true`/`false`: explicitly opened/dismissed by the viewer.
   const [picking, setPicking] = useState<boolean | null>(null);
-  const [unfinished, setUnfinished] = useState(false);
   const [creatingOurGit, setCreatingOurGit] = useState(false);
   const [repoName, setRepoName] = useNamedRepository(named?.name);
   const [baseBranch, setBaseBranch] = useState("main");
@@ -127,10 +126,6 @@ export function ChiefGitHubCard({
       if (mounted.current && loading.current === controller) setRefreshing(false);
     }
   }
-
-  useEffect(() => {
-    setUnfinished(false);
-  }, [orgId]);
 
   useEffect(() => {
     if (openPicker) setPicking(null);
@@ -192,24 +187,11 @@ export function ChiefGitHubCard({
     });
     void act(async () => { await flow; }, toastId);
   }
+  // One action for both cases: GitHub authorization connects an app that is already installed,
+  // and otherwise continues to GitHub's install page in the same popup.
   const connectGitHub = () => {
     sendOnboardingEvent("github_setup_started", { orgId, projectId });
-    const connected = view?.kind === "project" ? view.data.installations.length : 0;
-    const prevReposCount = view?.kind === "project" ? view.data.repositories.length : 0;
-    // Dual-mode 1-click flow: uses install+authorize `connectUrl` when available, falling back to `redirectUrl`.
-    // When the popup closes with no error and installation is still missing (e.g. App setting off), promote the Reconnect fallback.
-    authorize(connectGitHubInstallations(orgId).then(r => r.connectUrl ?? r.redirectUrl), "chief-github:connect", () => {
-      void refresh({ fresh: true }).then(next => {
-        if (!mounted.current || next?.kind !== "project") return;
-        const stillNeedsInstallation = next.data.installations.length === 0
-          || next.data.projectRepositories.some(r => r.projectId === projectId && (r.waiting === "installation_not_connected" || r.waiting === "installation_gone"));
-        if (next.data.installations.length > connected || next.data.repositories.length > prevReposCount) {
-          setUnfinished(false);
-        } else if (stillNeedsInstallation) {
-          setUnfinished(true);
-        }
-      });
-    });
+    authorize(connectGitHubInstallations(orgId).then(r => r.redirectUrl), "chief-github:connect", () => { void refresh({ fresh: true }); });
   };
   const manageRepositories = () => {
     sendOnboardingEvent("github_setup_started", { orgId, projectId });
@@ -219,23 +201,6 @@ export function ChiefGitHubCard({
       "chief-github:connect",
       result => { void refresh(result?.type === "done" ? { fresh: true } : undefined); },
     );
-  };
-  const connectInstallations = () => {
-    sendOnboardingEvent("github_setup_started", { orgId, projectId });
-    const connected = view?.kind === "project" ? view.data.installations.length : 0;
-    const prevReposCount = view?.kind === "project" ? view.data.repositories.length : 0;
-    // Authorize-only fallback: connects every reachable installation in one round trip.
-    authorize(connectGitHubInstallations(orgId).then(r => r.redirectUrl), "chief-github:connect", () => {
-      void refresh({ fresh: true }).then(next => {
-        if (
-          mounted.current
-          && next?.kind === "project"
-          && (next.data.installations.length > connected || next.data.repositories.length > prevReposCount)
-        ) {
-          setUnfinished(false);
-        }
-      });
-    });
   };
   const linkAccount = () => authorize(linkGitHubAccount().then(r => r.redirectUrl), "chief-github:account");
 
@@ -390,7 +355,7 @@ export function ChiefGitHubCard({
     : [];
   const newRepositoryAccounts = owned.length ? owned : activeAccounts.length ? activeAccounts : accounts;
   const needsMemberRelink = current.some(r => r.waiting === "binder_must_reconnect" || r.waiting === "binder_not_linked");
-  const reconnectAction = canConnect && !needsMemberRelink ? connectInstallations : linkAccount;
+  const reconnectAction = canConnect && !needsMemberRelink ? connectGitHub : linkAccount;
 
   async function save(chosen: PickedRepository[]) {
     const installationId = chosen.length ? owner(chosen[0].key) : undefined;
@@ -418,20 +383,15 @@ export function ChiefGitHubCard({
     : null;
   const status = ready
     ? <><Connected />{!picker && canPick && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setError(""); setNotice(""); setSavedRepos([]); setPicking(true); }}>Change</Button>}</>
+    // Connect GitHub also links the member's account, so it is the one action until the app is installed.
+    : needsInstallation && canConnect && !approvals.length ? <Button type="button" size="sm" disabled={busy} onClick={connectGitHub}>Connect</Button>
     : data.linkToListRepositories ? <Button type="button" size="sm" disabled={busy} onClick={linkAccount}>Connect</Button>
     : undefined;
 
   const installActions = <Section className="grid gap-2">
-    {canConnect ? <>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm" disabled={busy} onClick={connectGitHub}>Connect GitHub</Button>
-        {unfinished && <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={connectInstallations}>Installed the app? Finish connecting</Button>}
-      </div>
-      {!unfinished && <p className="m-0 text-xs text-muted-foreground">
-        Already installed?{" "}
-        <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={connectInstallations}>Reconnect</Button>
-      </p>}
-    </> : <div className="flex flex-wrap items-center gap-2">
+    {canConnect ? <div className="flex flex-wrap items-center gap-2">
+      <Button type="button" size="sm" disabled={busy} onClick={connectGitHub}>Connect GitHub</Button>
+    </div> : <div className="flex flex-wrap items-center gap-2">
       {data.installUrl && <Button type="button" size="sm" variant="outline" nativeButton={false} role="link" disabled={busy}
         onClick={() => { wantFresh.current = true; sendOnboardingEvent("github_setup_started", { orgId, projectId }); }}
         render={<a href={data.installUrl} target="_blank" rel="noopener noreferrer" />}>Install on GitHub<ExternalLink aria-hidden /></Button>}
@@ -451,14 +411,12 @@ export function ChiefGitHubCard({
     {!named && newRepositoryAccounts.length > 1 && newRepositoryAccounts.map(item => <a key={item.id} href={newRepositoryUrl(item.newRepositoryUrl!)} target="_blank" rel="noopener noreferrer"
       onClick={() => { pendingNewRepo.current = true; }}
       className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">New on {item.account}<ExternalLink className="size-3" aria-hidden /></a>)}
-    {!(needsInstallation && !approvals.length) && (canConnect && unfinished
-      ? <Button type="button" size="xs" variant="secondary" disabled={busy} onClick={connectInstallations}>Installed the app? Finish connecting</Button>
-      : <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy} onClick={reconnectAction}>Reconnect</Button>)}
+    {!(needsInstallation && !approvals.length) && <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy} onClick={reconnectAction}>Reconnect</Button>}
   </>;
 
   return <Card busy={busy || refreshing} title={title} description={description} status={status}>
     {approvals.map(item => <Section key={item.organizationId}><p role="status" className="m-0 text-xs">{item.githubNextStepAdvice}</p></Section>)}
-    {(needsInstallation || noneShared) && !approvals.length && installActions}
+    {((needsInstallation && !canConnect) || noneShared) && !approvals.length && installActions}
     {(data.repositoriesUnavailable || waitingWarnings.length > 0) && <Section className="grid gap-1.5">
       {data.repositoriesUnavailable && <div className="flex flex-wrap items-center justify-between gap-2">
         <p role="alert" className="m-0 text-xs text-destructive">Some installations’ repositories couldn’t be loaded from GitHub.</p>
@@ -480,13 +438,12 @@ export function ChiefGitHubCard({
             {named.name ? `Create ${named.name} on ${item.account}` : `New repository on ${item.account}`}<ExternalLink aria-hidden /></Button>)}
         </div>
       </div>
-      {!(picker && canPick) && (canAdd || (canConnect && unfinished)) && <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-        {canAdd && (canConnect
+      {!(picker && canPick) && canAdd && <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+        {canConnect
           ? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy} onClick={manageRepositories}>Don’t see it? Share with app</Button>
           : data.installUrl && <a href={data.installUrl} target="_blank" rel="noopener noreferrer"
               onClick={() => { wantFresh.current = true; sendOnboardingEvent("github_setup_started", { orgId, projectId }); }}
-              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">Don’t see it? Share with app<ExternalLink className="size-3" aria-hidden /></a>)}
-        {canConnect && unfinished && <Button type="button" size="xs" variant="secondary" disabled={busy} onClick={connectInstallations}>Installed the app? Finish connecting</Button>}
+              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">Don’t see it? Share with app<ExternalLink className="size-3" aria-hidden /></a>}
       </div>}
     </Section>}
     {picker && canPick && <RepositoryPicker embedded key={fresh ? fresh.id : "current"} legend="GitHub repositories for this project" busy={busy}
