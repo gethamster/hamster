@@ -347,40 +347,20 @@ async fn resolve_reasoning(
     model_id: &str,
 ) -> AppResult<super::reasoning::Applied> {
     let advertised = super::catalog::advertised_reasoning(provider, model_id).await;
-    let (saved, turn) = if work == "discovery" {
+    let saved = if work == "discovery" {
         let mut conn = state.pool.acquire().await?;
-        let saved = super::reasoning::saved(&mut conn, context.actor_id, personal).await?;
-        let turn = if saved.is_none() && super::reasoning::supports_auto(&advertised) {
-            match context.conversation_id {
-                Some(conversation_id) => {
-                    super::reasoning::latest_turn(
-                        &mut conn,
-                        context.organization_id,
-                        conversation_id,
-                    )
-                    .await?
-                }
-                None => None,
-            }
-        } else {
-            None
-        };
-        (saved, turn)
+        super::reasoning::saved(&mut conn, context.actor_id, personal).await?
     } else {
-        (None, None)
+        None
     };
-    let auto_tier = match (turn, context.conversation_id) {
-        (Some(turn), Some(conversation_id)) => {
-            super::reasoning::classify_turn(state, context, conversation_id, &turn).await
-        }
-        _ => None,
-    };
-    Ok(super::reasoning::resolve_with_tier(
+    super::reasoning::resolve_for_call(
         work,
         saved,
-        auto_tier,
         &advertised,
-    ))
+        context.conversation_id,
+        |conversation_id| super::reasoning::classify_session(state, context, conversation_id),
+    )
+    .await
 }
 
 fn packaged_response(
