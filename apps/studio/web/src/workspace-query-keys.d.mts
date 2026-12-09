@@ -83,3 +83,17 @@ export function chiefEndedQuestionsKey(
   userId: string | null | undefined,
   conversationId: string | null | undefined,
 ): readonly ["chief", "ended-questions", string, string, string, string];
+
+export function knowledgeSearchKey(
+  orgId: string | null | undefined,
+  projectId: string | null | undefined,
+  userId: string | null | undefined,
+  query: string | null | undefined,
+): readonly ["knowledge", "search", string, string, string, string];
+
+export function intelligencePresentationKey(
+  orgId: string | null | undefined,
+  projectId: string | null | undefined,
+  userId: string | null | undefined,
+  conversationId: string | null | undefined,
+): readonly ["intelligence", "presentation", string, string, string, string];

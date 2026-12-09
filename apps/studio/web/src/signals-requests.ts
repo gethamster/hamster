@@ -12,7 +12,7 @@ export const SignalScope = createContext<{ orgId: string; projectId: string; use
   userId: "",
 });
 
-export function useSignalRead<T>(url: string | null, pollMs = 0) {
+export function useSignalRead<T>(url: string | null, pollMs: number | ((data: T | undefined) => number | false) = 0) {
   const active = useContext(SignalActivity);
   const scope = useContext(SignalScope);
   const queryClient = useQueryClient();
@@ -28,10 +28,13 @@ export function useSignalRead<T>(url: string | null, pollMs = 0) {
   const query = useQuery<T>({
     queryKey,
     enabled: !!url && active,
-    staleTime: 0,
+    staleTime: 15_000,
     retry: false,
     refetchInterval: pollMs && active
-      ? () => (typeof document !== "undefined" && document.hidden ? false : pollMs)
+      ? q => {
+          if (typeof document !== "undefined" && document.hidden) return false;
+          return typeof pollMs === "function" ? pollMs(q.state.data) : pollMs;
+        }
       : false,
     queryFn: async ({ signal }) => {
       const started = asked.current;

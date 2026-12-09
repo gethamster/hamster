@@ -369,7 +369,7 @@ function WorkspaceApp() {
     // A fresh list asks for its pages again, Try again included.
     setOpenFailure(null);
     // A project change keeps the details read so far; an organization change drops them.
-    if(listedOrganization.current!==orgId){detailCache.current.clear();queryClient.clear();}
+    if(listedOrganization.current!==null&&listedOrganization.current!==orgId){detailCache.current.clear();queryClient.clear();}
     listedOrganization.current=orgId;
     if(!orgId)setLoading(false);
   },[orgId,projectId,queryClient]);

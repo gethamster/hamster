@@ -16,7 +16,7 @@ export function useFirstRun(userId: string, orgId: string, projectId: string, ac
     queryKey: ['first-run', userId, orgId, projectId],
     queryFn: ({ signal }) => request<FirstRunStatus>(`/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(projectId)}/first-run`, { signal }),
     enabled: active && !!orgId && !!projectId,
-    staleTime: 0,
+    staleTime: 60_000,
     refetchOnWindowFocus: true,
   });
 }

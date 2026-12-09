@@ -99,6 +99,8 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
           ...current,
           reasoning: fresh.reasoning,
           reasoningOptions: fresh.reasoningOptions,
+          chiefHasModel: fresh.chiefHasModel,
+          administrators: fresh.administrators,
         } : fresh);
         onSaved?.(fresh);
       }
