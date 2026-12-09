@@ -7,6 +7,8 @@ COPY apps/agent/src/web_research/openrouter_search_fixture.rs ./apps/agent/src/w
 COPY apps/agent/extensions/model-federation ./apps/agent/extensions/model-federation
 COPY apps/agent/extensions/otlp-export ./apps/agent/extensions/otlp-export
 COPY apps/agent/extensions/service-lifecycle ./apps/agent/extensions/service-lifecycle
+COPY packages/provider-library ./packages/provider-library
+COPY packages/sandbox-access/proto ./packages/sandbox-access/proto
 # The registry and target caches outlive this layer, one pair per architecture, so a
 # source change recompiles these crates instead of every dependency. The binary
 # leaves the target cache in the same step. Source snapshots can preserve mtimes
