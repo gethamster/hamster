@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 const MAX_LIST_ROWS: usize = 6;
+const MAX_THREADS_ROWS: usize = 100;
 const MAX_GUIDANCE_ROWS: usize = 5;
 const MAX_SUMMARY_CHARS: usize = 220;
 
@@ -530,7 +531,7 @@ fn build_threads(result: &Value, origin: &str) -> Option<Descriptor> {
     let total = items.len();
     let truncated = result["truncated"].as_bool().unwrap_or(false);
     let mut rows = Vec::new();
-    for item in items.iter().take(MAX_LIST_ROWS) {
+    for item in items.iter().take(MAX_THREADS_ROWS) {
         let id = non_empty_str(&item["threadId"])
             .or_else(|| non_empty_str(&item["id"]))
             .unwrap_or_default();
@@ -1316,5 +1317,96 @@ mod tests {
         assert_eq!(decided.data["standing"], "accepted");
         assert_eq!(decided.status.as_ref().unwrap().label, "Accepted");
         assert!(decided.actions.is_empty());
+    }
+
+    #[test]
+    fn threads_descriptor_preserves_up_to_100_rows_while_keeping_external_link() {
+        let project = Uuid::new_v4();
+        let threads_input: Vec<Value> = (0..105)
+            .map(|i| {
+                json!({
+                    "id": Uuid::new_v4().to_string(),
+                    "title": format!("Thread {i}"),
+                    "state": "in_progress",
+                })
+            })
+            .collect();
+
+        let descriptor = descriptor_for_capability(
+            "workspace.context",
+            &Value::Array(threads_input),
+            ORIGIN,
+            Some(project),
+        )
+        .expect("threads descriptor");
+
+        assert_eq!(descriptor.kind, CardKind::Threads);
+        assert_eq!(descriptor.data["total"], 105);
+        assert_eq!(
+            descriptor.data["items"].as_array().unwrap().len(),
+            MAX_THREADS_ROWS,
+            "threads descriptor should carry up to 100 rows for scrollable Web Chief cards"
+        );
+        assert_eq!(descriptor.link.label, "Open in Hamster");
+    }
+
+    #[test]
+    fn hundred_thread_descriptor_renders_within_slack_limits_and_preserves_open_in_hamster() {
+        let project = Uuid::new_v4();
+        let threads_input: Vec<Value> = (1..=100)
+            .map(|i| {
+                json!({
+                    "id": Uuid::new_v4().to_string(),
+                    "title": format!("Thread {i:03}: release check and verification"),
+                    "state": "in_progress",
+                    "phase": "discovery",
+                })
+            })
+            .collect();
+
+        let descriptor = descriptor_for_capability(
+            "workspace.context",
+            &Value::Array(threads_input),
+            ORIGIN,
+            Some(project),
+        )
+        .expect("100-thread descriptor");
+
+        assert_eq!(descriptor.kind, CardKind::Threads);
+        assert_eq!(descriptor.data["total"], 100);
+        assert_eq!(descriptor.data["items"].as_array().unwrap().len(), 100);
+
+        let blocks = crate::chat::card_render::read_card_blocks_for_descriptor(&descriptor)
+            .expect("Slack read card blocks for 100-thread descriptor");
+        assert_eq!(blocks.len(), 2, "expected section + actions blocks");
+        assert_eq!(blocks[0]["type"], "section");
+        assert_eq!(blocks[1]["type"], "actions");
+
+        let mrkdwn = blocks[0]["text"]["text"]
+            .as_str()
+            .expect("section mrkdwn text");
+        assert!(
+            mrkdwn.chars().count() <= 3000,
+            "Slack section mrkdwn must stay within 3000 chars, got {}",
+            mrkdwn.chars().count()
+        );
+        let rendered_rows = mrkdwn.lines().filter(|line| line.starts_with("• ")).count();
+        assert_eq!(
+            rendered_rows, 5,
+            "Slack Threads read card must cap rendered rows at READ_CARD_MAX_ROWS (5)"
+        );
+        assert!(
+            mrkdwn.contains("+95 more in Hamster"),
+            "expected overflow hint '+95 more in Hamster' in mrkdwn: {mrkdwn}"
+        );
+        assert!(!mrkdwn.contains("Thread 006"));
+
+        let elements = blocks[1]["elements"]
+            .as_array()
+            .expect("actions elements array");
+        assert_eq!(elements.len(), 1);
+        assert_eq!(elements[0]["action_id"], "open_link");
+        assert_eq!(elements[0]["text"]["text"], "Open in Hamster");
+        assert_eq!(elements[0]["url"], format!("{ORIGIN}/#threads"));
     }
 }
