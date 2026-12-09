@@ -940,7 +940,9 @@ pub(crate) fn grouped_image_blocks(
 /// posted, so the same text can go without them.
 pub(crate) fn refused_blocks(error: &AppError) -> bool {
     let error = error.to_string();
-    error.contains("invalid_blocks") || error.contains("downloading image failed")
+    error.contains("invalid_blocks")
+        || error.contains("msg_blocks_too_long")
+        || error.contains("downloading image failed")
 }
 
 /// Whether `user` is an app or bot user (`users:read`), cached per `(install_id, user)` for
