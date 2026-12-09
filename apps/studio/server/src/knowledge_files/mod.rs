@@ -539,7 +539,19 @@ async fn authorize(state: &AppState, authority: &Authority<'_>, action: &str) ->
     }
     if let Some(context) = authority.native {
         if let Some(id) = context.external_grant_id {
-            let grant = agent_access::active_grant(state, id, authority.project_id).await?;
+            let grant = if action == "read"
+                && let Some(conversation) = context.conversation_id
+            {
+                agent_access::active_grant_for_chat_link(
+                    state,
+                    id,
+                    authority.project_id,
+                    conversation,
+                )
+                .await?
+            } else {
+                agent_access::active_grant(state, id, authority.project_id).await?
+            };
             if grant.actor_id != authority.actor_id
                 || grant.project_id != authority.project_id
                 || grant.org_id != authority.org_id
@@ -547,11 +559,30 @@ async fn authorize(state: &AppState, authority: &Authority<'_>, action: &str) ->
                 return Err(AppError::Forbidden);
             }
         }
-        for member in &context.audience {
-            state
-                .authz
-                .check(*member, authority.org_id, authority.project_id, "read")
-                .await?;
+        let audience: Vec<Uuid> = context
+            .audience
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if audience.len() > 500 {
+            return Err(AppError::Forbidden);
+        }
+        if !audience.is_empty() {
+            let permitted: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT actor.id) \
+                 FROM unnest($3::uuid[]) AS actor(id) \
+                 CROSS JOIN LATERAL authz_permitted_resources($1, actor.id, ARRAY[$2]::uuid[], 'read') AS r(id)",
+            )
+            .bind(authority.org_id)
+            .bind(authority.project_id)
+            .bind(&audience)
+            .fetch_one(&state.pool)
+            .await?;
+            if permitted != audience.len() as i64 {
+                return Err(AppError::Forbidden);
+            }
         }
     }
     state
@@ -832,6 +863,86 @@ pub async fn execute_native(
         }
         result => result,
     }
+}
+
+/// One knowledge hit returned by a single-project BM25 search inside `projects.search`.
+#[derive(Clone, Debug)]
+pub(crate) struct ProjectKnowledgeHit {
+    pub(crate) id: Uuid,
+    pub(crate) title: String,
+    pub(crate) doc_type: String,
+    pub(crate) standing: String,
+    pub(crate) path: String,
+    pub(crate) snippet: String,
+    pub(crate) rationale: Option<String>,
+    pub(crate) score: f64,
+    pub(crate) rank: usize,
+    pub(crate) revision: Uuid,
+}
+
+/// Runs a BM25 knowledge search on one project under a caller-verified per-project `state` and
+/// `context`. Returns an empty list when the project has no published knowledge head.
+pub(crate) async fn search_project_native_with_storage(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    project_id: Uuid,
+    query: &str,
+    standing: Option<&str>,
+    types: &[String],
+    limit: usize,
+    storage: &Storage,
+) -> AppResult<Vec<ProjectKnowledgeHit>> {
+    let authority = Authority {
+        actor_id: context.actor_id,
+        org_id: context.organization_id,
+        project_id,
+        grant: None,
+        native: Some(context),
+    };
+    let graph = match retrieval::graph_at(state, &authority, None, storage).await {
+        Ok(graph) => graph,
+        Err(AppError::NotFound) if head(state, project_id).await?.is_none() => {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
+    let hits = graph.search(query, standing, types, limit);
+    let mut results = Vec::with_capacity(hits.len());
+    for (rank, (id, score)) in hits.into_iter().enumerate() {
+        let summary = graph.summary(id);
+        results.push(ProjectKnowledgeHit {
+            id,
+            title: summary["title"].as_str().unwrap_or_default().to_owned(),
+            doc_type: summary["type"].as_str().unwrap_or_default().to_owned(),
+            standing: summary["standing"].as_str().unwrap_or_default().to_owned(),
+            path: summary["path"].as_str().unwrap_or_default().to_owned(),
+            snippet: graph.snippet(id, query),
+            rationale: graph.rationale(id).map(str::to_owned),
+            score: (score * 1000.0).round() / 1000.0,
+            rank,
+            revision: graph.revision,
+        });
+    }
+    Ok(results)
+}
+
+/// Reads one knowledge document in `project_id` under a caller-verified per-project `state`
+/// and `context`, reusing `knowledge.get` + provenance with an explicit [`Storage`].
+pub(crate) async fn get_project_document_native_with_storage(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    project_id: Uuid,
+    id: Uuid,
+    storage: &Storage,
+) -> AppResult<Value> {
+    let authority = Authority {
+        actor_id: context.actor_id,
+        org_id: context.organization_id,
+        project_id,
+        grant: None,
+        native: Some(context),
+    };
+    execute_authorized(state, &authority, "knowledge.get", &json!({ "id": id }), storage).await
 }
 
 /// Native history reads use the same project, file and audience authority as

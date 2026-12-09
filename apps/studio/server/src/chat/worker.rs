@@ -1482,24 +1482,31 @@ pub(crate) async fn narrow(
         return Ok(());
     }
     let creation = crate::integrations::external_agents::ask_creation_operation(project, key)?;
-    let readers =
-        super::audience::readers(state, install, grant.org_id, project, conversation).await?;
+    let resolved = super::audience::readers_with_fallback(
+        state,
+        install,
+        grant.org_id,
+        project,
+        conversation,
+    )
+    .await?;
     let external = super::audience::conversation_is_external(install, conversation).await;
-    sqlx::query("INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external) VALUES($1,$2,$3,$4,$5) ON CONFLICT(org_id,actor_id,creation_operation) DO UPDATE SET audience=excluded.audience,external=excluded.external,updated_at=now()")
+    sqlx::query("INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(org_id,actor_id,creation_operation) DO UPDATE SET audience=excluded.audience,external=excluded.external,fallback=excluded.fallback,updated_at=now()")
         .bind(grant.org_id)
         .bind(grant.actor_id)
         .bind(&creation)
-        .bind(&readers)
+        .bind(&resolved.readers)
         .bind(external)
+        .bind(resolved.fallback)
         .execute(&state.pool)
         .await?;
     Ok(())
 }
 
-/// Whether the shared `conversation`'s audience or external-sharing state is no longer the one
-/// the ask `earlier` keeps its reads to, so its session may hold what the audience now may not
-/// read. An ask with no audience on record (one from before the check) counts as moved. A direct
-/// message never moves.
+/// Whether the shared `conversation`'s audience, external-sharing state, or fallback mode is no
+/// longer the one the ask `earlier` keeps its reads to, so its session may hold what the audience
+/// now may not read. An ask with no audience on record (one from before the check) counts as moved.
+/// A direct message never moves.
 async fn audience_moved(
     state: &AppState,
     install: &Install,
@@ -1511,13 +1518,20 @@ async fn audience_moved(
     if install.provider.private_conversation(conversation) {
         return Ok(false);
     }
-    let kept: Option<(Vec<Uuid>, bool)> = sqlx::query_as("SELECT a.audience, a.external FROM agent_conversations c JOIN chat_ask_audiences a ON a.org_id=c.org_id AND a.actor_id=c.creator_id AND a.creation_operation=c.creation_operation WHERE c.id=$1")
+    let kept: Option<(Vec<Uuid>, bool, bool)> = sqlx::query_as("SELECT a.audience, a.external, a.fallback FROM agent_conversations c JOIN chat_ask_audiences a ON a.org_id=c.org_id AND a.actor_id=c.creator_id AND a.creation_operation=c.creation_operation WHERE c.id=$1")
         .bind(earlier)
         .fetch_optional(&state.pool)
         .await?;
-    let now = super::audience::readers(state, install, grant.org_id, project, conversation).await?;
+    let now = super::audience::readers_with_fallback(
+        state,
+        install,
+        grant.org_id,
+        project,
+        conversation,
+    )
+    .await?;
     let external = super::audience::conversation_is_external(install, conversation).await;
-    Ok(kept.as_ref() != Some(&(now, external)))
+    Ok(kept.as_ref() != Some(&(now.readers, external, now.fallback)))
 }
 
 async fn join(

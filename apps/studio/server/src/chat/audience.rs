@@ -150,18 +150,28 @@ async fn members(
     Ok(Some(members))
 }
 
+/// Resolved audience for a shared chat conversation.
+/// `fallback` is `false` only when the provider returned a closed private membership where every
+/// human participant is linked to a Studio member. Otherwise `fallback` is `true` and `readers`
+/// is the home project's reader set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedAudience {
+    pub(crate) readers: Vec<Uuid>,
+    pub(crate) fallback: bool,
+}
+
 /// The members whose read access bounds what the app may surface in the shared `conversation`
 /// (feature faee83e1 section 3.3): the linked members there. With an unlinked person, a public,
 /// shared or larger conversation, or any failure to tell, every member who can read the bound
 /// `project` instead, so only what all of them may read is surfaced. Sorted, without repeats;
 /// more than 500 makes every read refuse.
-pub(crate) async fn readers(
+pub(crate) async fn readers_with_fallback(
     state: &AppState,
     install: &Install,
     org: Uuid,
     project: Uuid,
     conversation: &str,
-) -> AppResult<Vec<Uuid>> {
+) -> AppResult<ResolvedAudience> {
     let people = match people(state, install, conversation).await {
         Ok(people) => people,
         Err(error) => {
@@ -169,19 +179,35 @@ pub(crate) async fn readers(
             None
         }
     };
-    let mut readers = match people {
-        Some(people) if !people.contains(&Person::Unlinked) => people
-            .into_iter()
-            .filter_map(|person| match person {
-                Person::Linked(actor) => Some(actor),
-                _ => None,
-            })
-            .collect(),
-        _ => project_readers(state, org, project).await?,
+    let (mut readers, fallback) = match people {
+        Some(people) if !people.contains(&Person::Unlinked) => (
+            people
+                .into_iter()
+                .filter_map(|person| match person {
+                    Person::Linked(actor) => Some(actor),
+                    _ => None,
+                })
+                .collect(),
+            false,
+        ),
+        _ => (project_readers(state, org, project).await?, true),
     };
     readers.sort_unstable();
     readers.dedup();
-    Ok(readers)
+    Ok(ResolvedAudience { readers, fallback })
+}
+
+#[cfg(test)]
+pub(crate) async fn readers(
+    state: &AppState,
+    install: &Install,
+    org: Uuid,
+    project: Uuid,
+    conversation: &str,
+) -> AppResult<Vec<Uuid>> {
+    Ok(readers_with_fallback(state, install, org, project, conversation)
+        .await?
+        .readers)
 }
 
 /// Every active member who can read `project`, up to 501 so that a larger set refuses reads.

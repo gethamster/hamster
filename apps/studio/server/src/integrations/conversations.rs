@@ -1328,11 +1328,25 @@ async fn send_upstream_once(
             thread_opening = Some((thread, opening));
         }
     }
+    let project_directory = if conversation.thread.is_none() && conversation.dream_run.is_none() {
+        crate::intelligence::projects::directory_for_conversation(
+            state,
+            conversation.org,
+            actor,
+            conversation.project,
+            conversation.id,
+            state.authz.external_grant_id(),
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
     let stable = host_context::stable(
         actor,
         conversation.org,
         conversation.id,
         thread_opening.as_ref().map(|(t, o)| (*t, o.as_str())),
+        &project_directory,
     );
     let stable_digest = host_context::digest(&stable);
     // The session already holds this exact context unless it changed since, or this is a retry

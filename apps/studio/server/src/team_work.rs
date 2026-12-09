@@ -34,7 +34,7 @@ pub async fn keep_status_facts(state: AppState) {
 pub(crate) mod status;
 pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
-mod project_routing;
+pub(crate) mod project_routing;
 pub(crate) use project_routing::for_source as delegated_source_context;
 mod proof_rotation;
 mod recovery;

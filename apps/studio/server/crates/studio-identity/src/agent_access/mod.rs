@@ -471,6 +471,64 @@ pub async fn active_grant(state: &AppState, id: Uuid, project: Uuid) -> AppResul
     Ok(grant)
 }
 
+/// Whether `grant` is an active, verified chat-link connection for `conversation` and `actor`
+/// in `org`. Read-only: never mutates `agent_connection_projects`.
+pub async fn is_verified_chat_link<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    conversation: Uuid,
+    grant: Uuid,
+    actor: Uuid,
+    org: Uuid,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS( \
+            SELECT 1 FROM chat_asks a \
+            JOIN chat_links l ON l.id = a.link_id \
+            JOIN chat_installs i ON i.id = l.install_id \
+            JOIN agent_connections c ON c.id = l.connection_id \
+            WHERE a.invocation_id = $1 AND l.connection_id = $2 AND l.actor_id = $3 \
+              AND i.org_id = $4 AND c.org_id = $4 AND c.actor_id = $3 \
+              AND l.revoked_at IS NULL AND i.revoked_at IS NULL \
+              AND c.revoked_at IS NULL AND c.expires_at > now() \
+        )",
+    )
+    .bind(conversation)
+    .bind(grant)
+    .bind(actor)
+    .bind(org)
+    .fetch_one(executor)
+    .await?)
+}
+
+/// Read-only variant of [`active_grant`] for verified chat links: skips `covers()` when the
+/// connection is a live verified chat link for `conversation`, while still running
+/// `recheck_agent` and live `authz.check(..., "read")`. Ordinary MCP connections still require
+/// project coverage.
+pub async fn active_grant_for_chat_link(
+    state: &AppState,
+    id: Uuid,
+    project: Uuid,
+    conversation: Uuid,
+) -> AppResult<Grant> {
+    let home = connection(state, id).await?;
+    if home.project_id != project
+        && !covers(&state.pool, id, project).await?
+        && !is_verified_chat_link(&state.pool, conversation, id, home.actor_id, home.org_id).await?
+    {
+        return Err(AppError::Forbidden);
+    }
+    let grant = Grant {
+        project_id: project,
+        ..home
+    };
+    crate::auth::tenant_roles::recheck_agent(state, grant.actor_id).await?;
+    state
+        .authz
+        .check(grant.actor_id, grant.org_id, project, "read")
+        .await?;
+    Ok(grant)
+}
+
 /// The live connection acting in `project`, which it must cover. No policy or role is read.
 async fn covered(state: &AppState, id: Uuid, project: Uuid) -> AppResult<Grant> {
     let home = connection(state, id).await?;

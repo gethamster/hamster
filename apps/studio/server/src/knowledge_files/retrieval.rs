@@ -73,20 +73,18 @@ pub(super) async fn published_graph(
         Some(revision) => revision,
         None => head(state, project).await?.ok_or(AppError::NotFound)?,
     };
-    if let Some(graph) = graph::cached_graph(project, revision, storage.identity()) {
-        return Ok(graph);
-    }
-    let snapshot = load_unchecked(state, project, Some(revision), storage).await?;
-    Ok(graph::cached(project, revision, storage.identity(), || {
-        Graph::build(
+    graph::get_or_build(project, revision, storage.identity(), || async {
+        let snapshot = load_unchecked(state, project, Some(revision), storage).await?;
+        Ok(Graph::build(
             revision,
             snapshot
                 .files
                 .into_iter()
                 .map(|(id, path, content, _)| (id, path, content))
                 .collect(),
-        )
-    }))
+        ))
+    })
+    .await
 }
 
 /// Builds (or reuses) the derived graph for an authorized exact revision.
