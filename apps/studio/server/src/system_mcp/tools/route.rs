@@ -371,7 +371,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 151] = [
+pub(super) static ROUTES: [Route; 153] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -1304,6 +1304,22 @@ pub(super) static ROUTES: [Route; 151] = [
         ..base(
             &[Seg::Lit("source"), Seg::Lit("export"), Seg::Lit("removal")],
             crate::system_mcp::source_export::EXPORT_REMOVE,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        query: &[Query::Text("mode", "mode")],
+        requires: Some("mode"),
+        ..base(
+            &[Seg::Lit("source"), Seg::Lit("export"), Seg::Lit("mode")],
+            crate::system_mcp::source_export::EXPORT_MODE,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("source"), Seg::Lit("export"), Seg::Lit("import")],
+            crate::system_mcp::source_export::EXPORT_IMPORT,
         )
     },
     // The person picks the project's repositories and base branches; replacing a selection

@@ -46,6 +46,7 @@ fn pr_body_includes_description_links_evidence_and_notice() {
         change_url,
         thread_url,
         2,
+        SyncMode::MirrorOnly,
     );
     assert!(body.contains("Adds actionable error diagnostics"));
     assert!(body.contains("---"));
@@ -56,14 +57,28 @@ fn pr_body_includes_description_links_evidence_and_notice() {
     assert!(!body.contains("Studio"));
     assert!(!body.contains("Supabuild"));
 
-    let no_desc = pr_body(None, change_url, thread_url, 0);
+    let no_desc = pr_body(None, change_url, thread_url, 0, SyncMode::MirrorOnly);
     assert!(!no_desc.contains("---"));
     assert!(!no_desc.contains("Evidence:"));
 
     let huge = "a".repeat(DESCRIPTION_BODY_MAX + 50);
-    let truncated = pr_body(Some(&huge), change_url, thread_url, 1);
+    let truncated = pr_body(Some(&huge), change_url, thread_url, 1, SyncMode::MirrorOnly);
     assert!(truncated.contains('…'));
     assert!(truncated.contains("Evidence: 1 item attached"));
+}
+
+#[test]
+fn the_body_matches_the_sync_mode() {
+    let change_url = "https://foundry.example/#releases?project=p&change=submission%3A1";
+    let thread_url = "https://foundry.example/#thread=t";
+    let mirror = pr_body(None, change_url, thread_url, 0, SyncMode::MirrorOnly);
+    assert!(mirror.contains("Do not merge it here."));
+    assert!(!mirror.contains("skips review"));
+
+    let two_way = pr_body(None, change_url, thread_url, 0, SyncMode::TwoWay);
+    assert!(two_way.contains("You can merge here or in"));
+    assert!(two_way.contains("skips review"));
+    assert!(!two_way.contains("Do not merge it here."));
 }
 
 #[cfg(unix)]
