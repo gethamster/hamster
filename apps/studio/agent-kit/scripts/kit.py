@@ -11,7 +11,7 @@ Run from a built kit (`build_kit.py`), unpacked at `~/.hamster-oss/agent-kit/<ve
 - `install --client cursor` copies the skill to `~/.cursor/skills/hamster-oss` and merges the
   kit's hooks (session start, pre-edit gate, stop) into `~/.cursor/hooks.json`.
 - `install --client antigravity` copies the skill to `~/.gemini/config/skills/hamster-oss`
-  and adds the kit's four hooks to `~/.gemini/config/hooks.json`.
+  and adds the kit's five hooks to `~/.gemini/config/hooks.json`.
 - Every client also points Git at the kit's credential helper for the instance's Git address only
   (`credential.<origin>/git.helper`), so the first fetch, clone or push signs Git in once in
   the browser (git_credential.py).

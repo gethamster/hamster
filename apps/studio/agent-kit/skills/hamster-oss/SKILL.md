@@ -248,13 +248,15 @@ description, what was not checked, and close-out. Delivery sandboxes follow the 
 so a thread reads the same whoever works on it. This section says how a local session sends
 each one.
 
-**Progress comments.** After each step of the work, post a short comment on the thread:
-`create threads/<threadId>/comments?key=<key>`, with `&media=<mediaId>,…` for screenshots
-already on the thread. The session hooks remind you after a
-commit or a saved screenshot when nothing reached the thread yet, or after about 30 minutes
-of work with nothing on the thread (a long build or setup), and stop you once before
-you end if nothing reached it since the last commit. Do not raise the change for progress:
-raise it once, when the work is done (step 4).
+**Milestone commits and progress comments.** Do not hold 15–20 uncommitted files until the
+end of a session. Break larger work into logical milestones: verify and `git commit` each
+milestone as it lands, and immediately post a short progress comment on the thread
+(`create threads/<threadId>/comments?key=<key>`, with `&media=<mediaId>,…` for screenshots
+already on the thread) describing what is done and what is next. The session hooks remind
+you after a commit or a saved screenshot when nothing reached the thread yet, or after
+about 30 minutes of work with nothing on the thread (a long build or setup), and stop you
+once before you end if nothing reached it since the last commit. Do not raise the change
+for progress: raise it once, when the work is done (step 4).
 
 **Say when you act on a teammate's comment.** When you act on a comment or a teammate
 message on the thread (fold it into a revision, change code for it, answer it, or decide not

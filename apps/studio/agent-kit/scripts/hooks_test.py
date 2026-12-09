@@ -1500,6 +1500,10 @@ class PreEditHookConfigTest(unittest.TestCase):
             for tool in ("read_file", "write_file"):
                 self.assertFalse(post_pattern.search(tool), (path, tool))
             self.assertIn("post --client antigravity", post["hooks"][0]["command"])
+            pre_inv = entry["PreInvocation"][0]
+            self.assertEqual(pre_inv["type"], "command")
+            self.assertIn("pre-inv --client antigravity", pre_inv["command"])
+            self.assertIn(".pending-nudge.json", pre_inv["command"])
 
 
 class KitTest(Base):
@@ -1580,13 +1584,14 @@ class KitTest(Base):
         for client, path, skill, expected_hooks in (
                 ("cursor", cursor, self.home / ".cursor" / "skills" / "hamster-oss", 3),
                 ("antigravity", antigravity,
-                 self.home / ".gemini" / "config" / "skills" / "hamster-oss", 4)):
+                 self.home / ".gemini" / "config" / "skills" / "hamster-oss", 5)):
             self.kit_command(kit_dir, "install", "--client", client)
             self.kit_command(kit_dir, "install", "--client", client)  # again: no duplicates
             text = path.read_text()
             self.assertEqual(text.count(f"pre --client {client}"), 1, text)
             if client == "antigravity":
                 self.assertEqual(text.count("post --client antigravity"), 2, text)  # fast-path + idle branch
+                self.assertEqual(text.count("pre-inv --client antigravity"), 1, text)
             self.assertIn("mine", text)
             self.assertTrue((skill / "SKILL.md").is_file())
             report = self.kit_command(kit_dir, "doctor", "--client", client)
@@ -1596,6 +1601,29 @@ class KitTest(Base):
             self.assertNotIn("hamster-oss-kit", path.read_text())
             self.assertIn("mine", path.read_text())
             self.assertFalse(skill.exists())
+
+    def test_antigravity_upgrade_over_four_hook_config_keeps_custom_hooks(self):
+        version, kit_dir = self.build()
+        antigravity = self.home / ".gemini" / "config" / "hooks.json"
+        hooks._write_json(antigravity, {
+            "my-custom": {"PreInvocation": [{"type": "command", "command": "my-custom-hook"}]},
+            "hamster-oss-kit": {
+                "SessionStart": [{"type": "command", "command": ": hamster-oss-kit; old start"}],
+                "PreToolUse": [{"matcher": "^write_file$", "hooks": [{"type": "command", "command": ": hamster-oss-kit; old pre"}]}],
+                "PostToolUse": [{"matcher": "^run_command$", "hooks": [{"type": "command", "command": ": hamster-oss-kit; old post"}]}],
+                "Stop": [{"type": "command", "command": ": hamster-oss-kit; old stop"}],
+            },
+        })
+        result = self.kit_command(kit_dir, "install", "--client", "antigravity")
+        self.assertEqual(result["version"], version)
+        config = json.loads(antigravity.read_text())
+        self.assertIn("my-custom", config)
+        self.assertEqual(config["my-custom"]["PreInvocation"][0]["command"], "my-custom-hook")
+        self.assertIn("PreInvocation", config["hamster-oss-kit"])
+        self.assertNotIn("old start", antigravity.read_text())
+        report = self.kit_command(kit_dir, "doctor", "--client", "antigravity")
+        self.assertTrue(report["client_setup"]["skill"], report)
+        self.assertEqual(report["client_setup"]["hooks"], 5, report)
 
     def test_an_update_keeps_the_version_before_and_removes_older_ones(self):
         base = hooks.kit_home(self.home)
@@ -2063,6 +2091,111 @@ class AntigravityTest(Base):
         # A different conversationId gets its own reminder
         other = self.agy("stop", {"conversationId": "conv-b", "continuationActive": False})
         self.assertEqual(other["decision"], "continue")
+
+    def test_antigravity_post_enqueues_pending_nudge(self):
+        self.connect()
+        self.write(
+            ".hamster-oss/work.md",
+            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={self.THREAD}\njoined: yes\n",
+        )
+        self.write("src/app.py", "print(1)\n")
+        sh(self.repo, "git", "add", "src/app.py")
+        sh(self.repo, "git", "commit", "-q", "-m", "feat: app")
+        later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=15)
+        result = self.agy("post", {
+            "conversationId": "conv-parent",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'feat: app'"}},
+        }, now=later)
+        self.assertEqual(result, {})
+        staged_path = self.repo / ".hamster-oss" / hooks.PENDING_NUDGE_FILE
+        self.assertTrue(staged_path.is_file())
+        staged = json.loads(staged_path.read_text())
+        self.assertEqual(staged["conversationId"], "conv-parent")
+        self.assertIn("committed on a branch", staged["nudge"])
+        self.assertEqual(staged["enqueuedAt"], hooks.stamp(later))
+
+    def test_antigravity_pre_inv_pops_and_injects_system_message(self):
+        self.write(
+            ".hamster-oss/.pending-nudge.json",
+            json.dumps({
+                "conversationId": "conv-parent",
+                "nudge": "Progress (hamster-oss skill): Share a short comment on the thread.",
+                "enqueuedAt": "2026-12-09T05:00:00Z",
+            }),
+        )
+        out = self.agy("pre-inv", {"conversationId": "conv-parent"})
+        self.assertEqual(out, {
+            "injectSteps": [{
+                "systemMessage": {
+                    "systemMessage": "Progress (hamster-oss skill): Share a short comment on the thread.",
+                }
+            }],
+            "terminationBehavior": "",
+        })
+        self.assertFalse((self.repo / ".hamster-oss" / hooks.PENDING_NUDGE_FILE).exists())
+        # Follow-up invocation returns {} with no duplicate injection
+        self.assertEqual(self.agy("pre-inv", {"conversationId": "conv-parent"}), {})
+
+    def test_antigravity_pre_inv_skips_subagent_conversation(self):
+        staged_path = self.repo / ".hamster-oss" / hooks.PENDING_NUDGE_FILE
+        self.write(
+            ".hamster-oss/.pending-nudge.json",
+            json.dumps({
+                "conversationId": "conv-parent",
+                "nudge": "Progress (hamster-oss skill): Parent nudge.",
+                "enqueuedAt": "2026-12-09T05:00:00Z",
+            }),
+        )
+        # Subagent with a different conversationId must NOT steal or unlink the parent's nudge
+        self.assertEqual(self.agy("pre-inv", {"conversationId": "conv-subagent"}), {})
+        self.assertTrue(staged_path.is_file())
+        # Parent still receives it on its next invocation
+        out = self.agy("pre-inv", {"conversationId": "conv-parent"})
+        self.assertEqual(
+            out["injectSteps"][0]["systemMessage"]["systemMessage"],
+            "Progress (hamster-oss skill): Parent nudge.",
+        )
+        self.assertFalse(staged_path.exists())
+
+    def test_antigravity_pre_inv_fast_path_noop(self):
+        # Without .pending-nudge.json, pre-inv returns {} without calling git/repo_root
+        real_repo_root = hooks.repo_root
+        def fail_repo_root(*_a, **_kw):
+            raise AssertionError("pre-inv must not call repo_root on fast-path noop")
+        hooks.repo_root = fail_repo_root
+        try:
+            self.assertEqual(self.agy("pre-inv", {"conversationId": "conv-parent"}), {})
+        finally:
+            hooks.repo_root = real_repo_root
+        # Also verify the shell fast-path command in both hooks.json files returns {} with no python/git
+        for path in (REPO / ".agents/hooks.json", REPO / "apps/studio/agent-kit/antigravity/hooks.json"):
+            (entry,) = json.loads(path.read_text()).values()
+            cmd = entry["PreInvocation"][0]["command"].replace("{{HOOKS_PY}}", "/nonexistent/hooks.py")
+            done = subprocess.run(
+                ["sh", "-c", cmd],
+                input=json.dumps({"conversationId": "conv-parent", "cwd": str(self.repo)}),
+                text=True, capture_output=True, cwd=self.home,  # PWD differs from repo cwd, like ~/.gemini/config
+                env={"PATH": "/usr/bin:/bin"},  # no python3/git needed on idle fast path
+            )
+            self.assertEqual(done.returncode, 0, (path, done.stderr))
+            self.assertEqual(json.loads(done.stdout), {}, (path, done.stdout))
+        # And when .pending-nudge.json exists, antigravity/hooks.json finds it via stdin cwd even when PWD != repo
+        self.write(
+            ".hamster-oss/.pending-nudge.json",
+            json.dumps({"conversationId": "conv-parent", "nudge": "Progress: hello", "enqueuedAt": "2026-12-09T05:00:00Z"}),
+        )
+        (entry,) = json.loads((REPO / "apps/studio/agent-kit/antigravity/hooks.json").read_text()).values()
+        cmd = entry["PreInvocation"][0]["command"].replace("{{HOOKS_PY}}", str(Path(hooks.__file__)))
+        done = subprocess.run(
+            ["sh", "-c", cmd],
+            input=json.dumps({"conversationId": "conv-parent", "cwd": str(self.repo)}),
+            text=True, capture_output=True, cwd=self.home,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out = json.loads(done.stdout)
+        self.assertEqual(out["injectSteps"][0]["systemMessage"]["systemMessage"], "Progress: hello")
+        self.assertEqual(out["terminationBehavior"], "")
+        self.assertFalse((self.repo / ".hamster-oss" / hooks.PENDING_NUDGE_FILE).exists())
 
 
 class OfflineCheckAndMarkerTest(unittest.TestCase):
