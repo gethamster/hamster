@@ -196,6 +196,8 @@ async function run(theme) {
       assert.equal(await personal.getByRole('alert').count(), account ? 2 : 0);
     }
     const source = page.getByRole('region', { name: 'Project repositories', exact: true });
+    // The Connect GitHub row, whose one action sits in its header.
+    const connectRow = source.getByText('Install and authorize the GitHub app on the account that owns your code.', { exact: true });
     for (const mustLink of [true, false]) {
       linkToListRepositories = mustLink;
       projectRepositories = ['binder_not_linked', 'binder_must_reconnect', 'installation_not_connected'].map((waiting, index) => ({
@@ -207,7 +209,7 @@ async function run(theme) {
       await page.goto(`${base}#settings/projects/project-1/source`);
       await page.reload();
       await assertApprovals(source);
-      assert.equal(await source.getByRole('button', { name: 'Connect GitHub', exact: true }).count(), 0);
+      assert.equal(await connectRow.count(), 0);
       assert.equal(await source.getByText('Connect your own GitHub account', { exact: false }).count(), mustLink ? 1 : 0);
       assert.equal(await source.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 0, 'The reconnect hint waits in the repository picker');
       assert.equal(await source.getByText('No member linked in Hamster', { exact: false }).count(), 0);
@@ -224,7 +226,7 @@ async function run(theme) {
     await page.goto(`${base}#settings/projects/project-1/source`);
     await page.reload();
     await source.getByText(githubWaitingAuthorizations[0].githubNextStepAdvice, { exact: true }).waitFor();
-    assert.equal(await source.getByRole('button', { name: 'Connect GitHub', exact: true }).count(), 1, 'Another organization remains actionable');
+    assert.equal(await connectRow.count(), 1, 'Another organization remains actionable');
 
     // Expiry is a local render boundary, not a reason to fetch or start another code.
     await page.clock.install();
@@ -233,11 +235,11 @@ async function run(theme) {
     githubWaitingAuthorizations = [expiring];
     await page.reload();
     await source.getByText(expiring.githubNextStepAdvice, { exact: true }).waitFor();
-    assert.equal(await source.getByRole('button', { name: 'Connect GitHub', exact: true }).count(), 0);
+    assert.equal(await connectRow.count(), 0);
     const loadsBeforeExpiry = organizationLoads;
     const writesBeforeExpiry = writes.length;
     await page.clock.fastForward(60001);
-    await source.getByRole('button', { name: 'Connect GitHub', exact: true }).waitFor();
+    await connectRow.waitFor();
     assert.equal(await source.getByText(expiring.githubNextStepAdvice, { exact: true }).count(), 0);
     assert.equal(organizationLoads, loadsBeforeExpiry, 'Expiry restores the action without a fetch');
     assert.equal(writes.length, writesBeforeExpiry);
@@ -256,7 +258,7 @@ async function run(theme) {
       await page.evaluate(type => (type === 'focus' ? window : document).dispatchEvent(new Event(type)), event);
       await source.getByText(pendingAdvice, { exact: true }).waitFor({ state: 'detached' });
       assert.ok(organizationLoads > beforeReturn, event + ' reloads organization state');
-      assert.equal(await source.getByRole('button', { name: 'Connect GitHub', exact: true }).count(), 0, 'Approved installation no longer needs connecting');
+      assert.equal(await connectRow.count(), 0, 'Approved installation no longer needs connecting');
 
       personalAccount = null;
       githubWaitingAuthorizations = [approval('org-1')];
@@ -350,10 +352,10 @@ async function run(theme) {
     await projectSource.waitFor();
     await page.evaluate(() => document.fonts.ready);
     if (directory) await page.screenshot({ path: join(directory, `project-source-disconnected-${theme}.png`), fullPage: true });
-    assert.equal(await projectSource.getByRole('button', { name: 'Connect GitHub', exact: true }).count(), 1);
-    assert.equal(await projectSource.getByRole('button', { name: 'Reconnect', exact: true }).count(), 1);
+    assert.equal(await projectSource.getByRole('button', { name: 'Connect', exact: true }).count(), 1, 'The Connect GitHub row has one action, in its header');
+    assert.equal(await projectSource.getByRole('button', { name: 'Reconnect', exact: true }).count(), 0, 'Connect GitHub is the one action; it also connects an app already installed');
     assert.equal(appLoads, 0, 'Project Source does not load installation App management');
-    await projectSource.getByRole('button', { name: 'Connect GitHub', exact: true }).click();
+    await projectSource.getByRole('button', { name: 'Connect', exact: true }).click();
     await page.waitForURL('**#settings/organization-source');
     assert.deepEqual(writes.at(-1), { path: '/api/v1/admin/organizations/org-1/github/installations', method: 'POST', body: null });
     connected = { installations: 1, members: 2 };
@@ -361,8 +363,8 @@ async function run(theme) {
       projectRepositories = [{ ...repositorySelection, waiting }];
       await page.goto(`${base}#settings/projects/project-1/source`);
       await page.reload();
-      await projectSource.getByRole('button', { name: 'Connect GitHub', exact: true }).waitFor();
-      assert.equal(await projectSource.getByRole('button', { name: 'Reconnect', exact: true }).count(), 1);
+      await projectSource.getByRole('button', { name: 'Connect', exact: true }).waitFor();
+      assert.equal(await projectSource.getByRole('button', { name: 'Reconnect', exact: true }).count(), 0);
     }
     projectRepositories = [];
     await page.goto(`${base}#settings/projects/project-1/source`);

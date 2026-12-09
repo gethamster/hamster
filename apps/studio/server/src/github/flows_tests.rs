@@ -4084,6 +4084,89 @@ async fn postgres_github_1click_connect_callback_matrix() -> anyhow::Result<()> 
         .await?;
         assert_eq!(installed, vec![7]);
 
+        // 8. Connect starts with authorization. Reaching no installation, it continues to the
+        //    install page in the same popup, and the install's callback connects it.
+        sqlx::query("DELETE FROM github_installations WHERE org_id=$1")
+            .bind(fixture.org)
+            .execute(&pool)
+            .await?;
+        let authorize_first = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+        record_flow(&pool, &authorize_first, fixture.member, Some(fixture.org), None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(authorize_first),
+                code: Some("reader".into()),
+                installation_id: None,
+                setup_action: None,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let install_loc = resp
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .expect("install redirect");
+        let install_url = url::Url::parse(install_loc)?;
+        assert!(install_url.path().ends_with("/installations/new"), "{install_loc}");
+        let install_state = install_url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .expect("install state")
+            .1
+            .into_owned();
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(install_state),
+                code: Some("writer".into()),
+                installation_id: Some(7),
+                setup_action: Some("install".into()),
+            }),
+        )
+        .await;
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnected=1&githubScope=organization"),
+        );
+        let installed: Vec<i64> = sqlx::query_scalar(
+            "SELECT installation_id FROM github_installations WHERE org_id=$1 ORDER BY installation_id",
+        )
+        .bind(fixture.org)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(installed, vec![7]);
+
+        // 9. An app already installed connects on authorization alone: no install page.
+        sqlx::query("DELETE FROM github_installations WHERE org_id=$1")
+            .bind(fixture.org)
+            .execute(&pool)
+            .await?;
+        let installed_already = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+        record_flow(&pool, &installed_already, fixture.member, Some(fixture.org), None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(installed_already),
+                code: Some("writer".into()),
+                installation_id: None,
+                setup_action: None,
+            }),
+        )
+        .await;
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnected=1&githubScope=organization"),
+        );
+
         Ok(())
     })
     .await
