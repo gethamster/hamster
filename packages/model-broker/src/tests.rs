@@ -639,6 +639,120 @@ async fn mismatched_connection_revision_denies_before_credential_or_upstream_acc
     assert_eq!(receipt["outcome"], "failed");
 }
 
+/// Studio can lease a newly published connection before the configuration watcher
+/// loads it. Only that lag may recover; a fresh binding still owns every allowance.
+#[tokio::test]
+async fn a_lease_waits_for_its_connection_before_sending_once() {
+    for case in [
+        "missing",
+        "revision",
+        "wrong_model",
+        "wrong_route",
+        "revoked",
+        "trust_changed",
+        "expired",
+    ] {
+        let missing = case != "revision";
+        let mut f = Fixture::new().await;
+        let mut lease = f.lease();
+        lease["connection_revision"] = 2.into();
+        if case == "expired" {
+            lease["deadline_unix_ms"] = (super::proxy::now_ms() + 100).into();
+        }
+        f.claim(lease).await;
+        f.completion().await;
+        f.upstream(TERMINAL).await;
+        Mock::given(path("/internal/models/authorize"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"authorized":case != "revoked"})),
+            )
+            .mount(&f.studio)
+            .await;
+        let connection = f.connection;
+        let endpoint = format!("{}/v1/responses", f.upstream.uri());
+        if missing {
+            let tenant = only_tenant(&mut f.broker);
+            tenant.binding.connections.clear();
+            tenant.sources.clear();
+        }
+        let request = f.request();
+        let broker = f.broker.clone();
+        let call = tokio::spawn(async move { broker.router().oneshot(request).await.unwrap() });
+        // Hold publication until the claim arrived, reproducing the order in production.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while f.studio.received_requests().await.unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(if case == "expired" {
+            150
+        } else {
+            50
+        }))
+        .await;
+        assert!(f.upstream.received_requests().await.unwrap().is_empty());
+        // The reload publishes a validated tenant. Authority and provider are local
+        // HTTP fixtures; this test does not call a real model or run tenant-sync.
+        let mut tenant = super::config::Tenant::fixture("one", f.studio.uri());
+        tenant
+            .binding
+            .connections
+            .push(super::config::ConnectionBinding {
+                platform_funded: false,
+                id: connection,
+                revision: 2,
+                route: if case == "wrong_route" {
+                    "anthropic.messages"
+                } else {
+                    "openai.responses"
+                },
+                models: vec![
+                    if case == "wrong_model" {
+                        "other-model"
+                    } else {
+                        "gpt-test"
+                    }
+                    .to_owned(),
+                ],
+                endpoint,
+                source: super::config::SourceBinding::Fixed,
+            });
+        tenant
+            .sources
+            .push(Arc::new(super::config::CredentialSource::Fixed));
+        if case == "trust_changed" {
+            tenant.binding.ingress_hash = "0".repeat(64);
+        }
+        *f.broker.state.write().unwrap() = Arc::new(super::reload::State {
+            table: Arc::new(super::config::Table {
+                inputs: Default::default(),
+                tenants: vec![Arc::new(tenant)],
+                skipped: Vec::new(),
+            }),
+            rejected_sha256: None,
+        });
+        let response = call.await.unwrap();
+        if !matches!(case, "missing" | "revision") {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{case}");
+            assert_eq!(f.receipt().await["outcome"], "failed", "{case}");
+            assert!(
+                f.upstream.received_requests().await.unwrap().is_empty(),
+                "{case}"
+            );
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::OK, "{case}");
+        assert_eq!(
+            to_bytes(response.into_body(), 8192).await.unwrap(),
+            TERMINAL
+        );
+        assert_eq!(f.receipt().await["outcome"], "completed");
+        assert_eq!(f.upstream.received_requests().await.unwrap().len(), 1);
+    }
+}
+
 #[tokio::test]
 async fn tenant_mismatch_strict_tokens_expiry_and_model_forgery_fail_closed() {
     for patch in [
