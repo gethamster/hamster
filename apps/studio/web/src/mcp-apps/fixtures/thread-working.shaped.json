@@ -1,6 +1,17 @@
 {
   "structuredContent": {
     "threadId": "4ab24ef5-c3dd-4e44-b42d-8a34254dad5d",
+    "activity": {
+      "kind": "active",
+      "reason": "running",
+      "execution": {
+        "conversationId": null,
+        "sessionId": "fixture-session",
+        "retryId": null,
+        "generation": 1
+      },
+      "observedAt": "2026-12-02T10:50:00Z"
+    },
     "title": "Frankfurt cutover dry run",
     "state": "running",
     "attention": {
@@ -21,10 +32,43 @@
     ],
     "pullRequest": null,
     "previews": [],
+    "startImages": [
+      {
+        "image": "registry.example.com/acme/thread-image@sha256:6f1c0a9e4b2d7c8e5a3f9b1d0c2e4a6b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c",
+        "reason": "standard-image",
+        "source": "thread-image",
+        "promoted": false,
+        "sandboxId": "5d1e7a30-2b8c-4f19-9e60-3c7a1b5d9f24",
+        "generation": 1,
+        "projectName": "Acme",
+        "dependencyPreparation": {
+          "status": "installing_normally",
+          "preparations": []
+        },
+        "at": "2026-12-02T10:41:18Z"
+      }
+    ],
     "studioUrl": "{origin}/#thread=4ab24ef5-c3dd-4e44-b42d-8a34254dad5d",
+    "conversation": [],
+    "involved": {
+      "members": [
+        {
+          "id": "8c2f4e19-6a3d-4b7e-9f10-2d5c8a1e7b43",
+          "name": "Lena Okafor",
+          "role": "owner"
+        }
+      ],
+      "localSessions": []
+    },
+    "origin": {
+      "at": "2026-12-02T10:40:05Z",
+      "by": "Lena Okafor"
+    },
     "untrusted": [
       "title",
-      "progress"
+      "progress",
+      "involved",
+      "origin"
     ]
   },
   "isError": false,

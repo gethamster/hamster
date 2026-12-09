@@ -162,18 +162,24 @@ export function ErrorState({ card }: { card: ErrorCard }) {
   return <EmptyList role="alert" message={card.hint ? `${card.message} ${card.hint}` : card.message} />;
 }
 
+/** The one link from a card to its page in Studio. */
+export function StudioButton({ url, label = "Open in Hamster" }: { url: string; label?: string }) {
+  return <Button variant="outline" className="mcp-apps-secondary" onClick={() => void bridge.open(url)}>{label}</Button>;
+}
+
 /** Every card's frame. Inline: a padded card, `ref` its root. Fullscreen: the title and the Studio link on top, the
- * page scrolling under it. A host request that failed shows on top of either. */
-export function CardFrame({ full, studioUrl, studioLabel = "Open in Hamster", ref, children }: { full: boolean; studioUrl?: string; studioLabel?: string; ref?: Ref<HTMLDivElement>; children: ReactNode }) {
+ * page scrolling under it; without `topbar`, a page that heads itself. A host request that failed shows on top of
+ * either. */
+export function CardFrame({ full, studioUrl, studioLabel = "Open in Hamster", topbar = true, ref, children }: { full: boolean; studioUrl?: string; studioLabel?: string; topbar?: boolean; ref?: Ref<HTMLDivElement>; children: ReactNode }) {
   const { failure } = useSyncExternalStore(bridge.subscribe, bridge.getState);
   const title = bridge.title();
   const notice = failure && <ErrorState card={{ kind: "error", code: "host", message: failure, hint: "" }} />;
   if (!full) return <div ref={ref} className="mcp-apps-card">{notice}{children}</div>;
   return <div className="mcp-apps-full">
-    <header className="mcp-apps-topbar">
+    {topbar && <header className="mcp-apps-topbar">
       {title && <h1 className="mcp-apps-topbar-title" dir="auto">{title}</h1>}
-      {studioUrl && <Button variant="outline" className="mcp-apps-secondary" onClick={() => void bridge.open(studioUrl)}>{studioLabel}</Button>}
-    </header>
+      {studioUrl && <StudioButton url={studioUrl} label={studioLabel} />}
+    </header>}
     {notice}
     {children}
   </div>;

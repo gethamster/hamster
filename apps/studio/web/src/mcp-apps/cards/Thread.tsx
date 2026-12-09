@@ -1,21 +1,15 @@
-import { repositoryLabel } from '../../repository-label.mjs';
-import { videoPreviewSrc } from '../../media-card.mjs';
 import { useEffect, useRef, useState } from "react";
-import { GitPullRequest, MessageCircleQuestion, Network, Play, Truck } from "lucide-react";
+import { GitPullRequest, Network, Play } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
-import { cardModel, changeEvidence, changeRows, changesSaidMerged, changeStep, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, pictureSource, previewToLoad, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadNote, threadMeta, threadProgress, type MediaImage, type PictureLoad, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
+import { cardModel, changeRows, changesSaidMerged, changeStep, decideOutcome, fence, operationFor, POLL_FLOOR_MS, pictureSource, previewToLoad, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadNote, threadMeta, type MediaImage, type PictureLoad, type ThreadAction, type ThreadCard, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
-import { Actions, CardFrame, ExpandButton, Heading, Remainder, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
-
-function deliveryLabel(delivery: ThreadDelivery) {
-  return DELIVERY_LABELS[delivery.state] ?? "Pending";
-}
-
-function deliveryTitle(delivery: ThreadDelivery) {
-  return delivery.sequence === null ? "Delivery" : `Delivery ${delivery.sequence}`;
-}
+import { Actions, CardFrame, ExpandButton, Heading, Remainder, Rows, Section, StudioButton, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
+import { ThreadTimeline } from "./ThreadTimeline";
+import { ThreadActivityIndicator } from "@/components/ThreadActivityIndicator";
+import { cardStatus } from "../../thread-card-timeline.mjs";
+import { statusCard } from "../../status-card.mjs";
 
 export function ThreadRows({ card, limit }: { card: ThreadsCard; limit: number }) {
   return <Rows>{card.threads.slice(0, limit).map(thread => <ListRow key={thread.id} icon={<Network size={16} />} title={thread.title} subtitle={thread.stage || undefined}
@@ -90,14 +84,15 @@ function useChangeActions(card: ThreadCard) {
   return { act, busy, locked, exit, notice };
 }
 
-/** The plan's actions as buttons: the change's step runs here, every other action opens its page. */
-function useThreadActions(card: ThreadCard) {
+/** The plan's actions as buttons: the change's step runs here, every other action opens its page. The full page
+ * leaves out Open in Hamster, which its heading carries. */
+function useThreadActions(card: ThreadCard, full = false) {
   const { act, busy, locked, exit, notice } = useChangeActions(card);
   const open: Record<Exclude<ThreadAction["key"], ChangeAct>, string> = {
     preview: card.previewUrl, pullRequest: card.pullRequestUrl, change: card.change?.studioUrl ?? "", studio: card.studioUrl,
   };
   const actions: (Action | false)[] = exit ? [studioAction(exit)]
-    : threadActionPlan(card).map(({ key, label, primary }) => key === "submit" || key === "approve"
+    : threadActionPlan(card).filter(({ key }) => !full || key !== "studio").map(({ key, label, primary }) => key === "submit" || key === "approve"
       ? { id: key, label, primary, busy: busy === key, busyLabel: key === "submit" ? THREAD_WORDS.submitting : THREAD_WORDS.approving, disabled: locked, onClick: () => void act(key) }
       : { id: key, label, primary, onClick: () => void bridge.open(open[key]) });
   return { actions, notice };
@@ -149,43 +144,6 @@ function Strip({ card }: { card: ThreadCard }) {
     : <div className="mcp-apps-strip" data-count={shown.length}>{tiles}</div>;
 }
 
-/** One item at the column's width with its caption under it: an image, or a video that plays here from its member
- * link, with its poster until it starts. */
-function Figure({ image, note }: { image: MediaImage; note?: string }) {
-  return <figure>
-    {image.video
-      ? <video controls preload="metadata" playsInline poster={image.src || undefined} src={videoPreviewSrc(image.video, image.src)} aria-label={image.name} />
-      : <Picture image={image} />}
-    <figcaption dir="auto">{image.name}{note && <span className="mcp-apps-muted"> · {note}</span>}</figcaption>
-  </figure>;
-}
-
-/** Fullscreen's media: each item at the column's width with its caption under it, a Before / After pair side by side. */
-function Gallery({ card }: { card: ThreadCard }) {
-  if (!card.media.rows.length) return null;
-  return <Section label={THREAD_WORDS.mediaSection}>
-    <div className="mcp-apps-gallery">
-      {card.media.rows.map(row => <div key={row[0].index} className="mcp-apps-gallery-row" data-pair={row.length > 1 || undefined}>
-        {row.map(image => <Figure key={image.index} image={image} />)}
-      </div>)}
-    </div>
-  </Section>;
-}
-
-/** The change's evidence: the media attached to it, a pair side by side, each taken at an older head saying so. */
-function Evidence({ card }: { card: ThreadCard }) {
-  const rows = changeEvidence(card.media, card.change);
-  if (!rows.length) return null;
-  return <div className="mcp-apps-stack-tight">
-    <p className="mcp-apps-muted">{THREAD_WORDS.evidence}</p>
-    <div className="mcp-apps-gallery">
-      {rows.map(row => <div key={row[0].index} className="mcp-apps-gallery-row" data-pair={row.length > 1 || undefined}>
-        {row.map(image => <Figure key={image.index} image={image} note={image.takenAt ? THREAD_WORDS.takenAt(image.takenAt) : undefined} />)}
-      </div>)}
-    </div>
-  </div>;
-}
-
 /** A thread's changes when it has more than one: each by its own title, the first `limit` of them, with its state
  * unless the line under the title already says they all merged. */
 function SourceChangeLinks({ card, limit = card.changes.length }: { card: ThreadCard; limit?: number }) {
@@ -197,33 +155,6 @@ function SourceChangeLinks({ card, limit = card.changes.length }: { card: Thread
   </Section>;
 }
 
-/** Fullscreen's change: its branch into its base, what stops this person from acting (in plain words), where it
- * merged, and its files with their added and removed lines. */
-function Changes({ card }: { card: ThreadCard }) {
-  const { change } = card;
-  if (!change) return null;
-  const { note } = changeStep(change);
-  const more = change.fileCount - change.files.length;
-  return <Section label={THREAD_WORDS.changes}>
-    <div className="mcp-apps-stack-tight">
-      <p className="mcp-apps-prose" dir="auto">
-        {change.repository && <span className="mcp-apps-muted">{repositoryLabel(change.repository)} · </span>}
-        <span className="mcp-apps-nowrap">{change.branch}</span> → <span className="mcp-apps-nowrap">{change.baseBranch}</span>
-      </p>
-      {change.state === "merged" && change.mergeSha && <p className="mcp-apps-prose">{THREAD_WORDS.mergedAs(change.mergeSha)}</p>}
-      {note && <p className="mcp-apps-prose" role="status">{note}</p>}
-    </div>
-    <Evidence card={card} />
-    {change.files.length > 0 && <ul className="mcp-apps-files">
-      {change.files.map(file => <li key={file.path}>
-        <span className="mcp-apps-file-path" dir="auto">{file.path}</span>
-        <span className="mcp-apps-muted mcp-apps-nowrap">+{file.additions} −{file.deletions}</span>
-      </li>)}
-    </ul>}
-    {more > 0 && <p className="mcp-apps-muted">{THREAD_WORDS.moreFiles(more)}</p>}
-  </Section>;
-}
-
 /** What the card says about reaching the thread, when that needs saying: a question waiting for its answer, or a
  * blocked, failed or stopped thread. The card holds no text field: the host's own message box is the only place to
  * type. */
@@ -232,33 +163,32 @@ function ThreadNote({ card }: { card: ThreadCard }) {
   return note ? <p className="mcp-apps-muted">{note}</p> : null;
 }
 
-/** The thread's full page: title and pill, and the meta line; the media, the change with its evidence, the agent's progress,
- * questions and any delivery that hasn't landed; then, at the page's end, the change's actions. */
+/** The thread's full page, as Studio's thread page reads: the title with its state and the one Open in Hamster
+ * link, the meta line and what the thread waits for, then its timeline (`ThreadTimeline`) and the state and progress
+ * Studio shows above its composer (`ThreadActivityIndicator`). What stops this
+ * person from acting and how to reach the thread sit under the last entry, right above the change's actions. */
 function ThreadDetail({ card }: { card: ThreadCard }) {
-  const { actions, notice } = useThreadActions(card);
-  const line = threadMeta(card);
-  const undelivered = card.deliveries.filter(delivery => delivery.state !== "delivered");
-  return <div className="mcp-apps-detail">
+  const { actions, notice } = useThreadActions(card, true);
+  const status = cardStatus(card.read);
+  // A status Studio shows as a plain line (no progress to card) already says the stage.
+  const line = threadMeta(!statusCard(status.label, card.read) && status.label.startsWith(card.stage) ? { ...card, stage: "" } : card);
+  const { note } = changeStep(card.change);
+  const [first] = card.openQuestions;
+  const waiting = card.waiting && first?.question !== card.waiting && !status.label.includes(card.waiting);
+  return <div className="mcp-apps-detail" data-page="thread">
     <div className="mcp-apps-stack mcp-apps-detail-body">
       <div className="mcp-apps-stack-tight">
-        <Heading title={card.title} pill={card.change?.label ?? card.state} />
+        <Heading as="h1" title={card.title} pill={card.change?.label ?? card.state}
+          trailing={card.studioUrl && <StudioButton url={card.studioUrl} label={THREAD_WORDS.openInStudio} />} />
         {line && <p className="mcp-apps-muted">{line}</p>}
       </div>
-      {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
-      <Gallery card={card} />
-      <Changes card={card} />
-      <SourceChangeLinks card={card} />
-      {card.progress && <Section label="Progress"><p className="mcp-apps-prose" dir="auto">{threadProgress(card)}</p></Section>}
-      {card.questions.length > 0 && <Section label="Questions">
-        <Rows>{card.questions.map(question => <ListRow key={question.id} icon={<MessageCircleQuestion size={16} />} title={question.question}
-          subtitle={question.answer || undefined} trailing={<StatusPill>{question.answer ? "Answered" : "Open"}</StatusPill>} />)}</Rows>
-      </Section>}
-      {undelivered.length > 0 && <Section label="Deliveries">
-        <Rows>{undelivered.map(delivery => <ListRow key={delivery.id} icon={<Truck size={16} />} title={deliveryTitle(delivery)}
-          subtitle={delivery.problem || undefined} trailing={<StatusPill>{deliveryLabel(delivery)}</StatusPill>} />)}</Rows>
-      </Section>}
+      {waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
+      <ThreadTimeline card={card} />
+      {/* Studio's status above its composer, as a box of its own: the card has no composer under it. */}
+      <ThreadActivityIndicator {...status} surface="conversation" work={card.read} className="rounded-lg border-b" />
     </div>
     <div className="mcp-apps-footer">
+      {note && <p className="mcp-apps-muted">{note}</p>}
       <ThreadNote card={card} />
       {notice}
       <Actions actions={actions} />
@@ -293,7 +223,7 @@ function Compact({ card }: { card: ThreadCard }) {
 export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
   useMergePolling(card);
   if (!full) return <Compact card={card} />;
-  return <CardFrame full studioUrl={card.studioUrl}><ThreadDetail card={card} /></CardFrame>;
+  return <CardFrame full topbar={false}><ThreadDetail card={card} /></CardFrame>;
 }
 
 export function Threads({ card, full }: { card: ThreadsCard; full: boolean }) {
