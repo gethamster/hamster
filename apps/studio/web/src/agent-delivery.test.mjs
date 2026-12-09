@@ -127,3 +127,11 @@ test("history never renders unrecognized reasons or untrusted rejection text", (
   assert.equal(agentDeliveryError([event], "alice"), "");
   assert.equal(agentDeliveryError([{type:"message.received",data:{deliveryIds:["alice:operation-1"]}}], "alice"), "");
 });
+
+test("an unconfirmed operation requires reconciliation instead of another Slack answer", () => {
+  const event = { type: "session.failed", data: { code: "SESSION_EFFECT_OUTCOME_UNKNOWN", message: UPSTREAM, details: { errorId: "interrupted-operation" } } };
+  assert.equal(turnFailure(event).retryable, false);
+  assert.equal(agentResponseError([{ type: "turn.failed", data: { code: "MODEL_CALL_FAILED" } }, event]), agentFailureReason(event));
+  assert.equal(agentFailureReason(event), `${line(turnFailures.failures.session_effect_outcome_unknown)} (Error interrupted-operation)`);
+  assert.doesNotMatch(agentFailureReason(event), /Send a message|usage handoff|UPSTREAM/);
+});
