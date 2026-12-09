@@ -1,5 +1,6 @@
 import type { ChangeState } from "./change-labels.mjs";
 import type { WalkthroughImage } from "./walkthrough-line.mjs";
+import type { TeamWorkStatus } from "./thread-shapes";
 
 export const INLINE_ROWS: number;
 export const MORE_ROWS: number;
@@ -48,7 +49,7 @@ export type MessageBody = { messageId: string; from: MessagePerson; recipients: 
 /** `yourState` is empty when the viewer is the sender. */
 export type MessageCard = MessageBody & { kind: "message"; yourState: MessageState | ""; replies: MessageBody[] };
 export type ThreadQuestion = { id: string; question: string; answer: string };
-export type ThreadDelivery = { id: string; sequence: number | null; state: string; problem: string };
+export type ThreadDelivery = { id: string; sequence: number | null; state: string };
 export type ThreadCard = {
   kind: "thread";
   threadId: string;
@@ -59,10 +60,6 @@ export type ThreadCard = {
   work: string;
   waiting: string;
   actionRequired: boolean;
-  progress: string;
-  /** Its progress was written before its change merged (`attention.progressBeforeMerge`). */
-  progressBeforeMerge: boolean;
-  questions: ThreadQuestion[];
   openQuestions: ThreadQuestion[];
   deliveries: ThreadDelivery[];
   latestDelivery: ThreadDelivery | null;
@@ -78,11 +75,14 @@ export type ThreadCard = {
   media: ThreadMedia;
   /** How many images and videos the thread holds (its read's `media`), of which the card shows `media`. */
   mediaCount: { images: number; videos: number };
+  /** The origin of `studioUrl`, or "" without one. */
+  studioOrigin: string;
+  /** The `show_thread` read itself, which the full page tells its timeline from (`cardTimeline`). */
+  read: TeamWorkStatus;
 };
 /** One shown item: an image (`src`, inline data) or a video (`video`, its member link, with `src` its poster or ""). */
 export type MediaImage = WalkthroughImage & { id: string; preview: string; video: string; changes: { changeId: string; headSha: string }[] };
 export type ThreadMedia = { rows: MediaImage[][]; images: MediaImage[] };
-export type EvidenceImage = MediaImage & { takenAt: string };
 export type SourceChange = {
   id: string;
   /** our_git (submitted for review, then approved) or github (an open pull request, approved and merged here). */
@@ -163,17 +163,16 @@ export function memberVideoUrl(value: unknown, studioOrigin: string): string;
 export type PictureLoad = { id: string; url: string; preview: number; inline: number };
 export function pictureSource(image: MediaImage, loaded: PictureLoad | null): { src: string } | { srcSet: string };
 export function previewToLoad(image: MediaImage, loaded: PictureLoad | null): string;
-export function changeEvidence(media: ThreadMedia, change: SourceChange | null): EvidenceImage[][];
 export function sourceChange(value: unknown, studioOrigin: string): SourceChange | null;
 export type ChangeRow = { id: string; title: string; subtitle: string; label: string; studioUrl: string };
 export function changeRows(changes: SourceChange[]): ChangeRow[];
 export const THREAD_WORDS: {
   delivered: string; media: (images: number, videos: number) => string; files: (count: number, additions: number, deletions: number) => string;
-  mergingInto: (base: string) => string; mergedInto: (base: string) => string; mergedAs: (sha: string) => string;
+  mergingInto: (base: string) => string; mergedInto: (base: string) => string;
   submit: string; submitting: string; submitted: string; approve: string; approving: string; approved: string;
   openPreview: string; openPullRequest: string; openInStudio: string; reviewInStudio: string; openChangeInStudio: string; reviewChangeInStudio: string;
   needsWrite: (project: string) => string; needsMerge: (project: string, canReview: boolean) => string; needsAdmin: string; held: string;
-  mediaSection: string; evidence: string; takenAt: (sha: string) => string; showMedia: string; changes: string; moreFiles: (count: number) => string;
+  showMedia: string; changes: string; earlier: string;
   askHelp: string;
   closed: { blocked: string; failed: string; merged: string; stopped: string }; answerFirst: string; chatCantRun: string; refused: string;
 };
@@ -182,7 +181,6 @@ export function changeStep(change: SourceChange | null): { act: "" | "submit" | 
 export function changeAct(card: ThreadCard): "" | "submit" | "approve";
 export function threadActionPlan(card: ThreadCard): ThreadAction[];
 export function threadMeta(card: ThreadCard): string;
-export function threadProgress(card: ThreadCard): string;
 export function changesMerged(card: ThreadCard): boolean;
 export function changesSaidMerged(card: ThreadCard): boolean;
 export function threadNote(card: ThreadCard): string;

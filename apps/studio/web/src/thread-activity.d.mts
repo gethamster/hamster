@@ -27,6 +27,8 @@ export type ThreadActivityReaderInput = {
   now: number;
 };
 export const THREAD_ACTIVITY_FRESHNESS_MS: number;
+/** Delegated work that ended and no longer moves: its timeline's last line already says how it ended. */
+export function workEnded(work: { attention?: { state?: string } | null } | null | undefined, animate: boolean): boolean;
 /** Pure reader: pass state back per thread; only a successful response younger than the limit can animate. */
 export function readThreadActivity(input: ThreadActivityReaderInput, previous?: ThreadActivityReaderState): {
   animate: boolean;

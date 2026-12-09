@@ -753,6 +753,7 @@ async function runCell(browser, cell) {
       const frameHeight = await page.locator('#app-frame').evaluate(element => element.getBoundingClientRect().height);
       check(Math.abs(frameHeight - 2 - facts.docHeight) <= 4, `frame height ${frameHeight} isn't content-driven (${facts.docHeight})`);
     } else {
+      check(!facts.nestedScroll.length, `nested scroll: ${facts.nestedScroll.join(', ')}`);
       check(facts.clearanceOk, `content ends at ${Math.round(facts.contentBottom)} of ${facts.viewHeight}: under ${FULLSCREEN_CLEARANCE}px composer clearance`);
       check(!facts.stretchedRows.length, `rows stretched into free space: ${facts.stretchedRows.join(', ')}`);
       if (facts.footerBackground) check(facts.footerBackground === facts.viewBackground, `footer paints ${facts.footerBackground} over a ${facts.viewBackground} view`);
@@ -853,11 +854,11 @@ function cells({ threadId }) {
       { state: 'inline', expectText: /Frankfurt cutover/i, expand: 'Expand' },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Frankfurt cutover/i },
       // A delivered thread without a Source change (its work is a GitHub pull request): its pull request, then its open
-      // preview, and its title opens Studio; inline, three thumbnails, fullscreen, the walkthrough at full size.
+      // preview, and its title opens Studio; inline, three thumbnails, fullscreen, the walkthrough on its timeline.
       { state: 'delivered', result: 'thread-delivered.shaped', expectText: /Green Get started button/, images: 3, titleLink: true, actions: ['Open pull request', 'Open preview'] },
-      { state: 'delivered-fullscreen', mode: 'fullscreen', result: 'thread-delivered.shaped', expectText: /Progress/, images: 3, actions: ['Open pull request', 'Open preview'] },
+      { state: 'delivered-fullscreen', mode: 'fullscreen', result: 'thread-delivered.shaped', expectText: /Walkthrough/, images: 3, actions: ['Open pull request', 'Open preview'] },
       // Its Our Git change, from delivered to merged: each state's next step and the preview inline, with three thumbnails;
-      // fullscreen, the walkthrough at full size (a Before / After pair and one more), and the change.
+      // fullscreen, the walkthrough (a Before / After pair and one more) on its timeline.
       ...[
         ['available', ['Submit for review', 'Open preview'], /Changes available/],
         ['pending', ['Approve and merge', 'Open preview'], /Awaiting approval/],

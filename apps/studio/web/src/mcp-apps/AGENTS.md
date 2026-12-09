@@ -1,7 +1,7 @@
 # MCP Apps cards
 
 Follow the [Studio notes](../../../AGENTS.md) first. These notes cover the MCP Apps view (`View.tsx`, `bridge.ts`,
-`cards/`), its copy and shaping (`../mcp-apps-cards.mjs`), and the index page that shows them
+`cards/`), its copy and shaping (`../mcp-apps-cards.mjs`, and the thread page's timeline in `../thread-card-timeline.mjs`), and the index page that shows them
 (`../McpAppsIndex.tsx`, `../McpAppsIndexWeb.tsx`, `../mcp-apps-index.mjs`, `../flows`). Server paths below are relative to
 `apps/studio/server/src/system_mcp/`, or to `apps/studio/server/src/` for `team_work.rs`, `integrations/` and
 `source/`.
@@ -117,6 +117,9 @@ Every card follows these. `#dev/components` shows every card state and the real 
 - Sentence case, plain words, one vocabulary (`CARD_WORDS`, `THREAD_WORDS`).
 - Images live in the card as widget-only data, sharpened from their member preview link when it loads; a video plays
   from its member link.
+- The thread card's full page is Studio's thread page drawn from the `show_thread` read with Studio's own timeline
+  components and models (`thread-card-timeline.mjs`, `cards/ThreadTimeline.tsx`): no work panel, no composer, and its
+  one Open in Hamster in the heading.
 - No fake affordances, empty containers or helper text that repeats the heading.
 - Targets at least 24px for a pointer and 44px on touch.
 

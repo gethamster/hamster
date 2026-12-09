@@ -91,6 +91,7 @@ export const SURFACES = [
       { id: "held", label: "Held", result: "thread-change-held.shaped" },
       { id: "no-access", label: "No merge access", result: "thread-change-no-merge-access.shaped" },
       { id: "github-pending", label: "Pull request awaiting approval", result: "thread-change-github-pending.shaped" },
+      { id: "conversation", label: "Conversation", result: "thread-conversation.shaped", mode: "fullscreen" },
       { id: "not-found", label: "Not found", result: "refusal-not-found.shaped" },
     ],
   },
