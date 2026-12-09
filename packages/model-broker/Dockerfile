@@ -3,6 +3,7 @@ ARG RUNTIME_IMAGE
 FROM ${BUILD_IMAGE} AS build
 WORKDIR /build
 COPY packages/model-broker ./packages/model-broker
+COPY apps/agent/src/web_research/openrouter_search_fixture.rs ./apps/agent/src/web_research/openrouter_search_fixture.rs
 COPY apps/agent/extensions/model-federation ./apps/agent/extensions/model-federation
 COPY apps/agent/extensions/otlp-export ./apps/agent/extensions/otlp-export
 COPY apps/agent/extensions/service-lifecycle ./apps/agent/extensions/service-lifecycle
