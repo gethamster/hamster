@@ -137,9 +137,10 @@ impl TurnFailure {
                 event["type"].as_str(),
                 Some("turn.failed" | "session.failed")
             )
-        }) && event["data"]["code"] == "SESSION_EFFECT_OUTCOME_UNKNOWN"
+        }) && let Some(failure) = Self::from_event(event)
+            && failure.code == "session_effect_outcome_unknown"
         {
-            return Self::from_event(event);
+            return Some(failure);
         }
         let failed = |kind: &str| events.iter().rev().find(|e| e["type"] == kind);
         failed("turn.failed")
@@ -444,16 +445,22 @@ mod tests {
     }
     #[test]
     fn unconfirmed_effect_overrides_an_earlier_retryable_turn_failure() {
-        let event = json!({"type":"session.failed","data":{
-            "code":"SESSION_EFFECT_OUTCOME_UNKNOWN", "message":"private provider detail",
-            "details":{"errorId":"interrupted-operation"}
-        }});
-        let failure =
-            TurnFailure::latest(&[turn_failed(json!({"code":"MODEL_CALL_FAILED"})), event])
-                .unwrap();
-        assert_eq!(failure.code, "session_effect_outcome_unknown");
-        assert!(!failure.retryable);
-        assert!(failure.next.contains("check the interrupted operation"));
-        assert!(!failure.sentence().contains("private provider detail"));
+        for data in [
+            json!({"code":"SESSION_EFFECT_OUTCOME_UNKNOWN"}),
+            json!({"code":"session_effect_outcome_unknown"}),
+            json!({"code":"SESSION_FAILED", "failure":{"code":"session_effect_outcome_unknown","retryable":true}}),
+        ] {
+            let mut data = data;
+            data["message"] = json!("private provider detail");
+            data["details"] = json!({"errorId":"interrupted-operation"});
+            let event = json!({"type":"session.failed","data":data});
+            let failure =
+                TurnFailure::latest(&[turn_failed(json!({"code":"MODEL_CALL_FAILED"})), event])
+                    .unwrap();
+            assert_eq!(failure.code, "session_effect_outcome_unknown");
+            assert!(!failure.retryable);
+            assert!(failure.next.contains("check the interrupted operation"));
+            assert!(!failure.sentence().contains("private provider detail"));
+        }
     }
 }

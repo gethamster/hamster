@@ -114,7 +114,8 @@ export function latestTurnFailure(events) {
     if (["turn.started", "turn.completed", "turn.cancelled", "session.completed"].includes(event.type)) break;
     if (event.type === "turn.failed") return turnFailure(event);
     if (event.type === "session.failed") {
-      if (event.data?.code === "SESSION_EFFECT_OUTCOME_UNKNOWN") return turnFailure(event);
+      const failure = turnFailure(event);
+      if (failure?.code === "session_effect_outcome_unknown") return failure;
       session ??= event;
     }
   }
