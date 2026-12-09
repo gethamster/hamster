@@ -1,9 +1,11 @@
 import {repositoryLabel} from './repository-label.mjs';
 import {Checkbox} from './components/ui/checkbox';
 import { Field, formClass, reloadWarning } from './admin/AdminControls';
-import {useEffect,useId,useRef,useState} from 'react';
+import {useEffect,useId,useMemo,useRef,useState} from 'react';
+import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {request} from './api';
 import {useAuth} from './auth/AuthBoundary';
+import {settingsQueryKey} from './workspace-query-keys.mjs';
 import {GitHubProject} from './GitHubSettings';
 import {loadGitHubProject} from './github';
 import {rememberSettings,settingsKey} from './settings-cache';
@@ -38,25 +40,101 @@ const path=(org:string,project:string)=>`/api/v1/admin/organizations/${org}/proj
 
 export function SourceSettings(props:ProjectSettingsProps) {
  return <ProjectSettings {...props} title="Source" empty="No project available">
-  {projectId=><ProjectSource key={projectId} orgId={props.orgId} projectId={projectId}/>}
+  {projectId=><ProjectSource key={`${props.orgId}:${projectId}`} orgId={props.orgId} projectId={projectId}/>}
  </ProjectSettings>;
 }
 
 function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  // Contributors choose, create and connect the project’s repositories. Pasted tokens and exports stay with the organization’s admins.
  const {session}=useAuth();
+ const queryClient=useQueryClient();
  const canAdminister=!!session.organizations.find(org=>org.id===orgId)?.canManageOrganization;
- const [source,setSource]=useState<Source|null>(null);const [error,setError]=useState('');
- const [view,setView]=useState<Provider|null>(null);const [refused,setRefused]=useState(false);const [githubReady,setGitHubReady]=useState(false);
+ const sourceKey=useMemo(()=>settingsQueryKey(orgId,projectId,session.user.id,'source'),[orgId,projectId,session.user.id]);
+ const githubKey=useMemo(()=>settingsQueryKey(orgId,projectId,session.user.id,'source-github'),[orgId,projectId,session.user.id]);
+ const mounted=useRef(true);
+ const [error,setError]=useState('');
+ const [refused,setRefused]=useState(false);
+ const [selectedView,setSelectedView]=useState<Provider|null>(null);
+ const latchedView=useRef<Provider|null>(null);
+
+ useEffect(()=>{
+  mounted.current=true;
+  setError('');
+  setRefused(false);
+  return()=>{mounted.current=false;};
+ },[sourceKey]);
+
+ // The project's GitHub read decides only the first view, and fills the GitHub view's cache. A failed read counts as GitHub not set up.
+ const githubQuery=useQuery({
+  queryKey:githubKey,
+  staleTime:30_000,
+  retry:false,
+  queryFn:async({signal})=>{
+   const data=await loadGitHubProject(orgId,projectId,signal);
+   rememberSettings(settingsKey('github',orgId,projectId),data);
+   return data;
+  },
+ });
+
+ const sourceQuery=useQuery<Source>({
+  queryKey:sourceKey,
+  staleTime:30_000,
+  retry:false,
+  queryFn:async({signal})=>{
+   try{
+    const next=await request<Source>(path(orgId,projectId),{signal});
+    if(!next||!Array.isArray(next.repositories)||!Array.isArray(next.ourGitRepositories)){
+     throw new TypeError('Invalid source settings response.');
+    }
+    if(mounted.current&&!signal.aborted){setError('');setRefused(false);}
+    return next;
+   }catch(failure){
+    if(!signal.aborted&&mounted.current){
+     if(isAccessRefusal(failure)){
+      queryClient.removeQueries({queryKey:sourceKey,exact:true});
+      setError(userMessage(failure));
+      setRefused(true);
+     }else if(queryClient.getQueryData(sourceKey)===undefined){
+      setError(userMessage(failure));
+      setRefused(false);
+     }
+    }
+    throw failure;
+   }
+  },
+ });
+
+ const source=sourceQuery.data??null;
+ const githubReady=!!(githubQuery.data?.configured&&!githubQuery.data?.unusable);
+ // Only an empty project's first view depends on GitHub, so only that case waits for its read.
+ const needsGitHub=!!source&&firstView(source,true)!==firstView(source,false);
+ const computedView=source&&(!needsGitHub||!githubQuery.isPending)?firstView(source,githubReady):null;
+ if(!latchedView.current&&computedView)latchedView.current=computedView;
+ const view=selectedView??latchedView.current;
+
  /** Reloads the source on screen. A refusal replaces it; any other failure calls `report`, if given. Resolves false when it failed. */
- const refresh=async(report?:(failure:unknown)=>void)=>{try{const next=await request<Source>(path(orgId,projectId));setSource(next);setView(current=>current??firstView(next,githubReady));setError('');setRefused(false);return true}catch(e){if(isAccessRefusal(e)){setSource(null);setError(userMessage(e));setRefused(true)}else report?.(e);return false}};
- useEffect(()=>{const control=new AbortController();const {signal}=control;
-  // The project's GitHub read decides only the first view, and fills the GitHub view's cache. A failed read counts as GitHub not set up.
-  const github=loadGitHubProject(orgId,projectId,signal).then(data=>{rememberSettings(settingsKey('github',orgId,projectId),data);return data.configured&&!data.unusable},()=>false);
-  void github.then(ready=>{if(!control.signal.aborted)setGitHubReady(ready)});
-  // Only an empty project's first view depends on GitHub, so only that case waits for its read.
-  request<Source>(path(orgId,projectId),{signal}).then(next=>firstView(next,true)===firstView(next,false)?{next,first:firstView(next,false)}:github.then(ready=>({next,first:firstView(next,ready)}))).then(({next,first})=>{if(control.signal.aborted)return;setSource(next);setView(first)}).catch(e=>{if(!control.signal.aborted){setError(userMessage(e));setRefused(isAccessRefusal(e))}});return()=>control.abort()},[orgId,projectId]);
- if(error)return <div className="grid gap-3"><p role="alert" className="text-sm text-destructive">{error}</p>{!refused&&<Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>{setError('');void refresh(failure=>setError(userMessage(failure)))}}>Try again</Button>}</div>;
+ const refresh=async(report?:(failure:unknown)=>void)=>{
+  try{
+   const next=await request<Source>(path(orgId,projectId));
+   if(mounted.current){
+    queryClient.setQueryData(sourceKey,next);
+    setError('');
+    setRefused(false);
+   }
+   return true;
+  }catch(e){
+   if(mounted.current){
+    if(isAccessRefusal(e)){
+     queryClient.removeQueries({queryKey:sourceKey,exact:true});
+     setError(userMessage(e));
+     setRefused(true);
+    }else report?.(e);
+   }
+   return false;
+  }
+ };
+
+ if(error)return <div className="grid gap-3"><p role="alert" className="text-sm text-destructive">{error}</p>{!refused&&<Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>{setError('');void sourceQuery.refetch();}}>Try again</Button>}</div>;
  if(!source||!view)return <LoadingPulse label="Loading source…" />;
  const active=source.provider;
  // An installation without Built-in Git has one provider, so it offers no choice.
@@ -65,7 +143,7 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  // One warning per save: the source's only when the GitHub reload did not already warn.
  const content=view==='github'?<GitHubProject orgId={orgId} projectId={projectId} canConnect={canAdminister} initialRepositories={source.provider==='github'?source.repositories:undefined} onSaved={github=>refresh(async failure=>{if(await github)reloadWarning('source settings','source:reload',failure)})}/>:<OurGit org={orgId} project={projectId} source={canAdminister?source:{...source,exportAvailable:false,exports:[]}} githubReady={githubReady} canAdminister={canAdminister} refresh={refresh}/>;
  if(!choice)return content;
- return <Tabs value={view} onValueChange={value=>setView(value as Provider)} className="gap-5">
+ return <Tabs value={view} onValueChange={value=>setSelectedView(value as Provider)} className="gap-5">
   <TabsList variant="option" aria-label="Source provider" className="grid-cols-1 sm:grid-cols-2">
    {(['github','our_git'] as const).map(value=><TabsTrigger key={value} value={value}>
     <span className="flex w-full min-w-0 items-center gap-2"><span className="truncate">{providerLabel[value]}</span>{inUse(value)&&<Badge variant="outline">In use</Badge>}</span>
@@ -78,17 +156,28 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
 }
 
 function OurGit({org,project,source:data,githubReady,canAdminister,refresh}:{org:string;project:string;source:Source;githubReady:boolean;canAdminister:boolean;refresh:(report?:(failure:unknown)=>void)=>Promise<boolean>}) {
+ const {session}=useAuth();
+ const queryClient=useQueryClient();
+ const availableKey=useMemo(()=>settingsQueryKey(org,project,session.user.id,'source-our-git-available'),[org,project,session.user.id]);
  const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<'create'|'import'|null>(null);
  const [name,setName]=useState('');const [branch,setBranch]=useState('main');const [token,setToken]=useState('');const [operation,setOperation]=useState(()=>crypto.randomUUID());
  const [hostKind,setHostKind]=useState<ExportKind>('github');const [remote,setRemote]=useState('');const [keepUpdated,setKeepUpdated]=useState(true);
- const [available,setAvailable]=useState<string[]|null>(null);const [listError,setListError]=useState('');
  const [editing,setEditing]=useState(false);const errorId=useId();
  // A retried enrollment of the same repository and branch keeps its operation identity.
  const operations=useRef(new Map<string,string>());
  const enrollment=!!data.ourGitAvailable&&!!data.ourGitEnrollmentAvailable;
- useEffect(()=>{if(!enrollment)return;const control=new AbortController();
-  request<Available>(path(org,project)+'/our-git/available',{signal:control.signal}).then(r=>setAvailable(r.repositories.map(x=>x.fullName))).catch(e=>{if(!control.signal.aborted)setListError(userMessage(e))});
-  return()=>control.abort()},[org,project,enrollment]);
+ const availableQuery=useQuery<string[]>({
+  queryKey:availableKey,
+  enabled:enrollment,
+  staleTime:60_000,
+  retry:false,
+  queryFn:async({signal})=>{
+   const result=await request<Available>(path(org,project)+'/our-git/available',{signal});
+   return result.repositories.map(item=>item.fullName);
+  },
+ });
+ const available=availableQuery.data??null;
+ const listError=enrollment&&!availableQuery.isFetching&&availableQuery.error&&!availableQuery.data?userMessage(availableQuery.error):'';
  async function act(run:()=>Promise<void>,id?:string){setBusy(true);setError('');setNotice('');try{await runAction(run,{toastId:id,onFormError:setError})}finally{setBusy(false)}}
  const selectionPath=path(org,project)+'/our-git/selection';
  async function choose(repositoryId:string){
@@ -98,6 +187,7 @@ function OurGit({org,project,source:data,githubReady,canAdminister,refresh}:{org
  }
  async function enroll(fullName:string,baseBranch:string,operationId:string){
   const result=await request<{repositoryId:string}>(path(org,project)+'/our-git/installation',{method:'POST',body:JSON.stringify({operationId,fullName,baseBranch})});
+  void queryClient.invalidateQueries({queryKey:availableKey});
   return result.repositoryId;
  }
  async function save(chosen:PickedRepository[]){
@@ -119,7 +209,7 @@ function OurGit({org,project,source:data,githubReady,canAdminister,refresh}:{org
   setEditing(false);
  }
  async function createRepository(input:Creation){
-  try{const result=await request<{repositoryId:string}>(path(org,project)+'/our-git/create',{method:'POST',body:JSON.stringify(input)});await choose(result.repositoryId);setForm(null);setOperation(crypto.randomUUID());setNotice('Repository created.');}
+  try{const result=await request<{repositoryId:string}>(path(org,project)+'/our-git/create',{method:'POST',body:JSON.stringify(input)});void queryClient.invalidateQueries({queryKey:availableKey});await choose(result.repositoryId);setForm(null);setOperation(crypto.randomUUID());setNotice('Repository created.');}
   catch(error){await refresh();throw error;}
  }
  // The copy succeeds even when keeping the other host updated fails; that failure shows after the repository is connected.
@@ -128,6 +218,7 @@ function OurGit({org,project,source:data,githubReady,canAdminister,refresh}:{org
   let repositoryId:string;
   try{repositoryId=(await request<{repositoryId:string}>(path(org,project)+'/our-git/create',{method:'POST',body:JSON.stringify({operationId:operation,name,baseBranch:branch,from})})).repositoryId}
   catch(error){await refresh();throw error;}
+  void queryClient.invalidateQueries({queryKey:availableKey});
   let exportError='';
   if(data.exportAvailable&&keepUpdated){try{await request(path(org,project)+'/our-git/repositories/'+repositoryId+'/export',{method:'PUT',body:JSON.stringify(from)})}catch(e){exportError=userMessage(e)}}
   await choose(repositoryId);setToken('');setRemote('');setForm(null);setOperation(crypto.randomUUID());setNotice('Repository imported.');
@@ -140,9 +231,9 @@ function OurGit({org,project,source:data,githubReady,canAdminister,refresh}:{org
  // Connected repositories (by name, with the branch they were connected on) and the rest the installation can see.
  const names=[...new Set([...data.ourGitRepositories.map(repo=>repo.fullName),...(available??[])])].sort();
  const choices=names.map(fullName=>({key:fullName,fullName,defaultBranch:current.find(repo=>repo.fullName===fullName)?.defaultBranch??data.ourGitRepositories.find(repo=>repo.fullName===fullName)?.baseBranch??'main'}));
- const loading=enrollment&&available===null&&!listError;
+ const loading=enrollment&&(availableQuery.isLoading||(!availableQuery.data&&availableQuery.isFetching));
  return <div className="grid gap-4" aria-busy={busy}>{error&&!form&&<p role="alert" className="text-sm text-destructive">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}
-  {listError&&<div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{listError}</p><Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>{setListError('');void request<Available>(path(org,project)+'/our-git/available').then(result=>setAvailable(result.repositories.map(item=>item.fullName))).catch(failure=>setListError(userMessage(failure)))}}>Try again</Button></div>}
+  {listError&&<div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{listError}</p><Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>void availableQuery.refetch()}>Try again</Button></div>}
   <SettingsSection label="Repositories" className="[&>div:first-child]:flex-wrap" actions={<>
    {!form&&!editing&&!loading&&(choices.length>0||current.length>0)&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>{setError('');setEditing(true)}}>Select repositories</Button>}
    {!editing&&data.ourGitCreationAvailable&&<>
