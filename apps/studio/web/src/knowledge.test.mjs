@@ -143,3 +143,9 @@ test("a document names the threads it came from, with how each contributed", () 
   ]);
   assert.deepEqual(documentThreads(undefined), []);
 });
+
+test("knowledge list and document queries keep a 30s-60s stale window", async () => {
+  const { KNOWLEDGE_LIST_STALE_TIME_MS, KNOWLEDGE_DOCUMENT_STALE_TIME_MS } = await import("./knowledge.mjs");
+  assert.ok(KNOWLEDGE_LIST_STALE_TIME_MS >= 30_000 && KNOWLEDGE_LIST_STALE_TIME_MS <= 60_000);
+  assert.ok(KNOWLEDGE_DOCUMENT_STALE_TIME_MS >= 30_000 && KNOWLEDGE_DOCUMENT_STALE_TIME_MS <= 60_000);
+});

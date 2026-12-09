@@ -45,8 +45,8 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
         // Keep the draft until the canonical response updates its fallback value.
         try {
           const updated = await request<DocumentView>(url);
-          if (alive.current) onSaved(updated);
-          if (latest.current.title.trim() === payload.title && latest.current.content === payload.content) { clearTitle(); clearContent(); }
+          onSaved(updated);
+          if (alive.current && latest.current.title.trim() === payload.title && latest.current.content === payload.content) { clearTitle(); clearContent(); }
         } catch (failure) { if (alive.current) toast.warning("Changes saved, but the latest document could not be loaded. Refresh to see its activity.", { id: "knowledge:reload", description: userMessage(failure) }); }
       }
     } catch (failure) { if (alive.current) setError(userMessage(failure)); }

@@ -207,3 +207,6 @@ export function reasonItems(reason) {
   }
   return items;
 }
+
+export const KNOWLEDGE_LIST_STALE_TIME_MS = 30_000;
+export const KNOWLEDGE_DOCUMENT_STALE_TIME_MS = 60_000;
