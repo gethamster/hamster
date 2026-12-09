@@ -44,6 +44,7 @@ pub(crate) use changes::{
     submit_as_member, submit_thread_head, thread_changes,
 };
 pub(crate) use project_source::{ProjectSource, project_sources, project_sources_in};
+mod first_run;
 mod status;
 mod submissions;
 pub(crate) use bindings::{
@@ -62,6 +63,7 @@ use axum::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/organizations/{org}/projects/{project}/first-run", get(first_run::get))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes", get(changes::list_http))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}", get(changes::detail_http))
         .route("/api/v1/admin/organizations/{org}/releases/changes/{id}/project", get(changes::project_of))

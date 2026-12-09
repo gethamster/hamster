@@ -29,7 +29,7 @@ export function resolveInitialRouteChunk(loc = typeof window !== "undefined" ? w
   if (rawParams.get("document") !== null) return "shared-document";
 
   const hash = effectiveHash(loc);
-  if (!hash) return null;
+  if (!hash || hash === "#") return "system";
   if (RELEASES_HASH.test(hash)) return "releases";
   if (SETTINGS_HASH.test(hash)) return "settings";
   if (isSignalsHash(hash)) return "signals";
