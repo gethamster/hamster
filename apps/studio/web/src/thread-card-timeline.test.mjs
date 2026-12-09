@@ -45,11 +45,12 @@ test("the full page unfolds the server's folded runs, so Studio's timeline folds
   assert.deepEqual(told(cardTimeline(read, [])).map(([, , text]) => text), ["Person 1 was added", "Person 2 was added", "Person 3 was added", "Person 4 was added"]);
 });
 
-test("a read holding only the newest entries says older ones exist; a thin thread tells almost nothing", () => {
+test("a read holding only the newest entries says older ones exist; a just-started thread tells where it started", () => {
   assert.equal(cardTimeline({ threadId: "t", earlier: "2026-12-02T09:00:00Z", conversation: [] }, []).earlier, true);
   const thin = card("thread-working");
   const timeline = cardTimeline(thin.read, thin.media.images);
-  assert.deepEqual([timeline.earlier, timeline.messages.length, timeline.events.length, timeline.media.length], [false, 0, 0, 0]);
+  assert.deepEqual([timeline.earlier, timeline.messages.length, timeline.media.length], [false, 0, 0]);
+  assert.deepEqual(timeline.events.map(({ event }) => event.text), ["Started from Lena Okafor's conversation with Chief", "Delivery sandbox started"]);
 });
 
 test("media the card has no inline copy of, and live views, stay out of the page", () => {
