@@ -53,6 +53,9 @@ pub enum Input {
     },
     Search {
         query: String,
+        /// Only search files whose path starts with this folder or prefix.
+        #[serde(default)]
+        prefix: Option<String>,
     },
     Move {
         #[schemars(with = "String")]
@@ -89,7 +92,7 @@ pub fn tool_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
         "action":{"type":"string","enum":["read","list","search","accepted","edit","move","delete","save","checkpoint","reconcile","suspend"]},
         "query":{"type":"string","description":"Required for search; case-insensitive text matched in paths and content."},
-        "prefix":{"type":"string","description":"Optional for list: only files whose path starts with this folder or prefix, for example decisions/."},
+        "prefix":{"type":"string","description":"Optional for list and search: only files whose path starts with this folder or prefix, for example decisions/."},
         "after":{"type":"string","description":"Optional for list: the next value of the previous list page; lists the files after it."},
         "limit":{"type":"integer","minimum":1,"maximum":200,"description":"Optional for list: at most this many files (default 100). A page names total, remaining and next; call list again with after=next until next is null."},
         "paths":{"type":"array","items":{"type":"string"},"description":"For read: only these files, by relative path or file ID (from list or search). Omit only when every file's full content is needed; list returns paths and IDs without content."},
@@ -929,7 +932,7 @@ pub async fn execute(
             page["sandboxId"] = json!(sandbox_id(sandbox.as_ref()));
             Ok(page)
         }
-        Input::Search { query } => {
+        Input::Search { query, prefix } => {
             ensure!(
                 !query.trim().is_empty() && query.len() <= 200,
                 "Provide a bounded search query"
@@ -937,6 +940,12 @@ pub async fn execute(
             let needle = query.to_lowercase();
             let mut matches = Vec::new();
             for file in &copy.files {
+                if prefix
+                    .as_ref()
+                    .is_some_and(|prefix| !file.path.starts_with(prefix))
+                {
+                    continue;
+                }
                 let bytes = sandbox
                     .read_binary_file(&file_path(&file.path)?)
                     .await
@@ -1682,6 +1691,36 @@ mod tests {
                 json!({"action":"accepted","applies_to":"reviewer-settings"})
             )
             .is_ok()
+        );
+    }
+    #[test]
+    fn search_accepts_the_advertised_prefix_and_keeps_query_required() {
+        let input = serde_json::from_value::<Input>(json!({
+            "action": "search", "query": "routing", "prefix": "decisions/"
+        }))
+        .unwrap();
+        assert!(
+            matches!(input, Input::Search { query, prefix: Some(prefix) }
+            if query == "routing" && prefix == "decisions/")
+        );
+        assert!(matches!(
+            serde_json::from_value::<Input>(json!({
+                "action": "search", "query": "routing"
+            }))
+            .unwrap(),
+            Input::Search { prefix: None, .. }
+        ));
+        assert!(
+            serde_json::from_value::<Input>(json!({
+                "action": "search", "prefix": "decisions/"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<Input>(json!({
+                "action": "search", "query": "routing", "after": "decisions/a.md"
+            }))
+            .is_err()
         );
     }
     #[test]
