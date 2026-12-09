@@ -2,15 +2,15 @@
 //!
 //! A reasoning model counts its reasoning as output. A call therefore asks for enough
 //! output to hold the reasoning of its level and then the answer or tool call. Chief's level
-//! is the Discovery setting in Settings > Models (or Auto per-turn Jev classification when
-//! unset); a thread's delivery agent uses medium.
+//! is the Discovery setting in Settings > Models (or Auto once-per-session Jev classification
+//! when unset); a thread's delivery agent uses medium.
 use super::catalog::{EFFORTS, Reasoning as Advertised};
 use super::*;
 use crate::chat::ambient::decide::{Answer, Answers, Question};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -18,21 +18,20 @@ use std::{
 const DELIVERY: &str = "medium";
 /// The output a call asks for when neither a setting nor the model names a level.
 const UNSTATED: &str = "medium";
-/// Jev choice question key for classifying a Chief turn's reasoning effort.
+/// Jev choice question key for classifying a Chief session's reasoning effort.
 const EFFORT_QUESTION: &str = "effort";
-/// Maximum user turn characters sent to Jev so large pastes stay within the latency budget.
-const TURN_MAX_CHARS: usize = 4_000;
-/// End-to-end latency budget for a Jev turn classification call.
+/// Maximum opening user prompt characters sent to Jev so large pastes stay within the latency
+/// budget.
+const PROMPT_MAX_CHARS: usize = 4_000;
+/// End-to-end latency budget for a Jev session classification call.
 const JEV_TIMEOUT: Duration = Duration::from_millis(2_500);
-/// How long a classified turn tier stays cached for `(conversation_id, operation_id)`.
-const TURN_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
-/// How long an unconfigured/failed/timed-out classification stays cached so later steps of the
-/// same multi-step turn do not stall again.
-const TURN_CACHE_FALLBACK_TTL: Duration = Duration::from_secs(60);
-/// Maximum number of `(conversation_id, operation_id)` entries kept in the in-memory cache.
-const TURN_CACHE_MAX_ENTRIES: usize = 1_024;
+/// How long a classified session tier (or fallback) stays cached for `conversation_id`.
+const SESSION_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Maximum number of `conversation_id` entries kept in the in-memory session cache.
+const SESSION_CACHE_MAX_ENTRIES: usize = 4_096;
 
-/// Adaptive reasoning tier chosen for a Chief turn when Settings leaves Discovery effort unset.
+/// Adaptive reasoning tier chosen once for a Chief session when Settings leaves Discovery effort
+/// unset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AutoEffort {
     Low,
@@ -50,15 +49,6 @@ impl AutoEffort {
     }
 }
 
-/// The active user turn recorded in `backend_operations` for a Chief conversation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Turn {
-    pub operation_id: String,
-    pub text: String,
-}
-
-type TurnCacheKey = (Uuid, String);
-
 #[derive(Clone, Copy, Debug)]
 struct CacheEntry {
     tier: Option<AutoEffort>,
@@ -66,19 +56,50 @@ struct CacheEntry {
     expires_at: Instant,
 }
 
-/// Bounded TTL cache mapping `(conversation_id, operation_id)` to the resolved Jev tier so
-/// Jev is called at most once per user turn across all LLM steps of that turn.
-pub(crate) struct TurnEffortCache {
-    entries: Mutex<HashMap<TurnCacheKey, CacheEntry>>,
+struct InflightEntry {
+    lock: Arc<tokio::sync::Mutex<()>>,
+    waiters: usize,
+}
+
+/// Bounded TTL cache mapping `conversation_id` to the resolved Jev tier, with per-session
+/// single-flight deduplication so Jev is called at most once per Chief conversation.
+pub(crate) struct SessionEffortCache {
+    entries: Mutex<HashMap<Uuid, CacheEntry>>,
+    inflight: Mutex<HashMap<Uuid, InflightEntry>>,
     max_entries: usize,
     hit_ttl: Duration,
     fallback_ttl: Duration,
 }
 
-impl TurnEffortCache {
+struct InflightGuard<'a> {
+    cache: &'a SessionEffortCache,
+    conversation_id: Uuid,
+    lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        let mut inflight = self
+            .cache
+            .inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = inflight.get_mut(&self.conversation_id)
+            && Arc::ptr_eq(&entry.lock, &self.lock)
+        {
+            entry.waiters = entry.waiters.saturating_sub(1);
+            if entry.waiters == 0 {
+                inflight.remove(&self.conversation_id);
+            }
+        }
+    }
+}
+
+impl SessionEffortCache {
     pub(crate) fn new(max_entries: usize, hit_ttl: Duration, fallback_ttl: Duration) -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
+            inflight: Mutex::new(HashMap::new()),
             max_entries: max_entries.max(1),
             hit_ttl,
             fallback_ttl,
@@ -86,29 +107,30 @@ impl TurnEffortCache {
     }
 
     /// Returns `Some(tier)` on a live cache hit, or `None` on a miss / expired entry.
-    pub(crate) fn get(&self, key: &TurnCacheKey) -> Option<Option<AutoEffort>> {
+    pub(crate) fn get(&self, conversation_id: Uuid) -> Option<Option<AutoEffort>> {
         let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        if let Some(entry) = map.get(key) {
+        if let Some(entry) = map.get(&conversation_id) {
             if now < entry.expires_at {
                 return Some(entry.tier);
             }
-            map.remove(key);
+            map.remove(&conversation_id);
         }
         None
     }
 
-    /// Stores `tier` for `key`, pruning expired entries and evicting the oldest entry if full.
-    pub(crate) fn insert(&self, key: TurnCacheKey, tier: Option<AutoEffort>) {
+    /// Stores `tier` for `conversation_id`, pruning expired entries and evicting the oldest entry
+    /// if full.
+    pub(crate) fn insert(&self, conversation_id: Uuid, tier: Option<AutoEffort>) {
         let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        if !map.contains_key(&key) && map.len() >= self.max_entries {
+        if !map.contains_key(&conversation_id) && map.len() >= self.max_entries {
             map.retain(|_, entry| now < entry.expires_at);
             if map.len() >= self.max_entries
                 && let Some(oldest_key) = map
                     .iter()
                     .min_by_key(|(_, entry)| entry.inserted_at)
-                    .map(|(k, _)| k.clone())
+                    .map(|(k, _)| *k)
             {
                 map.remove(&oldest_key);
             }
@@ -119,13 +141,32 @@ impl TurnEffortCache {
             self.fallback_ttl
         };
         map.insert(
-            key,
+            conversation_id,
             CacheEntry {
                 tier,
                 inserted_at: now,
                 expires_at: now + ttl,
             },
         );
+    }
+
+    fn acquire_inflight(&self, conversation_id: Uuid) -> InflightGuard<'_> {
+        let lock = {
+            let mut inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = inflight
+                .entry(conversation_id)
+                .or_insert_with(|| InflightEntry {
+                    lock: Arc::new(tokio::sync::Mutex::new(())),
+                    waiters: 0,
+                });
+            entry.waiters += 1;
+            entry.lock.clone()
+        };
+        InflightGuard {
+            cache: self,
+            conversation_id,
+            lock,
+        }
     }
 
     #[cfg(test)]
@@ -138,20 +179,17 @@ impl TurnEffortCache {
 
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.entries
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len()
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 }
 
-fn turn_cache() -> &'static TurnEffortCache {
-    static CACHE: OnceLock<TurnEffortCache> = OnceLock::new();
+fn session_cache() -> &'static SessionEffortCache {
+    static CACHE: OnceLock<SessionEffortCache> = OnceLock::new();
     CACHE.get_or_init(|| {
-        TurnEffortCache::new(
-            TURN_CACHE_MAX_ENTRIES,
-            TURN_CACHE_TTL,
-            TURN_CACHE_FALLBACK_TTL,
+        SessionEffortCache::new(
+            SESSION_CACHE_MAX_ENTRIES,
+            SESSION_CACHE_TTL,
+            SESSION_CACHE_TTL,
         )
     })
 }
@@ -166,12 +204,14 @@ fn test_classifier_slot() -> &'static Mutex<Option<TestClassifier>> {
 }
 
 /// Installs (or clears when `None`) a deterministic Jev classifier for tests and clears the
-/// shared turn cache so tests run without a live model broker.
+/// shared session cache so tests run without a live model broker.
 #[cfg(test)]
 pub(crate) fn set_classifier_for_test(
-    classifier: Option<impl Fn(&str, &[Question]) -> Result<Answers, String> + Send + Sync + 'static>,
+    classifier: Option<
+        impl Fn(&str, &[Question]) -> Result<Answers, String> + Send + Sync + 'static,
+    >,
 ) {
-    turn_cache().clear();
+    session_cache().clear();
     let mut slot = test_classifier_slot()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -269,6 +309,32 @@ pub(crate) fn resolve_with_tier(
     applied(auto.as_deref(), advertised)
 }
 
+/// Resolves reasoning effort for a call, invoking `classify` only when `work` is `"discovery"`,
+/// no explicit Settings override is saved, the model supports Auto, and `conversation_id` is
+/// present.
+pub(crate) async fn resolve_for_call<F, Fut>(
+    work: &str,
+    saved: Option<String>,
+    advertised: &Advertised,
+    conversation_id: Option<Uuid>,
+    classify: F,
+) -> AppResult<Applied>
+where
+    F: FnOnce(Uuid) -> Fut,
+    Fut: Future<Output = AppResult<Option<AutoEffort>>>,
+{
+    let auto_tier = if work == "discovery"
+        && saved.is_none()
+        && supports_auto(advertised)
+        && let Some(conversation_id) = conversation_id
+    {
+        classify(conversation_id).await?
+    } else {
+        None
+    };
+    Ok(resolve_with_tier(work, saved, auto_tier, advertised))
+}
+
 /// Groups Chief's live capability names by namespace prefix so Jev sees a concise, accurate
 /// summary of what Chief can actually do without a stale hardcoded list.
 pub(crate) fn format_capabilities(capabilities: &[String]) -> String {
@@ -301,33 +367,34 @@ pub(crate) fn format_capabilities(capabilities: &[String]) -> String {
         .join("\n")
 }
 
-/// Builds the state text sent to Jev for Chief turn effort classification, grounded in Chief's
-/// actual capability catalog.
-pub(crate) fn classification_state(turn_text: &str, capabilities: &[String]) -> String {
-    let turn = truncate_chars(turn_text.trim(), TURN_MAX_CHARS);
+/// Builds the state text sent to Jev for once-per-session Chief effort classification, grounded
+/// in Chief's actual capability catalog.
+pub(crate) fn classification_state(prompt_text: &str, capabilities: &[String]) -> String {
+    let prompt = truncate_chars(prompt_text.trim(), PROMPT_MAX_CHARS);
     let caps = format_capabilities(capabilities);
     if caps.is_empty() {
         format!(
-            "Chief is the project's Discovery assistant. Classify how much reasoning effort Chief needs for this user message based on how many capability and tool steps Chief is likely to take.\n\n\
+            "Chief is the project's Discovery assistant. Classify how much reasoning effort Chief needs for this session based on its opening user message and how many capability and tool steps Chief is likely to take.\n\n\
              User message:\n\
-             {turn}"
+             {prompt}"
         )
     } else {
         format!(
-            "Chief is the project's Discovery assistant. Classify how much reasoning effort Chief needs for this user message based on how many capability and tool steps Chief is likely to take.\n\n\
+            "Chief is the project's Discovery assistant. Classify how much reasoning effort Chief needs for this session based on its opening user message and how many capability and tool steps Chief is likely to take.\n\n\
              Chief's available capabilities:\n\
              {caps}\n\n\
              User message:\n\
-             {turn}"
+             {prompt}"
         )
     }
 }
 
-/// Builds the single Jev choice question classifying a Chief turn into `low`, `medium`, or `high`.
+/// Builds the single Jev choice question classifying a Chief session into `low`, `medium`, or
+/// `high`.
 pub(crate) fn classification_questions() -> Vec<Question> {
     vec![Question::Choice {
         key: EFFORT_QUESTION.into(),
-        instructions: "How much reasoning effort does Chief need for this user message, based on how many capabilities and tool steps Chief is likely to need?".into(),
+        instructions: "How much reasoning effort does Chief need for this session, based on how many capabilities and tool steps Chief is likely to need?".into(),
         options: vec![
             (
                 "low".into(),
@@ -369,30 +436,43 @@ pub(crate) fn parse_jev_effort(answers: &Answers) -> Option<AutoEffort> {
     (best.1 > 0.0).then_some(best.0)
 }
 
-/// Classifies `turn` through `ask`, using `cache` keyed by `(conversation_id, turn.operation_id)`
-/// and enforcing `timeout`. Never returns an error: unconfigured/failed/timed-out calls log and
-/// return `None` (safe fallback to model default), and cache `None` briefly so later steps of the
-/// same multi-step turn do not stall again.
-pub(crate) async fn classify_turn_with<F, Fut>(
-    cache: &TurnEffortCache,
+/// Classifies a Chief session once through `ask`, using `cache` keyed by `conversation_id`
+/// with per-session single-flight deduplication and enforcing `timeout`.
+///
+/// On a cache hit, both `load_prompt` and `ask` are skipped completely so subsequent turns do
+/// zero DB queries and zero model calls. Never returns an error from Jev: unconfigured, failed,
+/// or timed-out calls log and return `Ok(None)` (safe fallback to model default), caching `None`
+/// for the session so later turns do not retry Jev.
+pub(crate) async fn classify_session_with<L, LFut, F, Fut>(
+    cache: &SessionEffortCache,
     conversation_id: Uuid,
-    turn: &Turn,
     capabilities: &[String],
     timeout: Duration,
+    load_prompt: L,
     ask: F,
-) -> Option<AutoEffort>
+) -> AppResult<Option<AutoEffort>>
 where
+    L: FnOnce() -> LFut,
+    LFut: Future<Output = AppResult<Option<String>>>,
     F: FnOnce(String, Vec<Question>) -> Fut,
     Fut: Future<Output = Result<Answers, String>>,
 {
-    if turn.text.trim().is_empty() {
-        return None;
+    if let Some(cached) = cache.get(conversation_id) {
+        return Ok(cached);
     }
-    let key = (conversation_id, turn.operation_id.clone());
-    if let Some(cached) = cache.get(&key) {
-        return cached;
+    let inflight = cache.acquire_inflight(conversation_id);
+    let _guard = inflight.lock.lock().await;
+    if let Some(cached) = cache.get(conversation_id) {
+        return Ok(cached);
     }
-    let prompt_state = classification_state(&turn.text, capabilities);
+    let Some(prompt_text) = load_prompt().await? else {
+        return Ok(None);
+    };
+    let prompt_text = prompt_text.trim();
+    if prompt_text.is_empty() {
+        return Ok(None);
+    }
+    let prompt_state = classification_state(prompt_text, capabilities);
     let questions = classification_questions();
     let tier = match tokio::time::timeout(timeout, ask(prompt_state, questions)).await {
         Ok(Ok(answers)) => {
@@ -400,13 +480,11 @@ where
             match parsed {
                 Some(tier) => tracing::debug!(
                     %conversation_id,
-                    operation_id = %turn.operation_id,
                     tier = tier.as_str(),
-                    "chief reasoning effort: classified turn"
+                    "chief reasoning effort: classified session"
                 ),
                 None => tracing::debug!(
                     %conversation_id,
-                    operation_id = %turn.operation_id,
                     "chief reasoning effort: decision model returned no usable tier; using model default"
                 ),
             }
@@ -416,14 +494,12 @@ where
             if error.starts_with("not_configured") {
                 tracing::debug!(
                     %conversation_id,
-                    operation_id = %turn.operation_id,
                     %error,
                     "chief reasoning effort: decision model not configured; using model default"
                 );
             } else {
                 tracing::info!(
                     %conversation_id,
-                    operation_id = %turn.operation_id,
                     %error,
                     "chief reasoning effort: decision model failed; using model default"
                 );
@@ -433,15 +509,14 @@ where
         Err(_) => {
             tracing::info!(
                 %conversation_id,
-                operation_id = %turn.operation_id,
                 timeout_ms = timeout.as_millis() as u64,
                 "chief reasoning effort: decision model timed out; using model default"
             );
             None
         }
     };
-    cache.insert(key, tier);
-    tier
+    cache.insert(conversation_id, tier);
+    Ok(tier)
 }
 
 /// Builds the model-broker decision attribution payload using only broker-permitted tags
@@ -457,14 +532,14 @@ pub(crate) fn decision_attribution(org: Uuid, project: Option<Uuid>) -> Value {
     attribution
 }
 
-/// Classifies `turn` for Chief using the instance's configured Decisions model (Jev) with
-/// per-turn caching keyed by `(conversation_id, turn.operation_id)`.
-pub(crate) async fn classify_turn(
+/// Classifies a Chief session once using the instance's configured Decisions model (Jev) with
+/// session caching keyed by `conversation_id`. On a cache hit, neither `backend_operations` nor
+/// Jev is queried.
+pub(crate) async fn classify_session(
     state: &AppState,
     context: &ExecutionContext,
     conversation_id: Uuid,
-    turn: &Turn,
-) -> Option<AutoEffort> {
+) -> AppResult<Option<AutoEffort>> {
     let fallback_caps;
     let capabilities: &[String] = if context.capabilities.is_empty() {
         fallback_caps = crate::intelligence::discovery_capabilities();
@@ -473,15 +548,19 @@ pub(crate) async fn classify_turn(
         &context.capabilities
     };
     let attribution = decision_attribution(context.organization_id, context.project_id);
-    let pool = state.pool.clone();
+    let prompt_pool = state.pool.clone();
+    let jev_pool = state.pool.clone();
     let org = context.organization_id;
     let project = context.project_id;
-    classify_turn_with(
-        turn_cache(),
+    classify_session_with(
+        session_cache(),
         conversation_id,
-        turn,
         capabilities,
         JEV_TIMEOUT,
+        move || async move {
+            let mut conn = prompt_pool.acquire().await?;
+            opening_prompt(&mut conn, org, conversation_id).await
+        },
         move |prompt_state, questions| async move {
             #[cfg(test)]
             {
@@ -496,7 +575,7 @@ pub(crate) async fn classify_turn(
                 }
             }
             crate::chat::ambient::ask_decision_model(
-                &pool,
+                &jev_pool,
                 org,
                 project,
                 &prompt_state,
@@ -543,35 +622,29 @@ pub(crate) async fn saved(
         .bind(tenant()?).bind(actor).bind(personal).fetch_optional(conn).await?)
 }
 
-/// The latest dispatched or completed user turn `(operation_id, text)` recorded for
-/// `conversation` in `org`. Excludes `pending` (queued follow-up) and `rejected` rows so a
-/// queued message cannot alter an in-flight turn's reasoning effort mid-turn.
-pub(crate) async fn latest_turn(
+/// The opening dispatched or completed user message recorded for `conversation` in `org`.
+/// Excludes `pending` (queued follow-up), `rejected`, and blank rows.
+pub(crate) async fn opening_prompt(
     conn: &mut sqlx::PgConnection,
     org: Uuid,
     conversation: Uuid,
-) -> AppResult<Option<Turn>> {
-    let row = sqlx::query(
-        "SELECT operation_id, request->>'text' AS text \
+) -> AppResult<Option<String>> {
+    let text: Option<String> = sqlx::query_scalar(
+        "SELECT request->>'text' AS text \
          FROM backend_operations \
          WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' \
            AND state IN ('dispatching', 'unknown', 'complete') \
-         ORDER BY updated_at DESC, operation_id DESC \
+           AND NULLIF(BTRIM(request->>'text'), '') IS NOT NULL \
+         ORDER BY updated_at ASC, operation_id ASC \
          LIMIT 1",
     )
     .bind(org)
     .bind(conversation)
     .fetch_optional(conn)
     .await?;
-    Ok(row.and_then(|row| {
-        let operation_id: String = row.get("operation_id");
-        let text: Option<String> = row.get("text");
-        let text = text?.trim().to_owned();
-        if text.is_empty() {
-            None
-        } else {
-            Some(Turn { operation_id, text })
-        }
+    Ok(text.and_then(|text| {
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
     }))
 }
 
@@ -870,112 +943,269 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn caches_jev_tier_per_conversation_and_operation_id() {
-        let cache = TurnEffortCache::new(16, Duration::from_secs(60), Duration::from_secs(30));
+    async fn caches_jev_tier_once_per_session_and_skips_prompt_load_on_later_turns() {
+        let cache = SessionEffortCache::new(16, Duration::from_secs(60), Duration::from_secs(60));
         let conv_a = Uuid::new_v4();
         let conv_b = Uuid::new_v4();
         let caps = crate::intelligence::discovery_capabilities();
-        let calls = Arc::new(AtomicUsize::new(0));
+        let jev_calls = Arc::new(AtomicUsize::new(0));
+        let prompt_loads = Arc::new(AtomicUsize::new(0));
 
-        let turn_1 = Turn {
-            operation_id: "op-1".into(),
-            text: "List open threads".into(),
-        };
-
-        // Step 1 of turn 1 calls Jev once.
-        let calls_ref = calls.clone();
-        let first = classify_turn_with(
+        // Turn 1 of conv_a loads the opening prompt and calls Jev once.
+        let jc = jev_calls.clone();
+        let pl = prompt_loads.clone();
+        let turn_1 = classify_session_with(
             &cache,
             conv_a,
-            &turn_1,
             &caps,
             Duration::from_secs(1),
+            move || {
+                pl.fetch_add(1, Ordering::SeqCst);
+                async { Ok(Some("List open threads".into())) }
+            },
             move |_state, _q| {
-                calls_ref.fetch_add(1, Ordering::SeqCst);
+                jc.fetch_add(1, Ordering::SeqCst);
                 async { Ok(choice_answers(0.9, 0.08, 0.02)) }
             },
         )
-        .await;
-        assert_eq!(first, Some(AutoEffort::Low));
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        .await
+        .unwrap();
+        assert_eq!(turn_1, Some(AutoEffort::Low));
+        assert_eq!(jev_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(prompt_loads.load(Ordering::SeqCst), 1);
 
-        // Steps 2 & 3 of the same turn hit the cache and never invoke Jev again.
-        for _ in 0..2 {
-            let calls_ref = calls.clone();
-            let cached = classify_turn_with(
+        // Turns 2, 3, ... with new prompts on the same conversation reuse the session's effort
+        // and invoke neither prompt_load (0 DB queries) nor Jev (0 model calls).
+        for next_prompt in [
+            "Investigate the auth race condition across Studio and Signals",
+            "Design a zero-downtime migration plan for the entire database",
+            "thanks!",
+        ] {
+            let jc = jev_calls.clone();
+            let pl = prompt_loads.clone();
+            let prompt = next_prompt.to_owned();
+            let cached = classify_session_with(
                 &cache,
                 conv_a,
-                &turn_1,
                 &caps,
                 Duration::from_secs(1),
+                move || {
+                    pl.fetch_add(1, Ordering::SeqCst);
+                    async move { Ok(Some(prompt)) }
+                },
                 move |_state, _q| {
-                    calls_ref.fetch_add(1, Ordering::SeqCst);
+                    jc.fetch_add(1, Ordering::SeqCst);
                     async { Ok(choice_answers(0.0, 0.0, 1.0)) }
                 },
             )
-            .await;
+            .await
+            .unwrap();
             assert_eq!(cached, Some(AutoEffort::Low));
         }
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(jev_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(prompt_loads.load(Ordering::SeqCst), 1);
 
-        // A new operation_id on the same conversation re-evaluates Jev.
-        let turn_2 = Turn {
-            operation_id: "op-2".into(),
-            text: "Investigate the auth race condition across Studio and Signals".into(),
-        };
-        let calls_ref = calls.clone();
-        let second = classify_turn_with(
+        // A different conversation gets its own independent once-per-session classification.
+        let jc = jev_calls.clone();
+        let pl = prompt_loads.clone();
+        let other_conv = classify_session_with(
             &cache,
-            conv_a,
-            &turn_2,
+            conv_b,
             &caps,
             Duration::from_secs(1),
+            move || {
+                pl.fetch_add(1, Ordering::SeqCst);
+                async { Ok(Some("Investigate the checkout 500s in Signals".into())) }
+            },
             move |_state, _q| {
-                calls_ref.fetch_add(1, Ordering::SeqCst);
+                jc.fetch_add(1, Ordering::SeqCst);
                 async { Ok(choice_answers(0.05, 0.15, 0.80)) }
             },
         )
-        .await;
-        assert_eq!(second, Some(AutoEffort::High));
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-
-        // A different conversation with the same operation_id gets its own cache entry.
-        let calls_ref = calls.clone();
-        let other_conv = classify_turn_with(
-            &cache,
-            conv_b,
-            &turn_1,
-            &caps,
-            Duration::from_secs(1),
-            move |_state, _q| {
-                calls_ref.fetch_add(1, Ordering::SeqCst);
-                async { Ok(choice_answers(0.10, 0.80, 0.10)) }
-            },
-        )
-        .await;
-        assert_eq!(other_conv, Some(AutoEffort::Medium));
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        .await
+        .unwrap();
+        assert_eq!(other_conv, Some(AutoEffort::High));
+        assert_eq!(jev_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(prompt_loads.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
-    async fn timeout_and_unconfigured_jev_fall_back_safely_and_cache_per_turn() {
-        let cache = TurnEffortCache::new(8, Duration::from_secs(60), Duration::from_secs(30));
+    async fn concurrent_requests_for_same_session_call_jev_only_once() {
+        let cache = Arc::new(SessionEffortCache::new(
+            16,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        ));
         let conv = Uuid::new_v4();
+        let caps = Arc::new(crate::intelligence::discovery_capabilities());
+        let jev_calls = Arc::new(AtomicUsize::new(0));
+        let prompt_loads = Arc::new(AtomicUsize::new(0));
+
+        let run = || {
+            let cache = cache.clone();
+            let caps = caps.clone();
+            let jc = jev_calls.clone();
+            let pl = prompt_loads.clone();
+            async move {
+                classify_session_with(
+                    &cache,
+                    conv,
+                    &caps,
+                    Duration::from_secs(1),
+                    move || {
+                        pl.fetch_add(1, Ordering::SeqCst);
+                        async { Ok(Some("Plan the architecture migration".into())) }
+                    },
+                    move |_state, _q| {
+                        jc.fetch_add(1, Ordering::SeqCst);
+                        async {
+                            tokio::time::sleep(Duration::from_millis(30)).await;
+                            Ok(choice_answers(0.05, 0.15, 0.80))
+                        }
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+
+        let (first, second, third) = tokio::join!(run(), run(), run());
+        assert_eq!(first, Some(AutoEffort::High));
+        assert_eq!(second, Some(AutoEffort::High));
+        assert_eq!(third, Some(AutoEffort::High));
+        assert_eq!(jev_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(prompt_loads.load(Ordering::SeqCst), 1);
+        assert!(cache.inflight.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn multithreaded_contention_and_leader_cancellation_leave_no_inflight_leaks() {
+        let cache = Arc::new(SessionEffortCache::new(
+            64,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        ));
+        let caps = Arc::new(crate::intelligence::discovery_capabilities());
+
+        // 1. Heavy multi-threaded contention across many conversations: each conversation calls
+        // Jev once and leaves 0 leaked entries in `cache.inflight`.
+        for _ in 0..32 {
+            let conv = Uuid::new_v4();
+            let jev_calls = Arc::new(AtomicUsize::new(0));
+            let prompt_loads = Arc::new(AtomicUsize::new(0));
+            let barrier = Arc::new(tokio::sync::Barrier::new(8));
+            let mut handles = Vec::with_capacity(8);
+            for _ in 0..8 {
+                let cache = cache.clone();
+                let caps = caps.clone();
+                let jc = jev_calls.clone();
+                let pl = prompt_loads.clone();
+                let barrier = barrier.clone();
+                handles.push(tokio::spawn(async move {
+                    barrier.wait().await;
+                    classify_session_with(
+                        &cache,
+                        conv,
+                        &caps,
+                        Duration::from_secs(1),
+                        move || {
+                            pl.fetch_add(1, Ordering::SeqCst);
+                            async { Ok(Some("Plan the architecture migration".into())) }
+                        },
+                        move |_state, _q| {
+                            jc.fetch_add(1, Ordering::SeqCst);
+                            async {
+                                tokio::time::sleep(Duration::from_millis(5)).await;
+                                Ok(choice_answers(0.05, 0.15, 0.80))
+                            }
+                        },
+                    )
+                    .await
+                    .unwrap()
+                }));
+            }
+            for handle in handles {
+                assert_eq!(handle.await.unwrap(), Some(AutoEffort::High));
+            }
+            assert_eq!(jev_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(prompt_loads.load(Ordering::SeqCst), 1);
+        }
+        assert!(cache.inflight.lock().unwrap().is_empty());
+
+        // 2. Leader cancellation while holding the single-flight lock: follower wakes up,
+        // classifies cleanly, populates the cache, and leaves `cache.inflight` empty.
+        let conv = Uuid::new_v4();
+        let leader_entered = Arc::new(tokio::sync::Notify::new());
+        let leader_entered_tx = leader_entered.clone();
+        let jev_calls = Arc::new(AtomicUsize::new(0));
+
+        let cache_leader = cache.clone();
+        let caps_leader = caps.clone();
+        let jc_leader = jev_calls.clone();
+        let leader = tokio::spawn(async move {
+            classify_session_with(
+                &cache_leader,
+                conv,
+                &caps_leader,
+                Duration::from_secs(5),
+                || async { Ok(Some("Investigate production latency".into())) },
+                move |_state, _q| {
+                    jc_leader.fetch_add(1, Ordering::SeqCst);
+                    leader_entered_tx.notify_one();
+                    async { std::future::pending::<Result<Answers, String>>().await }
+                },
+            )
+            .await
+        });
+
+        // Wait until leader holds the single-flight lock inside `ask`.
+        leader_entered.notified().await;
+
+        let cache_follower = cache.clone();
+        let caps_follower = caps.clone();
+        let jc_follower = jev_calls.clone();
+        let follower = tokio::spawn(async move {
+            classify_session_with(
+                &cache_follower,
+                conv,
+                &caps_follower,
+                Duration::from_secs(1),
+                || async { Ok(Some("Investigate production latency".into())) },
+                move |_state, _q| {
+                    jc_follower.fetch_add(1, Ordering::SeqCst);
+                    async { Ok(choice_answers(0.10, 0.75, 0.15)) }
+                },
+            )
+            .await
+            .unwrap()
+        });
+
+        // Give follower time to queue on the single-flight lock, then cancel leader.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        leader.abort();
+        let _ = leader.await;
+
+        assert_eq!(follower.await.unwrap(), Some(AutoEffort::Medium));
+        assert_eq!(jev_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(cache.get(conv), Some(Some(AutoEffort::Medium)));
+        assert!(cache.inflight.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn timeout_and_error_fallbacks_are_cached_for_the_session() {
+        let cache = SessionEffortCache::new(8, Duration::from_secs(60), Duration::from_secs(60));
         let caps = crate::intelligence::discovery_capabilities();
 
-        // 1. Timeout returns None without stalling and caches None for subsequent steps.
-        let timeout_turn = Turn {
-            operation_id: "op-timeout".into(),
-            text: "Plan the migration".into(),
-        };
+        // 1. Timeout returns None without stalling and caches None for the whole session.
+        let conv_timeout = Uuid::new_v4();
         let timeout_calls = Arc::new(AtomicUsize::new(0));
         let tc = timeout_calls.clone();
-        let timed_out = classify_turn_with(
+        let timed_out = classify_session_with(
             &cache,
-            conv,
-            &timeout_turn,
+            conv_timeout,
             &caps,
             Duration::from_millis(25),
+            || async { Ok(Some("Plan the migration".into())) },
             move |_state, _q| {
                 tc.fetch_add(1, Ordering::SeqCst);
                 async {
@@ -984,68 +1214,195 @@ mod tests {
                 }
             },
         )
-        .await;
+        .await
+        .unwrap();
         assert_eq!(timed_out, None);
         assert_eq!(timeout_calls.load(Ordering::SeqCst), 1);
 
-        // Step 2 of the timed-out turn immediately hits cache without calling Jev again.
-        let tc = timeout_calls.clone();
-        let step_2 = classify_turn_with(
+        // Later turns in the same session hit the cached fallback without calling Jev again.
+        for next_prompt in ["Follow-up question", "Another turn with a different prompt"] {
+            let tc = timeout_calls.clone();
+            let prompt = next_prompt.to_owned();
+            let cached = classify_session_with(
+                &cache,
+                conv_timeout,
+                &caps,
+                Duration::from_millis(25),
+                move || async move { Ok(Some(prompt)) },
+                move |_state, _q| {
+                    tc.fetch_add(1, Ordering::SeqCst);
+                    async { Ok(choice_answers(0.0, 0.0, 1.0)) }
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(cached, None);
+        }
+        assert_eq!(timeout_calls.load(Ordering::SeqCst), 1);
+
+        // 2. `not_configured` / error returns None safely and caches None for the session.
+        let conv_err = Uuid::new_v4();
+        let err_calls = Arc::new(AtomicUsize::new(0));
+        let ec = err_calls.clone();
+        let unconfigured = classify_session_with(
             &cache,
-            conv,
-            &timeout_turn,
+            conv_err,
             &caps,
-            Duration::from_millis(25),
+            Duration::from_secs(1),
+            || async { Ok(Some("Hello Chief".into())) },
             move |_state, _q| {
-                tc.fetch_add(1, Ordering::SeqCst);
+                ec.fetch_add(1, Ordering::SeqCst);
+                async { Err("not_configured: no broker authority".to_owned()) }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(unconfigured, None);
+        assert_eq!(err_calls.load(Ordering::SeqCst), 1);
+
+        let ec = err_calls.clone();
+        let turn_2 = classify_session_with(
+            &cache,
+            conv_err,
+            &caps,
+            Duration::from_secs(1),
+            || async { Ok(Some("Second turn after error".into())) },
+            move |_state, _q| {
+                ec.fetch_add(1, Ordering::SeqCst);
                 async { Ok(choice_answers(0.0, 0.0, 1.0)) }
             },
         )
-        .await;
-        assert_eq!(step_2, None);
-        assert_eq!(timeout_calls.load(Ordering::SeqCst), 1);
+        .await
+        .unwrap();
+        assert_eq!(turn_2, None);
+        assert_eq!(err_calls.load(Ordering::SeqCst), 1);
 
-        // 2. `not_configured` error returns None safely.
-        let unconfigured_turn = Turn {
-            operation_id: "op-unconfigured".into(),
-            text: "Hello Chief".into(),
-        };
-        let unconfigured = classify_turn_with(
-            &cache,
-            conv,
-            &unconfigured_turn,
-            &caps,
-            Duration::from_secs(1),
-            |_state, _q| async { Err("not_configured: no broker authority".to_owned()) },
+        // 3. Missing/empty initial prompt returns None without poisoning the cache.
+        let conv_empty = Uuid::new_v4();
+        let empty_calls = Arc::new(AtomicUsize::new(0));
+        let ec = empty_calls.clone();
+        assert_eq!(
+            classify_session_with(
+                &cache,
+                conv_empty,
+                &caps,
+                Duration::from_secs(1),
+                || async { Ok(None) },
+                move |_state, _q| {
+                    ec.fetch_add(1, Ordering::SeqCst);
+                    async { Ok(choice_answers(0.0, 0.0, 1.0)) }
+                },
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        assert_eq!(empty_calls.load(Ordering::SeqCst), 0);
+        // Once the first prompt arrives, it classifies normally.
+        let ec = empty_calls.clone();
+        assert_eq!(
+            classify_session_with(
+                &cache,
+                conv_empty,
+                &caps,
+                Duration::from_secs(1),
+                || async { Ok(Some("Summarize the open threads".into())) },
+                move |_state, _q| {
+                    ec.fetch_add(1, Ordering::SeqCst);
+                    async { Ok(choice_answers(0.1, 0.8, 0.1)) }
+                },
+            )
+            .await
+            .unwrap(),
+            Some(AutoEffort::Medium)
+        );
+        assert_eq!(empty_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn explicit_override_delivery_and_non_reasoning_models_never_call_jev() {
+        let frontier = model(&EFFORTS, Some("high"));
+        let non_reasoning = Advertised::default();
+        let conv = Uuid::new_v4();
+        let jev_calls = Arc::new(AtomicUsize::new(0));
+
+        // Explicit Settings override wins and makes 0 Jev calls.
+        let jc = jev_calls.clone();
+        let explicit = resolve_for_call(
+            "discovery",
+            Some("low".into()),
+            &frontier,
+            Some(conv),
+            move |_id| {
+                jc.fetch_add(1, Ordering::SeqCst);
+                async { Ok(Some(AutoEffort::High)) }
+            },
         )
-        .await;
-        assert_eq!(unconfigured, None);
+        .await
+        .unwrap();
+        assert_eq!(
+            explicit,
+            Applied {
+                effort: Some("low".into()),
+                max_output_tokens: 12_288,
+            }
+        );
+
+        // Delivery stays fixed at medium and makes 0 Jev calls.
+        let jc = jev_calls.clone();
+        let delivery = resolve_for_call("delivery", None, &frontier, Some(conv), move |_id| {
+            jc.fetch_add(1, Ordering::SeqCst);
+            async { Ok(Some(AutoEffort::High)) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            delivery,
+            Applied {
+                effort: Some("medium".into()),
+                max_output_tokens: 16_384,
+            }
+        );
+
+        // Non-reasoning model (`efforts: []`) gets no effort override and makes 0 Jev calls.
+        let jc = jev_calls.clone();
+        let plain = resolve_for_call("discovery", None, &non_reasoning, Some(conv), move |_id| {
+            jc.fetch_add(1, Ordering::SeqCst);
+            async { Ok(Some(AutoEffort::High)) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            plain,
+            Applied {
+                effort: None,
+                max_output_tokens: 16_384,
+            }
+        );
+
+        assert_eq!(jev_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
-    fn turn_cache_enforces_bounded_size_and_ttl() {
-        let cache = TurnEffortCache::new(2, Duration::from_secs(60), Duration::from_secs(60));
-        let conv = Uuid::new_v4();
-        cache.insert((conv, "op-1".into()), Some(AutoEffort::Low));
-        cache.insert((conv, "op-2".into()), Some(AutoEffort::Medium));
+    fn session_cache_enforces_bounded_size_and_ttl() {
+        let cache = SessionEffortCache::new(2, Duration::from_secs(60), Duration::from_secs(60));
+        let conv_1 = Uuid::new_v4();
+        let conv_2 = Uuid::new_v4();
+        let conv_3 = Uuid::new_v4();
+        cache.insert(conv_1, Some(AutoEffort::Low));
+        cache.insert(conv_2, Some(AutoEffort::Medium));
         assert_eq!(cache.len(), 2);
-        // Inserting a 3rd entry evicts the oldest (`op-1`).
-        cache.insert((conv, "op-3".into()), Some(AutoEffort::High));
+        // Inserting a 3rd entry evicts the oldest (`conv_1`).
+        cache.insert(conv_3, Some(AutoEffort::High));
         assert_eq!(cache.len(), 2);
-        assert_eq!(cache.get(&(conv, "op-1".into())), None);
-        assert_eq!(
-            cache.get(&(conv, "op-2".into())),
-            Some(Some(AutoEffort::Medium))
-        );
-        assert_eq!(
-            cache.get(&(conv, "op-3".into())),
-            Some(Some(AutoEffort::High))
-        );
+        assert_eq!(cache.get(conv_1), None);
+        assert_eq!(cache.get(conv_2), Some(Some(AutoEffort::Medium)));
+        assert_eq!(cache.get(conv_3), Some(Some(AutoEffort::High)));
 
         // Expired entries are dropped on read.
-        let short_ttl = TurnEffortCache::new(4, Duration::ZERO, Duration::ZERO);
-        short_ttl.insert((conv, "op-exp".into()), Some(AutoEffort::Low));
-        assert_eq!(short_ttl.get(&(conv, "op-exp".into())), None);
+        let short_ttl = SessionEffortCache::new(4, Duration::ZERO, Duration::ZERO);
+        short_ttl.insert(conv_1, Some(AutoEffort::Low));
+        assert_eq!(short_ttl.get(conv_1), None);
     }
 
     #[test]
@@ -1065,7 +1422,9 @@ mod tests {
                 map.keys().collect::<Vec<_>>()
             );
             for (k, v) in map {
-                let s = v.as_str().unwrap_or_else(|| panic!("tag {k} must be a string"));
+                let s = v
+                    .as_str()
+                    .unwrap_or_else(|| panic!("tag {k} must be a string"));
                 assert!((1..=512).contains(&s.len()), "tag {k} length out of range");
             }
             assert_eq!(map["organization"], org.to_string());
