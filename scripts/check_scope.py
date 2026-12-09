@@ -189,7 +189,8 @@ def affected(path):
     if (under(path, 'apps/agent/extensions/sandbox-network-profile')
             or under(path, 'apps/agent/extensions/sandbox-placement-policy')):
         jobs.update(('agent_runtime', 'sandbox_access'))
-    elif under(path, 'apps/agent/extensions/model-federation'):
+    elif (under(path, 'apps/agent/extensions/model-federation')
+          or path == 'apps/agent/src/web_research/openrouter_search_fixture.rs'):
         jobs.update(('agent_runtime', 'model_broker'))
     elif under(path, 'apps/agent/extensions/otlp-export'):
         # Studio, the agent and the model broker export their telemetry with this crate.
