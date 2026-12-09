@@ -49,7 +49,15 @@ type Admission={operationId:string;deliveryId:string;text:string;state:string;re
 type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;agentSessionId?:string|null;title?:string;createdAt?:string;events?:any[];streamCursor?:AgentStreamCursor;pendingMessages?:Admission[]};
 export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowserOnly,browserOnlyBusy,active,orgId,projectId,threads,getThreadActivity,onThreadReferencesChange,onOpenThread,onOpenSearch,routeConversationId,onConversationChange,onConversationLoaded}:{firstRun?:FirstRunStatus;connectData:AgentConnectionsData|null;onSourceSaved:()=>void;onBrowserOnly:()=>void;browserOnlyBusy:boolean;active:boolean;orgId:string;projectId:string;threads:ThreadSummary[];getThreadActivity:(id:string)=>ThreadActivityStatus;onThreadReferencesChange:(hasReferences:boolean)=>void;onOpenThread:(id:string)=>void;onOpenSearch:()=>void;routeConversationId?:string|null;onConversationChange?:(id:string|null)=>void;onConversationLoaded?:(conversation:{orgId?:string;projectId?:string|null})=>void}) {
   const { session } = useAuth();
-  const showGuide = active && firstRun && connectData && !firstRun.localAgentConnected && !firstRun.codingSubscription && !connectData?.browserOnlyOrgIds?.includes(orgId);
+  const guideHiddenKey = `studio:first-run:${session.user.id}:${orgId}:hidden`;
+  const [guideHidden, setGuideHidden] = useState(() => {
+    try { return sessionStorage.getItem(guideHiddenKey) === "yes"; } catch { return false; }
+  });
+  const hideGuide = () => {
+    try { sessionStorage.setItem(guideHiddenKey, "yes"); } catch { /* Hide for this mounted visit. */ }
+    setGuideHidden(true);
+  };
+  const showGuide = active && !guideHidden && firstRun && connectData && !firstRun.localAgentConnected && !firstRun.codingSubscription && !connectData?.browserOnlyOrgIds?.includes(orgId);
   // Chief sessions belong to a project: each runs in that project's workspace with its files.
   // Chief opens as a new, empty chat on bare #system; #system&conversation=<id> opens that conversation.
   const [conversationId,setConversationId]=useState<string|null>(()=>routeConversationId??null);
@@ -641,7 +649,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
       <section className="conversation data-empty:justify-center data-empty:pb-16 [&[data-empty]>.messages]:flex-none" aria-label="Chief conversation" data-empty={empty && !showGuide || undefined}>
         <div className="messages data-start:flex data-start:flex-col data-start:justify-center" data-start={start && !showGuide || undefined} ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{const el=event.currentTarget;if(!el.clientHeight)return;followLatest.current=followsAfterScroll(followLatest.current,lastScrollTop.current,el);lastScrollTop.current=el.scrollTop;}}><PageContent width="conversation">
           {empty&&!accessError&&(loadError||catalogError)&&<p role="alert">{loadError||catalogError}</p>}
-          {showGuide && <FirstRunGuide key={`${session.user.id}:${orgId}:${projectId}`} userId={session.user.id} orgId={orgId} projectId={projectId} status={firstRun} connectGuideUrl={connectData?.connectGuideUrl} onSourceSaved={onSourceSaved} onBrowserOnly={onBrowserOnly} busy={browserOnlyBusy} onPlan={() => { setDraft("Help me plan an idea: "); document.getElementById("system-message")?.focus(); }} />}
+          {showGuide && <FirstRunGuide key={`${session.user.id}:${orgId}:${projectId}`} userId={session.user.id} orgId={orgId} projectId={projectId} status={firstRun} onHide={hideGuide} connectGuideUrl={connectData?.connectGuideUrl} onSourceSaved={onSourceSaved} onBrowserOnly={onBrowserOnly} busy={browserOnlyBusy} onPlan={() => { setDraft("Help me plan an idea: "); document.getElementById("system-message")?.focus(); }} />}
           {start&&!showGuide&&<ChiefStart notice={modelNotice} waiting={waitingCount} onShowWaiting={onOpenSearch} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
             composer={<ChatComposer label="Message Chief" value={draft} error={error} disabled={pending} submitLabel="Send message" textareaProps={{id:"system-message",placeholder:"Ask Chief anything…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,onChange:event=>setDraft(event.target.value)}} onSubmit={()=>void send()}/>}/>}
           {threadReferences(orphanThreadAnchors.get(null))}

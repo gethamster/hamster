@@ -937,7 +937,7 @@ function WorkspaceApp() {
               <ThreadScopeContext.Provider value={threadScope(thread.id)}>
               <Suspense fallback={listed && activeNode ? <SeededThreadDetail node={activeNode} summary={listed} nodes={conversations} onOpenThread={openThread} /> : <PageContent fill><LoadingPulse label="Loading thread…" /></PageContent>}>
               <Detail
-                firstRun={firstRun.data} connectGuideUrl={connectData?.connectGuideUrl}
+                firstRun={connectData ? firstRun.data : undefined} connectGuideUrl={connectData?.connectGuideUrl} browserOnly={connectData?.browserOnlyOrgIds?.includes(thread.orgId)}
                 activity={threadActivity.status}
                 key={conversation.id}
                 inbox={<IntelligenceInbox conversationId={actualConversationId} inputs={workIntelligence.inputs} onReplied={workIntelligence.refresh}/>}

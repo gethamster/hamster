@@ -12,10 +12,10 @@ const modelName = (id: string) => ({
 }[id] || id);
 
 /** An observation on the thread's record, never a message from Chief or a model selection. */
-export function ThreadBuildGuide({ orgId, status, work, connectGuideUrl }: {
-  orgId: string; status?: FirstRunStatus; work?: TeamWorkStatus | null; connectGuideUrl?: string | null;
+export function ThreadBuildGuide({ orgId, status, work, connectGuideUrl, browserOnly = false }: {
+  orgId: string; browserOnly?: boolean; status?: FirstRunStatus; work?: TeamWorkStatus | null; connectGuideUrl?: string | null;
 }) {
-  if (!status || status.localAgentConnected || status.codingSubscription || !work) return null;
+  if (browserOnly || !status || status.localAgentConnected || status.codingSubscription || !work) return null;
   const waiting = work.attention?.waitingFor?.kind === 'coding_subscription';
   const working = work.activity?.kind === 'active';
   // Do not show a prior built-in session's model while another coding harness is running.
