@@ -782,7 +782,7 @@ impl Provider {
     /// Whether `user` is an app or bot rather than a person.
     async fn is_bot(self, install: &Install, user: &str) -> AppResult<bool> {
         match self {
-            Provider::Slack => slack::is_bot(&install.token, user).await,
+            Provider::Slack => slack::is_bot_cached(install.id, &install.token, user).await,
         }
     }
 

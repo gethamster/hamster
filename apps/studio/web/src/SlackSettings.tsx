@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, ExternalLink, MessageSquare } from 'lucide-react';
 import { Button, buttonVariants } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -20,8 +21,10 @@ import { OriginFeedback } from './SlackOriginFeedback';
 import { isAccessRefusal, isTransientError, userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
 import { authorizeInPopup } from './authorization-window.mjs';
-import { cancelChatApp, connectChat, disconnectChat, loadChat, loadChatThreadList, resumeChatApp, saveChatThreadList, startChatApp, updateChatApp, type ChatSettings, type ProjectThreadListChannel, type ProjectThreadListMode } from './chat';
+import { apiSession } from './api';
+import { cancelChatApp, connectChat, disconnectChat, loadChat, loadChatThreadList, resumeChatApp, saveChatThreadList, startChatApp, updateChatApp, type ChatSettings, type ChatThreadList, type ProjectThreadListChannel, type ProjectThreadListMode } from './chat';
 import { SetupGuideLink } from './components/SetupGuideLink';
+import { settingsQueryKey } from './workspace-query-keys.mjs';
 
 type Settings = ChatSettings<{ manifest: unknown }>;
 type Mode = 'setup' | 'manual' | 'manage' | 'replace' | 'disconnect' | 'update' | null;
@@ -105,6 +108,10 @@ function sameProjectOverrides(
  * Usual setup: paste one Slack configuration token, then allow the app in Slack; Hamster makes the app.
  * By hand: create it from the manifest and paste its bot token and signing secret.
  */
+function slackThreadListQueryKey(orgId: string) {
+  return settingsQueryKey(orgId, '', apiSession()?.user.id ?? '', 'slack-thread-list');
+}
+
 function ThreadListChannel({ orgId, appName, projects, busy, act }: {
   orgId: string;
   appName: string;
@@ -116,87 +123,102 @@ function ThreadListChannel({ orgId, appName, projects, busy, act }: {
     success?: { id: string; message: () => string | null },
   ) => Promise<unknown>;
 }) {
-  const [channel, setChannel] = useState('');
-  const [saved, setSaved] = useState('');
-  const [projectDrafts, setProjectDrafts] = useState<Record<string, ProjectChannelDraft>>({});
-  const [savedProjects, setSavedProjects] = useState<Record<string, ProjectChannelDraft>>({});
-  const [projectMeta, setProjectMeta] = useState<Record<string, { problem?: string; unlinked?: number }>>({});
-  const [overridesOpen, setOverridesOpen] = useState(false);
-  const [options, setOptions] = useState<{ id: string; name: string }[] | null>(null);
-  const [optionsError, setOptionsError] = useState('');
-  const [problem, setProblem] = useState('');
-  const [unlinked, setUnlinked] = useState(0);
+  const queryClient = useQueryClient();
+  const threadListQueryKey = useMemo(() => slackThreadListQueryKey(orgId), [orgId]);
+  const threadListQuery = useQuery<ChatThreadList>({
+    queryKey: threadListQueryKey,
+    queryFn: ({ signal }) => loadChatThreadList(orgId, signal),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const data = threadListQuery.data;
+  const [channel, setChannel] = useState(() => data?.channel ?? '');
+  const [saved, setSaved] = useState(() => data?.channel ?? '');
+  const [projectDrafts, setProjectDrafts] = useState<Record<string, ProjectChannelDraft>>(
+    () => projectOverridesFromResponse(data?.projectChannels),
+  );
+  const [savedProjects, setSavedProjects] = useState<Record<string, ProjectChannelDraft>>(
+    () => projectOverridesFromResponse(data?.projectChannels),
+  );
+  const [overridesOpen, setOverridesOpen] = useState(
+    () => Object.keys(projectOverridesFromResponse(data?.projectChannels)).length > 0,
+  );
+  const [refreshError, setRefreshError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const alive = useRef(true);
-  const channelRef = useRef('');
-  const savedRef = useRef('');
-  const projectDraftsRef = useRef<Record<string, ProjectChannelDraft>>({});
-  const savedProjectsRef = useRef<Record<string, ProjectChannelDraft>>({});
+  const hydrated = useRef(Boolean(data));
+  const channelRef = useRef(channel);
+  const savedRef = useRef(saved);
+  const projectDraftsRef = useRef<Record<string, ProjectChannelDraft>>(projectDrafts);
+  const savedProjectsRef = useRef<Record<string, ProjectChannelDraft>>(savedProjects);
   const projectsRef = useRef(projects);
   const names = useRef(new Map<string, string>());
-  const ticket = useRef(0);
-  const flight = useRef<AbortController | null>(null);
   channelRef.current = channel;
   savedRef.current = saved;
   projectDraftsRef.current = projectDrafts;
   savedProjectsRef.current = savedProjects;
   projectsRef.current = projects;
-  const read = useCallback((keepDraft: boolean) => {
-    const mine = ++ticket.current;
-    flight.current?.abort();
-    const controller = new AbortController();
-    flight.current = controller;
-    return loadChatThreadList(orgId, controller.signal)
-      .then(data => {
-        if (!alive.current || mine !== ticket.current) return;
-        const nextOptions = data.options ?? [];
-        for (const option of nextOptions) names.current.set(option.id, option.name);
-        const nextSaved = data.channel ?? '';
-        const previousSaved = savedRef.current;
-        const nextSavedProjects = projectOverridesFromResponse(data.projectChannels);
-        const previousSavedProjects = savedProjectsRef.current;
-        const nextMeta: Record<string, { problem?: string; unlinked?: number }> = {};
-        for (const item of data.projectChannels ?? []) {
-          if (item.problem || (item.unlinked ?? 0) > 0) {
-            nextMeta[item.projectId] = { problem: item.problem, unlinked: item.unlinked };
-          }
-        }
-        setOptions(nextOptions);
-        setOptionsError(data.optionsError ?? '');
-        setProblem(data.problem ?? '');
-        setUnlinked(data.unlinked ?? 0);
-        setSaved(nextSaved);
-        setSavedProjects(nextSavedProjects);
-        setProjectMeta(nextMeta);
-        if (Object.keys(nextSavedProjects).length > 0) setOverridesOpen(true);
-        // A choice the admin has not saved stays put. Refresh still replaces the saved channel.
-        if (!keepDraft || channelRef.current === previousSaved) setChannel(nextSaved);
-        if (
-          !keepDraft ||
-          sameProjectOverrides(
-            projectDraftsRef.current,
-            previousSavedProjects,
-            projectsRef.current,
-            previousSaved,
-            previousSaved,
-          )
-        ) {
-          setProjectDrafts(nextSavedProjects);
-        }
-      })
-      .catch(err => {
-        if (!alive.current || mine !== ticket.current || controller.signal.aborted) return;
-        setOptionsError(userMessage(err));
-      });
-  }, [orgId]);
+
   useEffect(() => {
     alive.current = true;
-    void read(false);
-    return () => { alive.current = false; flight.current?.abort(); };
-  }, [read]);
+    return () => { alive.current = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!data) return;
+    for (const option of data.options ?? []) names.current.set(option.id, option.name);
+    const nextSaved = data.channel ?? '';
+    const previousSaved = savedRef.current;
+    const nextSavedProjects = projectOverridesFromResponse(data.projectChannels);
+    const previousSavedProjects = savedProjectsRef.current;
+    setSaved(nextSaved);
+    setSavedProjects(nextSavedProjects);
+    setRefreshError('');
+    if (Object.keys(nextSavedProjects).length > 0) setOverridesOpen(true);
+    // A choice the admin has not saved stays put. First load and post-save replace the draft.
+    if (!hydrated.current || channelRef.current === previousSaved) setChannel(nextSaved);
+    if (
+      !hydrated.current ||
+      sameProjectOverrides(
+        projectDraftsRef.current,
+        previousSavedProjects,
+        projectsRef.current,
+        previousSaved,
+        previousSaved,
+      )
+    ) {
+      setProjectDrafts(nextSavedProjects);
+    }
+    hydrated.current = true;
+  }, [data]);
+
+  const options = data ? (data.options ?? []) : null;
+  const optionsError = refreshError || (threadListQuery.error ? userMessage(threadListQuery.error) : (data?.optionsError ?? ''));
+  const problem = data?.problem ?? '';
+  const unlinked = data?.unlinked ?? 0;
+  const projectMeta = useMemo(() => {
+    const nextMeta: Record<string, { problem?: string; unlinked?: number }> = {};
+    for (const item of data?.projectChannels ?? []) {
+      if (item.problem || (item.unlinked ?? 0) > 0) {
+        nextMeta[item.projectId] = { problem: item.problem, unlinked: item.unlinked };
+      }
+    }
+    return nextMeta;
+  }, [data?.projectChannels]);
+
   const refresh = () => {
     setRefreshing(true);
-    void read(true).finally(() => { if (alive.current) setRefreshing(false); });
+    setRefreshError('');
+    void loadChatThreadList(orgId, undefined, { refresh: true })
+      .then(fresh => {
+        if (!alive.current) return;
+        queryClient.setQueryData(threadListQueryKey, fresh);
+      })
+      .catch(err => {
+        if (!alive.current) return;
+        setRefreshError(userMessage(err));
+      })
+      .finally(() => { if (alive.current) setRefreshing(false); });
   };
   const multiProject = projects.length > 1;
   const showProjectOverrides = multiProject || Object.keys(savedProjects).length > 0;
@@ -230,7 +252,7 @@ function ThreadListChannel({ orgId, appName, projects, busy, act }: {
       }
       const anyActive = Boolean(value) || Object.values(nextOverrides).some(entry => entry.mode === 'channel' && entry.channel);
       said = anyActive ? 'Two-way sync saved.' : 'Two-way sync turned off.';
-      await read(false);
+      await queryClient.invalidateQueries({ queryKey: threadListQueryKey, exact: true });
     }, 'slack:thread-list', { id: 'slack:thread-list:saved', message: () => said || null });
   };
   const listed = options ?? [];
@@ -333,6 +355,7 @@ function ThreadListChannel({ orgId, appName, projects, busy, act }: {
 }
 
 export function SlackSettings({ orgId, projects }: { orgId: string; projects: { id: string; name: string }[] }) {
+  const queryClient = useQueryClient();
   // The last answer shows at once and the read below refreshes it (settings-cache.ts).
   const cacheKey = settingsKey('chat', 'slack', orgId);
   const [settings, setSettings] = useState<Settings | null>(() => cachedSettings<Settings>(cacheKey));
@@ -419,6 +442,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       told = true;
       setUpdateConsent(false);
       setMode(null);
+      void queryClient.invalidateQueries({ queryKey: slackThreadListQueryKey(orgId), exact: true });
       toast.success('Slack app updated.', { id: 'slack:update' });
     };
     const flow = authorizeInPopup(
@@ -452,6 +476,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       const saved = await connectChat<{ manifest: unknown }>(orgId, 'slack', {
         botToken: String(values.get('botToken') ?? '').trim(), signingSecret: String(values.get('signingSecret') ?? '').trim(),
       });
+      void queryClient.invalidateQueries({ queryKey: slackThreadListQueryKey(orgId), exact: true });
       if (mounted.current) { setSettings(saved); setMode(null); }
     });
   };
@@ -535,7 +560,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       </form></div>
     : mode === 'replace' ? <div className="grid gap-2"><span className="text-sm font-medium">Replace credentials</span><span className="text-sm text-muted-foreground">After you reinstall the app or change its signing secret. Linked people stay.</span>{credentials}</div>
     : mode === 'disconnect' ? <ConfirmInline label="Disconnect Slack" message="Disconnect Slack? The app stops answering and everyone's Slack link ends." confirmLabel="Disconnect" busy={busy}
-      onConfirm={() => void act(async () => { await disconnectChat(orgId, 'slack'); if (mounted.current) { setSettings({ ...settings, install: null }); setMode(null); } }, 'slack:remove')} onCancel={() => open('manage')} />
+      onConfirm={() => void act(async () => { await disconnectChat(orgId, 'slack'); queryClient.removeQueries({ queryKey: slackThreadListQueryKey(orgId), exact: true }); if (mounted.current) { setSettings({ ...settings, install: null }); setMode(null); } }, 'slack:remove')} onCancel={() => open('manage')} />
     : null;
   // An app Studio made needs neither the Request URL nor the manifest. An app made by hand keeps them in its advanced viewer.
   const advanced = !install.verifyUrl && mode ? <EvidenceDialog label="Advanced: Request URL and manifest">{appSetup}</EvidenceDialog> : null;
@@ -583,7 +608,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       {pendingRow}
     </DividedList>
     <DividedList as="div" card>
-      <ThreadListChannel orgId={orgId} appName={appName} projects={projects} busy={busy} act={act} />
+      <ThreadListChannel key={orgId} orgId={orgId} appName={appName} projects={projects} busy={busy} act={act} />
       <OriginFeedback orgId={orgId} />
     </DividedList>
   </div>);
