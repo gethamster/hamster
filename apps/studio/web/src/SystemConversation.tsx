@@ -3,6 +3,7 @@ import { agentDeliveryError, agentResponseError, latestTurnFailure } from "./age
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
 import { Fragment,useCallback,useEffect,useRef,useState } from "react";
 import { createPortal } from "react-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { Plus,Search,Square,X } from "lucide-react";
 import { FirstRunGuide } from "./chief/FirstRunGuide";
 import type { FirstRunStatus } from "./first-run";
@@ -15,6 +16,7 @@ import { EmptyList } from "./components/EmptyList";
 import { useMissingChiefModel } from "./useFirstModelChoice";
 import { noModelNoticeMessage } from "./first-model.mjs";
 import { dismissQuestion, useChiefConversations, useEndedQuestions } from "./chief/chief-conversations";
+import { canApplyConversationResponse, evictCachedConversationSnapshot, readCachedConversationSnapshot, updateCachedConversationEvents, writeCachedConversationSnapshot } from "./chief/chief-snapshot-cache.mjs";
 import { useChiefProgressLabel } from "./chief/chief-progress";
 import { starterLabel } from "./chief-search.mjs";
 import { ChatComposer } from "./components/ChatComposer";
@@ -37,7 +39,9 @@ import { ConnectionRequests } from "./outbound/ConnectionRequests";
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
+import { StatusRegion } from "./components/StatusRegion";
 import { Button } from "./components/ui/button";
+import { Skeleton } from "./components/ui/skeleton";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import type { ThreadSummary } from "./thread-shapes";
 import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
@@ -60,23 +64,30 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const showGuide = active && !guideHidden && firstRun && connectData && !firstRun.localAgentConnected && !firstRun.codingSubscription && !connectData?.browserOnlyOrgIds?.includes(orgId);
   // Chief sessions belong to a project: each runs in that project's workspace with its files.
   // Chief opens as a new, empty chat on bare #system; #system&conversation=<id> opens that conversation.
+  const queryClient=useQueryClient();
+  const userId=apiSession()?.user.id||"";
   const [conversationId,setConversationId]=useState<string|null>(()=>routeConversationId??null);
   const conversationIdRef=useRef<string|null>(conversationId);
   conversationIdRef.current=conversationId;
+  const initialSnapshotRef=useRef<Conversation|undefined|null>(null);
+  if(initialSnapshotRef.current===null){
+    initialSnapshotRef.current=readCachedConversationSnapshot<Conversation>(queryClient,orgId,projectId,userId,routeConversationId??null);
+  }
+  const initialSnapshot=initialSnapshotRef.current;
   // History's empty state describes a list that loaded; a failed load shows its error instead.
   // Stored titles and what waits for the member, from the same list MCP's `read discovery` returns.
-  const [catalogRevision,setCatalogRevision]=useState(0);
-  const chief=useChiefConversations(orgId,projectId,active,catalogRevision);
+  const chief=useChiefConversations(orgId,projectId,active);
   const catalogError=chief.error;
   const missingModel=useMissingChiefModel(active);
   const modelNotice=missingModel&&<EmptyList message={noModelNoticeMessage(missingModel.role,missingModel.administrators)} action={missingModel.role==="admin"?{label:"Choose Chief’s model",onClick:()=>{window.location.hash="#settings/instance-inference";}}:undefined}/>;
-  const [questionsRevision,setQuestionsRevision]=useState(0);
-  const endedQuestions=useEndedQuestions(conversationId,active,questionsRevision);
-  const [projection,setProjection]=useState(()=>projectAgentConversation([]));
+  const endedQuestions=useEndedQuestions(orgId,projectId,conversationId,active);
+  const [projection,setProjection]=useState(()=>projectAgentConversation(initialSnapshot?.events||[]));
+  const [loadingSnapshot,setLoadingSnapshot]=useState(()=>Boolean(routeConversationId&&!initialSnapshot));
+  const [cachedTitle,setCachedTitle]=useState(()=>initialSnapshot?.title||"");
   const {messages,threadAnchors,orphanThreadAnchors,inlineCard,previousInlineCards}=projection;
   // The card the hint at Send shows before Chief's turn; the latest placed card, read when the hint answers.
   const [earlyCard,setEarlyCard]=useState<EarlyCard|null>(null);
-  const latestCard=useRef<PlacedCard|null>(null);
+  const latestCard=useRef<PlacedCard|null>(projection.inlineCard);
   // The inline card renders into this one element, from one fixed place in the React tree, and the
   // anchor where it shows adopts the element. Its anchor moves (after the message, into Chief's
   // reply when its text lands, the early slot), but the card never remounts, so its state stays.
@@ -111,12 +122,12 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const [draft,setDraft,clearDraft,copyDraftTo]=useLocalDraft([orgId,"chief",conversationId||"new","composer"]);
   const [pending,setPending]=useState(false);
   const [responding,setResponding]=useState(false);
-  const ownResponse=useRef(observeChiefResponse([]));
+  const ownResponse=useRef(observeChiefResponse(initialSnapshot?.events||[],undefined,initialSnapshot?.agentSessionId??null));
   const ownContact=useRef<ChiefResponseContact>({down:true,receivedAt:null,accessStatus:null});
   const [,setOwnRevision]=useState(0);
   const ownExpiry=useRef<number|null>(null);
   const [outbox,setOutbox]=useState<PendingMessage|null>(null);
-  const [admissions,setAdmissions]=useState<Admission[]>([]);
+  const [admissions,setAdmissions]=useState<Admission[]>(()=>(initialSnapshot?.pendingMessages||[]).filter(item=>!receivedPendingMessage(initialSnapshot?.events||[],{...item,seen:[]})));
   const [sessionEnded,setSessionEnded]=useState(false);
   const [sendTooLarge,setSendTooLarge]=useState(false);
   const [turnTooLarge,setTurnTooLarge]=useState(false);
@@ -132,8 +143,8 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const container=useRef<HTMLDivElement>(null);const messageListRef=useRef<HTMLDivElement>(null);const stream=useRef<AbortController|null>(null);
   useScrollbarSize(container);
   const delivery=useRef<AbortController|null>(null);
-  const events=useRef<any[]>([]);
-  const streamCursor=useRef<AgentStreamCursor|null>(null);
+  const events=useRef<any[]>(initialSnapshot?.events||[]);
+  const streamCursor=useRef<AgentStreamCursor|null>(initialSnapshot?.streamCursor??null);
   const awaitingDelivery=useRef<PendingMessage|undefined>(undefined);
   const followLatest=useRef(true);
   const lastScrollTop=useRef(0);
@@ -237,6 +248,14 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
     // A failure on the live stream ends the wait for the sent message, even when the turn
     // failed before the runtime recorded the message: the failure shows in its place.
     if(runtimeEvent?.type==="turn.failed"||runtimeEvent?.type==="session.failed")awaitingDelivery.current=undefined;
+    const activeId=conversationIdRef.current;
+    if(activeId&&(changed||runtimeEvent)){
+      updateCachedConversationEvents(queryClient,orgId,projectId,userId,activeId,{
+        events:next,
+        streamCursor:streamCursor.current,
+        agentSessionId:sessionId??ownResponse.current.sessionId??undefined,
+      });
+    }
     refreshOwnPresentation();
     const waiting=ownResponseWaiting();
     setResponding(waiting);if(!waiting)awaitingDelivery.current=undefined;
@@ -247,7 +266,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   async function readSnapshot(id:string,signal:AbortSignal){
     const current=generation.current;
     const conversation=await request<Conversation>(`/api/v1/conversations/${encodeURIComponent(id)}`,{signal});
-    if(signal.aborted||generation.current!==current)return;
+    if(!canApplyConversationResponse({signal,expectedGeneration:current,currentGeneration:generation.current,expectedConversationId:id,currentConversationId:conversationIdRef.current}))return;
     onConversationLoaded?.(conversation);
     const merged=mergeAgentHistory(events.current,conversation.events||[]);
     ownResponse.current=observeChiefResponse(merged,ownResponse.current,conversation.agentSessionId??null);
@@ -258,12 +277,15 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
     setAdmissions(queued);
     const waiting=queued.filter(item=>item.state!=="rejected"&&item.result?.code!=="workspace_start_failed").at(-1);
     if(waiting&&!awaitingDelivery.current)awaitingDelivery.current={...waiting,seen:[]};
+    writeCachedConversationSnapshot(queryClient,orgId,projectId,userId,id,{...conversation,events:merged,streamCursor:streamCursor.current??cursor,pendingMessages:queued},mergeAgentHistory);
+    if(conversation.title)setCachedTitle(conversation.title);
     publish(merged);
+    setLoadingSnapshot(false);
     setLoadError("");
     return conversation;
   }
   async function observeAccepted(targetId:string,operationId:string,controller:AbortController,current:number,startFailed=false){
-    const isCurrent=()=>!controller.signal.aborted&&generation.current===current&&stream.current===controller;
+    const isCurrent=()=>stream.current===controller&&canApplyConversationResponse({signal:controller.signal,expectedGeneration:current,currentGeneration:generation.current,expectedConversationId:targetId,currentConversationId:conversationIdRef.current});
     let failures=0;
     try{
       while(isCurrent()){
@@ -311,7 +333,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
     finally{if(stream.current===controller){stream.current=null;controller.abort();}}
   }
   async function observe(targetId:string,sessionId:string|undefined,controller:AbortController,current:number){
-    const isCurrent=()=>!controller.signal.aborted&&generation.current===current&&stream.current===controller;
+    const isCurrent=()=>stream.current===controller&&canApplyConversationResponse({signal:controller.signal,expectedGeneration:current,currentGeneration:generation.current,expectedConversationId:targetId,currentConversationId:conversationIdRef.current});
     let retries=0;
     let readinessAttempts=0;
     let lastFailure:unknown;
@@ -399,7 +421,61 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
       if(stream.current===controller){updateOwnContact({down:true});stream.current=null;controller.abort();}
     }
   }
-  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;ownResponse.current=observeChiefResponse([]);updateOwnContact({down:true,receivedAt:null,accessStatus:null});onThreadReferencesChange(false);setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;pendingCardJump.current=0;setProjection(projectAgentConversation([]));latestCard.current=null;setEarlyCard(null);events.current=[];streamCursor.current=null;setError("");setLoadError("");setDeliveryError("");setAccessError("");setTurnError("");setStalled("");setSessionEnded(false);setSendTooLarge(false);setTurnTooLarge(false);conversationIdRef.current=id;setConversationId(id);setCatalogRevision(value=>value+1);}
+  function select(id:string|null){
+    const previousId=conversationIdRef.current;
+    if(previousId&&previousId!==id&&events.current.length>0){
+      updateCachedConversationEvents(queryClient,orgId,projectId,userId,previousId,{
+        events:events.current,
+        streamCursor:streamCursor.current,
+        agentSessionId:ownResponse.current.sessionId??undefined,
+        pendingMessages:admissions,
+      });
+    }
+    stream.current?.abort();
+    delivery.current=null;
+    generation.current++;
+    setPending(false);
+    setOutbox(null);
+    followLatest.current=true;
+    pendingCardJump.current=0;
+    setEarlyCard(null);
+    setError("");setLoadError("");setDeliveryError("");setAccessError("");setTurnError("");setStalled("");
+    setSessionEnded(false);setSendTooLarge(false);setTurnTooLarge(false);
+    const cached=readCachedConversationSnapshot<Conversation>(queryClient,orgId,projectId,userId,id);
+    if(id&&cached){
+      const cachedEvents=cached.events||[];
+      const projected=projectAgentConversation(cachedEvents);
+      events.current=cachedEvents;
+      streamCursor.current=cached.streamCursor??null;
+      latestCard.current=projected.inlineCard;
+      setProjection(projected);
+      setCachedTitle(cached.title||"");
+      onThreadReferencesChange(projected.threadAnchors.size>0||projected.orphanThreadAnchors.size>0);
+      ownResponse.current=observeChiefResponse(cachedEvents,undefined,cached.agentSessionId??null);
+      updateOwnContact({down:true,receivedAt:null,accessStatus:null});
+      const queued=(cached.pendingMessages||[]).filter(item=>!receivedPendingMessage(cachedEvents,{...item,seen:[]}));
+      setAdmissions(queued);
+      const waiting=queued.filter(item=>item.state!=="rejected"&&item.result?.code!=="workspace_start_failed").at(-1);
+      awaitingDelivery.current=waiting?{...waiting,seen:[]}:undefined;
+      setResponding(ownResponseWaiting());
+      setLoadingSnapshot(false);
+    }else{
+      ownResponse.current=observeChiefResponse([]);
+      updateOwnContact({down:true,receivedAt:null,accessStatus:null});
+      onThreadReferencesChange(false);
+      setResponding(false);
+      setAdmissions([]);
+      awaitingDelivery.current=undefined;
+      setProjection(projectAgentConversation([]));
+      latestCard.current=null;
+      events.current=[];
+      streamCursor.current=null;
+      setCachedTitle("");
+      setLoadingSnapshot(Boolean(id));
+    }
+    conversationIdRef.current=id;
+    setConversationId(id);
+  }
   function startNew(transferDraft=false){
     if(pending)return;
     if(transferDraft)copyDraftTo([orgId,"chief","new","composer"]);
@@ -409,7 +485,9 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   function remember(conversation:Conversation){
     conversationIdRef.current=conversation.id;
     setConversationId(conversation.id);
-    setCatalogRevision(value=>value+1);
+    if(conversation.title)setCachedTitle(conversation.title);
+    writeCachedConversationSnapshot(queryClient,orgId,projectId,userId,conversation.id,conversation,mergeAgentHistory);
+    chief.invalidate();
     if(viewingConversation.current)onConversationChange?.(conversation.id);
   }
   useEffect(()=>{
@@ -434,7 +512,13 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
           }
         }
       }catch(cause){
-        if(!abort.signal.aborted&&generation.current===current)failedObservation(cause);
+        if(canApplyConversationResponse({signal:abort.signal,expectedGeneration:current,currentGeneration:generation.current,expectedConversationId:conversationId,currentConversationId:conversationIdRef.current})){
+          if(isAccessRefusal(cause)||(cause instanceof ApiError&&cause.status===404)){
+            evictCachedConversationSnapshot(queryClient,orgId,projectId,userId,conversationId);
+          }
+          setLoadingSnapshot(false);
+          failedObservation(cause);
+        }
       }
     });
     const resume=()=>{
@@ -506,6 +590,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
       }
       if(overrideText===undefined)clearDraft();
       if(created)remember(created);
+      else chief.invalidate();
       // Delivery is complete; observing future events may never reach EOF.
       if(viewingConversation.current){
         const observer=controller.signal.aborted?new AbortController():controller;
@@ -539,7 +624,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
     setStopping(true);setError("");
     try{
       await durableAction(`chief-stop:${id}`,{},operation=>post(`/api/v1/conversations/${encodeURIComponent(id)}/cancellation`,{operationId:operation.operationId}));
-      refreshPanels();setQuestionsRevision(value=>value+1);setCatalogRevision(value=>value+1);
+      refreshPanels();endedQuestions.invalidate();chief.invalidate();
       resumeReads.current();
     }catch(cause){setError(userMessage(cause,"Chief could not be stopped. Try again."));}
     finally{setStopping(false);}
@@ -562,7 +647,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const waitingCount=chief.items.reduce((total,item)=>total+item.waiting,0);
   async function dismiss(requestId:string){
     if(!conversationId)return;
-    try{await dismissQuestion(conversationId,requestId);setQuestionsRevision(value=>value+1);setCatalogRevision(value=>value+1);}
+    try{await dismissQuestion(conversationId,requestId);endedQuestions.invalidate();chief.invalidate();}
     catch(cause){setError(userMessage(cause));}
   }
   // projectAgentConversation already deduplicates each turn's references; a child created again in a later turn shows there too.
@@ -639,16 +724,32 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const empty=messages.length===0&&!hasThreadReferences&&!cardView&&!outbox&&!admissions.length;
   // A new chat with nothing to report: the centred start, with the composer in it.
   const start=empty&&!conversationId&&!accessError&&!loadError&&!catalogError;
+  const showLoading=loadingSnapshot&&empty&&!accessError&&!loadError;
   const firstAsk=messages.find(message=>message.role==="user")?.text||outbox?.text;
   return <ReorderablePanels scope="chief-panes" className="workspace-panes" hidden={!active}>
     <Panel id="chat" label="Chief" contentWidth="wide" surface="page">
       <PageContent width="conversation" className="conversation-header shrink-0">
-        {start?<div className="page-header flex justify-end">{actions}</div>:<PageHeader title={current?.title||firstAsk||"Chief"} actions={actions}/>}
+        {start?<div className="page-header flex justify-end">{actions}</div>:<PageHeader title={current?.title||cachedTitle||firstAsk||"Chief"} actions={actions}/>}
         <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active} revision={connectionRevision} onRevoked={refreshConnections}/>
       </PageContent>
-      <section className="conversation data-empty:justify-center data-empty:pb-16 [&[data-empty]>.messages]:flex-none" aria-label="Chief conversation" data-empty={empty && !showGuide || undefined}>
-        <div className="messages data-start:flex data-start:flex-col data-start:justify-center" data-start={start && !showGuide || undefined} ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{const el=event.currentTarget;if(!el.clientHeight)return;followLatest.current=followsAfterScroll(followLatest.current,lastScrollTop.current,el);lastScrollTop.current=el.scrollTop;}}><PageContent width="conversation">
-          {empty&&!accessError&&(loadError||catalogError)&&<p role="alert">{loadError||catalogError}</p>}
+      <section className="conversation data-empty:justify-center data-empty:pb-16 [&[data-empty]>.messages]:flex-none" aria-label="Chief conversation" data-empty={(empty&&!showLoading&&!showGuide)||undefined}>
+        <div className="messages data-start:flex data-start:flex-col data-start:justify-center" data-start={(start&&!showGuide)||undefined} ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding||showLoading} onScroll={event=>{const el=event.currentTarget;if(!el.clientHeight)return;followLatest.current=followsAfterScroll(followLatest.current,lastScrollTop.current,el);lastScrollTop.current=el.scrollTop;}}><PageContent width="conversation">
+          {showLoading&&<div data-slot="chief-conversation-loading" className="flex flex-col gap-5 py-4">
+            <StatusRegion className="sr-only">Loading conversation…</StatusRegion>
+            <div className="flex justify-end">
+              <div className="flex w-2/3 max-w-md flex-col items-end gap-2">
+                <Skeleton className="h-3 w-12"/>
+                <Skeleton className="h-11 w-full rounded-2xl"/>
+              </div>
+            </div>
+            <div className="flex flex-col gap-2">
+              <Skeleton className="h-3 w-14"/>
+              <Skeleton className="h-4 w-5/6"/>
+              <Skeleton className="h-4 w-4/5"/>
+              <Skeleton className="h-4 w-2/3"/>
+            </div>
+          </div>}
+          {empty&&!showLoading&&!accessError&&(loadError||catalogError)&&<p role="alert">{loadError||catalogError}</p>}
           {showGuide && <FirstRunGuide key={`${session.user.id}:${orgId}:${projectId}`} userId={session.user.id} orgId={orgId} projectId={projectId} status={firstRun} onHide={hideGuide} connectGuideUrl={connectData?.connectGuideUrl} onSourceSaved={onSourceSaved} onBrowserOnly={onBrowserOnly} busy={browserOnlyBusy} onPlan={() => { setDraft("Help me plan an idea: "); document.getElementById("system-message")?.focus(); }} />}
           {start&&!showGuide&&<ChiefStart notice={modelNotice} waiting={waitingCount} onShowWaiting={onOpenSearch} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
             composer={<ChatComposer label="Message Chief" value={draft} error={error} disabled={pending} submitLabel="Send message" textareaProps={{id:"system-message",placeholder:"Ask Chief anything…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,onChange:event=>setDraft(event.target.value)}} onSubmit={()=>void send()}/>}/>}
@@ -702,9 +803,9 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
               setDismissedQuestionSets(prev=>{const next={...prev};delete next[key];return next;});
               setSelectedQuestionSetKey(key);
             }:undefined}
-            onReplied={intelligence.refresh}
+            onReplied={()=>{intelligence.refresh();chief.invalidate();}}
           />
-          {endedQuestions.map(question=><div key={question.requestId} role="status" className="flex flex-col gap-2 rounded-lg border border-border p-3 text-sm">
+          {endedQuestions.items.map(question=><div key={question.requestId} role="status" className="flex flex-col gap-2 rounded-lg border border-border p-3 text-sm">
             <p className="m-0 wrap-anywhere">Chief asked: {question.question||question.prompt}</p>
             <div className="flex items-center justify-between gap-2"><p className="m-0 text-xs text-muted-foreground">{question.reason||"This conversation ended, so this question can no longer be answered."} {question.step||"Reply below to carry on, or dismiss it."}</p><Button type="button" size="sm" variant="ghost" onClick={()=>void dismiss(question.requestId)}><X/>Dismiss</Button></div>
           </div>)}
@@ -717,14 +818,14 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
               inputs={activeQuestionSet.questions}
               heldCount={activeQuestionSet.heldCount}
               liftToasts={!empty}
-              onReplied={intelligence.refresh}
+              onReplied={()=>{intelligence.refresh();chief.invalidate();}}
               onDismiss={()=>{
                 setDismissedQuestionSets(prev=>({...prev,[activeQuestionSet.key]:true}));
                 setSelectedQuestionSetKey(prev=>prev===activeQuestionSet.key?null:prev);
               }}
             /></>
           : unifiedAnswerInput
-          ? <><div className="mb-2 flex justify-end"><Button type="button" variant="ghost" size="sm" disabled={stopping} onClick={()=>void stopAsk()}><Square aria-hidden="true"/>Stop Chief</Button></div><ChiefAnswerComposer key={unifiedAnswerInput.inputRequestId} conversationId={conversationId!} input={unifiedAnswerInput} liftToasts={!empty} onReplied={intelligence.refresh}/></>
+          ? <><div className="mb-2 flex justify-end"><Button type="button" variant="ghost" size="sm" disabled={stopping} onClick={()=>void stopAsk()}><Square aria-hidden="true"/>Stop Chief</Button></div><ChiefAnswerComposer key={unifiedAnswerInput.inputRequestId} conversationId={conversationId!} input={unifiedAnswerInput} liftToasts={!empty} onReplied={()=>{intelligence.refresh();chief.invalidate();}}/></>
           : modelNotice||<ChatComposer label="Message Chief" liftToasts={!empty} value={draft} error={error} disabled={pending}
             stopAction={askRunning?{disabled:stopping,onStop:()=>void stopAsk()}:undefined} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":hasPendingSend?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:hasPendingSend,onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} retryActions={!pending&&!responding&&hasPendingSend?{onRetry:()=>void send(),onDiscard:discardPendingSend}:undefined} onSubmit={()=>void send()}/>
         }</PageContent>}
