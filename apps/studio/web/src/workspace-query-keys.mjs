@@ -71,3 +71,32 @@ export function settingsQueryKey(orgId, projectId, userId, section, ...rest) {
 export function threadDetailKey(orgId, projectId, userId, threadId) {
   return /** @type {const} */ (["threads", "detail", ...queryScope(orgId, projectId, userId), threadId || ""]);
 }
+
+/**
+ * @param {string | null | undefined} orgId
+ * @param {string | null | undefined} projectId
+ * @param {string | null | undefined} userId
+ */
+export function chiefConversationsKey(orgId, projectId, userId) {
+  return /** @type {const} */ (["chief", "conversations", ...queryScope(orgId, projectId, userId)]);
+}
+
+/**
+ * @param {string | null | undefined} orgId
+ * @param {string | null | undefined} projectId
+ * @param {string | null | undefined} userId
+ * @param {string | null | undefined} conversationId
+ */
+export function chiefConversationSnapshotKey(orgId, projectId, userId, conversationId) {
+  return /** @type {const} */ (["chief", "conversation", ...queryScope(orgId, projectId, userId), conversationId || ""]);
+}
+
+/**
+ * @param {string | null | undefined} orgId
+ * @param {string | null | undefined} projectId
+ * @param {string | null | undefined} userId
+ * @param {string | null | undefined} conversationId
+ */
+export function chiefEndedQuestionsKey(orgId, projectId, userId, conversationId) {
+  return /** @type {const} */ (["chief", "ended-questions", ...queryScope(orgId, projectId, userId), conversationId || ""]);
+}

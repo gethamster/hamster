@@ -129,10 +129,9 @@ export function GlobalSearchDialog({ open, onOpenChange, orgId, projectId, threa
 }) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const [revision, setRevision] = useState(0);
   const list = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (open) { setQuery(""); setActive(0); setRevision(value => value + 1); } }, [open]);
-  const conversations = useChiefConversations(orgId, projectId, open, revision);
+  useEffect(() => { if (open) { setQuery(""); setActive(0); } }, [open]);
+  const conversations = useChiefConversations(orgId, projectId, open);
   const knowledge = useKnowledge(projectId, query, open);
   const changes = useChanges(orgId, projectId, open);
   const groups = useMemo(() => groupResults<Result>([
@@ -188,7 +187,7 @@ export function GlobalSearchDialog({ open, onOpenChange, orgId, projectId, threa
             })}
           </div>)}
         </div>
-        <div className="hidden min-h-0 overflow-y-auto sm:flex"><Preview result={highlighted} orgId={orgId} onAnswered={() => setRevision(value => value + 1)} /></div>
+        <div className="hidden min-h-0 overflow-y-auto sm:flex"><Preview result={highlighted} orgId={orgId} onAnswered={() => conversations.invalidate()} /></div>
       </div>
       <div className="hidden items-center justify-end gap-4 border-t border-border px-4 py-2.5 text-xs text-muted-foreground sm:flex">
         <span className="flex items-center gap-1.5"><Kbd>↑</Kbd><Kbd>↓</Kbd>Move</span>

@@ -44,3 +44,23 @@ export function threadDetailKey(
   userId: string | null | undefined,
   threadId: string | null | undefined,
 ): readonly ["threads", "detail", string, string, string, string];
+
+export function chiefConversationsKey(
+  orgId: string | null | undefined,
+  projectId: string | null | undefined,
+  userId: string | null | undefined,
+): readonly ["chief", "conversations", string, string, string];
+
+export function chiefConversationSnapshotKey(
+  orgId: string | null | undefined,
+  projectId: string | null | undefined,
+  userId: string | null | undefined,
+  conversationId: string | null | undefined,
+): readonly ["chief", "conversation", string, string, string, string];
+
+export function chiefEndedQuestionsKey(
+  orgId: string | null | undefined,
+  projectId: string | null | undefined,
+  userId: string | null | undefined,
+  conversationId: string | null | undefined,
+): readonly ["chief", "ended-questions", string, string, string, string];

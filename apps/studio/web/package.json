@@ -32,6 +32,7 @@
     "test:conversation-stream": "node tests/conversation-stream.browser.mjs",
     "test:chief-chat-ux": "node tests/chief-chat-ux.browser.mjs",
     "test:chief-conversation-url": "node tests/chief-conversation-url.browser.mjs",
+    "test:chief-conversation-switch": "node tests/chief-conversation-switch.browser.mjs",
     "test:chat-attachments": "node tests/chat-attachments.browser.mjs",
     "test:source-branches": "node tests/source-branches.browser.mjs",
     "test:source-review": "node tests/source-review.browser.mjs",
