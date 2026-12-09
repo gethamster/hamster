@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { ArrowRight, Check, ChevronDown, Code2, FolderGit2, Plug } from 'lucide-react';
+import { useEffect, useState, type ComponentProps } from 'react';
+import { Check, ChevronDown, Code2, FolderGit2, Plug } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardHeader } from '../components/ui/card';
 import { Item, ItemContent, ItemTitle, ItemDescription } from '../components/ui/item';
@@ -15,6 +15,11 @@ function stored(storage: Storage, key: string) {
 }
 function remember(storage: Storage, key: string) {
   try { storage.setItem(key, 'yes'); } catch { /* Guidance still works without storage. */ }
+}
+
+/** The one action under a build column: same look for a link and a toggle, pinned to the column's bottom. */
+function ColumnAction(props: ComponentProps<typeof Button>) {
+  return <Button {...props} variant="link" size="sm" className="mt-auto self-start px-0" />;
 }
 
 export function FirstRunGuide({ userId, orgId, projectId, status, connectGuideUrl, onSourceSaved, onBrowserOnly, onHide, busy }: {
@@ -49,18 +54,18 @@ export function FirstRunGuide({ userId, orgId, projectId, status, connectGuideUr
           <p className="m-0 text-sm text-muted-foreground">{START_THREAD_DESCRIPTION}</p>
           <Collapsible open={activeStep === 'local'} onOpenChange={open => setStep(open ? 'local' : null)}>
             <div className="grid items-start gap-3 sm:grid-cols-2" aria-label="Two ways to build">
-              <Item size="sm" className="items-start px-0">
-                <ItemContent>
+              <Item size="sm" className="items-stretch self-stretch px-0">
+                <ItemContent className="h-full">
                   <ItemTitle>In Hamster</ItemTitle>
                   <ItemDescription className="line-clamp-none">{status.hostedCoding ? 'Ready: builds on the thread with this instance’s built-in coding session.' : status.codingSubscription ? 'Ready: builds on the thread with your coding subscription.' : 'Builds on the thread with your coding subscription.'}</ItemDescription>
-                  {!status.hostedCoding && !status.codingSubscription && <Button variant="link" size="sm" className="self-start px-0" nativeButton={false} role="link" render={<a href="#settings/personal-inference" />}><Plug aria-hidden="true" />Connect a subscription<ArrowRight aria-hidden="true" /></Button>}
+                  {!status.hostedCoding && !status.codingSubscription && <ColumnAction nativeButton={false} role="link" render={<a href="#settings/personal-inference" />}><Plug aria-hidden="true" />Connect a subscription</ColumnAction>}
                 </ItemContent>
               </Item>
-              <Item size="sm" className="items-start px-0">
-                <ItemContent>
+              <Item size="sm" className="items-stretch self-stretch px-0">
+                <ItemContent className="h-full">
                   <ItemTitle>On your computer</ItemTitle>
                   <ItemDescription className="line-clamp-none">Your agent builds in your checkout, with the team’s threads and decisions.</ItemDescription>
-                  <CollapsibleTrigger render={<Button variant="link" size="sm" className="self-start px-0" />}><Code2 aria-hidden="true" />Connect your agent<ChevronDown className="group-aria-expanded/button:rotate-180" aria-hidden="true" /></CollapsibleTrigger>
+                  <CollapsibleTrigger render={<ColumnAction />}><Code2 aria-hidden="true" />Connect your agent<ChevronDown className="group-aria-expanded/button:rotate-180" aria-hidden="true" /></CollapsibleTrigger>
                 </ItemContent>
               </Item>
               <CollapsibleContent className="rounded-lg border border-border p-3 sm:col-start-2"><LocalDevelopmentStep orgId={orgId} connectGuideUrl={connectGuideUrl} ourGitAvailable={status.ourGitAvailable} /></CollapsibleContent>

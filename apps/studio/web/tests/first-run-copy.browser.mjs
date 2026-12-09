@@ -87,6 +87,10 @@ try {
       await page.goto(`${server.resolvedUrls.local[0]}tests/first-run-copy.html?hosted=0`);
       await page.getByRole('button', { name: 'Expand setup guide' }).click();
       assert.equal(await page.getByRole('link', { name: 'Connect a subscription' }).getAttribute('href'), '#settings/personal-inference');
+      const [subscription, agent] = await Promise.all([page.getByRole('link', { name: 'Connect a subscription' }), page.getByRole('button', { name: 'Connect your agent', exact: true })].map(action => action.boundingBox()));
+      if (width >= 640) assert.ok(Math.abs(subscription.y - agent.y) < 1, 'Both column actions sit on one line');
+      assert.equal(Math.round(subscription.height), Math.round(agent.height), 'Both column actions have the same size');
+      assert.equal(await page.getByRole('link', { name: 'Connect a subscription' }).locator('svg.lucide-arrow-right').count(), 0, 'No trailing arrow');
     }
     await page.getByRole('button', { name: 'Hide for now' }).click();
     await page.getByRole('heading', { name: 'Start a thread' }).waitFor();
