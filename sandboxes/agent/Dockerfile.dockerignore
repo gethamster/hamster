@@ -1,8 +1,5 @@
 *
 !packages/identity
-!packages/model-broker
-!packages/provider-library
-!packages/sandbox-access/proto
 !apps/agent
 !apps/studio/agent-kit/skills/hamster-oss/references/thread-writing.md
 **/.git
