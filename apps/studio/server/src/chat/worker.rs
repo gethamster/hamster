@@ -164,24 +164,31 @@ async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
     .await?)
 }
 
+/// Envelope kinds prioritized ahead of regular messages and claimed by the interactive action
+/// fast-lane worker so Slack clicks run well inside Slack's 3-second `trigger_id` window.
+const FAST_ACTION_KINDS: &[&str] = &[
+    super::prompts::Click::KIND,
+    super::unfurl::FlexpaneDecisionClick::KIND,
+];
+
 /// Takes the next due event, counting the claim as an attempt. Interactive button clicks are
 /// prioritized ahead of regular messages. An event left 'processing' by a stopped process is
 /// taken again after five minutes.
 async fn claim_event(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::postgres::PgRow>> {
     Ok(sqlx::query(
-        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE (state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes') ORDER BY (envelope->>'kind' = $1) DESC, received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
+        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE (state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes') ORDER BY (envelope->>'kind' = ANY($1)) DESC, received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
     )
-    .bind(super::prompts::Click::KIND)
+    .bind(FAST_ACTION_KINDS)
     .fetch_optional(pool)
     .await?)
 }
 
 /// Takes the next due interactive button click for the fast-lane action worker.
-async fn claim_action(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::postgres::PgRow>> {
+pub(super) async fn claim_action(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::postgres::PgRow>> {
     Ok(sqlx::query(
-        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE envelope->>'kind' = $1 AND ((state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes')) ORDER BY received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
+        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE envelope->>'kind' = ANY($1) AND ((state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes')) ORDER BY received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
     )
-    .bind(super::prompts::Click::KIND)
+    .bind(FAST_ACTION_KINDS)
     .fetch_optional(pool)
     .await?)
 }
@@ -659,6 +666,10 @@ async fn act(
     // A Slack `entity_details_requested` event populates the Work Object side panel (Flexpane).
     if let Some(details) = super::slack::entity_details_requested(envelope) {
         return super::unfurl::handle_entity_details(state, &install, details).await;
+    }
+    // An Accept or Reject click on a proposed knowledge document in Slack's Work Object Flexpane.
+    if let Some(click) = super::unfurl::FlexpaneDecisionClick::of(envelope) {
+        return super::unfurl::handle_flexpane_decision(state, &install, click, event_id).await;
     }
     let Some(message) = read_message(&install, envelope) else {
         return Ok(false);
@@ -1766,6 +1777,78 @@ pub(super) async fn grant_for_project(
                 .await?;
             send_link_offer(state, install, message, None, false).await?;
             Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Result of resolving a linked Slack user's grant for a specific project without a Slack channel
+/// (used by Work Object Flexpane actions).
+pub(super) enum FlexpaneGrant {
+    Granted(Grant),
+    Unlinked,
+    NoAccess,
+}
+
+/// Resolves a live `chat_links` + `agent_connections` grant scoped to `project_id` without
+/// requiring a Slack channel or posting in-channel prompts. Revokes dead links whose connection
+/// expired or was revoked, checks project `read` permission, and ensures `agent_connection_projects`
+/// covers `project_id` so cross-project unfurls work seamlessly.
+pub(super) async fn flexpane_grant_for_project(
+    state: &AppState,
+    install_id: Uuid,
+    slack_user: &str,
+    project_id: Uuid,
+) -> AppResult<FlexpaneGrant> {
+    let row = sqlx::query(
+        "SELECT l.id, l.actor_id, l.connection_id, c.org_id, c.project_id, \
+                (c.revoked_at IS NULL AND c.expires_at > now()) AS live \
+         FROM chat_links l \
+         LEFT JOIN agent_connections c ON c.id = l.connection_id \
+         WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL",
+    )
+    .bind(install_id)
+    .bind(slack_user)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(FlexpaneGrant::Unlinked);
+    };
+    let link: Uuid = row.get("id");
+    let live: Option<bool> = row.get("live");
+    if live != Some(true) {
+        sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1")
+            .bind(link)
+            .execute(&state.pool)
+            .await?;
+        return Ok(FlexpaneGrant::Unlinked);
+    }
+    let active = ActiveLink {
+        link,
+        actor_id: row.get("actor_id"),
+        org_id: row.get("org_id"),
+        connection_id: row.get("connection_id"),
+        home_project_id: row.get("project_id"),
+    };
+    match state
+        .authz
+        .check(active.actor_id, active.org_id, project_id, "read")
+        .await
+    {
+        Ok(()) => {}
+        Err(AppError::Forbidden | AppError::NotFound) => return Ok(FlexpaneGrant::NoAccess),
+        Err(error) => return Err(error),
+    }
+    ensure_connection_covers_project(&state.pool, &active, project_id).await?;
+    match agent_access::active_grant(state, active.connection_id, project_id).await {
+        Ok(grant) => Ok(FlexpaneGrant::Granted(grant)),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(FlexpaneGrant::NoAccess),
+        Err(AppError::Unauthorized) => {
+            sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1")
+                .bind(active.link)
+                .execute(&state.pool)
+                .await?;
+            Ok(FlexpaneGrant::Unlinked)
         }
         Err(error) => Err(error),
     }

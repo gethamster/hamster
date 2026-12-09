@@ -43,6 +43,45 @@ const EXCERPT_MAX_CHARS: usize = 120;
 /// Maximum length of a markdown description in a Slack Work Object Flexpane view.
 const FLEXPANE_DESC_MAX_CHARS: usize = 4000;
 
+/// Queued Accept or Reject button click from Slack's Work Object Flexpane on a proposed
+/// knowledge document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FlexpaneDecisionClick {
+    pub action: String,
+    pub user: String,
+    pub trigger_id: String,
+    pub project_id: Uuid,
+    pub doc_id: Uuid,
+    pub revision: Uuid,
+}
+
+impl FlexpaneDecisionClick {
+    pub(crate) const KIND: &'static str = "flexpane_decision_click";
+
+    pub(crate) fn of(envelope: &Value) -> Option<Self> {
+        if envelope["kind"].as_str() != Some(Self::KIND) {
+            return None;
+        }
+        let action = envelope["action"].as_str()?;
+        if !matches!(action, "accept" | "reject") {
+            return None;
+        }
+        let user = envelope["user"].as_str().filter(|s| !s.is_empty())?;
+        let trigger_id = envelope["triggerId"].as_str().filter(|s| !s.is_empty())?;
+        let project_id = Uuid::parse_str(envelope["projectId"].as_str()?).ok()?;
+        let doc_id = Uuid::parse_str(envelope["docId"].as_str()?).ok()?;
+        let revision = Uuid::parse_str(envelope["revision"].as_str()?).ok()?;
+        Some(Self {
+            action: action.to_owned(),
+            user: user.to_owned(),
+            trigger_id: trigger_id.to_owned(),
+            project_id,
+            doc_id,
+            revision,
+        })
+    }
+}
+
 /// Audience scope verified for a `link_shared` channel before evaluating individual links.
 enum UnfurlAudience {
     DirectIm,
@@ -1696,8 +1735,16 @@ pub(crate) async fn handle_entity_details(
             .await?
         }
         UnfurlTarget::Knowledge { project, doc } => {
-            flexpane_knowledge(state, install_org_id, actor_id, &public_origin, project, doc)
-                .await?
+            flexpane_knowledge(
+                state,
+                install_org_id,
+                actor_id,
+                &public_origin,
+                project,
+                doc,
+                None,
+            )
+            .await?
         }
         UnfurlTarget::Incident { project, incident } => {
             flexpane_incident(
@@ -1719,6 +1766,245 @@ pub(crate) async fn handle_entity_details(
     super::slack::api::present_entity_details(&install.token, &req.trigger_id, metadata).await
 }
 
+fn open_in_hamster_action(canonical_url: &str) -> Value {
+    json!({
+        "text": format!("Open in {}", studio_core::product_name!()),
+        "action_id": "open_in_hamster",
+        "url": canonical_url,
+    })
+}
+
+fn default_flexpane_actions(canonical_url: &str) -> Value {
+    json!({
+        "primary_actions": [open_in_hamster_action(canonical_url)]
+    })
+}
+
+fn proposal_flexpane_actions(
+    canonical_url: &str,
+    project_id: Uuid,
+    doc_id: Uuid,
+    revision: Uuid,
+) -> Value {
+    let value = format!("{project_id}:{doc_id}:{revision}");
+    json!({
+        "primary_actions": [
+            {
+                "text": "Accept",
+                "action_id": super::slack::FLEXPANE_DECISION_ACCEPT_ACTION_ID,
+                "value": value,
+                "style": "primary",
+                "processing_state": { "enabled": true },
+            },
+            {
+                "text": "Reject",
+                "action_id": super::slack::FLEXPANE_DECISION_REJECT_ACTION_ID,
+                "value": value,
+                "style": "danger",
+                "processing_state": { "enabled": true },
+            },
+        ],
+        "overflow_actions": [open_in_hamster_action(canonical_url)],
+    })
+}
+
+/// Handles an Accept or Reject button click from Slack's Work Object Flexpane on a proposed
+/// knowledge document.
+pub(crate) async fn handle_flexpane_decision(
+    state: &AppState,
+    install: &Install,
+    click: FlexpaneDecisionClick,
+    event_id: &str,
+) -> AppResult<bool> {
+    let public_origin = super::public_origin(state);
+    let product = studio_core::product_name!();
+    let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
+        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
+    )
+    .bind(install.id)
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(false);
+    };
+
+    // Fail closed on cross-org project IDs before touching grants or knowledge.
+    let project_org: Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
+            .bind(click.project_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    if project_org != Some(install_org_id) {
+        let _ = super::slack::api::present_entity_error(
+            &install.token,
+            &click.trigger_id,
+            "Access required",
+            &format!("You do not have access to this document. Open it in {product}."),
+        )
+        .await;
+        return Ok(true);
+    }
+
+    let grant = match super::worker::flexpane_grant_for_project(
+        state,
+        install.id,
+        &click.user,
+        click.project_id,
+    )
+    .await?
+    {
+        super::worker::FlexpaneGrant::Granted(grant) => grant,
+        super::worker::FlexpaneGrant::Unlinked => {
+            let _ = super::slack::api::present_entity_error(
+                &install.token,
+                &click.trigger_id,
+                &format!("Link your {product} account"),
+                &format!(
+                    "Your Slack account is not linked to {product}. Check your direct messages from {product} to link it."
+                ),
+            )
+            .await;
+            maybe_nudge_unlinked_user(state, install, &click.user).await;
+            return Ok(true);
+        }
+        super::worker::FlexpaneGrant::NoAccess => {
+            let _ = super::slack::api::present_entity_error(
+                &install.token,
+                &click.trigger_id,
+                "Access required",
+                "You cannot access this project. Ask an organization admin for access.",
+            )
+            .await;
+            return Ok(true);
+        }
+    };
+
+    // Re-check pending-revision guard (`REVISES`): never allow blind approval of a revision
+    // diff from Flexpane even if a stale or crafted action arrives.
+    if let Ok(graph) = knowledge_files::current_graph(state, grant.actor_id, click.project_id).await
+        && graph
+            .outgoing(click.doc_id)
+            .any(|edge| edge.rel == knowledge_files::okf::REVISES)
+    {
+        let note = format!(
+            "This proposal revises an accepted document. Open it in {product} to review the diff and decide."
+        );
+        if let Some(metadata) = flexpane_knowledge(
+            state,
+            install_org_id,
+            grant.actor_id,
+            &public_origin,
+            click.project_id,
+            click.doc_id,
+            Some(&note),
+        )
+        .await?
+        {
+            let _ = super::slack::api::present_entity_details(
+                &install.token,
+                &click.trigger_id,
+                metadata,
+            )
+            .await;
+        }
+        return Ok(true);
+    }
+
+    let operation = format!("chat:{event_id}");
+    match super::prompts::decide_proposal(
+        state,
+        &grant,
+        click.doc_id,
+        click.revision,
+        &click.action,
+        String::new(),
+        &operation,
+    )
+    .await
+    {
+        Ok(_) => {
+            // Decision committed. Refresh Flexpane best-effort so an expired `trigger_id`
+            // or transient Slack error after commit never causes the event to retry.
+            if let Ok(Some(metadata)) = flexpane_knowledge(
+                state,
+                install_org_id,
+                grant.actor_id,
+                &public_origin,
+                click.project_id,
+                click.doc_id,
+                None,
+            )
+            .await
+                && let Err(error) = super::slack::api::present_entity_details(
+                    &install.token,
+                    &click.trigger_id,
+                    metadata,
+                )
+                .await
+            {
+                tracing::warn!(%error, doc = %click.doc_id, "Flexpane refresh failed after decision commit");
+            }
+            Ok(true)
+        }
+        Err(crate::error::AppError::Forbidden) => {
+            let _ = super::slack::api::present_entity_error(
+                &install.token,
+                &click.trigger_id,
+                "Approval permission required",
+                "You cannot decide this proposal. Ask an organization admin for approval access.",
+            )
+            .await;
+            Ok(true)
+        }
+        Err(crate::error::AppError::NotFound) => {
+            let _ = super::slack::api::present_entity_error(
+                &install.token,
+                &click.trigger_id,
+                "Document not found",
+                &format!(
+                    "{product} cannot find this proposal. Open {product} to view current documents."
+                ),
+            )
+            .await;
+            Ok(true)
+        }
+        Err(
+            err @ (crate::error::AppError::Conflict(_)
+            | crate::error::AppError::ConflictWithRecovery { .. }
+            | crate::error::AppError::Invalid(_)),
+        ) => {
+            let notice = match &err {
+                crate::error::AppError::Conflict(_) => "This proposal is already decided.",
+                crate::error::AppError::ConflictWithRecovery { message, .. } => message.as_str(),
+                crate::error::AppError::Invalid(_) => {
+                    "This proposal changed after you opened it. Review the latest text before deciding."
+                }
+                _ => unreachable!(),
+            };
+            if let Some(metadata) = flexpane_knowledge(
+                state,
+                install_org_id,
+                grant.actor_id,
+                &public_origin,
+                click.project_id,
+                click.doc_id,
+                Some(notice),
+            )
+            .await?
+            {
+                let _ = super::slack::api::present_entity_details(
+                    &install.token,
+                    &click.trigger_id,
+                    metadata,
+                )
+                .await;
+            }
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_flexpane_metadata(
     entity_type: &str,
@@ -1730,6 +2016,7 @@ fn build_flexpane_metadata(
     status_label: &str,
     description: Option<&str>,
     mut custom_fields: Vec<Value>,
+    actions: Value,
 ) -> Value {
     let collapsed_title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     let safe_status = fit_chars(status_label.trim(), 100);
@@ -1763,13 +2050,7 @@ fn build_flexpane_metadata(
             "product_name": studio_core::product_name!(),
         },
         "fields": Value::Object(fields),
-        "actions": {
-            "primary_actions": [{
-                "text": format!("Open in {}", studio_core::product_name!()),
-                "action_id": "open_in_hamster",
-                "url": canonical_url,
-            }]
-        }
+        "actions": actions,
     });
     if !custom_fields.is_empty() {
         payload["custom_fields"] = Value::Array(custom_fields);
@@ -1860,6 +2141,7 @@ async fn flexpane_thread(
         status_label,
         brief.as_deref(),
         custom_fields,
+        default_flexpane_actions(&canonical_url),
     )))
 }
 
@@ -1958,9 +2240,11 @@ async fn flexpane_change(
         status_label,
         description.as_deref(),
         custom_fields,
+        default_flexpane_actions(&canonical_url),
     )))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn flexpane_knowledge(
     state: &AppState,
     install_org_id: Uuid,
@@ -1968,6 +2252,7 @@ async fn flexpane_knowledge(
     public_origin: &str,
     project_id: Uuid,
     doc_id: Uuid,
+    note: Option<&str>,
 ) -> AppResult<Option<Value>> {
     let Some((org_id, project_name)): Option<(Uuid, String)> =
         sqlx::query_as("SELECT org_id, name FROM projects WHERE id=$1")
@@ -2021,7 +2306,42 @@ async fn flexpane_knowledge(
     }
     custom_fields.push(json!({"key": "path", "label": "Path", "value": node.path, "type": "string"}));
 
+    let is_proposed = node
+        .concept
+        .as_ref()
+        .is_some_and(|c| c.status == Some(knowledge_files::okf::Status::Proposed));
+    let is_revision = graph
+        .outgoing(doc_id)
+        .any(|edge| edge.rel == knowledge_files::okf::REVISES);
+    let is_truncated = body.chars().count() > FLEXPANE_DESC_MAX_CHARS;
+    let can_approve = if is_proposed && !is_revision {
+        knowledge_files::can_approve(state, actor_id, org_id, project_id, doc_id).await?
+    } else {
+        false
+    };
+
     let canonical_url = knowledge_url_for_origin(public_origin, project_id, doc_id);
+    let actions = if can_approve && !is_truncated && graph.revision != Uuid::nil() {
+        proposal_flexpane_actions(&canonical_url, project_id, doc_id, graph.revision)
+    } else {
+        default_flexpane_actions(&canonical_url)
+    };
+    if can_approve && is_truncated {
+        custom_fields.push(json!({
+            "key": "note",
+            "label": "Note",
+            "value": format!("Truncated — open in {} to read full text and decide", studio_core::product_name!()),
+            "type": "string",
+        }));
+    } else if let Some(extra_note) = note {
+        custom_fields.push(json!({
+            "key": "note",
+            "label": "Note",
+            "value": extra_note,
+            "type": "string",
+        }));
+    }
+
     Ok(Some(build_flexpane_metadata(
         "slack#/entities/content_item",
         "knowledge",
@@ -2032,6 +2352,7 @@ async fn flexpane_knowledge(
         &status_label,
         Some(body),
         custom_fields,
+        actions,
     )))
 }
 
@@ -2110,6 +2431,7 @@ async fn flexpane_incident(
         status_label,
         description,
         custom_fields,
+        default_flexpane_actions(&canonical_url),
     )))
 }
 
@@ -2623,6 +2945,7 @@ mod tests {
             "Merged",
             Some("Body"),
             vec![],
+            default_flexpane_actions("https://foundry.tryhamster.dev/projects/p/changes/submission:s"),
         );
         assert_eq!(
             flex_task["entity_payload"]["fields"]["status"]["value"],
@@ -2639,6 +2962,7 @@ mod tests {
             "Decision (Accepted)",
             Some("Body"),
             vec![],
+            default_flexpane_actions("https://foundry.tryhamster.dev/projects/p/knowledge/d"),
         );
         assert_eq!(
             flex_doc["entity_payload"]["custom_fields"][0]["key"],
@@ -2648,6 +2972,61 @@ mod tests {
             flex_doc["entity_payload"]["custom_fields"][0]["value"],
             "Decision (Accepted)"
         );
+    }
+
+    #[test]
+    fn flexpane_decision_click_and_proposal_actions_shape() {
+        let project = Uuid::new_v4();
+        let doc = Uuid::new_v4();
+        let rev = Uuid::new_v4();
+        let url = format!("https://foundry.tryhamster.dev/projects/{project}/knowledge/{doc}");
+
+        let actions = proposal_flexpane_actions(&url, project, doc, rev);
+        let primary = actions["primary_actions"].as_array().unwrap();
+        assert_eq!(primary.len(), 2);
+        assert_eq!(primary[0]["text"], "Accept");
+        assert_eq!(
+            primary[0]["action_id"],
+            super::super::slack::FLEXPANE_DECISION_ACCEPT_ACTION_ID
+        );
+        assert_eq!(primary[0]["style"], "primary");
+        assert_eq!(primary[0]["processing_state"]["enabled"], true);
+        assert_eq!(primary[0]["value"], format!("{project}:{doc}:{rev}"));
+
+        assert_eq!(primary[1]["text"], "Reject");
+        assert_eq!(
+            primary[1]["action_id"],
+            super::super::slack::FLEXPANE_DECISION_REJECT_ACTION_ID
+        );
+        assert_eq!(primary[1]["style"], "danger");
+        assert_eq!(primary[1]["processing_state"]["enabled"], true);
+        assert_eq!(primary[1]["value"], format!("{project}:{doc}:{rev}"));
+
+        let overflow = actions["overflow_actions"].as_array().unwrap();
+        assert_eq!(overflow.len(), 1);
+        assert_eq!(overflow[0]["url"], url);
+
+        // `FlexpaneDecisionClick::of` accepts accept/reject and rejects invalid actions.
+        let ok = json!({
+            "kind": FlexpaneDecisionClick::KIND,
+            "action": "accept",
+            "user": "U1",
+            "triggerId": "T1",
+            "projectId": project,
+            "docId": doc,
+            "revision": rev,
+        });
+        assert!(FlexpaneDecisionClick::of(&ok).is_some());
+        let bad_action = json!({
+            "kind": FlexpaneDecisionClick::KIND,
+            "action": "retire",
+            "user": "U1",
+            "triggerId": "T1",
+            "projectId": project,
+            "docId": doc,
+            "revision": rev,
+        });
+        assert!(FlexpaneDecisionClick::of(&bad_action).is_none());
     }
 
     // ── Postgres + mock-Slack integration tests ──────────────────────────────────────────────
@@ -3455,6 +3834,816 @@ mod tests {
         unsafe {
             std::env::remove_var("STUDIO_SLACK_API_URL");
             std::env::remove_var("STUDIO_CHAT_PUBLIC_ORIGIN");
+        }
+        result
+    }
+
+    #[tokio::test]
+    async fn present_entity_error_sends_custom_partial_view_without_metadata() {
+        let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let app = Router::new().route(
+            "/{method}",
+            post(move |Path(method): Path<String>, body: String| {
+                let recorded = recorded.clone();
+                async move {
+                    let parsed: Value = serde_json::from_str(&body)
+                        .unwrap_or_else(|_| Value::String(body.clone()));
+                    recorded.lock().unwrap().push((method, parsed.clone()));
+                    if parsed["trigger_id"] == "TRIG_EXPIRED" {
+                        Json(json!({ "ok": false, "error": "expired_trigger_id" }))
+                    } else {
+                        Json(json!({ "ok": true }))
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let prev = std::env::var("STUDIO_SLACK_API_URL").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+        }
+
+        let ok = super::super::slack::api::present_entity_error(
+            "xoxb-test",
+            "TRIG_ERR",
+            "Access required",
+            "You cannot decide this proposal.",
+        )
+        .await
+        .expect("present_entity_error call");
+        assert!(ok);
+
+        let expired = super::super::slack::api::present_entity_error(
+            "xoxb-test",
+            "TRIG_EXPIRED",
+            "Access required",
+            "Expired trigger.",
+        )
+        .await
+        .expect("expired trigger should not error");
+        assert!(!expired);
+
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+
+        let recorded = calls.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].0, "entity.presentDetails");
+        assert_eq!(recorded[0].1["trigger_id"], "TRIG_ERR");
+        assert!(
+            recorded[0].1.get("metadata").is_none(),
+            "error response must omit metadata"
+        );
+        assert_eq!(recorded[0].1["error"]["status"], "custom_partial_view");
+        assert_eq!(recorded[0].1["error"]["custom_title"], "Access required");
+        assert_eq!(
+            recorded[0].1["error"]["custom_message"],
+            "You cannot decide this proposal."
+        );
+        assert_eq!(recorded[0].1["error"]["message_format"], "markdown");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_flexpane_proposal_decisions_postgres_suite() -> anyhow::Result<()> {
+        use axum::{body::Bytes, http::StatusCode, routing::put};
+        use std::collections::HashMap;
+
+        let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let recorded = calls.clone();
+        let s3_put = s3_objects.clone();
+        let s3_get = s3_objects.clone();
+        let app = Router::new()
+            .route(
+                "/test-bucket/{*key}",
+                put(move |Path(key): Path<String>, body: Bytes| {
+                    let s3 = s3_put.clone();
+                    async move {
+                        s3.lock().unwrap().insert(key, body.to_vec());
+                        (
+                            StatusCode::OK,
+                            [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                        )
+                    }
+                })
+                .get(move |Path(key): Path<String>| {
+                    let s3 = s3_get.clone();
+                    async move {
+                        match s3.lock().unwrap().get(&key).cloned() {
+                            Some(bytes) => Ok((
+                                StatusCode::OK,
+                                [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                                bytes,
+                            )),
+                            None => Err(StatusCode::NOT_FOUND),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/{method}",
+                post(move |Path(method): Path<String>, body: String| {
+                    let recorded = recorded.clone();
+                    async move {
+                        let parsed: Value = serde_json::from_str(&body)
+                            .unwrap_or_else(|_| Value::String(body.clone()));
+                        recorded.lock().unwrap().push((method.clone(), parsed.clone()));
+                        match method.as_str() {
+                            "entity.presentDetails"
+                                if parsed["trigger_id"] == "TRIG_EXPIRED_AFTER_COMMIT" =>
+                            {
+                                Json(json!({ "ok": false, "error": "expired_trigger_id" }))
+                            }
+                            "conversations.open" => {
+                                Json(json!({ "ok": true, "channel": { "id": "D_NUDGE" } }))
+                            }
+                            "chat.postMessage" => {
+                                Json(json!({ "ok": true, "channel": "D_NUDGE", "ts": "900.1" }))
+                            }
+                            _ => Json(json!({ "ok": true })),
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base_url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let origin = "https://foundry.tryhamster.dev";
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_origin = std::env::var("STUDIO_CHAT_PUBLIC_ORIGIN").ok();
+        let prev_s3_ep = std::env::var("SYSTEM_KNOWLEDGE_S3_ENDPOINT").ok();
+        let prev_s3_bucket = std::env::var("SYSTEM_KNOWLEDGE_S3_BUCKET").ok();
+        let prev_s3_key = std::env::var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY").ok();
+        let prev_s3_sec = std::env::var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", &base_url);
+            std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", origin);
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", &base_url);
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test-key");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", "test-secret");
+        }
+
+        let result = studio_db::test_util::isolated("slack_flexpane_decisions", |pool| {
+            let calls = calls.clone();
+            async move {
+                let state = unfurl_test_state(pool.clone(), origin).await;
+
+                // Seed org, home project, second project (for cross-project unfurl), and other org.
+                let owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Approver')")
+                    .bind(owner)
+                    .bind(format!("{owner}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+
+                let home_project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Home','home')")
+                    .bind(home_project)
+                    .bind(org)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
+                     VALUES($1,$2,$1,$2,'project','{}',$3)",
+                )
+                .bind(home_project)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Cross','cross')")
+                    .bind(project)
+                    .bind(org)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
+                     VALUES($1,$2,$1,$2,'project','{}',$3)",
+                )
+                .bind(project)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                // Non-approver reader (viewer role on `project`).
+                let reader = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Reader')")
+                    .bind(reader)
+                    .bind(format!("{reader}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true)")
+                    .bind(org)
+                    .bind(reader)
+                    .execute(&pool)
+                    .await?;
+                let reader_grant = sqlx::query(
+                    "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) \
+                     SELECT $1,$2,$3,'user',$4,id,'allow','role' FROM authz_roles WHERE org_id=$2 AND name='Read only'",
+                )
+                .bind(Uuid::new_v4())
+                .bind(org)
+                .bind(project)
+                .bind(reader)
+                .execute(&pool)
+                .await?;
+                assert_eq!(reader_grant.rows_affected(), 1);
+
+                // Linked user with NO access to `project`.
+                let no_access = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'NoAccess')")
+                    .bind(no_access)
+                    .bind(format!("{no_access}@example.test"))
+                    .execute(&pool)
+                    .await?;
+
+                // Other org + project (for cross-org check).
+                let other_owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Other')")
+                    .bind(other_owner)
+                    .bind(format!("{other_owner}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                let other_org = state.authz.bootstrap_org(other_owner).await?;
+                let other_project = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'OtherProj','other')",
+                )
+                .bind(other_project)
+                .bind(other_org)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
+                     VALUES($1,$2,$1,$2,'project','{}',$3)",
+                )
+                .bind(other_project)
+                .bind(other_org)
+                .bind(other_owner)
+                .execute(&pool)
+                .await?;
+
+                // Slack install + links (notice home_project != project to verify cross-project!).
+                let install_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) \
+                     VALUES($1,$2,'slack','T1','UBOT','ref-1',13,$3)",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(home_project)
+                .execute(&pool)
+                .await?;
+
+                for (actor, slack_user, hash) in [
+                    (owner, "U_OWNER", "h1"),
+                    (reader, "U_READER", "h2"),
+                    (no_access, "U_NO_ACCESS", "h3"),
+                ] {
+                    let conn_id = Uuid::new_v4();
+                    sqlx::query(
+                        "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                         VALUES($1,$2,$3,$4,'slack','Slack',$5,now() + interval '1 day')",
+                    )
+                    .bind(conn_id)
+                    .bind(org)
+                    .bind(home_project)
+                    .bind(actor)
+                    .bind(hash)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                         VALUES($1,$2,$3,$4,$5)",
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(install_id)
+                    .bind(slack_user)
+                    .bind(actor)
+                    .bind(conn_id)
+                    .execute(&pool)
+                    .await?;
+                }
+
+                let install = Install {
+                    id: install_id,
+                    provider: super::super::Provider::Slack,
+                    app_user_id: "UBOT".into(),
+                    token: "xoxb-test".into(),
+                    project_id: Some(home_project),
+                    app_version: super::super::slack::MANIFEST_VERSION,
+                };
+
+                // Resolve owner's grant on `project` via `flexpane_grant_for_project` (cross-project!).
+                let owner_grant = match super::super::worker::flexpane_grant_for_project(
+                    &state, install_id, "U_OWNER", project,
+                )
+                .await?
+                {
+                    super::super::worker::FlexpaneGrant::Granted(g) => g,
+                    _ => anyhow::bail!("expected owner grant on cross-project"),
+                };
+
+                // Publish initial snapshot with:
+                // 1. Short Proposed decision
+                // 2. Short Proposed scope
+                // 3. Long (>4,000 chars) Proposed decision
+                // 4. Short Proposed decision to accept first (then attach a REVISES revision)
+                let doc_decision = Uuid::new_v4();
+                let doc_scope = Uuid::new_v4();
+                let doc_long = Uuid::new_v4();
+                let doc_accepted = Uuid::new_v4();
+                let long_body = "x".repeat(FLEXPANE_DESC_MAX_CHARS + 50);
+
+                let pub1 = knowledge_files::execute(
+                    &state,
+                    &owner_grant,
+                    "knowledge.publish",
+                    &json!({
+                        "operationId": "seed-1",
+                        "expectedRevision": null,
+                        "files": [
+                            {
+                                "id": doc_decision,
+                                "path": "decisions/use-rust.md",
+                                "content": "---\ntype: decision\ntitle: Use Rust\nsupabuild:\n  status: proposed\n---\n\nUse Rust for the worker.\n"
+                            },
+                            {
+                                "id": doc_scope,
+                                "path": "scopes/flexpane.md",
+                                "content": "---\ntype: scope\ntitle: Flexpane Scope\nsupabuild:\n  status: proposed\n---\n\nScope for Flexpane.\n"
+                            },
+                            {
+                                "id": doc_long,
+                                "path": "decisions/long.md",
+                                "content": format!("---\ntype: decision\ntitle: Long Decision\nsupabuild:\n  status: proposed\n---\n\n{long_body}\n")
+                            },
+                            {
+                                "id": doc_accepted,
+                                "path": "decisions/already-accepted.md",
+                                "content": "---\ntype: decision\ntitle: Already Accepted\nsupabuild:\n  status: proposed\n---\n\nOriginal accepted body.\n"
+                            }
+                        ]
+                    }),
+                )
+                .await?;
+                let rev1 = Uuid::parse_str(pub1["revision"].as_str().unwrap())?;
+
+                // Accept `doc_accepted` so we can test already-accepted gating and REVISES gating.
+                let accepted_res = knowledge_files::acceptance::decide_as_member(
+                    &state,
+                    &owner_grant,
+                    "seed-accept",
+                    knowledge_files::acceptance::Decide {
+                        file_id: doc_accepted,
+                        revision: rev1,
+                        action: "accept".into(),
+                        rationale: String::new(),
+                    },
+                    knowledge_files::acceptance::Channel::McpApp,
+                )
+                .await?;
+                let rev2 = Uuid::parse_str(accepted_res["revision"].as_str().unwrap())?;
+
+                // Publish a pending revision (`revises: doc_accepted`) as a new proposed doc.
+                let doc_revision = Uuid::new_v4();
+                let pub3 = knowledge_files::execute(
+                    &state,
+                    &owner_grant,
+                    "knowledge.publish",
+                    &json!({
+                        "operationId": "seed-rev",
+                        "expectedRevision": rev2,
+                        "changed": [{
+                            "id": doc_revision,
+                            "path": "decisions/already-accepted-v2.md",
+                            "content": format!("---\ntype: decision\ntitle: Already Accepted v2\nsupabuild:\n  status: proposed\n  revises: {doc_accepted}\n---\n\nRevised body.\n")
+                        }]
+                    }),
+                )
+                .await?;
+                let rev3 = Uuid::parse_str(pub3["revision"].as_str().unwrap())?;
+
+                let present_calls = |calls: &Arc<Mutex<Vec<(String, Value)>>>| -> Vec<Value> {
+                    calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(m, _)| m == "entity.presentDetails")
+                        .map(|(_, b)| b.clone())
+                        .collect()
+                };
+
+                // ── A. Flexpane gating tests ─────────────────────────────────────────
+                // 1. Approver + Proposed decision <=4000 chars → Accept/Reject + overflow Open
+                let meta = flexpane_knowledge(&state, org, owner, origin, project, doc_decision, None)
+                    .await?
+                    .expect("metadata");
+                let primary = meta["entity_payload"]["actions"]["primary_actions"]
+                    .as_array()
+                    .unwrap();
+                assert_eq!(primary.len(), 2);
+                assert_eq!(primary[0]["text"], "Accept");
+                assert_eq!(primary[1]["text"], "Reject");
+                assert_eq!(
+                    meta["entity_payload"]["actions"]["overflow_actions"][0]["text"],
+                    "Open in Hamster"
+                );
+
+                // 2. Approver + Proposed scope <=4000 chars → Accept/Reject + overflow Open
+                let meta_scope = flexpane_knowledge(&state, org, owner, origin, project, doc_scope, None)
+                    .await?
+                    .expect("metadata");
+                assert_eq!(
+                    meta_scope["entity_payload"]["actions"]["primary_actions"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    2
+                );
+
+                // 3. Non-approver reader + Proposed decision → Open in Hamster only
+                let meta_reader = flexpane_knowledge(&state, org, reader, origin, project, doc_decision, None)
+                    .await?
+                    .expect("metadata");
+                assert_eq!(
+                    meta_reader["entity_payload"]["actions"]["primary_actions"][0]["text"],
+                    "Open in Hamster"
+                );
+                assert!(
+                    meta_reader["entity_payload"]["actions"]
+                        .get("overflow_actions")
+                        .is_none()
+                );
+
+                // 4. Approver + Accepted doc → Open in Hamster only
+                let meta_acc = flexpane_knowledge(&state, org, owner, origin, project, doc_accepted, None)
+                    .await?
+                    .expect("metadata");
+                assert_eq!(
+                    meta_acc["entity_payload"]["actions"]["primary_actions"][0]["text"],
+                    "Open in Hamster"
+                );
+
+                // 5. Approver + REVISES pending revision → Open in Hamster only
+                let meta_rev = flexpane_knowledge(&state, org, owner, origin, project, doc_revision, None)
+                    .await?
+                    .expect("metadata");
+                assert_eq!(
+                    meta_rev["entity_payload"]["actions"]["primary_actions"][0]["text"],
+                    "Open in Hamster"
+                );
+
+                // 6. Approver + Truncated (>4,000 chars) Proposed doc → Open in Hamster + note
+                let meta_long = flexpane_knowledge(&state, org, owner, origin, project, doc_long, None)
+                    .await?
+                    .expect("metadata");
+                assert_eq!(
+                    meta_long["entity_payload"]["actions"]["primary_actions"][0]["text"],
+                    "Open in Hamster"
+                );
+                let fields = meta_long["entity_payload"]["custom_fields"]
+                    .as_array()
+                    .unwrap();
+                assert!(fields.iter().any(|f| {
+                    f["key"] == "note"
+                        && f["value"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .contains("Truncated")
+                }));
+
+                // ── B. handle_flexpane_decision tests ────────────────────────────────
+                // 1. Unlinked user → present_entity_error + nudge DM
+                calls.lock().unwrap().clear();
+                let ok = handle_flexpane_decision(
+                    &state,
+                    &install,
+                    FlexpaneDecisionClick {
+                        action: "accept".into(),
+                        user: "U_UNLINKED".into(),
+                        trigger_id: "TRIG_UNLINKED".into(),
+                        project_id: project,
+                        doc_id: doc_decision,
+                        revision: rev3,
+                    },
+                    "ev-unlinked",
+                )
+                .await?;
+                assert!(ok);
+                let sent = present_calls(&calls);
+                assert_eq!(sent.len(), 1);
+                assert_eq!(sent[0]["error"]["status"], "custom_partial_view");
+                assert!(
+                    calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|(m, _)| m == "chat.postMessage"),
+                    "unlinked click should send DM nudge"
+                );
+
+                // 2. Non-approver reader → present_entity_error, doc stays proposed
+                calls.lock().unwrap().clear();
+                let ok = handle_flexpane_decision(
+                    &state,
+                    &install,
+                    FlexpaneDecisionClick {
+                        action: "accept".into(),
+                        user: "U_READER".into(),
+                        trigger_id: "TRIG_READER".into(),
+                        project_id: project,
+                        doc_id: doc_decision,
+                        revision: rev3,
+                    },
+                    "ev-reader",
+                )
+                .await?;
+                assert!(ok);
+                let sent = present_calls(&calls);
+                assert_eq!(sent.len(), 1);
+                assert_eq!(sent[0]["error"]["status"], "custom_partial_view");
+
+                // 3. Cross-org project_id → present_entity_error
+                calls.lock().unwrap().clear();
+                let ok = handle_flexpane_decision(
+                    &state,
+                    &install,
+                    FlexpaneDecisionClick {
+                        action: "accept".into(),
+                        user: "U_OWNER".into(),
+                        trigger_id: "TRIG_XORG".into(),
+                        project_id: other_project,
+                        doc_id: doc_decision,
+                        revision: rev3,
+                    },
+                    "ev-xorg",
+                )
+                .await?;
+                assert!(ok);
+                let sent = present_calls(&calls);
+                assert_eq!(sent.len(), 1);
+                assert_eq!(sent[0]["error"]["status"], "custom_partial_view");
+
+                // 4. Pending revision (`REVISES`) → refused, refreshed read-only with note
+                calls.lock().unwrap().clear();
+                let ok = handle_flexpane_decision(
+                    &state,
+                    &install,
+                    FlexpaneDecisionClick {
+                        action: "accept".into(),
+                        user: "U_OWNER".into(),
+                        trigger_id: "TRIG_REV".into(),
+                        project_id: project,
+                        doc_id: doc_revision,
+                        revision: rev3,
+                    },
+                    "ev-revises",
+                )
+                .await?;
+                assert!(ok);
+                let sent = present_calls(&calls);
+                assert_eq!(sent.len(), 1);
+                assert!(sent[0].get("metadata").is_some());
+                assert_eq!(
+                    sent[0]["metadata"]["entity_payload"]["actions"]["primary_actions"][0]["text"],
+                    "Open in Hamster"
+                );
+
+                // 5. Accept on Proposed decision (cross-project!) → commits + refreshes Flexpane
+                calls.lock().unwrap().clear();
+                let ok = handle_flexpane_decision(
+                    &state,
+                    &install,
+                    FlexpaneDecisionClick {
+                        action: "accept".into(),
+                        user: "U_OWNER".into(),
+                        trigger_id: "TRIG_ACC".into(),
+                        project_id: project,
+                        doc_id: doc_decision,
+                        revision: rev3,
+                    },
+                    "ev-accept-1",
+                )
+                .await?;
+                assert!(ok);
+                let sent = present_calls(&calls);
+                assert_eq!(sent.len(), 1);
+                assert_eq!(
+                    sent[0]["metadata"]["entity_payload"]["custom_fields"][0]["value"],
+                    "Decision (Accepted)"
+                );
+                assert_eq!(
+                    sent[0]["metadata"]["entity_payload"]["actions"]["primary_actions"][0]["text"],
+                    "Open in Hamster"
+                );
+
+                // 6. Stale Reject on already-Accepted doc → MUST NOT retire! Stays Accepted.
+                calls.lock().unwrap().clear();
+                let ok = handle_flexpane_decision(
+                    &state,
+                    &install,
+                    FlexpaneDecisionClick {
+                        action: "reject".into(),
+                        user: "U_OWNER".into(),
+                        trigger_id: "TRIG_STALE_REJ".into(),
+                        project_id: project,
+                        doc_id: doc_decision,
+                        revision: rev3,
+                    },
+                    "ev-stale-reject",
+                )
+                .await?;
+                assert!(ok);
+                let sent = present_calls(&calls);
+                assert_eq!(sent.len(), 1);
+                assert_eq!(
+                    sent[0]["metadata"]["entity_payload"]["custom_fields"][0]["value"],
+                    "Decision (Accepted)"
+                );
+
+                // 7. Duplicate replay idempotency (re-running ev-accept-1) → Ok(true), still Accepted
+                calls.lock().unwrap().clear();
+                let ok = handle_flexpane_decision(
+                    &state,
+                    &install,
+                    FlexpaneDecisionClick {
+                        action: "accept".into(),
+                        user: "U_OWNER".into(),
+                        trigger_id: "TRIG_REPLAY".into(),
+                        project_id: project,
+                        doc_id: doc_decision,
+                        revision: rev3,
+                    },
+                    "ev-accept-1",
+                )
+                .await?;
+                assert!(ok);
+
+                // 8. Stale revision with UNCHANGED content → Reject on `doc_scope` still succeeds!
+                //    (Notice head revision moved past `rev3` when `doc_decision` was accepted,
+                //     and `doc_scope`'s content is unchanged; also test expired trigger_id after commit!)
+                calls.lock().unwrap().clear();
+                let ok = handle_flexpane_decision(
+                    &state,
+                    &install,
+                    FlexpaneDecisionClick {
+                        action: "reject".into(),
+                        user: "U_OWNER".into(),
+                        trigger_id: "TRIG_EXPIRED_AFTER_COMMIT".into(),
+                        project_id: project,
+                        doc_id: doc_scope,
+                        revision: rev3,
+                    },
+                    "ev-reject-stale-unchanged",
+                )
+                .await?;
+                assert!(
+                    ok,
+                    "expired trigger_id after commit must still return Ok(true) so event never retries"
+                );
+                let graph_after = knowledge_files::current_graph(&state, owner, project).await?;
+                assert_eq!(
+                    graph_after
+                        .nodes
+                        .get(&doc_scope)
+                        .and_then(|n| n.concept.as_ref())
+                        .and_then(|c| c.status),
+                    Some(knowledge_files::okf::Status::Rejected)
+                );
+
+                // 9. Stale revision with CHANGED content → refused, refreshes with latest content
+                let head_now = graph_after.revision;
+                let doc_edited = Uuid::new_v4();
+                let pub_edit1 = knowledge_files::execute(
+                    &state,
+                    &owner_grant,
+                    "knowledge.publish",
+                    &json!({
+                        "operationId": "seed-edit-1",
+                        "expectedRevision": head_now,
+                        "changed": [{
+                            "id": doc_edited,
+                            "path": "decisions/edited.md",
+                            "content": "---\ntype: decision\ntitle: Edited\nsupabuild:\n  status: proposed\n---\n\nVersion 1.\n"
+                        }]
+                    }),
+                )
+                .await?;
+                let rev_edit1 = Uuid::parse_str(pub_edit1["revision"].as_str().unwrap())?;
+                knowledge_files::execute(
+                    &state,
+                    &owner_grant,
+                    "knowledge.publish",
+                    &json!({
+                        "operationId": "seed-edit-2",
+                        "expectedRevision": rev_edit1,
+                        "changed": [{
+                            "id": doc_edited,
+                            "path": "decisions/edited.md",
+                            "content": "---\ntype: decision\ntitle: Edited\nsupabuild:\n  status: proposed\n---\n\nVersion 2 (changed!).\n"
+                        }]
+                    }),
+                )
+                .await?;
+                calls.lock().unwrap().clear();
+                let ok = handle_flexpane_decision(
+                    &state,
+                    &install,
+                    FlexpaneDecisionClick {
+                        action: "accept".into(),
+                        user: "U_OWNER".into(),
+                        trigger_id: "TRIG_STALE_CHANGED".into(),
+                        project_id: project,
+                        doc_id: doc_edited,
+                        revision: rev_edit1,
+                    },
+                    "ev-stale-changed",
+                )
+                .await?;
+                assert!(ok);
+                let graph_edited = knowledge_files::current_graph(&state, owner, project).await?;
+                assert_eq!(
+                    graph_edited
+                        .nodes
+                        .get(&doc_edited)
+                        .and_then(|n| n.concept.as_ref())
+                        .and_then(|c| c.status),
+                    Some(knowledge_files::okf::Status::Proposed),
+                    "changed proposal must stay proposed on stale click"
+                );
+
+                // ── C. claim_action fast-lane test ───────────────────────────────────
+                sqlx::query(
+                    "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'ev-msg',$2)",
+                )
+                .bind(install_id)
+                .bind(json!({"kind": "message"}))
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'ev-flex',$2)",
+                )
+                .bind(install_id)
+                .bind(json!({"kind": FlexpaneDecisionClick::KIND}))
+                .execute(&pool)
+                .await?;
+                let claimed = super::super::worker::claim_action(&pool)
+                    .await?
+                    .expect("claim_action must claim FlexpaneDecisionClick");
+                assert_eq!(claimed.get::<String, _>("event_id"), "ev-flex");
+
+                Ok::<_, anyhow::Error>(())
+            }
+        })
+        .await;
+
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_origin {
+                Some(v) => std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", v),
+                None => std::env::remove_var("STUDIO_CHAT_PUBLIC_ORIGIN"),
+            }
+            match prev_s3_ep {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT"),
+            }
+            match prev_s3_bucket {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_BUCKET"),
+            }
+            match prev_s3_key {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY"),
+            }
+            match prev_s3_sec {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY"),
+            }
         }
         result
     }
