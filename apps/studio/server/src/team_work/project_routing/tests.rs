@@ -97,7 +97,7 @@ fn required_sources_override_channel_default_but_never_an_access_boundary() {
 }
 
 #[test]
-fn split_source_and_unidentified_repositories_explain_the_refusal() {
+fn split_source_starts_no_partial_delivery_and_code_free_work_keeps_home() {
     let platform = candidate("Platform", &["gethamster/oss-sre"]);
     let system = candidate("System", &["gethamster/oss-system"]);
     let home = platform.id;
@@ -120,9 +120,40 @@ fn split_source_and_unidentified_repositories_explain_the_refusal() {
             &candidates,
             &repositories,
             &answers(&repositories, &[])
+        ),
+        Ok(home)
+    );
+    for score in [0.2, 0.21, 0.5, 0.8, 1.0] {
+        let mut unnamed = answers(&repositories, &[]);
+        unnamed.insert("source".into(), Answer::YesNo(score));
+        let result = choose(
+            home,
+            "Coordinate the team",
+            &candidates,
+            &repositories,
+            &unnamed,
+        );
+        if score <= 0.2 {
+            assert_eq!(result, Ok(home));
+        } else {
+            assert_eq!(
+                result.unwrap_err()["routingReason"],
+                "repositories_unidentified"
+            );
+        }
+    }
+    let mut incomplete = answers(&repositories, &[]);
+    incomplete.insert("complete".into(), Answer::YesNo(0.2));
+    assert_eq!(
+        choose(
+            home,
+            "Coordinate the team",
+            &candidates,
+            &repositories,
+            &incomplete
         )
         .unwrap_err()["routingReason"],
-        "repositories_unidentified"
+        "repositories_incomplete"
     );
 }
 
@@ -225,6 +256,7 @@ fn multiple_eligible_projects_outside_home_require_a_project_choice() {
     let second = candidate("Second", &["gethamster/oss-system"]);
     let home_id = home.id;
     let target = second.id;
+    let explicit = first.id;
     let candidates = [home, first, second];
     let repositories = repositories(&candidates);
     let required = answers(&repositories, &["gethamster/oss-system"]);
@@ -255,6 +287,6 @@ fn multiple_eligible_projects_outside_home_require_a_project_choice() {
             &repositories,
             &required
         ),
-        Ok(target)
+        Ok(explicit)
     );
 }

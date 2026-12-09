@@ -268,21 +268,22 @@ fn choose(
         })
         .collect();
     let named = explicit_project_override(brief, candidates).map(|index| candidates[index].id);
-    // The catalog proves ownership of the named set. Confidence in other answers and
-    // a project mentioned in the brief must not veto a qualifying conversation project.
+    // Honor an explicit choice only when it holds the named set, then prefer home.
+    // Uncertain scores and unsuitable overrides must not veto a qualifying project.
     let chosen = eligible
         .iter()
-        .find(|candidate| candidate.id == home)
-        .or_else(|| {
-            eligible
-                .iter()
-                .find(|candidate| Some(candidate.id) == named)
-        })
+        .find(|candidate| Some(candidate.id) == named)
+        .or_else(|| eligible.iter().find(|candidate| candidate.id == home))
         .or_else(|| match eligible.as_slice() {
             [only] => Some(only),
             _ => None,
         })
         .map(|candidate| candidate.id)
+        .or_else(|| {
+            (required.is_empty()
+                && matches!(answers.get("source"), Some(Answer::YesNo(p)) if (0.0..=0.2).contains(p)))
+            .then_some(home)
+        })
         .filter(|_| !incomplete);
     let (detail, message, next_step) = if incomplete {
         (
