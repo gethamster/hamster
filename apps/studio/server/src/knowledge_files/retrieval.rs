@@ -154,7 +154,7 @@ pub(super) async fn execute(
             let limit = input.limit.unwrap_or(10).clamp(1, 50);
             // A path filter applies before the limit, so rank every match, then keep the limit.
             let hits: Vec<_> = graph
-                .search(
+                .search_current(
                     &input.query,
                     input.standing.as_deref(),
                     &input.types,
@@ -226,6 +226,10 @@ pub(super) async fn execute(
             }
             .ok_or(AppError::NotFound)?;
             let mut document = graph.summary(node.id);
+            if let Some(current) = graph.successor(node.id) {
+                document["successor"] = graph.summary(current);
+                document["successor"]["content"] = json!(graph.nodes[&current].content);
+            }
             document["content"] = json!(node.content);
             document["rationale"] = json!(graph.rationale(node.id));
             Ok(json!({"revision":graph.revision,"document":document,"links":graph.links(node.id)}))

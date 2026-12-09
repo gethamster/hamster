@@ -1607,7 +1607,7 @@ impl CaptureInput {
             concat!(
                 "Record this {kind} from this conversation as proposed knowledge. ",
                 people_decide!(),
-                ".\n\nTitle: {title}\n{label}: {statement}\nWhy: {rationale}\nContext from the conversation:\n{context}\n\nPublish it as one proposed document using your team's own type for it: {team_type}. Before publishing, check it against accepted decisions: if it replaces one, link it with supersedes and name it; if it conflicts with one, say so in its rationale. Do not start delivery. Reply with the proposed document's title and path."
+                ".\n\nTitle: {title}\n{label}: {statement}\nWhy: {rationale}\nContext from the conversation:\n{context}\n\nLook for the existing record that answers this question. Revise it in place if the audience and scope match. Otherwise publish a distinct proposal using your team's own type for it: {team_type}. Name any clauses it replaces and preserve unrelated guidance. Do not start delivery. Reply with the proposed document's title and path."
             ),
             kind = kind,
             label = label,
@@ -1633,10 +1633,10 @@ impl CaptureInput {
                 "Record this {kind} from this conversation as proposed knowledge. ",
                 people_decide!(),
                 ".\n\nTitle: {title}\n{label}: {statement}\nWhy: {rationale}\nContext from the conversation:\n{context}\n\n",
-                "An existing {standing} decision already matches this title: \"{existing_title}\" ({path}, document {existing_id}). Do not publish a second copy until the person answers.\n\n",
-                "Ask one question before you publish. The prompt is: Should this replace \"{existing_title}\" or sit beside it?\n",
+                "An existing {standing} decision already matches this title: \"{existing_title}\" ({path}, document {existing_id}). Read the matching decision. When it answers the same question for the same audience and scope, revise it in place, retaining unrelated clauses.\n\n",
+                "If the scope or intended relationship is still ambiguous, ask one question. The prompt is: Should this replace \"{existing_title}\" or sit beside it?\n",
                 "The options are replace, labelled Replace it, and beside, labelled Keep both.\n\n",
-                "On Replace it: when that decision is proposed, revise document {existing_id} in place. When it is accepted, publish one proposed decision that supersedes {existing_id}.\n",
+                "On Replace it: when that decision is proposed, revise document {existing_id} in place. When it is accepted, edit its existing file so the proposed version revises {existing_id}.\n",
                 "On Keep both: publish this as a new proposed decision and add a references link to {existing_id}.\n",
                 "Do not start delivery. Reply with the document's title and path."
             ),

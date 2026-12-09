@@ -18,6 +18,7 @@ pub(crate) mod lesson_uses;
 #[cfg(test)]
 mod lesson_uses_smoke;
 mod lessons;
+pub(crate) mod maintenance;
 pub(crate) use decisions::{SameDecision, find_same_decision};
 #[cfg(test)]
 mod lifecycle_smoke;
@@ -925,7 +926,7 @@ pub(crate) async fn search_project_native_with_storage(
         }
         Err(error) => return Err(error),
     };
-    let hits = graph.search(query, standing, types, limit);
+    let hits = graph.search_current(query, standing, types, limit);
     let mut results = Vec::with_capacity(hits.len());
     for (rank, (id, score)) in hits.into_iter().enumerate() {
         let summary = graph.summary(id);

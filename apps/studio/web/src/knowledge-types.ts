@@ -29,7 +29,7 @@ export type DocumentView = {
   canDecide: boolean;
   canEdit?: boolean;
   contributors?: { id: string; name: string }[];
-  document: Summary & { content: string; rationale?: string | null };
+  document: Summary & { successor?: Summary & { content?: string }; content: string; rationale?: string | null };
   links: { outgoing: Link[]; backlinks: Link[]; unresolved: { rel: string; target: string }[] };
   history: HistoryEntry[];
   /** The history holds every version, so versions may be numbered. */

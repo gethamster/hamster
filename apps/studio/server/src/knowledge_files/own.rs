@@ -34,10 +34,11 @@ pub(super) async fn writer(
     let Some(at) = at else { return Ok(None) };
     let mut sha: Option<String> = None;
     let mut writer = None;
+    let mut maintained = false;
     let mut offset = 0;
     while offset < WALK {
-        let rows = sqlx::query("SELECT actor_id,manifest_ref FROM knowledge_file_publications WHERE project_id=$1 AND created_at<=$2 ORDER BY created_at DESC LIMIT $3 OFFSET $4")
-            .bind(project).bind(at).bind(PAGE).bind(offset)
+        let rows = sqlx::query("SELECT p.actor_id,p.manifest_ref,EXISTS(SELECT FROM knowledge_maintenance_reviews m WHERE m.project_id=p.project_id AND $5 IN (m.survivor,m.other_id) AND p.revision IN (m.result_revision,m.undone_revision)) AS maintained FROM knowledge_file_publications p WHERE p.project_id=$1 AND p.created_at<=$2 ORDER BY p.created_at DESC LIMIT $3 OFFSET $4")
+            .bind(project).bind(at).bind(PAGE).bind(offset).bind(file)
             .fetch_all(&state.pool)
             .await?;
         let references = rows
@@ -65,9 +66,11 @@ pub(super) async fn writer(
                 (None, Some(held)) => sha = Some(held),
                 (None, None) => return Ok(None),
                 (Some(sha), Some(held)) if *sha == held => {}
+                (Some(_), Some(previous)) if maintained => sha = Some(previous),
                 _ => return Ok(writer),
             }
             writer = Some(row.get::<Uuid, _>("actor_id"));
+            maintained = row.get("maintained");
         }
         if (rows.len() as i64) < PAGE {
             return Ok(writer);

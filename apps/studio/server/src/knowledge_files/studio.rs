@@ -15,6 +15,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub(super) mod browse;
+mod maintenance;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -34,6 +35,8 @@ pub fn router() -> Router<AppState> {
             "/api/v1/projects/{project}/knowledge/documents/{id}/shares",
             post(share),
         )
+        .route("/api/v1/projects/{project}/knowledge/maintenance", get(maintenance::settings).put(maintenance::update))
+        .route("/api/v1/projects/{project}/knowledge/maintenance/{review}/undo", post(maintenance::undo))
         .route(
             "/api/v1/projects/{project}/knowledge/decisions",
             post(decide),

@@ -311,8 +311,7 @@ Follow up in the same conversation to carry on; do not open a second ask for the
   lessons (plus an optional Result note at close-out)
   ([notes](references/notes.md#no-plans)).
 - **Lessons.** Add each one to the work file's Lessons as `unsaved` when it happens.
-  Before publishing, `search knowledge?q=` for a duplicate; if one exists, revise it
-  instead. Publish it as [notes](references/notes.md#lesson) shows, linked to related
+  Before creating a lesson, decision, method, scope or other document, search across types for the same question, audience and scope. Revise the best existing record and preserve distinct exceptions. When you already know the passage to correct, go straight to its edit. Publish it as [notes](references/notes.md#lesson) shows, linked to related
   decisions and code. Then mark it saved.
 - **Fixing a published document.** A typo, a number the body already says or the title,
   when the meaning stays the same, is a wording fix: send it as an amendment
