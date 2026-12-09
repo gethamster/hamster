@@ -171,13 +171,23 @@ pub fn descriptor_for_capability_for_actor(
     match capability {
         "collaboration.decisions" => build_decisions(result, origin, project_id),
         "knowledge.decide" => build_decision(result, origin, project_id, can_decide),
-        "knowledge.get" => {
-            let doc = result.get("document")?;
-            let is_decision = doc.get("standing").and_then(Value::as_str).is_some()
-                || doc.get("kind").and_then(Value::as_str) == Some("decision")
-                || doc.get("type").and_then(Value::as_str) == Some("decision");
-            if is_decision {
-                build_decision(result, origin, project_id, can_decide)
+        "knowledge.get" | "projects.read" => {
+            if let Some(doc) = result.get("document") {
+                let is_decision = doc.get("standing").and_then(Value::as_str).is_some()
+                    || doc.get("kind").and_then(Value::as_str) == Some("decision")
+                    || doc.get("type").and_then(Value::as_str) == Some("decision");
+                if is_decision {
+                    build_decision(result, origin, project_id, can_decide)
+                } else {
+                    None
+                }
+            } else if capability == "projects.read"
+                && non_empty_str(&result["id"])
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    .is_some()
+                && (result.get("phase").is_some() || result.get("teamWork").is_some())
+            {
+                build_thread(result, origin)
             } else {
                 None
             }

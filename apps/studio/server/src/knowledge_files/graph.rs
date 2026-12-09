@@ -584,6 +584,28 @@ fn resolve_node_links(
 
 type Cache = Mutex<VecDeque<((Uuid, Uuid, String), Arc<Graph>)>>;
 static CACHE: OnceLock<Cache> = OnceLock::new();
+const CACHE_CAPACITY: usize = 256;
+
+type InFlightKey = (Uuid, Uuid, String);
+type InFlight = Mutex<HashMap<InFlightKey, std::sync::Weak<tokio::sync::OnceCell<Arc<Graph>>>>>;
+static IN_FLIGHT: OnceLock<InFlight> = OnceLock::new();
+
+struct InFlightCleanup {
+    key: InFlightKey,
+    weak: std::sync::Weak<tokio::sync::OnceCell<Arc<Graph>>>,
+}
+
+impl Drop for InFlightCleanup {
+    fn drop(&mut self) {
+        if let Ok(mut map) = IN_FLIGHT.get_or_init(Default::default).lock()
+            && map
+                .get(&self.key)
+                .is_some_and(|existing| existing.ptr_eq(&self.weak) && existing.strong_count() == 0)
+        {
+            map.remove(&self.key);
+        }
+    }
+}
 
 type FilteredCache = Mutex<VecDeque<((Uuid, Uuid, String, Vec<Uuid>), Arc<Graph>)>>;
 static FILTERED_CACHE: OnceLock<FilteredCache> = OnceLock::new();
@@ -606,7 +628,8 @@ pub fn cached_graph(project: Uuid, revision: Uuid, storage: &str) -> Option<Arc<
         })
 }
 
-/// Retains at most sixteen immutable revisions. Caller-specific permissions are never cached.
+/// Retains up to [`CACHE_CAPACITY`] immutable revisions. Caller-specific permissions are never cached.
+#[cfg(test)]
 pub fn cached(
     project: Uuid,
     revision: Uuid,
@@ -618,10 +641,75 @@ pub fn cached(
     }
     let graph = Arc::new(build());
     if let Ok(mut cache) = CACHE.get_or_init(Default::default).lock() {
+        if let Some(pos) = cache
+            .iter()
+            .position(|((p, r, s), _)| *p == project && *r == revision && s == storage)
+        {
+            cache.remove(pos);
+        }
         cache.push_front(((project, revision, storage.to_owned()), graph.clone()));
-        cache.truncate(16);
+        cache.truncate(CACHE_CAPACITY);
     }
     graph
+}
+
+/// Returns a cached immutable graph or deduplicates concurrent cold builds per
+/// `(project, revision, storage)` so parallel cross-project searches do not build the same
+/// revision twice.
+pub async fn get_or_build<F, Fut>(
+    project: Uuid,
+    revision: Uuid,
+    storage: &str,
+    build: F,
+) -> crate::error::AppResult<Arc<Graph>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = crate::error::AppResult<Graph>>,
+{
+    if let Some(hit) = cached_graph(project, revision, storage) {
+        return Ok(hit);
+    }
+    let key = (project, revision, storage.to_owned());
+    // Declare `_cleanup` before `cell` so `cell` drops first on normal return, cancellation, or
+    // panic, allowing `InFlightCleanup::drop` to observe `strong_count() == 0` and evict `key`.
+    let _cleanup;
+    let cell = {
+        let mut map = IN_FLIGHT
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let cell = if let Some(existing) = map.get(&key).and_then(std::sync::Weak::upgrade) {
+            existing
+        } else {
+            let created = Arc::new(tokio::sync::OnceCell::new());
+            map.insert(key.clone(), Arc::downgrade(&created));
+            created
+        };
+        _cleanup = InFlightCleanup {
+            key: key.clone(),
+            weak: Arc::downgrade(&cell),
+        };
+        cell
+    };
+    cell.get_or_try_init(|| async {
+        if let Some(hit) = cached_graph(project, revision, storage) {
+            return Ok(hit);
+        }
+        let graph = Arc::new(build().await?);
+        if let Ok(mut cache) = CACHE.get_or_init(Default::default).lock() {
+            if let Some(pos) = cache
+                .iter()
+                .position(|((p, r, s), _)| *p == project && *r == revision && s == storage)
+            {
+                cache.remove(pos);
+            }
+            cache.push_front((key.clone(), graph.clone()));
+            cache.truncate(CACHE_CAPACITY);
+        }
+        Ok(graph)
+    })
+    .await
+    .cloned()
 }
 
 /// Derives or reuses an immutable filtered subgraph for an exact `(project, revision, storage,
@@ -661,4 +749,86 @@ pub fn cached_filtered(
         cache.truncate(FILTERED_CACHE_CAPACITY);
     }
     graph
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn get_or_build_deduplicates_concurrent_cold_builds() {
+        let project = Uuid::new_v4();
+        let revision = Uuid::new_v4();
+        let storage = format!("single-flight-test-{project}");
+        let builds = Arc::new(AtomicUsize::new(0));
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let storage = storage.clone();
+            let builds = builds.clone();
+            handles.push(tokio::spawn(async move {
+                get_or_build(project, revision, &storage, || async move {
+                    builds.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    Ok(Graph::build(revision, Vec::new()))
+                })
+                .await
+            }));
+        }
+
+        let mut first = None;
+        for handle in handles {
+            let graph = handle.await.unwrap().unwrap();
+            if let Some(ref existing) = first {
+                assert!(Arc::ptr_eq(existing, &graph));
+            } else {
+                first = Some(graph);
+            }
+        }
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn get_or_build_cleans_in_flight_on_timeout_cancellation() {
+        let project = Uuid::new_v4();
+        let revision = Uuid::new_v4();
+        let storage = format!("cancel-test-{project}");
+        let key = (project, revision, storage.clone());
+
+        let timed_out = tokio::time::timeout(
+            std::time::Duration::from_millis(20),
+            get_or_build(project, revision, &storage, || async move {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                Ok(Graph::build(revision, Vec::new()))
+            }),
+        )
+        .await;
+        assert!(timed_out.is_err(), "slow build must time out");
+
+        let leaked = {
+            let map = IN_FLIGHT
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.contains_key(&key)
+        };
+        assert!(!leaked, "IN_FLIGHT must evict cancelled key via Drop guard");
+
+        // A subsequent build for the same key succeeds and also leaves IN_FLIGHT clean.
+        let built = get_or_build(project, revision, &storage, || async move {
+            Ok(Graph::build(revision, Vec::new()))
+        })
+        .await
+        .expect("retry after timeout succeeds");
+        assert_eq!(built.revision, revision);
+        let remaining = {
+            let map = IN_FLIGHT
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.contains_key(&key)
+        };
+        assert!(!remaining);
+    }
 }

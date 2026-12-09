@@ -80,7 +80,7 @@ pub(crate) async fn shared_creation_parent(
     Ok(parent)
 }
 
-async fn projected_thread(
+pub(super) async fn projected_thread(
     state: &AppState,
     context: &ExecutionContext,
     thread: Uuid,
@@ -163,7 +163,7 @@ fn listing_scope(state: &AppState) -> AppResult<Option<Option<Uuid>>> {
 }
 
 /// `ids` the actor may read under this request's scope, in order.
-async fn readable(
+pub(super) async fn readable(
     state: &AppState,
     context: &ExecutionContext,
     ids: Vec<Uuid>,
@@ -583,7 +583,7 @@ const SEARCH_THREADS: i64 = 25;
 const THREAD_QUERY_MAX: usize = 200;
 
 /// Words of `q` as `LIKE` patterns, with `%`, `_` and `\` escaped. Empty when `q` is blank.
-fn search_patterns(q: &str) -> AppResult<Vec<String>> {
+pub(super) fn search_patterns(q: &str) -> AppResult<Vec<String>> {
     if q.chars().count() > THREAD_QUERY_MAX {
         return Err(AppError::Invalid(format!(
             "Give q as words of up to {THREAD_QUERY_MAX} characters."
@@ -712,7 +712,7 @@ async fn list_threads(
 /// recipient reads the thread, and every resource under it or forwarded into it that the actor
 /// reads. A forwarded source that is not an ID hides the thread. Checked in one batch per
 /// recipient.
-async fn audience_visible(
+pub(super) async fn audience_visible(
     state: &AppState,
     context: &ExecutionContext,
     ids: Vec<Uuid>,
