@@ -180,7 +180,7 @@ class RollbackSafetyTest(unittest.TestCase):
         for label, sql in cases:
             with self.subTest(label=label):
                 problems = migrations.rollback_problems({"20261204000000_bad.sql": sql}, self.HISTORY)
-                self.assertEqual(len(problems), 1, problems)
+                self.assertEqual(len(problems), 2, problems)  # the statement, then how to fix it
                 self.assertIn("not rollback-safe", problems[0])
 
     def test_statement_splitting_handles_quotes_dollar_quotes_and_comments(self):
@@ -234,27 +234,31 @@ class RollbackSafetyTest(unittest.TestCase):
         )
         self.assertTrue(migrations.rollback_problems({"20261204000000_wrong_col.sql": wrong_col}, self.HISTORY))
 
-    def test_escape_hatch_placement(self):
-        drop = "ALTER TABLE chat_decisions DROP COLUMN suggested_mode;"
-        # Line 1 passes.
-        line1 = "-- not rollback-safe: contract step after no Studio reads it\n" + drop
-        self.assertEqual(migrations.rollback_problems({"20261204000000_ok1.sql": line1}, self.HISTORY), [])
+    def test_marker_does_not_pass_a_refused_migration(self):
+        # The release build refuses these whatever the comment says, so the guard must too.
+        cases = {
+            "drop_index": "-- no-transaction\n-- not rollback-safe: no Studio reads it\n"
+                          "DROP INDEX CONCURRENTLY IF EXISTS offers_id_idx;",
+            "update": "-- not rollback-safe: backfill\nALTER TABLE chat_decisions ADD COLUMN note text;\n"
+                      "UPDATE chat_decisions SET note = '' WHERE note IS NULL;",
+        }
+        for label, sql in cases.items():
+            with self.subTest(label=label):
+                problems = migrations.rollback_problems({f"20261210000000_{label}.sql": sql}, self.HISTORY)
+                self.assertEqual(len(problems), 2, problems)
+                self.assertIn("not recognised as additive", problems[0])
+                self.assertIn("idempotent application code", problems[1])
 
-        # Immediately after -- no-transaction passes.
-        after_no_tx = "-- no-transaction\n-- not rollback-safe: concurrent drop after contract\n" + drop
-        self.assertEqual(migrations.rollback_problems({"20261204000000_ok2.sql": after_no_tx}, self.HISTORY), [])
+    def test_plain_add_column_passes(self):
+        sql = "-- Add a note.\nALTER TABLE chat_decisions ADD COLUMN note text;"
+        self.assertEqual(migrations.rollback_problems({"20261210000000_note.sql": sql}, self.HISTORY), [])
 
-        # Blank line before marker fails.
-        blank_line = "-- no-transaction\n\n-- not rollback-safe: too late\n" + drop
-        self.assertTrue(migrations.rollback_problems({"20261204000000_bad1.sql": blank_line}, self.HISTORY))
-
-        # SQL before marker fails.
-        sql_before = "CREATE TABLE t (id int);\n-- not rollback-safe: after sql\n" + drop
-        self.assertTrue(migrations.rollback_problems({"20261204000000_bad2.sql": sql_before}, self.HISTORY))
-
-        # Missing <why> fails.
-        for missing in ("-- not rollback-safe:\n" + drop, "-- not rollback-safe:   \n" + drop):
-            self.assertTrue(migrations.rollback_problems({"20261204000000_bad3.sql": missing}, self.HISTORY))
+    def test_exempt_migrations_pass_by_name_only(self):
+        for name in migrations.ROLLBACK_EXEMPT:
+            sql = (migrations.MIGRATIONS / name).read_text()
+            with self.subTest(name=name):
+                self.assertEqual(migrations.rollback_problems({name: sql}, self.HISTORY), [])
+                self.assertTrue(migrations.rollback_problems({"20261210000000_copy.sql": sql}, self.HISTORY))
 
     def test_committed_migrations_since_20261204_are_rollback_safe(self):
         history = []
