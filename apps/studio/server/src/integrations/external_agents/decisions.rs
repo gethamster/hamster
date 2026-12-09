@@ -91,20 +91,13 @@ pub(super) async fn overview(
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let mut groups: BTreeMap<&str, Vec<Value>> =
         names.into_iter().map(|name| (name, vec![])).collect();
-    let mut knowledge = match &viewer {
+    let knowledge = match &viewer {
         Viewer::External(g) => crate::knowledge_files::decision_items::read(state, g).await?,
         Viewer::Native(c) => crate::knowledge_files::decision_items::read_native(state, c).await?,
     };
-    let revision = knowledge["revision"].clone();
-    let raw_items: Vec<Value> = knowledge["items"]
-        .as_array_mut()
-        .into_iter()
-        .flatten()
-        .map(Value::take)
-        .collect();
-    let mut delivery_cache =
-        LinkedDeliveriesCache::prefetch(state, org, project, &raw_items).await?;
-    for mut item in raw_items {
+    let revision = json!(knowledge.revision);
+    let knowledge_graph = knowledge.graph;
+    for mut item in knowledge.items {
         let id = item["id"].as_str().unwrap_or_default().to_owned();
         let pending = item["standing"] == "proposed";
         let deciders = item["deciders"].as_array().cloned().unwrap_or_default();
@@ -120,7 +113,6 @@ pub(super) async fn overview(
             project,
             &id
         ));
-        item["deliveryContext"] = delivery_cache.for_item(state, &viewer, &item).await?;
         let group = if !pending {
             "recent"
         } else if mine {
@@ -137,6 +129,23 @@ pub(super) async fn overview(
     // projects only that recipient's requests; never serialize another person's ask.
     let candidates = sqlx::query(&format!("SELECT DISTINCT c.id,c.creator_id FROM agent_conversations c JOIN intelligence_native_inputs i ON i.conversation_id=c.id WHERE c.org_id=$1 AND c.project_id=$2 AND c.creation_operation LIKE 'mcp-invocation-%' AND i.state='pending' AND (c.creator_id=$3 OR i.respondent_id=$3) AND NOT {} ORDER BY c.id", crate::integrations::conversations::questions::DISMISSED))
         .bind(org).bind(project).bind(actor).fetch_all(&state.pool).await?;
+    let candidate_ids: Vec<Uuid> = candidates.iter().map(|c| c.get("id")).collect();
+    let mut respondents_by_conversation: std::collections::HashMap<Uuid, Vec<(String, Uuid)>> =
+        std::collections::HashMap::new();
+    if !candidate_ids.is_empty() {
+        let rows: Vec<(Uuid, String, Uuid)> = sqlx::query_as(
+            "SELECT conversation_id,input_request_id,respondent_id FROM intelligence_native_inputs WHERE conversation_id=ANY($1) AND state='pending'",
+        )
+        .bind(&candidate_ids)
+        .fetch_all(&state.pool)
+        .await?;
+        for (conversation_id, input_request_id, respondent_id) in rows {
+            respondents_by_conversation
+                .entry(conversation_id)
+                .or_default()
+                .push((input_request_id, respondent_id));
+        }
+    }
     let mut unavailable = Vec::new();
     for candidate in candidates {
         let id: Uuid = candidate.get("id");
@@ -182,8 +191,10 @@ pub(super) async fn overview(
             }
             Err(error) => return Err(error),
         };
-        let respondents: Vec<(String, Uuid)> = sqlx::query_as("SELECT input_request_id,respondent_id FROM intelligence_native_inputs WHERE conversation_id=$1 AND state='pending'")
-            .bind(id).fetch_all(&state.pool).await?;
+        let respondents = respondents_by_conversation
+            .get(&id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         for (request_id, request) in ask["inputRequests"].as_object().into_iter().flatten() {
             let Some((_, respondent)) = respondents.iter().find(|(key, _)| key == request_id)
             else {
@@ -203,25 +214,17 @@ pub(super) async fn overview(
             }));
         }
     }
-    // Delivery questions use the same authorized thread read clients already have.
+    // Delivery questions use the same authorized thread read clients already have, batched.
     let threads: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT w.thread_id FROM team_work w JOIN team_questions q ON q.thread_id=w.thread_id WHERE w.org_id=$1 AND w.project_id=$2 AND q.answer IS NULL ORDER BY w.thread_id")
         .bind(org).bind(project).fetch_all(&state.pool).await?;
-    for thread in threads {
-        let detail = match &viewer {
-            Viewer::External(g) => crate::team_work::pending_questions(state, g, thread).await,
-            Viewer::Native(c) => crate::team_work::pending_questions_native(state, c, thread).await,
-        };
-        let detail = match detail {
-            Ok(detail) => detail,
-            Err(AppError::Forbidden | AppError::NotFound) => continue,
-            Err(error) => return Err(error),
-        };
-        for question in detail["questions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|q| q["answer"].is_null())
-        {
+    let questions_by_thread = match &viewer {
+        Viewer::External(g) => crate::team_work::pending_questions_batch(state, g, &threads).await?,
+        Viewer::Native(c) => {
+            crate::team_work::pending_questions_native_batch(state, c, &threads).await?
+        }
+    };
+    for (thread, questions) in questions_by_thread {
+        for question in questions.into_iter().filter(|q| q["answer"].is_null()) {
             let group = if question["respondentId"] == json!(actor) {
                 "mine"
             } else {
@@ -286,8 +289,9 @@ pub(super) async fn overview(
             "Decisions changed while paging. Read decisions again for the current groups.".into(),
         ));
     }
-    let mut result = json!({"knowledgeRevision":revision,"snapshot":snapshot,"observedAt":chrono::Utc::now(),"limit":limit,"complete":unavailable.is_empty(),"unavailable":unavailable,
-        "guidance":"Group totals count readable recorded items. When a group is incomplete, an empty list means no readable items were found, not that nobody is waiting. Unavailable questions may be awaiting you or other people; preserve that uncertainty in the answer."});
+    // Slice the requested group(s) first, then hydrate content and deliveryContext only on the
+    // returned page items so off-page items avoid 16 KB string allocations and delivery lookups.
+    let mut paged: Vec<(&str, usize, usize, Vec<Value>)> = Vec::new();
     for (name, items) in groups {
         if query
             .group
@@ -301,9 +305,35 @@ pub(super) async fn overview(
         } else {
             0
         };
+        let total = items.len();
+        let page_items: Vec<Value> = items.into_iter().skip(offset).take(limit).collect();
+        paged.push((name, total, offset, page_items));
+    }
+    let mut delivery_cache = LinkedDeliveriesCache::prefetch(
+        state,
+        org,
+        project,
+        paged
+            .iter()
+            .flat_map(|(_, _, _, items)| items.iter())
+            .filter(|item| item["kind"] != "question"),
+    )
+    .await?;
+    let mut result = json!({"knowledgeRevision":revision,"snapshot":snapshot,"observedAt":chrono::Utc::now(),"limit":limit,"complete":unavailable.is_empty(),"unavailable":unavailable,
+        "guidance":"Group totals count readable recorded items. When a group is incomplete, an empty list means no readable items were found, not that nobody is waiting. Unavailable questions may be awaiting you or other people; preserve that uncertainty in the answer."});
+    for (name, total, offset, mut page_items) in paged {
+        for item in &mut page_items {
+            if item["kind"] != "question" {
+                crate::knowledge_files::decision_items::hydrate_content(
+                    item,
+                    knowledge_graph.as_deref(),
+                );
+                item["deliveryContext"] = delivery_cache.for_item(state, &viewer, item).await?;
+            }
+        }
         let next = offset.saturating_add(limit);
-        result[name] = json!({"items":items.iter().skip(offset).take(limit).collect::<Vec<_>>(),"total":items.len(),"offset":offset,"complete":name == "recent" || unavailable.is_empty(),
-            "nextRead":if next < items.len() { call("read",format!("decisions?group={name}&offset={next}&limit={limit}&snapshot={snapshot}")) } else { Value::Null }});
+        result[name] = json!({"items":page_items,"total":total,"offset":offset,"complete":name == "recent" || unavailable.is_empty(),
+            "nextRead":if next < total { call("read",format!("decisions?group={name}&offset={next}&limit={limit}&snapshot={snapshot}")) } else { Value::Null }});
     }
     viewer.authorize(state).await?;
     Ok(result)
@@ -331,14 +361,13 @@ impl LinkedDeliveriesCache {
             .collect()
     }
 
-    async fn prefetch(
+    async fn prefetch<'a>(
         state: &AppState,
         org: Uuid,
         project: Uuid,
-        items: &[Value],
+        items: impl Iterator<Item = &'a Value>,
     ) -> AppResult<Self> {
         let all_scopes: Vec<String> = items
-            .iter()
             .flat_map(Self::item_scopes)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -482,4 +511,279 @@ async fn native_requests(
         }
     }
     Ok(json!({"inputRequests":visible.unwrap_or_default()}))
+}
+
+#[cfg(test)]
+mod wave1c_tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_wave1c_decisions_snapshot_pagination_delivery_context_and_private_questions()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("wave1c_decisions", |pool| async move {
+            let _identity = crate::identity_fixture::Fixture::start().await?;
+            let state = crate::workspace::join_smoke::state(pool.clone()).await?;
+            let (alice, bob, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Alice'),($2,'Bob')")
+                .bind(alice)
+                .bind(bob)
+                .execute(&mut *tx)
+                .await?;
+            let org = state.authz.bootstrap_org_in_tx(&mut tx, alice).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(org)
+                .bind(bob)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
+                .bind(Uuid::new_v4())
+                .bind(org)
+                .bind(bob)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Core','core')")
+                .bind(project)
+                .bind(org)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(alice)
+                .execute(&mut *tx)
+                .await?;
+
+            // Create live grants in agent_connections so active_grant succeeds.
+            let alice_grant_id = Uuid::new_v4();
+            let bob_grant_id = Uuid::new_v4();
+            for (gid, uid) in [(alice_grant_id, alice), (bob_grant_id, bob)] {
+                sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'test','Test',$5,now()+interval '1 day')")
+                    .bind(gid)
+                    .bind(uid)
+                    .bind(org)
+                    .bind(project)
+                    .bind(gid.to_string())
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            // Create a scope document + a linked delivery thread, plus a private thread with a pending question.
+            let scope_id = Uuid::new_v4();
+            let public_thread = Uuid::new_v4();
+            let private_thread = Uuid::new_v4();
+            let public_question = Uuid::new_v4();
+            let private_question = Uuid::new_v4();
+            for (tid, private, title, qid, qtext, binding) in [
+                (
+                    public_thread,
+                    false,
+                    "Public delivery thread",
+                    public_question,
+                    "Public question for Bob?",
+                    Some(json!({"scope": {"id": scope_id.to_string(), "title": "Wave 1C Scope"}})),
+                ),
+                (
+                    private_thread,
+                    true,
+                    "Alice private thread",
+                    private_question,
+                    "Alice secret question?",
+                    None,
+                ),
+            ] {
+                let conv_id = Uuid::new_v4();
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+                    .bind(conv_id)
+                    .bind(org)
+                    .bind(project)
+                    .bind(alice)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,$5,'system-agent')")
+                    .bind(conv_id)
+                    .bind(org)
+                    .bind(project)
+                    .bind(alice)
+                    .bind(format!("wave1c-dec-conv-{tid}"))
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',$4,$5)")
+                    .bind(tid)
+                    .bind(org)
+                    .bind(project)
+                    .bind(private)
+                    .bind(alice)
+                    .execute(&mut *tx)
+                    .await?;
+                state.authz.grant_owner_in_tx(&mut tx, org, tid, alice).await?;
+                sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,$2)")
+                    .bind(tid)
+                    .bind(title)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner')")
+                    .bind(tid)
+                    .bind(alice)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,scope_binding,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,'sha','running',$8,now())")
+                    .bind(tid)
+                    .bind(org)
+                    .bind(project)
+                    .bind(conv_id)
+                    .bind(alice)
+                    .bind(alice_grant_id)
+                    .bind(format!("start-{tid}"))
+                    .bind(binding)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer) VALUES($1,$2,$3,$4,$5,true)")
+                    .bind(qid)
+                    .bind(tid)
+                    .bind(format!("q-{qid}"))
+                    .bind(qtext)
+                    .bind(bob)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+
+            // Configure S3 env vars once so Storage::configured() hits our seeded in-memory READ cache.
+            // SAFETY: single-threaded env setup for this isolated PG test.
+            unsafe {
+                std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", "http://127.0.0.1:1");
+                std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "wave1c-decisions-test");
+                std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test");
+                std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", "test");
+            }
+            let storage = crate::knowledge_files::Storage::configured()?;
+            let dec_a = Uuid::new_v4();
+            let dec_b = Uuid::new_v4();
+            let rev_id = Uuid::new_v4();
+            let long_body = "x".repeat(16500);
+            let scope_body = "---\ntype: scope\ntitle: Wave 1C Scope\nsupabuild:\n  status: accepted\n---\nScope text.\n";
+            let dec_a_body = format!(
+                "---\ntype: decision\ntitle: Decision A with delivery\nsupabuild:\n  status: proposed\n  links:\n  - rel: references\n    target: {scope_id}\n---\n{long_body}\n"
+            );
+            let dec_b_body = "---\ntype: decision\ntitle: Decision B second page\nsupabuild:\n  status: proposed\n---\nShort body.\n";
+            let scope_ref = storage.seed_in_memory("scopes/wave1c.md", scope_body.as_bytes().to_vec());
+            let dec_a_ref = storage.seed_in_memory("decisions/a.md", dec_a_body.as_bytes().to_vec());
+            let dec_b_ref = storage.seed_in_memory("decisions/b.md", dec_b_body.as_bytes().to_vec());
+            let manifest = json!({
+                "schema_version": 1,
+                "project_id": project,
+                "revision": rev_id,
+                "parent_revision": null,
+                "files": [
+                    {"id": scope_id, "path": "scopes/wave1c.md", "object": scope_ref},
+                    {"id": dec_a, "path": "decisions/a.md", "object": dec_a_ref},
+                    {"id": dec_b, "path": "decisions/b.md", "object": dec_b_ref}
+                ]
+            });
+            let manifest_ref = storage.seed_in_memory("manifest-decisions.json", serde_json::to_vec(&manifest)?);
+            sqlx::query("INSERT INTO knowledge_file_publications(project_id,revision,actor_id,operation_id,request_sha256,manifest_ref,created_at) VALUES($1,$2,$3,'dec-seed-1','sha',$4,now())")
+                .bind(project)
+                .bind(rev_id)
+                .bind(alice)
+                .bind(json!(manifest_ref))
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO knowledge_file_heads(project_id,revision) VALUES($1,$2)")
+                .bind(project)
+                .bind(rev_id)
+                .execute(&pool)
+                .await?;
+
+            let alice_grant = Grant {
+                id: alice_grant_id,
+                actor_id: alice,
+                org_id: org,
+                project_id: project,
+                client_id: "test".into(),
+            };
+            let bob_grant = Grant {
+                id: bob_grant_id,
+                actor_id: bob,
+                org_id: org,
+                project_id: project,
+                client_id: "test".into(),
+            };
+
+            // Page 1 -> follow nextRead -> Page 2 with exact same snapshot!
+            let page1 = read(&state, &alice_grant, &json!({"group": "mine", "limit": 1})).await?;
+            let snap1 = page1["snapshot"].as_str().expect("snapshot").to_owned();
+            assert_eq!(page1["mine"]["items"].as_array().unwrap().len(), 1);
+            assert!(page1["mine"]["total"].as_u64().unwrap() >= 2);
+            let next_path = page1["mine"]["nextRead"]["arguments"]["path"]
+                .as_str()
+                .expect("nextRead path");
+            assert!(next_path.contains(&snap1), "{next_path}");
+
+            let page2 = read(
+                &state,
+                &alice_grant,
+                &json!({"group": "mine", "offset": 1, "limit": 1, "snapshot": snap1}),
+            )
+            .await?;
+            assert_eq!(page2["snapshot"].as_str(), Some(snap1.as_str()));
+            assert_eq!(page2["mine"]["items"].as_array().unwrap().len(), 1);
+
+            // Verify hydrated content, contentTruncated, and deliveryContext across the two pages.
+            let both: Vec<&Value> = page1["mine"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .chain(page2["mine"]["items"].as_array().unwrap().iter())
+                .collect();
+            let item_a = both
+                .iter()
+                .find(|i| i["id"] == json!(dec_a))
+                .expect("dec_a on one of the two pages");
+            assert_eq!(item_a["contentTruncated"], json!(true));
+            assert_eq!(item_a["content"].as_str().unwrap().chars().count(), 16000);
+            assert_eq!(
+                item_a["deliveryContext"]["items"][0]["threadId"],
+                json!(public_thread),
+                "{item_a}"
+            );
+
+            // Two-viewer private thread isolation on batched team_questions (external + native).
+            let bob_view = read(&state, &bob_grant, &json!({})).await?;
+            let bob_text = bob_view.to_string();
+            assert!(bob_text.contains(&public_question.to_string()), "{bob_view}");
+            assert!(!bob_text.contains(&private_question.to_string()), "private question leaked: {bob_view}");
+
+            let policy_revision: i64 =
+                sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
+                    .bind(org)
+                    .fetch_one(&pool)
+                    .await?;
+            let native_ctx = crate::intelligence::ExecutionContext {
+                actor_id: alice,
+                initiating_actor_id: alice,
+                organization_id: org,
+                project_id: Some(project),
+                resource_id: None,
+                conversation_id: None,
+                audience: vec![alice, bob],
+                policy_revision,
+                external_grant_id: None,
+                capabilities: Vec::new(),
+            };
+            let native_qs = crate::team_work::pending_questions_native_batch(
+                &state,
+                &native_ctx,
+                &[public_thread, private_thread],
+            )
+            .await?;
+            assert!(native_qs.contains_key(&public_thread));
+            assert!(
+                !native_qs.contains_key(&private_thread),
+                "native audience intersection must hide private thread"
+            );
+            Ok(())
+        })
+        .await
+    }
 }
