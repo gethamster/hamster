@@ -750,7 +750,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
             </div>
           </div>}
           {empty&&!showLoading&&!accessError&&(loadError||catalogError)&&<p role="alert">{loadError||catalogError}</p>}
-          {showGuide && <FirstRunGuide key={`${session.user.id}:${orgId}:${projectId}`} userId={session.user.id} orgId={orgId} projectId={projectId} status={firstRun} onHide={hideGuide} connectGuideUrl={connectData?.connectGuideUrl} onSourceSaved={onSourceSaved} onBrowserOnly={onBrowserOnly} busy={browserOnlyBusy} onPlan={() => { setDraft("Help me plan an idea: "); document.getElementById("system-message")?.focus(); }} />}
+          {showGuide && <FirstRunGuide key={`${session.user.id}:${orgId}:${projectId}`} userId={session.user.id} orgId={orgId} projectId={projectId} status={firstRun} onHide={hideGuide} connectGuideUrl={connectData?.connectGuideUrl} onSourceSaved={onSourceSaved} onBrowserOnly={onBrowserOnly} busy={browserOnlyBusy} onStartThread={() => { setDraft("Start a thread for this idea: "); document.getElementById("system-message")?.focus(); }} />}
           {start&&!showGuide&&<ChiefStart notice={modelNotice} waiting={waitingCount} onShowWaiting={onOpenSearch} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
             composer={<ChatComposer label="Message Chief" value={draft} error={error} disabled={pending} submitLabel="Send message" textareaProps={{id:"system-message",placeholder:"Ask Chief anything…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,onChange:event=>setDraft(event.target.value)}} onSubmit={()=>void send()}/>}/>}
           {threadReferences(orphanThreadAnchors.get(null))}

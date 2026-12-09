@@ -241,7 +241,7 @@ async function runScenario({ label, colorScheme, viewport, capturePrefix }) {
   const duringLoad = await page.evaluate(() => {
     const section = document.querySelector('section.conversation');
     const heading = document.querySelector('h1')?.textContent?.trim() || '';
-    const hasStart = document.body.textContent?.includes('What should Chief work on?');
+    const hasStart = [...document.querySelectorAll('h2')].some(heading => heading.textContent?.trim() === 'Start a thread');
     const draftValue = /** @type {HTMLTextAreaElement | null} */ (document.getElementById('system-message'))?.value ?? '';
     return {
       dataEmpty: section?.getAttribute('data-empty'),

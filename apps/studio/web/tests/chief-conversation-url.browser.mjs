@@ -163,7 +163,7 @@ try {
 
   // 1. The instance root opens empty Chief home.
   await page.goto(base);
-  await page.getByRole('heading', { name: 'What should Chief work on?' }).waitFor();
+  await page.getByRole('heading', { name: 'Start a thread' }).waitFor();
   assert.equal(await page.evaluate(() => window.location.hash), '');
 
   // 2. Sending the first message updates URL hash to #system&conversation=<id>.
@@ -177,7 +177,7 @@ try {
   await page.reload();
   await page.getByText('Synced the Chief URL.', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.location.hash), `#system&conversation=${CONV_CREATED}`);
-  assert.equal(await page.getByRole('heading', { name: 'What should Chief work on?' }).count(), 0);
+  assert.equal(await page.getByRole('heading', { name: 'Start a thread' }).count(), 0);
 
   // 4. Opening an existing conversation via Search updates URL hash to #system&conversation=<existingId>.
   await page.getByRole('button', { name: 'Search', exact: true }).click();
@@ -192,7 +192,7 @@ try {
 
   await page.goBack();
   await page.waitForFunction(() => window.location.hash === '');
-  await page.getByRole('heading', { name: 'What should Chief work on?' }).waitFor();
+  await page.getByRole('heading', { name: 'Start a thread' }).waitFor();
 
   await page.goForward();
   await page.waitForFunction(expected => window.location.hash === expected, `#system&conversation=${CONV_CREATED}`);
@@ -201,7 +201,7 @@ try {
   // 6. Clicking + (New chat) returns to bare #system empty home, and Back returns to the conversation.
   await page.getByRole('button', { name: 'New chat', exact: true }).click();
   await page.waitForFunction(() => window.location.hash === '#system');
-  await page.getByRole('heading', { name: 'What should Chief work on?' }).waitFor();
+  await page.getByRole('heading', { name: 'Start a thread' }).waitFor();
 
   await page.goBack();
   await page.waitForFunction(expected => window.location.hash === expected, `#system&conversation=${CONV_CREATED}`);
@@ -210,7 +210,7 @@ try {
   // 7. Clicking Chief in the sidebar returns to bare #system empty home, and Back returns.
   await page.getByRole('button', { name: 'Chief', exact: true }).click();
   await page.waitForFunction(() => window.location.hash === '#system');
-  await page.getByRole('heading', { name: 'What should Chief work on?' }).waitFor();
+  await page.getByRole('heading', { name: 'Start a thread' }).waitFor();
 
   await page.goBack();
   await page.waitForFunction(expected => window.location.hash === expected, `#system&conversation=${CONV_CREATED}`);
@@ -220,7 +220,7 @@ try {
   await page.getByRole('combobox', { name: /^Project(?::|$)/ }).click();
   await page.getByRole('option', { name: 'oss-website', exact: true }).click();
   await page.waitForFunction(() => window.location.hash === '#system');
-  await page.getByRole('heading', { name: 'What should Chief work on?' }).waitFor();
+  await page.getByRole('heading', { name: 'Start a thread' }).waitFor();
 
   await page.goBack();
   await page.waitForFunction(expected => window.location.hash === expected, `#system&conversation=${CONV_CREATED}`);
@@ -232,7 +232,7 @@ try {
   await page.getByRole('alert').filter({ hasText: 'Conversation not found.' }).waitFor();
   await page.getByRole('button', { name: 'New chat', exact: true }).click();
   await page.waitForFunction(() => window.location.hash === '#system');
-  await page.getByRole('heading', { name: 'What should Chief work on?' }).waitFor();
+  await page.getByRole('heading', { name: 'Start a thread' }).waitFor();
 
   // 10. Knowledge hash with system=true routes to Knowledge, not Chief.
   await page.evaluate(project => { window.location.hash = `#knowledge&project=${project}&system=true`; }, PROJECT_A);
