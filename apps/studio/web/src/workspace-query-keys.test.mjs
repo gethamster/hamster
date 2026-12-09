@@ -8,6 +8,9 @@ import {
   signalsQueryKey,
   settingsQueryKey,
   threadDetailKey,
+  chiefConversationsKey,
+  chiefConversationSnapshotKey,
+  chiefEndedQuestionsKey,
 } from "./workspace-query-keys.mjs";
 
 test("queryScope always encodes [orgId, projectId, userId] in order", () => {
@@ -23,6 +26,9 @@ test("all query keys strictly isolate by orgId, projectId, and userId", () => {
     (o, p, u) => signalsQueryKey(o, p, u, "/api/v1/telemetry/traces"),
     (o, p, u) => settingsQueryKey(o, p, u, "organization"),
     (o, p, u) => threadDetailKey(o, p, u, "thread-1"),
+    (o, p, u) => chiefConversationsKey(o, p, u),
+    (o, p, u) => chiefConversationSnapshotKey(o, p, u, "conv-1"),
+    (o, p, u) => chiefEndedQuestionsKey(o, p, u, "conv-1"),
   ];
 
   for (const makeKey of factories) {
