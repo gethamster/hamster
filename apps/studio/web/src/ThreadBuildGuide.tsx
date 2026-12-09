@@ -1,10 +1,11 @@
-import { Code2, ChevronDown } from 'lucide-react';
+import { Code2 } from 'lucide-react';
 import type { TeamWorkStatus } from './thread-shapes';
 import type { FirstRunStatus } from './first-run';
 import { TimelineRow } from './components/TimelineRail';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './components/ui/collapsible';
 import { Button } from './components/ui/button';
 import { LocalDevelopmentStep } from './LocalDevelopmentStep';
+import { SetupDisclosure } from './components/SetupDisclosure';
 
 const modelName = (id: string) => ({
   'gemini-3-pro-preview': 'Gemini 3 Pro',
@@ -26,12 +27,12 @@ export function ThreadBuildGuide({ orgId, status, work, connectGuideUrl, browser
     {waiting ? <div className="grid gap-3">
       <p className="m-0 text-sm text-muted-foreground">Connect a coding subscription, or build with your local agent.</p>
       <Button variant="secondary" className="justify-self-start" nativeButton={false} role="link" render={<a href="#settings/personal-inference" />}>Connect a coding subscription</Button>
-      <Collapsible>
-        <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="px-0" />}>Build on your computer<ChevronDown aria-hidden="true" /></CollapsibleTrigger>
+      <Collapsible className="mt-2">
+        <CollapsibleTrigger render={<SetupDisclosure />}>Build on your computer</CollapsibleTrigger>
         <CollapsibleContent className="pt-3"><LocalDevelopmentStep orgId={orgId} connectGuideUrl={connectGuideUrl} ourGitAvailable={status.ourGitAvailable} /></CollapsibleContent>
       </Collapsible>
-    </div> : <Collapsible>
-      <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="justify-start px-0 text-muted-foreground" />}>Build on your computer instead<ChevronDown aria-hidden="true" /></CollapsibleTrigger>
+    </div> : <Collapsible className="mt-2">
+      <CollapsibleTrigger render={<SetupDisclosure className="text-muted-foreground" />}>Build on your computer instead</CollapsibleTrigger>
       <CollapsibleContent className="pt-3"><LocalDevelopmentStep orgId={orgId} connectGuideUrl={connectGuideUrl} ourGitAvailable={status.ourGitAvailable} /></CollapsibleContent>
     </Collapsible>}
   </TimelineRow>;
