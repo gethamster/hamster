@@ -32,7 +32,7 @@ pub(super) async fn record_emptied(
     record_with(tx, id, serde_json::json!({"note": note})).await
 }
 
-async fn record_with(
+pub(in crate::source) async fn record_with(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: Uuid,
     extra: serde_json::Value,

@@ -1,7 +1,8 @@
-//! A copy of an Our Git repository on another Git host. Our Git owns the base
-//! branch: Studio pushes it there after each merge, fast-forward only, and never
-//! reads a change back. The host's access token stays in the project secret store.
-use super::{export_cache, export_errors, git::hardened, our_git::merge_tip};
+//! A copy of an Our Git repository on another Git host. In `mirror_only` mode, Our Git
+//! owns the base branch and Studio pushes fast-forward only. In `two_way` mode (or on manual
+//! import), Studio brings commits made on the other host back into Our Git non-destructively.
+//! The host's access token stays in the project secret store.
+use super::{export_cache, export_errors, export_import, git::hardened, our_git::merge_tip};
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -84,6 +85,15 @@ impl Kind {
             .find(|kind| kind.name() == name)
     }
 
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Github => "GitHub",
+            Self::Gitlab => "GitLab",
+            Self::Bitbucket => "Bitbucket",
+            Self::Gitea => "Gitea or Forgejo",
+        }
+    }
+
     /// The user name each host expects beside an access token over HTTPS.
     fn user(self) -> &'static str {
         match self {
@@ -100,6 +110,52 @@ impl Kind {
             "Basic {}",
             base64::engine::general_purpose::STANDARD.encode(format!("{}:{token}", self.user()))
         )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum SyncMode {
+    #[default]
+    MirrorOnly,
+    TwoWay,
+}
+
+impl SyncMode {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::MirrorOnly => "mirror_only",
+            Self::TwoWay => "two_way",
+        }
+    }
+
+    pub(super) fn parse(name: &str) -> Option<Self> {
+        match name {
+            "mirror_only" => Some(Self::MirrorOnly),
+            "two_way" => Some(Self::TwoWay),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reason {
+    RemoteAhead,
+    Conflict,
+    RemoteRewritten,
+    Unrelated,
+    LinearHistory,
+}
+
+impl Reason {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::RemoteAhead => "remote_ahead",
+            Self::Conflict => "conflict",
+            Self::RemoteRewritten => "remote_rewritten",
+            Self::Unrelated => "unrelated",
+            Self::LinearHistory => "linear_history",
+        }
     }
 }
 
@@ -288,72 +344,20 @@ pub(super) async fn git(
     })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 enum Pushed {
     Current(String),
     Diverged,
-    Failed(String),
-}
-
-/// Push the base branch to the other host without force. The other host's branch is
-/// read first: a host Hamster cannot read fails at once, and a branch that already has
-/// the Our Git tip needs no fetch. When a push is needed, objects are fetched
-/// incrementally into the repository's persistent bare Git cache under its per-repo mutex.
-async fn push(
-    repository_id: Uuid,
-    our_remote: &str,
-    branch: &str,
-    kind: Kind,
-    remote: &url::Url,
-    token: &str,
-    development: bool,
-) -> AppResult<Pushed> {
-    let pin = pinned(remote, development).await?;
-    let theirs = kind.authorization(token);
-    let scratch = tempfile::tempdir().map_err(|error| AppError::Internal(error.into()))?;
-    let target = format!("refs/heads/{branch}");
-    let listed = git(
-        scratch.path(),
-        &theirs,
-        QUICK,
-        &with_pin(&pin, &["ls-remote", remote.as_str(), &target]),
-    )
-    .await?;
-    if listed.code != 0 {
-        return Ok(Pushed::Failed(export_errors::classify_git_push(
-            &listed.stderr,
-            "",
-        )));
-    }
-    let tip = merge_tip(our_remote, branch).await?;
-    if listed.stdout.split_whitespace().next() == Some(tip.as_str()) {
-        return Ok(Pushed::Current(tip));
-    }
-    let cache = export_cache::lock(repository_id).await;
-    let tip =
-        export_cache::fetch_into_cache(&cache, our_remote, &target, "refs/heads/export").await?;
-    let pushed = git(
-        cache.path(),
-        &theirs,
-        TRANSFER,
-        &with_pin(
-            &pin,
-            &[
-                "push",
-                "--porcelain",
-                remote.as_str(),
-                &format!("refs/heads/export:{target}"),
-            ],
-        ),
-    )
-    .await;
-    export_cache::finish_use(cache).await;
-    let pushed = pushed?;
-    Ok(outcome(pushed.code, &pushed.stdout, &pushed.stderr, tip))
+    Failed {
+        detail: String,
+        reason: Option<Reason>,
+    },
 }
 
 /// Git reports a branch it would not fast-forward as `[rejected]`; a host that
 /// refuses the push itself reports `[remote rejected]`, which is a failure.
+#[cfg_attr(not(test), allow(dead_code))]
 fn outcome(code: i32, porcelain: &str, stderr: &str, tip: String) -> Pushed {
     if code == 0 {
         Pushed::Current(tip)
@@ -363,11 +367,16 @@ fn outcome(code: i32, porcelain: &str, stderr: &str, tip: String) -> Pushed {
     {
         Pushed::Diverged
     } else {
-        Pushed::Failed(export_errors::classify_git_push(stderr, porcelain))
+        let combined = format!("{stderr}\n{porcelain}").to_ascii_lowercase();
+        let reason = export_errors::is_linear_history(&combined).then_some(Reason::LinearHistory);
+        Pushed::Failed {
+            detail: export_errors::classify_git_push(stderr, porcelain),
+            reason,
+        }
     }
 }
 
-fn projection(row: &sqlx::postgres::PgRow) -> Value {
+pub(super) fn projection(row: &sqlx::postgres::PgRow) -> Value {
     let state: String = row.get("state");
     let last_error: Option<String> = row.get("last_error");
     let detail = match state.as_str() {
@@ -380,19 +389,46 @@ fn projection(row: &sqlx::postgres::PgRow) -> Value {
     let pull_error: Option<String> = row.get("pull_error");
     let pulls = (row.get::<i64, _>("pulls_failing") > 0)
         .then(|| pull_error.unwrap_or_else(export_errors::pull_failed));
+    let reconcile: Option<Value> = row.get("reconcile");
+    let remote_sha = reconcile
+        .as_ref()
+        .and_then(|value| value.get("remoteSha"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let conflicts = reconcile
+        .as_ref()
+        .and_then(|value| value.get("conflicts"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        });
+    let reconcile_branch = reconcile
+        .as_ref()
+        .and_then(|value| value.get("branch"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     json!({
         "repositoryId": row.get::<Uuid, _>("repository_id"),
         "kind": row.get::<String, _>("kind"),
         "remote": row.get::<String, _>("remote"),
+        "syncMode": row.get::<String, _>("sync_mode"),
         "state": state,
+        "reason": row.get::<Option<String>, _>("reason"),
         "detail": detail,
         "pullRequestDetail": pulls,
         "pushedSha": row.get::<Option<String>, _>("pushed_sha"),
+        "remoteSha": remote_sha,
+        "conflicts": conflicts,
+        "reconcileBranch": reconcile_branch,
         "updatedAt": row.get::<chrono::DateTime<chrono::Utc>, _>("updated_at"),
     })
 }
 
-const COLUMNS: &str = "repository_id,kind,remote,state,last_error,pushed_sha,updated_at,
+pub(super) const COLUMNS: &str = "repository_id,kind,remote,sync_mode,state,reason,reconcile,last_error,pushed_sha,updated_at,
     (SELECT count(*) FROM source_export_pulls x
      WHERE x.repository_id=source_export_targets.repository_id AND x.failures>0) AS pulls_failing,
     (SELECT x.last_error FROM source_export_pulls x
@@ -448,6 +484,8 @@ pub(super) struct Target {
     kind: Kind,
     remote: String,
     token: String,
+    #[serde(default)]
+    sync_mode: Option<SyncMode>,
 }
 
 /// Connect or replace the repository's export target. The token is checked against the
@@ -467,6 +505,7 @@ pub(super) async fn save(
         input.kind,
         &input.remote,
         &input.token,
+        input.sync_mode,
     )
     .await
     .map(Json)
@@ -483,6 +522,7 @@ pub(super) async fn save_in(
     kind: Kind,
     remote: &str,
     token: &str,
+    sync_mode: Option<SyncMode>,
 ) -> AppResult<Value> {
     state
         .authz
@@ -513,7 +553,18 @@ pub(super) async fn save_in(
     // A repository that is not this project's fails before any token is stored.
     repository(&mut *state.pool.acquire().await?, org, project, id).await?;
     let reference = secret_store::store(project, Uuid::new_v4(), token).await?;
-    let stored = store(state, &user, org, project, id, kind, &remote, &reference).await;
+    let stored = store(
+        state,
+        &user,
+        org,
+        project,
+        id,
+        kind,
+        &remote,
+        &reference,
+        sync_mode,
+    )
+    .await;
     let revoke = match &stored {
         // The replaced token is unreachable now; a save that failed keeps the old one.
         Ok((_, prior)) => prior.clone(),
@@ -541,6 +592,7 @@ async fn store(
     kind: Kind,
     remote: &url::Url,
     reference: &str,
+    sync_mode: Option<SyncMode>,
 ) -> AppResult<(Value, Option<String>)> {
     let mut tx = state.pool.begin().await?;
     state
@@ -575,12 +627,26 @@ async fn store(
     .bind(id)
     .execute(&mut *tx)
     .await?;
+    let initial_mode = sync_mode.unwrap_or(SyncMode::MirrorOnly).name();
+    let explicit_mode = sync_mode.map(SyncMode::name);
     let row = sqlx::query(&format!(
-        "INSERT INTO source_export_targets(repository_id,project_id,kind,remote,secret_reference,created_by)
-         VALUES($1,$2,$3,$4,$5,$6)
-         ON CONFLICT(repository_id) DO UPDATE SET kind=excluded.kind,remote=excluded.remote,
-           secret_reference=excluded.secret_reference,state='pending',last_error=NULL,pushed_sha=NULL,
-           revision_sha=NULL,attempted_at=NULL,failures=0,claimed_until=NULL,updated_at=now()
+        "INSERT INTO source_export_targets(repository_id,project_id,kind,remote,secret_reference,created_by,sync_mode,sync_mode_set_by)
+         VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $7='two_way' THEN $6 ELSE NULL END)
+         ON CONFLICT(repository_id) DO UPDATE SET
+           kind=excluded.kind,
+           remote=excluded.remote,
+           secret_reference=excluded.secret_reference,
+           sync_mode=COALESCE($8, CASE WHEN source_export_targets.kind=excluded.kind AND source_export_targets.remote=excluded.remote THEN source_export_targets.sync_mode ELSE 'mirror_only' END),
+           sync_mode_set_by=CASE
+             WHEN $8 IS NOT NULL THEN $6
+             WHEN source_export_targets.kind=excluded.kind AND source_export_targets.remote=excluded.remote THEN source_export_targets.sync_mode_set_by
+             ELSE NULL
+           END,
+           pushed_sha=CASE WHEN source_export_targets.kind=excluded.kind AND source_export_targets.remote=excluded.remote THEN source_export_targets.pushed_sha END,
+           revision_sha=CASE WHEN source_export_targets.kind=excluded.kind AND source_export_targets.remote=excluded.remote THEN source_export_targets.revision_sha END,
+           state='pending',last_error=NULL,reason=NULL,reconcile=NULL,
+           import_sha=NULL,import_base_sha=NULL,import_by=NULL,
+           attempted_at=NULL,failures=0,claimed_until=NULL,updated_at=now()
          RETURNING {COLUMNS}"
     ))
     .bind(id)
@@ -589,6 +655,8 @@ async fn store(
     .bind(remote.as_str())
     .bind(reference)
     .bind(user.user_id)
+    .bind(initial_mode)
+    .bind(explicit_mode)
     .fetch_one(&mut *tx)
     .await?;
     Authorization::bump_in_tx(
@@ -597,11 +665,86 @@ async fn store(
         user.user_id,
         project,
         "source.export.save",
-        json!({"repositoryId":id,"kind":kind.name(),"remote":remote.as_str()}),
+        json!({"repositoryId":id,"kind":kind.name(),"remote":remote.as_str(),"syncMode":row.get::<String, _>("sync_mode")}),
     )
     .await?;
     tx.commit().await?;
     Ok((projection(&row), prior))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ModeUpdate {
+    sync_mode: SyncMode,
+}
+
+/// Change an existing export target's sync mode (`mirror_only` or `two_way`) without replacing its token.
+pub(super) async fn set_mode(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
+    Json(input): Json<ModeUpdate>,
+) -> AppResult<Json<Value>> {
+    set_mode_in(&state, user, org, project, id, input.sync_mode)
+        .await
+        .map(Json)
+}
+
+pub(super) async fn set_mode_in(
+    state: &AppState,
+    user: CurrentUser,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+    mode: SyncMode,
+) -> AppResult<Value> {
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .await?;
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT t.sync_mode FROM source_export_targets t
+         JOIN projects p ON p.id=t.project_id AND p.archived_at IS NULL
+         WHERE t.repository_id=$1 AND t.project_id=$2 AND p.org_id=$3
+         FOR UPDATE OF t",
+    )
+    .bind(id)
+    .bind(project)
+    .bind(org)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(previous_mode) = existing else {
+        return Err(AppError::NotFound);
+    };
+    let mode_name = mode.name();
+    let row = sqlx::query(&format!(
+        "UPDATE source_export_targets
+         SET sync_mode=$2,
+             sync_mode_set_by=$3,
+             state=CASE WHEN $2='two_way' AND (sync_mode<>'two_way' OR state='diverged') THEN 'pending' ELSE state END,
+             attempted_at=CASE WHEN $2='two_way' AND (sync_mode<>'two_way' OR state='diverged') THEN NULL ELSE attempted_at END,
+             updated_at=now()
+         WHERE repository_id=$1
+         RETURNING {COLUMNS}"
+    ))
+    .bind(id)
+    .bind(mode_name)
+    .bind(user.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        user.user_id,
+        project,
+        "source.export.sync_mode",
+        json!({"repositoryId": id, "syncMode": mode_name, "previousSyncMode": previous_mode}),
+    )
+    .await?;
+    tx.commit().await?;
+    wake();
+    Ok(projection(&row))
 }
 
 pub(super) async fn remove(
@@ -844,7 +987,9 @@ pub(super) async fn force_sync_in(
         .await?;
     let updated = sqlx::query(&format!(
         "UPDATE source_export_targets
-         SET state='current',last_error=NULL,attempted_at=now(),updated_at=now(),
+         SET state='current',reason=NULL,reconcile=NULL,last_error=NULL,
+             import_sha=NULL,import_base_sha=NULL,import_by=NULL,
+             attempted_at=now(),updated_at=now(),
              claimed_until=NULL,failures=0,pushed_sha=$2,
              revision_sha=COALESCE($3,revision_sha)
          WHERE repository_id=$1 AND secret_reference=$4 AND claimed_until=$5
@@ -1046,12 +1191,12 @@ pub(super) async fn run_with(
 }
 
 /// Lightweight check for commits pushed directly to Our Git's base branch outside a
-/// Hamster merge. Compares each idle `'current'` target's Our Git tip via `merge_tip`
-/// against `pushed_sha`; when the tip has moved, marks the target `'pending'` and wakes
-/// the export worker so it mirrors fast-forward-only (preserving `diverged` detection).
+/// Hamster merge, and (in `two_way` mode) commits landed on the remote host while Our Git
+/// is idle. Marks a moved `'current'` target `'pending'` and wakes the export worker.
 pub(super) async fn check_out_of_band_pushes(state: &AppState, wake: &Notify) -> AppResult<usize> {
     let rows = sqlx::query(
-        "SELECT t.repository_id,t.pushed_sha,r.base_branch,
+        "SELECT t.repository_id,t.project_id,t.kind,t.remote,t.secret_reference,
+                t.sync_mode,t.pushed_sha,r.base_branch,
                 c.public_config->>'remote' AS our_remote
          FROM source_export_targets t
          JOIN our_git_repositories r ON r.id=t.repository_id AND r.selected
@@ -1064,6 +1209,7 @@ pub(super) async fn check_out_of_band_pushes(state: &AppState, wake: &Notify) ->
     .fetch_all(&state.pool)
     .await?;
 
+    let development = development(state);
     let mut marked = 0usize;
     for row in rows {
         let repository_id: Uuid = row.get("repository_id");
@@ -1083,7 +1229,43 @@ pub(super) async fn check_out_of_band_pushes(state: &AppState, wake: &Notify) ->
                 continue;
             }
         };
-        if pushed_sha.as_deref() == Some(tip.as_str()) {
+        let mut changed = pushed_sha.as_deref() != Some(tip.as_str());
+        if !changed && row.get::<String, _>("sync_mode") == SyncMode::TwoWay.name() {
+            let remote_changed = async {
+                let kind = Kind::parse(row.get("kind")).ok_or(AppError::Forbidden)?;
+                let remote = parse_remote(row.get("remote"), development)?;
+                let pin = pinned(&remote, development).await?;
+                let token =
+                    secret_store::read(row.get("project_id"), row.get("secret_reference")).await?;
+                let scratch =
+                    tempfile::tempdir().map_err(|error| AppError::Internal(error.into()))?;
+                let target_ref = format!("refs/heads/{base_branch}");
+                let listed = git(
+                    scratch.path(),
+                    &kind.authorization(&token),
+                    QUICK,
+                    &with_pin(&pin, &["ls-remote", remote.as_str(), &target_ref]),
+                )
+                .await?;
+                if listed.code != 0 {
+                    return Ok::<bool, AppError>(false);
+                }
+                let remote_tip = listed.stdout.split_whitespace().next();
+                Ok(remote_tip.is_some() && remote_tip != pushed_sha.as_deref())
+            }
+            .await;
+            match remote_changed {
+                Ok(moved) => changed = moved,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        %repository_id,
+                        "out-of-band remote tip check skipped for two-way repository"
+                    );
+                }
+            }
+        }
+        if !changed {
             continue;
         }
         let updated = sqlx::query(
@@ -1110,17 +1292,18 @@ pub(super) async fn check_out_of_band_pushes(state: &AppState, wake: &Notify) ->
 
 /// Claim one due base-branch export row under a 30-minute lease using
 /// `FOR UPDATE OF t SKIP LOCKED` so concurrent workers never claim the same repository.
-async fn claim_base(state: &AppState) -> AppResult<Option<sqlx::postgres::PgRow>> {
+pub(super) async fn claim_base(state: &AppState) -> AppResult<Option<sqlx::postgres::PgRow>> {
     let row = sqlx::query(
         "WITH due AS (
-           SELECT t.repository_id,r.base_branch,c.public_config->>'remote' AS our_remote,
-                  latest.commit_sha
+           SELECT t.repository_id,p.org_id,r.base_branch,r.full_name,
+                  c.public_config->>'remote' AS our_remote,
+                  latest.commit_sha,latest.observed_at
            FROM source_export_targets t
            JOIN our_git_repositories r ON r.id=t.repository_id AND r.selected
            JOIN projects p ON p.id=t.project_id AND p.archived_at IS NULL
            JOIN provider_connections c ON c.id=r.id AND c.state='active'
            LEFT JOIN LATERAL (
-             SELECT m.commit_sha FROM source_merged_revisions m
+             SELECT m.commit_sha,m.observed_at FROM source_merged_revisions m
              WHERE m.project_id=t.project_id AND m.provider='our_git'
                AND m.repository_id=t.repository_id::text
                AND m.branch_ref='refs/heads/'||r.base_branch
@@ -1128,17 +1311,21 @@ async fn claim_base(state: &AppState) -> AppResult<Option<sqlx::postgres::PgRow>
            ) latest ON true
            WHERE (t.claimed_until IS NULL OR t.claimed_until < now())
              AND (t.state<>'current' OR latest.commit_sha IS DISTINCT FROM t.revision_sha)
-             AND (t.state='pending' OR t.attempted_at IS NULL OR t.attempted_at <= now() - CASE t.state
-                   WHEN 'diverged' THEN interval '10 minutes'
-                   WHEN 'failed' THEN interval '30 seconds' * power(2, least(t.failures,7))
-                   ELSE interval '0' END)
+             AND (t.state='pending' OR t.attempted_at IS NULL
+                  OR (t.state='diverged' AND latest.observed_at IS NOT NULL AND latest.observed_at > t.attempted_at)
+                  OR t.attempted_at <= now() - CASE t.state
+                       WHEN 'diverged' THEN interval '10 minutes'
+                       WHEN 'failed' THEN interval '30 seconds' * power(2, least(t.failures,7))
+                       ELSE interval '0' END)
            ORDER BY t.attempted_at NULLS FIRST
            FOR UPDATE OF t SKIP LOCKED LIMIT 1
          )
          UPDATE source_export_targets t SET claimed_until=now() + interval '30 minutes'
          FROM due WHERE t.repository_id=due.repository_id
          RETURNING t.repository_id,t.project_id,t.kind,t.remote,t.secret_reference,
-                   due.base_branch,due.our_remote,due.commit_sha",
+                   t.sync_mode,t.sync_mode_set_by,t.created_by,t.pushed_sha,
+                   t.import_sha,t.import_base_sha,t.import_by,t.reconcile,t.claimed_until,
+                   due.org_id,due.full_name,due.base_branch,due.our_remote,due.commit_sha",
     )
     .fetch_optional(&state.pool)
     .await?;
@@ -1146,39 +1333,77 @@ async fn claim_base(state: &AppState) -> AppResult<Option<sqlx::postgres::PgRow>
 }
 
 /// Execute one previously claimed base-branch export and release its lease.
-async fn execute_base(state: &AppState, row: sqlx::postgres::PgRow) -> AppResult<()> {
-    let pushed = attempt(&row, development(state)).await;
-    let (state_name, tip, last_error) = match &pushed {
-        Ok(Pushed::Current(tip)) => ("current", Some(tip.as_str()), None),
-        Ok(Pushed::Diverged) => ("diverged", None, Some(export_errors::DIVERGED.to_owned())),
-        Ok(Pushed::Failed(detail)) => ("failed", None, Some(detail.clone())),
-        Err(error) => (
-            "failed",
-            None,
-            Some(export_errors::classify_app_error(
-                error,
-                export_errors::push_failed,
-            )),
-        ),
+pub(super) async fn execute_base(state: &AppState, row: sqlx::postgres::PgRow) -> AppResult<()> {
+    let repository_id: Uuid = row.get("repository_id");
+    let secret_reference: String = row.get("secret_reference");
+    let lease: chrono::DateTime<chrono::Utc> = row.get("claimed_until");
+    let development = development(state);
+
+    let prepared = async {
+        let kind = Kind::parse(row.get("kind")).ok_or(AppError::Forbidden)?;
+        let remote = parse_remote(row.get("remote"), development)?;
+        let our_remote: Option<String> = row.get("our_remote");
+        let our_remote = our_remote.ok_or(AppError::Forbidden)?;
+        let token = secret_store::read(row.get("project_id"), &secret_reference).await?;
+        let sync_mode = SyncMode::parse(row.get("sync_mode")).unwrap_or_default();
+        Ok::<_, AppError>((
+            export_import::TargetRow {
+                repository_id,
+                org_id: row.get("org_id"),
+                project_id: row.get("project_id"),
+                full_name: row.get("full_name"),
+                kind,
+                remote,
+                secret_reference: secret_reference.clone(),
+                base_branch: row.get("base_branch"),
+                our_remote,
+                sync_mode,
+                sync_mode_set_by: row.get("sync_mode_set_by"),
+                created_by: row.get("created_by"),
+                pushed_sha: row.get("pushed_sha"),
+                latest_merged_sha: row.get("commit_sha"),
+                import_sha: row.get("import_sha"),
+                import_base_sha: row.get("import_base_sha"),
+                import_by: row.get("import_by"),
+                reconcile: row.get("reconcile"),
+                lease,
+            },
+            token,
+        ))
+    }
+    .await;
+
+    let mut current_lease = lease;
+    let result = match prepared {
+        Ok((mut target, token)) => {
+            let res =
+                export_import::reconcile_target(state, &mut target, &token, development, None)
+                    .await
+                    .map(|_| ());
+            current_lease = target.lease;
+            res
+        }
+        Err(error) => Err(error),
     };
-    // Only a completed push records the revision, so a failure is tried again. A target
-    // that was replaced during the push keeps its new, pending state.
-    sqlx::query(
-        "UPDATE source_export_targets SET state=$2,last_error=$6,attempted_at=now(),updated_at=now(),
-           claimed_until=NULL,failures=CASE WHEN $2='failed' THEN failures+1 ELSE 0 END,
-           pushed_sha=COALESCE($3,pushed_sha),
-           revision_sha=CASE WHEN $3 IS NULL THEN revision_sha ELSE $4 END
-         WHERE repository_id=$1 AND secret_reference=$5",
-    )
-    .bind(row.get::<Uuid, _>("repository_id"))
-    .bind(state_name)
-    .bind(tip)
-    .bind(row.get::<Option<String>, _>("commit_sha"))
-    .bind(row.get::<String, _>("secret_reference"))
-    .bind(last_error)
-    .execute(&state.pool)
-    .await?;
-    pushed.map(|_| ())
+
+    if let Err(ref error) = result {
+        let detail = export_errors::classify_app_error(error, export_errors::push_failed);
+        // Only write if this worker still holds the lease and the target was not replaced.
+        let _ = sqlx::query(
+            "UPDATE source_export_targets
+             SET state='failed',last_error=$2,attempted_at=now(),updated_at=now(),
+                 claimed_until=NULL,failures=failures+1
+             WHERE repository_id=$1 AND secret_reference=$3 AND claimed_until=$4",
+        )
+        .bind(repository_id)
+        .bind(detail)
+        .bind(&secret_reference)
+        .bind(current_lease)
+        .execute(&state.pool)
+        .await;
+    }
+
+    result
 }
 
 /// A new target is pushed at once. After that, a push follows each merged revision or
@@ -1192,22 +1417,4 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
         return Ok(());
     };
     execute_base(state, row).await
-}
-
-async fn attempt(row: &sqlx::postgres::PgRow, development: bool) -> AppResult<Pushed> {
-    let kind = Kind::parse(row.get("kind")).ok_or(AppError::Forbidden)?;
-    let remote = parse_remote(row.get("remote"), development)?;
-    let our_remote: Option<String> = row.get("our_remote");
-    let our_remote = our_remote.ok_or(AppError::Forbidden)?;
-    let token = secret_store::read(row.get("project_id"), row.get("secret_reference")).await?;
-    push(
-        row.get("repository_id"),
-        &our_remote,
-        row.get("base_branch"),
-        kind,
-        &remote,
-        &token,
-        development,
-    )
-    .await
 }

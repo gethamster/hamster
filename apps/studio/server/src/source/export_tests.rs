@@ -104,13 +104,34 @@ fn only_a_refused_fast_forward_is_a_divergence() {
         tip(),
     );
     assert!(
-        matches!(protected, Pushed::Failed(ref msg) if msg.contains("protected")),
+        matches!(protected, Pushed::Failed { ref detail, reason: None } if detail.contains("protected")),
         "{protected:?}"
     );
     let generic = outcome(128, "", "", tip());
     assert!(
-        matches!(generic, Pushed::Failed(ref msg) if !msg.contains("Studio") && !msg.is_empty()),
+        matches!(generic, Pushed::Failed { ref detail, reason: None } if !detail.contains("Studio") && !detail.is_empty()),
         "{generic:?}"
+    );
+}
+
+#[test]
+fn a_rejected_merge_commit_is_a_failure_with_its_reason() {
+    let tip = "b".repeat(40);
+    let linear = outcome(
+        1,
+        "To https://host/app.git\n!\trefs/heads/export:refs/heads/main\t[remote rejected] (pre-receive hook declined)\nDone\n",
+        "remote: error: GH006: Protected branch update failed.\nremote: - Changes must not contain merge commits.\n",
+        tip,
+    );
+    assert!(
+        matches!(
+            linear,
+            Pushed::Failed {
+                ref detail,
+                reason: Some(Reason::LinearHistory),
+            } if detail == export_errors::LINEAR_HISTORY
+        ),
+        "{linear:?}"
     );
 }
 

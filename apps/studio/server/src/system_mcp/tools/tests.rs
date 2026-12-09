@@ -482,6 +482,8 @@ fn effect(operation: &str) -> Effect {
         | "variables.update"
         | "variables.remove"
         | "secrets.remove"
+        | "source.export.mode"
+        | "source.export.import"
         | crate::system_mcp::feedback::REPORT_OPERATION
         | crate::system_mcp::feedback::PROJECT_OPERATION
         | crate::system_mcp::feedback::ENTRY_OPERATION => Effect::Records,
@@ -632,6 +634,8 @@ fn search_and_read_split_queries_from_lookups() {
             "changes.reject",
             "source.export.connect",
             "source.export.remove",
+            "source.export.mode",
+            "source.export.import",
             "source.select",
             "github.connect",
             "github.link",
@@ -1862,6 +1866,20 @@ fn each_path_and_verb_runs_its_studio_operation() {
             "source/export/removal".into(),
             None,
             "source.export.remove",
+            json!({}),
+        ),
+        (
+            Verb::Update,
+            "source/export/mode?mode=two_way".into(),
+            None,
+            "source.export.mode",
+            json!({"mode":"two_way"}),
+        ),
+        (
+            Verb::Update,
+            "source/export/import".into(),
+            None,
+            "source.export.import",
             json!({}),
         ),
         (
