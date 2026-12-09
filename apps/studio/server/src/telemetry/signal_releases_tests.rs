@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
 
-fn build_detail(mode: &str) -> Value {
+pub(super) fn build_detail(mode: &str) -> Value {
     json!({
         "build": {
             "id": "a".repeat(64), "state": "succeeded",
