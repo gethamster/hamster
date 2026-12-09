@@ -24,6 +24,8 @@
     "apps/agent/extensions/service-lifecycle",
     "dagger.json",
     "packages/model-broker",
+    "packages/provider-library",
+    "packages/sandbox-access/proto",
     "scripts/cache-guard.sh"
   ]
 }

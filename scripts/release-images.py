@@ -85,6 +85,7 @@ def changed_images(paths):
         'thread-minion': environment,
         'team-workspace': environment,
     }
+    inputs['model-broker'] += ('packages/provider-library', 'packages/sandbox-access/proto')
     return {name for name, roots in inputs.items() if any(
         path in common or any(path == root or path.startswith(root + '/') for root in roots)
         for path in paths
