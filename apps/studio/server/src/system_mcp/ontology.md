@@ -457,7 +457,7 @@ If `appConfigured` is false, follow `githubNextStep`.
 its callback or this {productName} instance's public address, rather than creating another App.
 For a missing App with `githubAppManagement: operator`, an operator configures it.
 With `browser_check`, an installation administrator signs in to {productName} and checks
-Integrations > GitHub App. When offered, Create your own App or Use an existing App
+Settings > Instance > Source > GitHub. When offered, Create your own App or Use an existing App
 can configure it there. Missing controls do not prove support; ask the operator to check
 App configuration and sandbox access capability, and update older sandbox access when needed.
 Being an admin of this instance alone does not grant App administration, and there is no

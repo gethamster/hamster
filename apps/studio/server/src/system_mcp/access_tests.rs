@@ -621,7 +621,7 @@ fn a_page_step_is_its_page() {
         "admins": [],
         "blocked": [link_entry(), {"what": "The GitHub App is not configured.", "next": {
             "actor": "installation_admin", "action": "check_own_app_support_in_browser",
-            "page": "#settings/integrations", "toolAvailable": false, "readAfter": "source",
+            "page": "#settings/instance-source", "toolAvailable": false, "readAfter": "source",
         }}],
     });
     let mut result =
@@ -632,7 +632,7 @@ fn a_page_step_is_its_page() {
         format!(
             "Index\n\n{HEADING}\n\n\
              - {OWN_GITHUB_LINK}\n\
-             - The GitHub App is not configured. https://studio.test/#settings/integrations\n"
+             - The GitHub App is not configured. https://studio.test/#settings/instance-source\n"
         )
     );
 }
