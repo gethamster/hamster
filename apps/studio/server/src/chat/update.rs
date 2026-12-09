@@ -140,7 +140,7 @@ async fn mark_current(
     provider: &str,
     version: i64,
 ) -> AppResult<bool> {
-    Ok(sqlx::query(
+    let updated = sqlx::query(
         "UPDATE chat_installs SET app_version=$2, updated_at=now() WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM chat_setups WHERE org_id=$3 AND provider=$4 AND expires_at>now())",
     )
     .bind(install)
@@ -150,7 +150,11 @@ async fn mark_current(
     .execute(pool)
     .await?
     .rows_affected()
-        == 1)
+        == 1;
+    if updated {
+        super::slack::invalidate_install_caches(install);
+    }
+    Ok(updated)
 }
 
 async fn copy_secret(from: Uuid, to: Uuid, reference: String) -> AppResult<String> {

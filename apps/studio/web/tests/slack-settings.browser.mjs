@@ -261,6 +261,40 @@ async function run(theme) {
     await refreshedAfterOn;
     await slack.getByText(/1 person in this channel is not linked/).waitFor();
     assert.equal(await threadListSave.isDisabled(), true, 'Save changes disables after saving a channel');
+    // Refresh sends ?refresh=true to bypass server cache and preserves unsaved draft changes.
+    await threadListControl.selectOption('C2');
+    assert.equal(await threadListSave.isDisabled(), false, 'draft selection enables Save changes');
+    threadList = {
+      channel: 'C1',
+      options: [
+        { id: 'C1', name: 'private-list' },
+        { id: 'C2', name: 'platform-threads' },
+        { id: 'C3', name: 'newly-invited' },
+      ],
+      unlinked: 1,
+      projectChannels: [],
+    };
+    const explicitRefresh = page.waitForResponse(response => {
+      const parsed = new URL(response.url());
+      return parsed.pathname === threadListPath
+        && response.request().method() === 'GET'
+        && parsed.searchParams.get('refresh') === 'true';
+    });
+    await slack.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await explicitRefresh;
+    assert.equal(await threadListControl.inputValue(), 'C2', 'Refresh preserves unsaved draft channel selection');
+    assert.deepEqual(
+      await threadListControl.locator('option').allTextContents(),
+      ['Off', '#private-list', '#platform-threads', '#newly-invited'],
+      'Refresh loads newly invited channels from server',
+    );
+    await threadListControl.selectOption('C1');
+    threadList = { channel: 'C1', options: [{ id: 'C1', name: 'private-list' }, { id: 'C2', name: 'platform-threads' }], unlinked: 1, projectChannels: [] };
+    await slack.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await page.waitForFunction(() => {
+      const select = document.querySelector('#slack-thread-list');
+      return select && select.options.length === 3;
+    });
     await shot('two-way-sync-collapsed');
 
     // Per-project channel overrides: expand, verify plain deduplicated #channel labels (no Default prefix),
@@ -370,12 +404,28 @@ async function run(theme) {
     assert.equal(await page.locator('[data-slot=settings-skeleton]').count(), 0, 'the skeleton goes when data arrives');
 
     // Revisit: the last answer shows at once, and the read refreshes it in the background.
+    // Thread-list options are served immediately from TanStack React Query cache (staleTime: 60s)
+    // without refetching or emptying the channel picker.
+    let threadListRevisitReads = 0;
+    const countRevisitThreadList = request => {
+      if (new URL(request.url()).pathname === threadListPath && request.method() === 'GET') {
+        threadListRevisitReads += 1;
+      }
+    };
+    page.on('request', countRevisitThreadList);
     await page.goto(`${base}#settings/organization`);
     await page.getByRole('heading', { name: 'Agents', exact: true }).waitFor({ state: 'detached' });
     install = { ...installed, linkedPeople: 5 };
     await page.goto(`${base}#settings/organization-agents`);
     await slack.getByText('2 people linked').waitFor({ timeout: 800 });
     assert.equal(await slack.locator('[data-slot=settings-skeleton]').count(), 0, 'a revisit shows cached Slack settings, not a skeleton');
+    assert.deepEqual(
+      await slack.getByRole('combobox', { name: 'Two-way sync', exact: true }).locator('option').allTextContents(),
+      ['Off', '#private-list'],
+      'revisiting Slack settings renders cached channels immediately without emptying the picker',
+    );
+    assert.equal(threadListRevisitReads, 0, 'revisiting within staleTime reuses React Query cache without refetching thread-list');
+    page.off('request', countRevisitThreadList);
     await slack.getByText('5 people linked').waitFor({ timeout: 6000 });
     readDelay = 0;
     readFailure = { code: 503, message: 'Slack settings are temporarily unavailable.' };
