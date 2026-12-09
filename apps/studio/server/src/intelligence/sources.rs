@@ -245,6 +245,47 @@ async fn delegated_contexts(
             scopes.insert(*resource, scoped.clone());
         }
     }
+    // Also widen cited resources in other projects that belong to `AllowedProjects` for this
+    // conversation (e.g. hits returned by `projects.search` or `projects.read` under a Slack grant).
+    let remaining: Vec<Uuid> = resources
+        .iter()
+        .copied()
+        .filter(|id| !scopes.contains_key(id))
+        .collect();
+    if !remaining.is_empty() {
+        let cross_rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT id, project_id FROM resources \
+             WHERE id = ANY($1) AND org_id = $2 \
+               AND project_id IS NOT NULL \
+               AND project_id IS DISTINCT FROM $3",
+        )
+        .bind(&remaining)
+        .bind(context.organization_id)
+        .bind(context.project_id)
+        .fetch_all(&state.pool)
+        .await?;
+        if !cross_rows.is_empty() {
+            let allowed = super::projects::AllowedProjects::load(state, context).await?;
+            let mut by_project = std::collections::BTreeMap::<Uuid, Vec<Uuid>>::new();
+            for (resource, project) in cross_rows {
+                if allowed.contains(project) {
+                    by_project.entry(project).or_default().push(resource);
+                }
+            }
+            for (project, project_resources) in by_project {
+                let Ok(proj_state) = allowed.state_for(state, project) else {
+                    continue;
+                };
+                let Ok(proj_ctx) = allowed.context_for(context, project) else {
+                    continue;
+                };
+                let scoped = std::sync::Arc::new((proj_state, proj_ctx));
+                for resource in project_resources {
+                    scopes.insert(resource, scoped.clone());
+                }
+            }
+        }
+    }
     Ok(scopes)
 }
 

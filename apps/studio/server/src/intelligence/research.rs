@@ -171,12 +171,37 @@ pub async fn execute(
 ) -> AppResult<Value> {
     let sources = configured()?;
     if capability == "research.list" {
-        let mut result = connected::list(state, ctx).await?;
+        let requested_project = match args.get("projectId").and_then(Value::as_str) {
+            Some(raw) => Some(
+                Uuid::parse_str(raw)
+                    .map_err(|_| AppError::Invalid("Invalid projectId.".into()))?,
+            ),
+            None => None,
+        };
+        let (list_state, list_ctx, fallback_non_home) = if let Some(pid) = requested_project
+            && Some(pid) != ctx.project_id
+        {
+            let allowed = super::projects::AllowedProjects::load(state, ctx).await?;
+            if !allowed.contains(pid) {
+                return Ok(json!({ "sources": [] }));
+            }
+            (
+                allowed.state_for(state, pid)?,
+                allowed.context_for(ctx, pid)?,
+                allowed.fallback(),
+            )
+        } else {
+            (state.clone(), ctx.clone(), false)
+        };
+        let mut result = connected::list(&list_state, &list_ctx, fallback_non_home).await?;
         for source in sources
             .iter()
-            .filter(|s| s.organization_id == ctx.organization_id)
+            .filter(|s| s.organization_id == list_ctx.organization_id)
+            .filter(|s| {
+                requested_project.is_none_or(|pid| s.resource_id == pid)
+            })
         {
-            match authorized(state, ctx, source).await {
+            match authorized(&list_state, &list_ctx, source).await {
                 Ok(()) => {
                     let mut item = json!({"id":source.id,"sourceResourceId":source.resource_id,"label":source.label});
                     match &source.location {
