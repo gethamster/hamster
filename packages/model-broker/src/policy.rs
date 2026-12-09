@@ -156,9 +156,15 @@ pub(crate) fn inspect_web(route: &str, bytes: &[u8]) -> anyhow::Result<(Request,
                             .is_some_and(|n| (1..=20).contains(&n))
                     );
                 } else if route == "openrouter.chat" {
+                    let uses = tool["parameters"]["max_uses"].as_u64();
+                    ensure!(
+                        uses.is_some_and(|n| (1..=20).contains(&n)),
+                        "OpenRouter web search max_uses must be an integer from 1 to 20"
+                    );
                     ensure!(
                         tool["parameters"]
-                            == serde_json::json!({"engine":"exa","max_results":10,"max_characters":1000,"max_uses":20})
+                            == serde_json::json!({"engine":"exa","max_results":10,"max_characters":1000,"max_uses":uses}),
+                        "OpenRouter web search parameters must use the fixed engine and result limits"
                     );
                 }
                 web = true;
