@@ -48,10 +48,11 @@ try {
     await capture('guide');
     if (!before) {
       assert.match(await page.getByTestId('first-run-guide').innerText(), /Start a thread/);
-      assert.match(await page.getByTestId('first-run-guide').innerText(), /your agent builds it and raises the change on the thread for review/);
-      assert.doesNotMatch(await page.getByTestId('first-run-guide').innerText(), /\bplan(?:ning)?\b/i);
-      const build = page.getByText('In Hamster, the thread builds it.', { exact: false });
-      assert.equal(await build.evaluate(element => element.scrollHeight <= element.clientHeight), true, 'Build it copy is fully visible');
+      const guide = await page.getByTestId('first-run-guide').innerText();
+      assert.match(guide, /On your computer\s+Your agent builds in your checkout, with the team’s threads and decisions\./);
+      assert.match(guide, /Build in Hamster with this instance’s built-in coding session\./);
+      assert.doesNotMatch(guide, /\bplan(?:ning)?\b|Build on your computer|while you connect your code/i);
+      assert.equal(await page.getByRole('button', { name: 'Build on your computer' }).count(), 0, 'One build choice, no repeated section');
     }
     await page.reload();
     const expand = page.getByRole('button', { name: before ? 'Connect local agent' : 'Expand setup guide' });
@@ -66,7 +67,7 @@ try {
       await page.getByRole('button', { name: 'Describe the idea' }).click();
       assert.equal(await page.getByRole('textbox', { name: 'Message Chief', exact: true }).inputValue(), 'Describe the idea: ');
     }
-    await page.getByRole('button', { name: 'Build on your computer', exact: true }).click();
+    await page.getByRole('button', { name: before ? 'Build on your computer' : 'Connect your agent', exact: true }).click();
     await page.getByText('Connect your agent and install the kit to join threads and raise changes.').waitFor();
     await capture('local');
     await page.getByRole('button', { name: 'Hide for now' }).click();

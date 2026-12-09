@@ -7,7 +7,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../componen
 import { ChiefGitHubCard } from './ChiefGitHubCard';
 import { LocalDevelopmentStep } from '../LocalDevelopmentStep';
 import type { FirstRunStatus } from '../first-run';
-import { START_THREAD_DESCRIPTION, BUILD_DESCRIPTION } from './first-run-copy';
+import { START_THREAD_DESCRIPTION } from './first-run-copy';
 import { SetupDisclosure } from '../components/SetupDisclosure';
 
 function stored(storage: Storage, key: string) {
@@ -53,20 +53,26 @@ export function FirstRunGuide({ userId, orgId, projectId, status, connectGuideUr
               <Button variant="secondary" className="justify-self-start" onClick={onStartThread}>Describe the idea<ArrowRight aria-hidden="true" /></Button>
             </CollapsibleContent>
           </Collapsible>
-          <div className="grid gap-3" aria-label="Two ways to build">
-            <Item size="sm" className="px-0">
-              <ItemContent>
-                <ItemTitle>Build it</ItemTitle>
-                <ItemDescription className="line-clamp-none">{BUILD_DESCRIPTION}</ItemDescription>
-              </ItemContent>
-            </Item>
-          </div>
-          <Collapsible open={activeStep === 'local'} onOpenChange={open => { if (open) setStep('local'); }}>
-            <CollapsibleTrigger render={<SetupDisclosure />}><Code2 aria-hidden="true" />Build on your computer</CollapsibleTrigger>
+          <Collapsible open={activeStep === 'local'} onOpenChange={open => setStep(open ? 'local' : 'thread')}>
+            <div className="grid items-start gap-3 sm:grid-cols-2" aria-label="Two ways to build">
+              <Item size="sm" className="items-start px-0">
+                <ItemContent>
+                  <ItemTitle>In Hamster</ItemTitle>
+                  <ItemDescription className="line-clamp-none">{status.hostedCoding ? 'Build in Hamster with this instance’s built-in coding session.' : 'Connect a coding subscription to build in Hamster.'}</ItemDescription>
+                </ItemContent>
+              </Item>
+              <Item size="sm" className="items-start px-0">
+                <ItemContent>
+                  <ItemTitle>On your computer</ItemTitle>
+                  <ItemDescription className="line-clamp-none">Your agent builds in your checkout, with the team’s threads and decisions.</ItemDescription>
+                  <CollapsibleTrigger render={<Button variant="link" size="sm" className="self-start px-0" />}><Code2 aria-hidden="true" />Connect your agent</CollapsibleTrigger>
+                </ItemContent>
+              </Item>
+            </div>
             <CollapsibleContent className="pt-2"><LocalDevelopmentStep orgId={orgId} connectGuideUrl={connectGuideUrl} ourGitAvailable={status.ourGitAvailable} /></CollapsibleContent>
           </Collapsible>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
-            {status.sourceConnected ? <span className="flex items-center gap-1.5"><Check className="size-3.5" aria-hidden="true" />Code connected</span> : <span>You can start a thread while you connect your code.</span>}
+            {status.sourceConnected ? <span className="flex items-center gap-1.5"><Check className="size-3.5" aria-hidden="true" />Code connected</span> : <span />}
             <Button variant="ghost" size="xs" disabled={busy} onClick={onBrowserOnly}>Browser only</Button>
           </div>
         </CardContent>
