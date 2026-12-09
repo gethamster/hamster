@@ -156,7 +156,7 @@
       "provider": "studio",
       "serves": {"min": 30, "max": 35},
       "consumers": {
-        "agent": {"speaks": 34}
+        "agent": {"speaks": 35}
       }
     },
     "studio-git": {
