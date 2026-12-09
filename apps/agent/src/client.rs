@@ -852,6 +852,7 @@ fn waits_for_studio(capability: &str) -> bool {
     !matches!(
         capability,
         "budget.reserve"
+            | "web.search.report"
             | "team.knowledge.used"
             | "team.knowledge.read"
             | "team.knowledge.search"

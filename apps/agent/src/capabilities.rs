@@ -158,7 +158,18 @@ where
                         )
                     );
                     if name == "search_web" {
-                        crate::web_research::search(&client, args, ctx.abort().clone()).await
+                        crate::web_research::search(
+                            &client,
+                            args,
+                            ctx.abort().clone(),
+                            context
+                                .capabilities
+                                .iter()
+                                .any(|cap| cap == "web.search.report"),
+                        )
+                        .await
+                    } else if name == "fetch_url" {
+                        crate::web_research::fetch(&client, args).await
                     } else if name == "delivery_run" {
                         crate::delivery_run::execute(client, serde_json::from_value(args)?).await
                     } else if name == "coding_session" {
