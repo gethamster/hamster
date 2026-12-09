@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 #[derive(Clone)]
 pub struct Broker {
     /// The loaded table and the last file refused as a whole, set together by the
-    /// watcher. A request reads the table once, at admission.
+    /// watcher. Admission can await a connection not yet published by tenant-sync.
     pub(crate) state: Arc<RwLock<Arc<crate::reload::State>>>,
     /// What the broker keeps for its whole life: limits by tenant id, outboxes by directory.
     pub(crate) runtime: Arc<crate::reload::Runtime>,
@@ -215,7 +215,7 @@ async fn admit(
         return Err(StatusCode::UNAUTHORIZED.into());
     }
     let hash = hex::encode(Sha256::digest(service.as_bytes()));
-    let tenant = broker
+    let mut tenant = broker
         .table()
         .tenants
         .iter()
@@ -276,11 +276,12 @@ async fn admit(
             },
         )?;
     lease.selected_provider = lease.provider_credential.is_some();
+    let endpoint_capable = claim.endpoint_capable;
     timing.bind(tenant.clone(), &lease);
     timing.stage("model.admission", admission_started);
     let admitted = async {
         if lease.provider_endpoint.is_some()
-            && (!claim.endpoint_capable || lease.provider_credential.is_none())
+            && (!endpoint_capable || lease.provider_credential.is_none())
         {
             return Err(StatusCode::FORBIDDEN);
         }
@@ -311,27 +312,36 @@ async fn admit(
                 selected_connection(route, credential)?
             }
         } else {
-            tenant
-                .connection(
+            let mut connection = tenant.connection(
+                lease.connection_id,
+                lease.connection_revision,
+                route,
+                &lease.model_id,
+            );
+            // Studio may create the connection while reserving the first call. The
+            // operator's next sync then publishes it, and the watcher loads it. Do not
+            // relax an existing revision's route/model restriction to cover that lag.
+            if connection.is_none() && connection_pending(&tenant, &lease) {
+                let started = std::time::Instant::now();
+                let refreshed = connection_tenant(&broker, &tenant, &lease).await;
+                timing.stage("model.configuration", started);
+                tenant = refreshed?;
+                // Revocation can happen during the wait. The lease is claimed only
+                // once, but its authority must still authorize it before any spend.
+                if !authorized(&tenant, &lease).await {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                validate_lease(&lease, &tenant, route, &request, bytes.len())
+                    .map_err(|_| StatusCode::FORBIDDEN)?;
+                timing.bind(tenant.clone(), &lease);
+                connection = tenant.connection(
                     lease.connection_id,
                     lease.connection_revision,
                     route,
                     &lease.model_id,
-                )
-                .ok_or_else(|| {
-                    // Studio and the entry name the connection independently; the person
-                    // sees only a 403, so this line says the two disagree.
-                    let listed = &tenant.binding.connections;
-                    if !listed.iter().any(|c| c.id == lease.connection_id) {
-                        tracing::warn!(
-                            tenant = %crate::config::label(&tenant.binding.id),
-                            connection_id = %crate::config::label(&lease.connection_id.to_string()),
-                            connections_listed = listed.len(),
-                            "lease_connection_not_listed"
-                        );
-                    }
-                    StatusCode::FORBIDDEN
-                })?
+                );
+            }
+            connection.ok_or(StatusCode::FORBIDDEN)?
         };
         // An unreachable billing authority is a 503, like an unreachable claim: the lease
         // settles as failed below and the caller may reserve a fresh call. A refusal or a
@@ -553,6 +563,69 @@ async fn admit(
         Body::from_stream(body),
     )
         .into_response())
+}
+
+/// Whether publication could supply the lease's connection: an absent id or a
+/// revision newer than the loaded one. Equal/older revisions fail without waiting.
+fn connection_pending(tenant: &Tenant, lease: &Lease) -> bool {
+    tenant
+        .binding
+        .connections
+        .iter()
+        .find(|connection| connection.id == lease.connection_id)
+        .is_none_or(|connection| connection.revision < lease.connection_revision)
+}
+
+/// Waits only on configuration already validated and published by the existing
+/// watcher; no request opens files or starts another watcher. Tenant-sync runs every
+/// 30 seconds and the broker loads every 5 seconds, so one round is bounded by 35.
+async fn connection_tenant(
+    broker: &Broker,
+    original: &Tenant,
+    lease: &Lease,
+) -> Result<Arc<Tenant>, StatusCode> {
+    const PUBLICATION_ROUND: std::time::Duration = std::time::Duration::from_secs(35);
+    // Checking the in-memory table adds at most 100 ms after the watcher publishes it.
+    const CHECK_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+    let wait = PUBLICATION_ROUND.min(std::time::Duration::from_millis(
+        lease.deadline_unix_ms.saturating_sub(now_ms()),
+    ));
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        let current = broker
+            .table()
+            .tenants
+            .iter()
+            .find(|tenant| tenant.binding.id == original.binding.id)
+            .cloned()
+            .ok_or(StatusCode::FORBIDDEN)?;
+        // A removed tenant or changed trust boundary cannot inherit an earlier claim.
+        if current.binding.ingress_hash != original.binding.ingress_hash
+            || current.binding.studio != original.binding.studio
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if !connection_pending(&current, lease) {
+            return Ok(current);
+        }
+        if tokio::time::Instant::now() >= until {
+            // Keep the existing diagnostic, once, after publication had its chance.
+            let listed = &current.binding.connections;
+            if !listed
+                .iter()
+                .any(|connection| connection.id == lease.connection_id)
+            {
+                tracing::warn!(
+                    tenant = %crate::config::label(&current.binding.id),
+                    connection_id = %lease.connection_id,
+                    connections_listed = listed.len(),
+                    "lease_connection_not_listed"
+                );
+            }
+            return Err(StatusCode::FORBIDDEN);
+        }
+        tokio::time::sleep_until(until.min(tokio::time::Instant::now() + CHECK_EVERY)).await;
+    }
 }
 fn validate_lease(
     lease: &Lease,
