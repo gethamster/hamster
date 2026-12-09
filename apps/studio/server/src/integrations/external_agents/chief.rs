@@ -1913,6 +1913,106 @@ mod tests {
         assert!(projected.get("supabuild/approval").is_none());
     }
 
+    #[test]
+    fn inline_card_preserves_earlier_card_when_later_list_lookup_is_empty() {
+        let decision = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "knowledge_files",
+                    "output": {
+                        "card": {
+                            "kind": "decision",
+                            "title": "[System] Use unified descriptor",
+                            "summary": "Proposal waiting for a decision.",
+                            "link": {"url": "https://foundry.tryhamster.dev/knowledge/doc-1", "label": "Open in Hamster"}
+                        }
+                    }
+                }
+            }
+        });
+        // Tool result with no card attached (as produced when build_threads returns None).
+        let empty_threads_no_card = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "team_status",
+                    "output": {"threads": [], "truncated": false}
+                }
+            }
+        });
+        // Even a legacy/explicit empty list card payload must not clobber the earlier decision card.
+        let empty_threads_legacy_card = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "system_context",
+                    "output": {
+                        "threads": [],
+                        "card": {
+                            "kind": "threads",
+                            "title": "Threads",
+                            "status": {"label": "0 threads", "tone": "neutral"},
+                            "summary": "No threads found.",
+                            "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+                            "data": {"items": [], "total": 0, "truncated": false}
+                        }
+                    }
+                }
+            }
+        });
+        let empty_guidance_legacy_card = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "knowledge_context",
+                    "output": {
+                        "card": {
+                            "kind": "guidance",
+                            "title": "Project guidance",
+                            "status": {"label": "No binding rules", "tone": "info"},
+                            "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+                            "data": {"decisions": [], "methods": [], "decisionsCount": 0, "methodsCount": 0}
+                        }
+                    }
+                }
+            }
+        });
+        let empty_decisions_legacy_card = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "decisions_list",
+                    "output": {
+                        "card": {
+                            "kind": "decisions",
+                            "title": "Decisions",
+                            "status": {"label": "All caught up", "tone": "success"},
+                            "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+                            "data": {"items": [], "total": 0, "mineCount": 0, "waitingCount": 0, "recentCount": 0}
+                        }
+                    }
+                }
+            }
+        });
+
+        let preserved = inline_card(&[
+            decision,
+            empty_threads_no_card,
+            empty_threads_legacy_card.clone(),
+            empty_guidance_legacy_card.clone(),
+            empty_decisions_legacy_card.clone(),
+        ])
+        .expect("earlier decision card must be preserved");
+        assert_eq!(preserved["kind"], "decision");
+        assert_eq!(preserved["title"], "[System] Use unified descriptor");
+
+        // Empty list cards alone produce no inline card.
+        assert!(inline_card(&[empty_threads_legacy_card]).is_none());
+        assert!(inline_card(&[empty_guidance_legacy_card]).is_none());
+        assert!(inline_card(&[empty_decisions_legacy_card]).is_none());
+    }
+
     /// A `knowledge_files` publication receipt changing the given documents.
     fn publication(revision: &str, documents: &[&str]) -> Value {
         let changed: Vec<Value> = documents
