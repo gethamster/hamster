@@ -241,17 +241,47 @@ fn classify_unfurl_error(code: &str, channel: &str, ts: &str) -> AppResult<bool>
 }
 
 /// Populates Slack's Work Object side panel (Flexpane) in response to `entity_details_requested`
-/// via `entity.presentDetails`.
+/// or a Flexpane interactive action via `entity.presentDetails`.
 pub(crate) async fn present_entity_details(
     token: &str,
     trigger_id: &str,
-    mut metadata: Value,
+    metadata: Value,
 ) -> AppResult<bool> {
-    redact_json_strings(&mut metadata);
-    let body = json!({
-        "trigger_id": trigger_id,
-        "metadata": metadata,
-    });
+    post_present_entity_details(
+        token,
+        json!({
+            "trigger_id": trigger_id,
+            "metadata": metadata,
+        }),
+    )
+    .await
+}
+
+/// Shows an inline error view in Slack's Work Object side panel (Flexpane) via
+/// `entity.presentDetails` with `error.status = "custom_partial_view"` (no `metadata`).
+pub(crate) async fn present_entity_error(
+    token: &str,
+    trigger_id: &str,
+    title: &str,
+    message: &str,
+) -> AppResult<bool> {
+    post_present_entity_details(
+        token,
+        json!({
+            "trigger_id": trigger_id,
+            "error": {
+                "status": "custom_partial_view",
+                "custom_title": title,
+                "custom_message": message,
+                "message_format": "markdown",
+            },
+        }),
+    )
+    .await
+}
+
+async fn post_present_entity_details(token: &str, mut body: Value) -> AppResult<bool> {
+    redact_json_strings(&mut body);
     let sent = HTTP
         .post(format!("{}/entity.presentDetails", base()))
         .bearer_auth(token)
@@ -280,10 +310,18 @@ pub(crate) async fn present_entity_details(
         code,
         "expired_trigger_id" | "trigger_exchanged" | "missing_scope" | "invalid_arguments"
     ) {
-        tracing::info!(slack_error = code, "entity.presentDetails skipped");
+        tracing::info!(
+            slack_error = code,
+            response_metadata = ?answer.get("response_metadata"),
+            "entity.presentDetails skipped"
+        );
         return Ok(false);
     }
-    tracing::warn!(slack_error = code, "entity.presentDetails refused");
+    tracing::warn!(
+        slack_error = code,
+        response_metadata = ?answer.get("response_metadata"),
+        "entity.presentDetails refused"
+    );
     Err(slack_refused("entity.presentDetails", code))
 }
 
