@@ -105,6 +105,15 @@ export async function connectGitHubInstallations(org: string) {
   sessionStorage.setItem(installationsStartedHereKey, '1');
   return started;
 }
+/**
+ * Where Connect GitHub sends the popup. With no installation connected yet, it starts with GitHub
+ * authorization: that connects an app already installed at once, and otherwise the callback
+ * continues to the install page. Once one is connected, Connect is for another account or for
+ * sharing more repositories, which only GitHub's install and configure page offers.
+ */
+export function connectGitHubUrl(started: { redirectUrl: string; connectUrl?: string }, connectedInstallations: number) {
+  return connectedInstallations === 0 ? started.redirectUrl : started.connectUrl ?? started.redirectUrl;
+}
 export const disconnectGitHubInstallation = (org: string, installation: number) => {
   clearInFlightGitHubOverviews();
   return request<void>(`${admin(org)}/github/installations/${installation}`, { method: 'DELETE' });

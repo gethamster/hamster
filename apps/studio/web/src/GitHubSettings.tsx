@@ -18,7 +18,7 @@ import { RepositoryPicker, type PickedRepository } from './components/Repository
 import { Field, FormSection, formValue, reloadWarning } from './admin/AdminControls';
 import { useMountEffect } from './hooks/useMountEffect';
 import {
-  connectGitHubInstallations, createGitHubApp, disconnectGitHubForEveryone, disconnectGitHubInstallation, gitHubAppErrorMessage, gitHubConnectionErrorMessage,
+  connectGitHubInstallations, connectGitHubUrl, createGitHubApp, disconnectGitHubForEveryone, disconnectGitHubInstallation, gitHubAppErrorMessage, gitHubConnectionErrorMessage,
   linkGitHubAccount, loadGitHubAccount, loadGitHubApp, loadGitHubOrganization, loadGitHubProject, loadGitHubRepositoryBranches, returnToHamsterGitHubApp, saveOwnGitHubApp,
   selectProjectRepositories, takeGitHubCallbackResult, unlinkGitHubAccount,
   type GitHubAccountData, type GitHubAppData, type GitHubOrganizationData, type GitHubWaitingAuthorization, type GitHubNextStep,
@@ -430,9 +430,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
     const prevCount = data?.installations.length ?? 0;
     const prevRepos = data?.repositories.length ?? 0;
     wantFresh.current = true;
-    // One action for both cases: GitHub authorization connects an app that is already installed,
-    // and otherwise continues to GitHub's install page in the same popup.
-    const flow = authorizeInPopup(connectGitHubInstallations(orgId).then(r => r.redirectUrl), result => {
+    const flow = authorizeInPopup(connectGitHubInstallations(orgId).then(r => connectGitHubUrl(r, prevCount)), result => {
       if (result?.type === 'error') {
         const message = gitHubConnectionErrorMessage(result.code, result.scope === 'organization');
         if (mounted.current) setFormError(message);

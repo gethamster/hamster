@@ -4167,6 +4167,99 @@ async fn postgres_github_1click_connect_callback_matrix() -> anyhow::Result<()> 
             Some("/?githubConnected=1&githubScope=organization"),
         );
 
+        // 10. A member with installation 7 (account A) connected adds a source or shares more repositories:
+        //     Connect opens GitHub's install and configure page (connectUrl), whose return names the
+        //     installation. It connects in one round trip and never detours to the install page again.
+        for (setup_action, code) in [("install", Some("writer")), ("update", Some("writer")), ("update", None)] {
+            let existing: Vec<i64> = sqlx::query_scalar(
+                "SELECT installation_id FROM github_installations WHERE org_id=$1",
+            )
+            .bind(fixture.org)
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(existing, vec![7], "account A stays connected before {setup_action}");
+            let configure = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+            record_flow(&pool, &configure, fixture.member, Some(fixture.org), None)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let resp = callback(
+                State(state.clone()),
+                Ok(admin),
+                Query(Callback {
+                    state: Some(configure),
+                    code: code.map(str::to_owned),
+                    installation_id: Some(7),
+                    setup_action: Some(setup_action.into()),
+                }),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+            let location = resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .expect("location")
+                .to_owned();
+            assert!(!location.contains("/installations/new"), "{setup_action}: {location}");
+            if code.is_none() {
+                // No user code on the return: authorize once, naming the installation, then connected.
+                let authorize = url::Url::parse(&location)?;
+                assert!(authorize.path().ends_with("/login/oauth/authorize"), "{location}");
+                let next = authorize
+                    .query_pairs()
+                    .find(|(k, _)| k == "state")
+                    .expect("authorize state")
+                    .1
+                    .into_owned();
+                let resp = callback(
+                    State(state.clone()),
+                    Ok(admin),
+                    Query(Callback {
+                        state: Some(next),
+                        code: Some("writer".into()),
+                        installation_id: None,
+                        setup_action: None,
+                    }),
+                )
+                .await;
+                assert_eq!(
+                    resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+                    Some("/?githubConnected=1&githubScope=organization"),
+                );
+            } else {
+                assert_eq!(location, "/?githubConnected=1&githubScope=organization", "{setup_action}");
+            }
+            let installed: Vec<i64> = sqlx::query_scalar(
+                "SELECT installation_id FROM github_installations WHERE org_id=$1 ORDER BY installation_id",
+            )
+            .bind(fixture.org)
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(installed, vec![7], "{setup_action}: installation 7 stays connected once");
+        }
+
+        // 11. With account A connected, authorization alone finds it and ends: it never reaches the install
+        //     page. That is why Connect sends a member with an installation to connectUrl instead.
+        let authorize_only = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+        record_flow(&pool, &authorize_only, fixture.member, Some(fixture.org), None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(authorize_only),
+                code: Some("writer".into()),
+                installation_id: None,
+                setup_action: None,
+            }),
+        )
+        .await;
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnected=1&githubScope=organization"),
+        );
+
         Ok(())
     })
     .await

@@ -8,7 +8,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { RepositoryPicker, type PickedRepository } from "../components/RepositoryPicker";
 import {
-  connectGitHubInstallations, gitHubConnectionErrorMessage, linkGitHubAccount, loadGitHubAccount, loadGitHubProject, loadGitHubRepositoryBranches, selectProjectRepositories, takeChiefGitHubReturnError,
+  connectGitHubInstallations, connectGitHubUrl, gitHubConnectionErrorMessage, linkGitHubAccount, loadGitHubAccount, loadGitHubProject, loadGitHubRepositoryBranches, selectProjectRepositories, takeChiefGitHubReturnError,
   type GitHubAccountData, type GitHubNextStep, type GitHubOrganizationData, type GitHubProjectRepository,
 } from "../github";
 import { sendOnboardingEvent } from "../onboarding-beacon";
@@ -191,8 +191,11 @@ export function ChiefGitHubCard({
   // and otherwise continues to GitHub's install page in the same popup.
   const connectGitHub = () => {
     sendOnboardingEvent("github_setup_started", { orgId, projectId });
-    authorize(connectGitHubInstallations(orgId).then(r => r.redirectUrl), "chief-github:connect", () => { void refresh({ fresh: true }); });
+    const connected = view?.kind === "project" ? view.data.installations.length : 0;
+    authorize(connectGitHubInstallations(orgId).then(r => connectGitHubUrl(r, connected)), "chief-github:connect", () => { void refresh({ fresh: true }); });
   };
+  // Refreshes access to the installations the member already reaches: authorization only, no install page.
+  const reconnectInstallations = () => authorize(connectGitHubInstallations(orgId).then(r => r.redirectUrl), "chief-github:connect");
   const manageRepositories = () => {
     sendOnboardingEvent("github_setup_started", { orgId, projectId });
     const fallbackInstallUrl = view?.kind === "project" ? view.data.installUrl : null;
@@ -355,7 +358,7 @@ export function ChiefGitHubCard({
     : [];
   const newRepositoryAccounts = owned.length ? owned : activeAccounts.length ? activeAccounts : accounts;
   const needsMemberRelink = current.some(r => r.waiting === "binder_must_reconnect" || r.waiting === "binder_not_linked");
-  const reconnectAction = canConnect && !needsMemberRelink ? connectGitHub : linkAccount;
+  const reconnectAction = canConnect && !needsMemberRelink ? reconnectInstallations : linkAccount;
 
   async function save(chosen: PickedRepository[]) {
     const installationId = chosen.length ? owner(chosen[0].key) : undefined;
@@ -384,19 +387,19 @@ export function ChiefGitHubCard({
   const status = ready
     ? <><Connected />{!picker && canPick && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setError(""); setNotice(""); setSavedRepos([]); setPicking(true); }}>Change</Button>}</>
     // Connect GitHub also links the member's account, so it is the one action until the app is installed.
+    // With nothing shared yet, the same header action opens GitHub's page to share repositories.
     : needsInstallation && canConnect && !approvals.length ? <Button type="button" size="sm" disabled={busy} onClick={connectGitHub}>Connect</Button>
+    : noneShared && canConnect && !approvals.length ? <Button type="button" size="sm" disabled={busy} onClick={manageRepositories}>Connect</Button>
     : data.linkToListRepositories ? <Button type="button" size="sm" disabled={busy} onClick={linkAccount}>Connect</Button>
     : undefined;
 
   const installActions = <Section className="grid gap-2">
-    {canConnect ? <div className="flex flex-wrap items-center gap-2">
-      <Button type="button" size="sm" disabled={busy} onClick={connectGitHub}>Connect GitHub</Button>
-    </div> : <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       {data.installUrl && <Button type="button" size="sm" variant="outline" nativeButton={false} role="link" disabled={busy}
         onClick={() => { wantFresh.current = true; sendOnboardingEvent("github_setup_started", { orgId, projectId }); }}
         render={<a href={data.installUrl} target="_blank" rel="noopener noreferrer" />}>Install on GitHub<ExternalLink aria-hidden /></Button>}
       <span className="text-xs text-muted-foreground">An organization admin connects GitHub installations.</span>
-    </div>}
+    </div>
   </Section>;
 
   const pickerFooterStart = <>
@@ -416,7 +419,7 @@ export function ChiefGitHubCard({
 
   return <Card busy={busy || refreshing} title={title} description={description} status={status}>
     {approvals.map(item => <Section key={item.organizationId}><p role="status" className="m-0 text-xs">{item.githubNextStepAdvice}</p></Section>)}
-    {((needsInstallation && !canConnect) || noneShared) && !approvals.length && installActions}
+    {(needsInstallation || noneShared) && !canConnect && !approvals.length && installActions}
     {(data.repositoriesUnavailable || waitingWarnings.length > 0) && <Section className="grid gap-1.5">
       {data.repositoriesUnavailable && <div className="flex flex-wrap items-center justify-between gap-2">
         <p role="alert" className="m-0 text-xs text-destructive">Some installations’ repositories couldn’t be loaded from GitHub.</p>
