@@ -1,7 +1,10 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Shield } from 'lucide-react';
 import { isTransientError, request } from '@/api';
+import { useAuth } from '@/auth/AuthBoundary';
+import { settingsQueryKey } from '@/workspace-query-keys.mjs';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
@@ -14,56 +17,98 @@ import { LoadingPulse } from '@/components/LoadingPulse';
 import { Choice, Field, FormActions, formClass, formValue, ADMIN_RELOAD_TOAST, reloadWarning } from './AdminControls';
 import { useAdminForm } from './useAdminForm';
 import { kindLabels, personLabel, permissions, type Access, type AccessPageProps, type Resource } from './admin-types';
-import { failedReadOutcome, userMessage } from "../api-errors.mjs";
+import { failedReadOutcome, isAccessRefusal, userMessage } from "../api-errors.mjs";
 
 const roleLabel = (name: string) => name.startsWith('Owner:') ? 'Owner' : name;
+
+export function resourceAccessQueryKey(orgId: string, resourceId: string, userId: string) {
+  return settingsQueryKey(orgId, resourceId, userId, 'resource-access');
+}
+
 // Access is granted only on the project selected in Settings; finer-grained resources are not offered here.
-export function AccessPage(props: AccessPageProps & { projectId: string }) {
+export function AccessPage(props: AccessPageProps & { projectId: string; orgId?: string }) {
   // The general resource directory can be truncated; the project list is complete.
   const selected = props.data.projects.some(project => project.id === props.projectId) ? props.projectId : '';
-  return <AccessView key={selected} {...props} {...useResourceAccess(props.base, selected)} />;
+  return <AccessView key={selected} {...props} {...useResourceAccess(props.base, selected, props.orgId)} />;
 }
 
 /** One resource's access, loaded from `base` and reloaded after a change. */
-export function useResourceAccess(base: string, resourceId: string) {
-  const [access, setAccess] = useState<Access | null>(null);
-  const [loading, setLoading] = useState(false);
+export function useResourceAccess(base: string, resourceId: string, orgId = '') {
+  const { session } = useAuth();
+  const queryClient = useQueryClient();
+  const queryKey = useMemo(
+    () => resourceAccessQueryKey(orgId, resourceId, session.user.id),
+    [orgId, resourceId, session.user.id],
+  );
+  const mounted = useRef(true);
   const [error, setError] = useState('');
   const [retryable, setRetryable] = useState(false);
-  const generation = useRef(0);
-  const alive = useRef(true);
+
   useEffect(() => {
-    alive.current = true;
-    return () => { alive.current = false; ++generation.current; };
-  }, []);
-  useEffect(() => {
-    const controller = new AbortController();
-    const version = ++generation.current;
-    setAccess(null); setError('');
-    if (!resourceId) { setLoading(false); return; }
-    setLoading(true);
-    void request<Access>(`${base}/resources/${resourceId}/access`, { signal: controller.signal }).then(value => {
-      if (version === generation.current && alive.current) setAccess(value);
-    }).catch(failure => {
-      if (!controller.signal.aborted && version === generation.current && alive.current) { setError(userMessage(failure)); setRetryable(isTransientError(failure)); }
-    }).finally(() => {
-      if (version === generation.current && alive.current) setLoading(false);
-    });
-    return () => controller.abort();
-  }, [base, resourceId]);
+    mounted.current = true;
+    setError('');
+    setRetryable(false);
+    return () => { mounted.current = false; };
+  }, [queryKey]);
+
+  const query = useQuery<Access>({
+    queryKey,
+    enabled: !!resourceId,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      try {
+        const next = await request<Access>(`${base}/resources/${resourceId}/access`, { signal });
+        if (mounted.current && !signal.aborted) {
+          setError('');
+          setRetryable(false);
+        }
+        return next;
+      } catch (failure) {
+        if (!signal.aborted && mounted.current) {
+          if (isAccessRefusal(failure)) {
+            queryClient.removeQueries({ queryKey, exact: true });
+            setError(userMessage(failure));
+            setRetryable(false);
+          } else if (queryClient.getQueryData(queryKey) === undefined) {
+            setError(userMessage(failure));
+            setRetryable(isTransientError(failure));
+          }
+        }
+        throw failure;
+      }
+    },
+  });
+
+  const access = resourceId ? (query.data ?? null) : null;
+  const queryRefusal = !!query.error && isAccessRefusal(query.error);
+  const queryFatalError = query.error && (queryRefusal || !query.data) ? query.error : null;
+  const effectiveError = error || (queryFatalError ? userMessage(queryFatalError) : '');
+  const effectiveRetryable = error ? retryable : (queryFatalError ? !queryRefusal && isTransientError(queryFatalError) : false);
+
   async function reload() {
-    const version = generation.current;
+    if (!resourceId) return;
     try {
       const value = await request<Access>(`${base}/resources/${resourceId}/access`);
-      if (version === generation.current && alive.current) { setAccess(value); setError(''); }
+      if (mounted.current) {
+        queryClient.setQueryData(queryKey, value);
+        setError('');
+        setRetryable(false);
+      }
     } catch (failure) {
-      if (version !== generation.current || !alive.current) return;
+      if (!mounted.current) return;
       // Try again runs with nothing loaded; a reload after a saved change runs with the grants on screen.
-      if (failedReadOutcome(failure, { shown: !!access, started: true }) === 'toast') reloadWarning('access', ADMIN_RELOAD_TOAST, failure);
-      else { setAccess(null); setError(userMessage(failure, 'Access could not be loaded. Refresh the page.')); setRetryable(isTransientError(failure)); }
+      const shown = queryClient.getQueryData(queryKey) !== undefined;
+      if (failedReadOutcome(failure, { shown, started: true }) === 'toast') {
+        reloadWarning('access', ADMIN_RELOAD_TOAST, failure);
+      } else {
+        queryClient.removeQueries({ queryKey, exact: true });
+        setError(userMessage(failure, 'Access could not be loaded. Refresh the page.'));
+        setRetryable(isTransientError(failure));
+      }
     }
   }
-  return { access, loading, error, retryable, reload };
+  return { access, loading: query.isLoading, error: effectiveError, retryable: effectiveRetryable, reload };
 }
 
 /** A project's access as loaded: who holds which role on it, its inheritance and parent, and the form to add access.
