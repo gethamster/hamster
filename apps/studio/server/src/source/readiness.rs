@@ -651,7 +651,7 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
             readiness["githubNextStep"] = json!({
                 "actor": if readiness["githubAppManagement"] == "operator" { "operator" } else { "installation_admin" },
                 "action": if readiness["githubAppManagement"] == "operator" { "configure_github_app" } else { "check_own_app_support_in_browser" },
-                "page": if readiness["githubAppManagement"] == "operator" { Value::Null } else { json!("#settings/integrations") },
+                "page": if readiness["githubAppManagement"] == "operator" { Value::Null } else { json!("#settings/instance-source") },
                 "toolAvailable": false,
                 "readAfter": "source",
             });
@@ -790,7 +790,7 @@ fn source_next(readiness: &Value, admin: bool, manages: bool, url: &str, hosted:
             concat!(
                 "An installation administrator must sign in to ",
                 studio_core::product_name!(),
-                " and check Integrations > GitHub App. If Create your own App or Use an existing App is available, they can configure it there. If not, ask the operator to check App configuration and sandbox access support. Organization-admin permission alone does not grant this browser action."
+                " and check Settings > Instance > Source > GitHub. If Create your own App or Use an existing App is available, they can configure it there. If not, ask the operator to check App configuration and sandbox access support. Organization-admin permission alone does not grant this browser action."
             )
         };
         // Where Studio can create a repository, the guidance before this step already says so.
