@@ -560,6 +560,51 @@ try {
     await page.close();
   }
 
+  // Scenario 9b: With an installation already connected, the one header Connect opens GitHub's install and
+  // configure page (connectUrl), never authorization alone, which would close at once and change nothing:
+  // a project waiting on an installation that is not connected or gone, and an installation sharing no repositories.
+  for (const [name, state, description] of [
+    ['installation not connected', { projectRepositories: [{ installationId: 2, id: 31, fullName: 'acme/api', defaultBranch: 'main', projectId: 'project', waiting: 'installation_not_connected' }] }, 'Install and authorize the Hamster GitHub App to share repositories.'],
+    ['installation gone', { projectRepositories: [{ installationId: 2, id: 31, fullName: 'acme/api', defaultBranch: 'main', projectId: 'project', waiting: 'installation_gone' }] }, 'Install and authorize the Hamster GitHub App to share repositories.'],
+    ['no repositories shared', { repositories: [], projectRepositories: [] }, 'No repositories are shared with the GitHub app yet. Share some on GitHub, or install the app on another account.'],
+  ]) {
+    currentGithub = { ...github, ...state };
+    scenario = {
+      name: `existing installation: ${name}`,
+      hint: false,
+      turn: [
+        ...opening,
+        [50, { type: 'action.result', meta: { id: `ex-${name}-a` }, data: at({ result: { toolName: 'source_readiness', output: { projectId: 'project', provider: 'github', sourceReady: false, card: { kind: 'github', projectId: 'project' } } } }) }],
+        [50, { type: 'message.completed', meta: { id: `ex-${name}-m` }, data: at({ message: 'Connect GitHub below.' }) }],
+        [0, { type: 'turn.completed', meta: { id: `ex-${name}-done` }, data: at({}) }],
+      ],
+    };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      window.__popupUrls = [];
+      window.open = () => ({
+        location: { set href(value) { window.__popupUrls.push(value); }, get href() { return window.__popupUrls.at(-1) ?? ''; } },
+        opener: window,
+        close() {},
+      });
+    });
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('connect github');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Conversation', exact: true });
+    const card = log.locator('[data-chief-github-card]');
+    await card.getByText(description, { exact: true }).waitFor();
+    assert.equal(await card.getByRole('button').count(), 1, `${name}: Connect is the card's one action.`);
+    await card.getByRole('button', { name: 'Connect', exact: true }).click();
+    await page.waitForFunction(() => window.__popupUrls.length === 1);
+    assert.equal((await page.evaluate(() => window.__popupUrls))[0], `${github.installUrl}?state=flow-1`, `${name}: Connect opens GitHub's install and configure page.`);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
   // Scenario 10: Blocked-popup OAuth return from #system restores the Chief conversation hash instead of forcing Settings open.
   {
     const page = await browser.newPage();
