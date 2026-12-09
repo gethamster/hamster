@@ -152,9 +152,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio serves native agent operations and model auth. L29: selected compatible models; L30: ES384 callback proofs; L31: team.pickup; L32: web.search and web.fetch with a signed turn_id, conversation URL provenance and finite limits. L33: endpointCapable selections add optional chat/responses transport for connected endpoints, hidden until operator rollout.",
+      "summary": "Studio native operations and model auth. L30: ES384 proofs; L31: team.pickup; L32: web.search/fetch, signed turns, provenance and limits; L33: gated endpointCapable chat/responses selection; L34: retry-safe web.search.report records one completed search and up to ten URLs in the signed conversation/turn.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 33},
+      "serves": {"min": 30, "max": 34},
       "consumers": {
         "agent": {"speaks": 32}
       }
