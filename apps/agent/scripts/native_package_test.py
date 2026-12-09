@@ -7,6 +7,7 @@ import pathlib
 import shutil
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -346,6 +347,25 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
             app = pathlib.Path(temporary) / "release/app"
             package.stage_source(root, app, original)
             package.stage_build_dependencies(app)
+            # Cargo resolves dev-dependencies even for a release build. Check the
+            # real isolated layout before any Cargo fetch or compilation, including
+            # target-specific dependencies and local patches in staged manifests.
+            stage = pathlib.Path(temporary).resolve()
+            for manifest in stage.rglob("Cargo.toml"):
+                data = tomllib.loads(manifest.read_text())
+                scopes = [data, data.get("workspace", {}), *data.get("target", {}).values()]
+                tables = [scope.get(kind, {}) for scope in scopes
+                          for kind in ("dependencies", "dev-dependencies", "build-dependencies")]
+                tables.extend(data.get("patch", {}).values())
+                tables.append(data.get("replace", {}))
+                for table in tables:
+                    for name, spec in table.items():
+                        if isinstance(spec, dict) and "path" in spec:
+                            target = (manifest.parent / spec["path"] / "Cargo.toml").resolve()
+                            self.assertTrue(target.is_relative_to(stage) and target.is_file(),
+                                            f"{manifest.relative_to(stage)}: {name} path {spec['path']!r} "
+                                            "is absent from native staging. Remove the dependency or "
+                                            "include it in stage_build_dependencies.")
             dependency = app.parent.parent / "packages/identity/src/lib.rs"
             self.assertEqual(package.digest(dependency), original[key])
             self.assertEqual(package.source_files(app), original)
