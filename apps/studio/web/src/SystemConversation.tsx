@@ -61,7 +61,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
     try { sessionStorage.setItem(guideHiddenKey, "yes"); } catch { /* Hide for this mounted visit. */ }
     setGuideHidden(true);
   };
-  const showGuide = active && !guideHidden && firstRun && connectData && !firstRun.localAgentConnected && !firstRun.codingSubscription && !connectData?.browserOnlyOrgIds?.includes(orgId);
+  const showGuide = active && !guideHidden && firstRun && connectData && !(firstRun.localAgentConnected && (firstRun.hostedCoding || firstRun.codingSubscription)) && !connectData?.browserOnlyOrgIds?.includes(orgId);
   // Chief sessions belong to a project: each runs in that project's workspace with its files.
   // Chief opens as a new, empty chat on bare #system; #system&conversation=<id> opens that conversation.
   const queryClient=useQueryClient();
