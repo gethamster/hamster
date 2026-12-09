@@ -485,9 +485,10 @@ try {
     await page.close();
   }
 
-  // Scenario 9: Dual-mode 1-click Connect GitHub uses connectUrl, promotes fallback after a silent popup close, and renders new OAuth error codes inline.
+  // Scenario 9: One Connect action. It starts with GitHub authorization (which connects an app already installed
+  // and otherwise continues to the install page), stays the only action after a silent popup close, and renders OAuth error codes inline.
   {
-    currentGithub = { ...github, installations: [], repositories: [], projectRepositories: [] };
+    currentGithub = { ...github, installations: [], repositories: [], projectRepositories: [], linkToListRepositories: true };
     scenario = {
       name: '1-click Connect GitHub, silent popup fallback, and OAuth error broadcasts',
       hint: false,
@@ -520,25 +521,26 @@ try {
     await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('connect github');
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     const log = page.getByRole('log', { name: 'Conversation', exact: true });
-    const connectBtn = log.getByRole('button', { name: 'Connect GitHub', exact: true });
-    const reconnectBtn = log.getByRole('button', { name: 'Reconnect', exact: true });
+    const connectBtn = log.getByRole('button', { name: 'Connect', exact: true });
+    const card = log.locator('[data-chief-github-card]');
     await connectBtn.waitFor();
-    await reconnectBtn.waitFor();
-    assert.equal(await log.getByRole('button', { name: 'Install on GitHub', exact: true }).count(), 0, 'No separate Install on GitHub step for admins.');
-    assert.ok((await connectBtn.getAttribute('class')).includes('bg-primary'), 'Connect GitHub is primary.');
-    // Clicking Connect GitHub opens the 1-click connectUrl in the popup.
+    await card.getByText('Install and authorize the Hamster GitHub App to share repositories.', { exact: true }).waitFor();
+    const onlyConnect = async () => {
+      assert.equal(await card.getByRole('button').count(), 1, 'Connect is the card\'s one action, in its header.');
+      assert.equal(await card.getByRole('button', { name: 'Connect GitHub', exact: true }).count(), 0, 'No second Connect GitHub button under the header.');
+      assert.equal(await card.getByText('Already installed?').count(), 0, 'No separate Already installed? Reconnect line.');
+      assert.equal(await card.getByText('Installed the app? Finish connecting').count(), 0, 'No separate Finish connecting step.');
+    };
+    await onlyConnect();
+    assert.ok((await connectBtn.getAttribute('class')).includes('bg-primary'), 'Connect is primary.');
+    // Connect starts with authorization, so an app already installed connects in this one step.
     await connectBtn.click();
     await page.waitForFunction(() => window.__popupUrls.length === 1);
-    assert.equal((await page.evaluate(() => window.__popupUrls))[0], `${github.installUrl}?state=flow-1`, 'Connect GitHub uses connectUrl.');
-    // Simulate popup closing without broadcasting (e.g. App setting off): focus refresh still sees 0 installations -> promotes fallback.
+    assert.equal((await page.evaluate(() => window.__popupUrls))[0], 'https://github.example.test/oauth/connect?state=flow-1', 'Connect starts with authorization.');
+    // The popup closes without broadcasting: the card still offers the same one action.
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    const finishBtn = log.getByRole('button', { name: 'Installed the app? Finish connecting', exact: true });
-    await finishBtn.waitFor();
-    assert.equal(await reconnectBtn.count(), 0, 'Subtle Reconnect link is replaced by the promoted secondary button.');
-    // Clicking the promoted fallback opens the authorize-only redirectUrl.
-    await finishBtn.click();
-    await page.waitForFunction(() => window.__popupUrls.length === 2);
-    assert.equal((await page.evaluate(() => window.__popupUrls))[1], 'https://github.example.test/oauth/connect?state=flow-1', 'Fallback uses authorize-only redirectUrl.');
+    await page.waitForTimeout(200);
+    await onlyConnect();
     // Broadcast the two new error codes plus not-installed and verify inline alert messages.
     for (const [code, expected] of [
       ['finish-in-studio', 'The GitHub App is installed. Go back to where you started and continue there.'],
@@ -1036,7 +1038,7 @@ try {
     await page.close();
   }
 
-  console.log('the GitHub card stays one mounted card, auto-surfaces Share more repositories when needed, supports openPicker, post-save handoff, retry on unavailable, safe installUrl, 2-step Connect GitHub flow, OAuth error broadcast, picker search/grouping/replace warning, 0-repo Cancel omission, offerNew scoping/share/focus-return, same-account repo growth, member relink, and repositoriesUnavailable retry with Change');
+  console.log('the GitHub card stays one mounted card, auto-surfaces Share more repositories when needed, supports openPicker, post-save handoff, retry on unavailable, safe installUrl, one-action Connect GitHub flow, OAuth error broadcast, picker search/grouping/replace warning, 0-repo Cancel omission, offerNew scoping/share/focus-return, same-account repo growth, member relink, and repositoriesUnavailable retry with Change');
 } finally {
   await browser.close();
   for (const socket of sockets) socket.destroy();
