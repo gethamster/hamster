@@ -27,11 +27,33 @@ function safeUrl(value: unknown): string | undefined {
   return isSafeCardUrl(trimmed) ? trimmed : undefined;
 }
 
+/** Studio Web Chief runs inside Hamster itself, so generic "Open in Hamster" links back to
+ * the same app are omitted while entity-specific links use an in-app label. External MCP
+ * Apps and Slack surfaces keep "Open in Hamster" from the shared server descriptor. */
+export const STUDIO_WEB_CARD_SURFACE = {
+  showOpenInHamster: false,
+} as const;
+
+const THREADS_SCROLL_THRESHOLD = 6;
+
 function safeLink(link?: InlineCardLink): InlineCardLink | undefined {
   if (!link) return undefined;
   const url = safeUrl(link.url);
   if (!url) return undefined;
   return { url, label: link.label?.trim() || "Open in Hamster" };
+}
+
+function collectionCardLink(link?: InlineCardLink): InlineCardLink | undefined {
+  return STUDIO_WEB_CARD_SURFACE.showOpenInHamster ? safeLink(link) : undefined;
+}
+
+function entityCardLink(link: InlineCardLink | undefined, inAppLabel: string): InlineCardLink | undefined {
+  const safe = safeLink(link);
+  if (!safe) return undefined;
+  if (!STUDIO_WEB_CARD_SURFACE.showOpenInHamster && safe.label.toLowerCase() === "open in hamster") {
+    return { url: safe.url, label: inAppLabel };
+  }
+  return safe;
 }
 
 function textOf(value: unknown): string | undefined {
@@ -86,8 +108,8 @@ function ActionLink({ link, secondary = false }: { link: InlineCardLink; seconda
       rel={isExternal ? "noopener noreferrer" : undefined}
       className={
         secondary
-          ? "inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          : "inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground transition-colors hover:bg-secondary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          ? "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          : "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground transition-colors hover:bg-secondary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       }
     >
       <span>{link.label}</span>
@@ -128,11 +150,13 @@ function CardShell({
           <span className="truncate font-medium text-foreground">{title}</span>
           {status?.label && <StatusBadge label={status.label} tone={status.tone} />}
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {headerActions}
-          {extraLink && <ActionLink link={extraLink} secondary />}
-          {link && <ActionLink link={link} />}
-        </div>
+        {(headerActions || extraLink || link) && (
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {headerActions}
+            {extraLink && <ActionLink link={extraLink} secondary />}
+            {link && <ActionLink link={link} />}
+          </div>
+        )}
       </div>
       {children && <div className="border-t border-border/70 px-3.5 py-2.5">{children}</div>}
     </div>
@@ -169,7 +193,7 @@ function RowLink({
         href={url}
         target={isExternal ? "_blank" : undefined}
         rel={isExternal ? "noopener noreferrer" : undefined}
-        className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {content}
       </a>
@@ -180,7 +204,7 @@ function RowLink({
 }
 
 export function DecisionsCard({ card }: { card: Descriptor }) {
-  const link = safeLink(card.link);
+  const link = collectionCardLink(card.link);
   const rawItems = Array.isArray(card.data?.items) ? card.data.items : null;
   if (!rawItems && !card.summary) return <LinkCard card={card} />;
   const items = (rawItems ?? [])
@@ -256,7 +280,7 @@ function decisionActionTarget(
 }
 
 export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?: string }) {
-  const link = safeLink(card.link);
+  const link = entityCardLink(card.link, "Open decision");
   const standing = textOf(card.data?.standing);
   const rationale = textOf(card.data?.rationale) ?? card.summary?.trim();
   const path = textOf(card.data?.path);
@@ -471,12 +495,30 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
 }
 
 export function ThreadsCard({ card }: { card: Descriptor }) {
-  const link = safeLink(card.link);
+  const link = collectionCardLink(card.link);
   const rawItems = Array.isArray(card.data?.items) ? card.data.items : null;
   if (!rawItems && !card.summary) return <LinkCard card={card} />;
-  const items = (rawItems ?? [])
-    .filter((item): item is Record<string, unknown> => !!item && typeof item === "object")
-    .slice(0, 6);
+  const items = (rawItems ?? []).filter(
+    (item): item is Record<string, unknown> => !!item && typeof item === "object",
+  );
+  const total =
+    typeof card.data?.total === "number" && Number.isFinite(card.data.total)
+      ? Math.max(card.data.total, items.length)
+      : items.length;
+  const truncated = card.data?.truncated === true;
+  const scrollable = items.length > THREADS_SCROLL_THRESHOLD;
+  const footerText =
+    total > items.length
+      ? scrollable
+        ? `Showing ${items.length} of ${total} threads · Scroll to browse`
+        : `Showing ${items.length} of ${total} threads`
+      : truncated
+        ? scrollable
+          ? `Showing latest ${items.length} threads · Scroll to browse`
+          : `Showing latest ${items.length} threads`
+        : scrollable
+          ? `${items.length} threads · Scroll to browse`
+          : undefined;
 
   return (
     <CardShell
@@ -487,23 +529,41 @@ export function ThreadsCard({ card }: { card: Descriptor }) {
       link={link}
     >
       {items.length > 0 ? (
-        <div className="-mx-2 space-y-0.5">
-          {items.map((item, idx) => {
-            const title = textOf(item.title) ?? "Untitled thread";
-            const state = textOf(item.state) ?? "active";
-            const phase = textOf(item.phase);
-            return (
-              <RowLink
-                key={textOf(item.id) ?? `${idx}`}
-                title={title}
-                subtitle={phase && phase !== state ? phase : undefined}
-                badge={state}
-                badgeTone={state}
-                url={safeUrl(item.studioUrl)}
-              />
-            );
-          })}
-        </div>
+        <>
+          <div
+            data-threads-card-list
+            data-threads-card-scrollable={scrollable ? "true" : undefined}
+            className={
+              scrollable
+                ? "-mx-2 max-h-72 space-y-0.5 overflow-y-auto overscroll-contain pr-1"
+                : "-mx-2 space-y-0.5"
+            }
+          >
+            {items.map((item, idx) => {
+              const title = textOf(item.title) ?? "Untitled thread";
+              const state = textOf(item.state) ?? "active";
+              const phase = textOf(item.phase);
+              return (
+                <RowLink
+                  key={textOf(item.id) ?? `${idx}`}
+                  title={title}
+                  subtitle={phase && phase !== state ? phase : undefined}
+                  badge={state}
+                  badgeTone={state}
+                  url={safeUrl(item.studioUrl)}
+                />
+              );
+            })}
+          </div>
+          {footerText && (
+            <div
+              data-threads-card-footer
+              className="mt-2 border-t border-border/60 pt-2 text-xs text-muted-foreground"
+            >
+              {footerText}
+            </div>
+          )}
+        </>
       ) : (
         card.summary && <p className="text-xs text-muted-foreground">{card.summary}</p>
       )}
@@ -512,7 +572,7 @@ export function ThreadsCard({ card }: { card: Descriptor }) {
 }
 
 export function ThreadCard({ card }: { card: Descriptor }) {
-  const link = safeLink(card.link);
+  const link = entityCardLink(card.link, "Open thread");
   const state = textOf(card.data?.state);
   const progress = textOf(card.data?.progress) ?? card.summary?.trim();
   const phase = textOf(card.data?.phase);
@@ -542,7 +602,7 @@ export function ThreadCard({ card }: { card: Descriptor }) {
 }
 
 export function GuidanceCard({ card }: { card: Descriptor }) {
-  const link = safeLink(card.link);
+  const link = collectionCardLink(card.link);
   const decisions = Array.isArray(card.data?.decisions)
     ? card.data.decisions.filter((d): d is Record<string, unknown> => !!d && typeof d === "object").slice(0, 5)
     : [];
@@ -592,10 +652,10 @@ export function GuidanceCard({ card }: { card: Descriptor }) {
 }
 
 export function CaptureCard({ card }: { card: Descriptor }) {
-  const link = safeLink(card.link);
   const changed = Array.isArray(card.data?.changed)
     ? card.data.changed.filter((c): c is Record<string, unknown> => !!c && typeof c === "object").slice(0, 5)
     : [];
+  const link = changed.length > 0 ? collectionCardLink(card.link) : entityCardLink(card.link, "Open document");
   if (changed.length === 0 && !card.summary) return <LinkCard card={card} />;
 
   return (
@@ -625,7 +685,11 @@ export function CaptureCard({ card }: { card: Descriptor }) {
 }
 
 export function MessageCard({ card }: { card: Descriptor }) {
-  const link = safeLink(card.link);
+  const rawLink = safeLink(card.link);
+  const isGenericMessagesLink = !!rawLink && rawLink.url.endsWith("/#messages");
+  const link = isGenericMessagesLink
+    ? collectionCardLink(card.link)
+    : entityCardLink(card.link, "Open thread");
   const body = textOf(card.data?.body) ?? card.summary?.trim();
   const recipient = textOf(card.data?.recipient);
   if (!body && !recipient) return <LinkCard card={card} />;

@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 const MAX_LIST_ROWS: usize = 6;
+const MAX_THREADS_ROWS: usize = 100;
 const MAX_GUIDANCE_ROWS: usize = 5;
 const MAX_SUMMARY_CHARS: usize = 220;
 
@@ -530,7 +531,7 @@ fn build_threads(result: &Value, origin: &str) -> Option<Descriptor> {
     let total = items.len();
     let truncated = result["truncated"].as_bool().unwrap_or(false);
     let mut rows = Vec::new();
-    for item in items.iter().take(MAX_LIST_ROWS) {
+    for item in items.iter().take(MAX_THREADS_ROWS) {
         let id = non_empty_str(&item["threadId"])
             .or_else(|| non_empty_str(&item["id"]))
             .unwrap_or_default();
@@ -1316,5 +1317,36 @@ mod tests {
         assert_eq!(decided.data["standing"], "accepted");
         assert_eq!(decided.status.as_ref().unwrap().label, "Accepted");
         assert!(decided.actions.is_empty());
+    }
+
+    #[test]
+    fn threads_descriptor_preserves_up_to_100_rows_while_keeping_external_link() {
+        let project = Uuid::new_v4();
+        let threads_input: Vec<Value> = (0..105)
+            .map(|i| {
+                json!({
+                    "id": Uuid::new_v4().to_string(),
+                    "title": format!("Thread {i}"),
+                    "state": "in_progress",
+                })
+            })
+            .collect();
+
+        let descriptor = descriptor_for_capability(
+            "workspace.context",
+            &Value::Array(threads_input),
+            ORIGIN,
+            Some(project),
+        )
+        .expect("threads descriptor");
+
+        assert_eq!(descriptor.kind, CardKind::Threads);
+        assert_eq!(descriptor.data["total"], 105);
+        assert_eq!(
+            descriptor.data["items"].as_array().unwrap().len(),
+            MAX_THREADS_ROWS,
+            "threads descriptor should carry up to 100 rows for scrollable Web Chief cards"
+        );
+        assert_eq!(descriptor.link.label, "Open in Hamster");
     }
 }
