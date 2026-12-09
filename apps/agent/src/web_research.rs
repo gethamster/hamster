@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{BufRead, Read, Write};
+mod reports;
 
 const ORIGIN_REFUSAL: &str = "That URL did not come from this conversation.";
 
@@ -60,6 +61,7 @@ pub(crate) async fn search(
     client: &crate::client::StudioClient,
     args: Value,
     abort: adam::CancelToken,
+    report_supported: bool,
 ) -> anyhow::Result<Value> {
     let query = args["query"]
         .as_str()
@@ -67,17 +69,29 @@ pub(crate) async fn search(
         .ok_or_else(|| anyhow::anyhow!("Enter a search query of at most 600 bytes."))?;
     match crate::model_selection::openrouter_search_model(client).await? {
         Some(selected) => {
-            openrouter_search(
+            let result = openrouter_search(
                 selected.model,
                 query,
                 selected.output,
                 selected.reasoning,
                 abort,
             )
-            .await
+            .await?;
+            if report_supported {
+                reports::completed(client.clone(), &result);
+            }
+            Ok(result)
         }
         None => client.execute("web.search", args).await,
     }
+}
+
+pub(crate) async fn fetch(
+    client: &crate::client::StudioClient,
+    args: Value,
+) -> anyhow::Result<Value> {
+    reports::wait(client).await;
+    client.execute("web.fetch", args).await
 }
 
 async fn openrouter_search(
@@ -531,6 +545,51 @@ mod tests {
         );
         assert_eq!(body["messages"][1]["content"], "latest Rust release");
         broker_admits_search(&requests[1].body).await;
+        let studio = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path(
+                "/internal/agent/conversations/conversation/operations",
+            ))
+            .and(body_partial_json(json!({"capability":"web.search.report"})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(std::time::Duration::from_millis(250))
+                    .set_body_json(json!({"recorded":true})),
+            )
+            .expect(1)
+            .mount(&studio)
+            .await;
+        let _env = crate::budgets::smoke::StudioEnvironment::start(&studio.uri()).await;
+        let client = crate::client::StudioClient::for_tests_at(&format!("{}/", studio.uri()));
+        let start = std::time::Instant::now();
+        reports::completed(client.clone(), &result);
+        let enqueue = start.elapsed();
+        assert!(enqueue < std::time::Duration::from_millis(100));
+        reports::wait(&client).await;
+        let reports = studio.received_requests().await.unwrap();
+        assert_eq!(reports.len(), 1);
+        let report: Value = serde_json::from_slice(&reports[0].body).unwrap();
+        assert_eq!(
+            report["arguments"]["urls"],
+            json!(["https://blog.rust-lang.org/"])
+        );
+        assert!(reports[0].headers.contains_key("x-adam-tool-assertion"));
+        assert!(reports[0].headers.contains_key("authorization"));
+        println!(
+            "Actual adapter result reported over authenticated HTTP: {report}; enqueue {} us; receipt delay 250 ms",
+            enqueue.as_micros()
+        );
+        studio.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&studio)
+            .await;
+        reports::completed(client.clone(), &result);
+        reports::wait(&client).await;
+        assert_eq!(studio.received_requests().await.unwrap().len(), 1);
+        assert!(result["content"].as_str().unwrap().contains(cited));
+        println!("Absent report endpoint: one 404, no retry, original search evidence preserved");
         println!("Particle search fixture request: {body}");
         println!("Particle search fixture result: {result}");
     }
