@@ -3145,6 +3145,24 @@ pub(in crate::chat) mod tests {
     use super::bridge_key;
 
     #[test]
+    fn an_unconfirmed_chief_operation_does_not_invite_a_slack_retry() {
+        let failure = studio_core::turn_failure::TurnFailure::from_event(&serde_json::json!({
+            "type":"session.failed", "data":{
+                "code":"SESSION_EFFECT_OUTCOME_UNKNOWN", "message":"private result detail",
+                "details":{"errorId":"interrupted-operation"}
+            }
+        }))
+        .unwrap();
+        let text = super::failed_ask(&serde_json::json!({"failure":failure.to_json()}));
+        println!("Slack unconfirmed effect replay: {text}");
+        assert_eq!(
+            text,
+            "Chief could not finish this ask. Chief stopped before it could confirm the result of an operation. Ask the people who run this Hamster installation to check the interrupted operation before continuing. Error `interrupted-operation`."
+        );
+        assert!(!text.contains("Reply in this thread"));
+    }
+
+    #[test]
     fn a_crashed_chief_keeps_recovery_in_the_slack_thread() {
         let failure = studio_core::turn_failure::TurnFailure::from_event(&serde_json::json!({
             "type":"session.failed", "data":{
