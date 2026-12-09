@@ -23,6 +23,25 @@ export function releasesSourceProviderKey(
   userId: string | null | undefined,
 ): readonly ["releases", "source", string, string, string];
 
+export function releasesBuildsKey(
+  orgId: string | null | undefined,
+  projectId: string | null | undefined,
+  userId: string | null | undefined,
+  repositoryId: string | null | undefined,
+): readonly ["releases", "builds", string, string, string, string];
+
+export function releasesBuildDetailKey(
+  orgId: string | null | undefined,
+  projectId: string | null | undefined,
+  userId: string | null | undefined,
+  repositoryId: string | null | undefined,
+  buildId: string | null | undefined,
+): readonly ["releases", "build", string, string, string, string, string];
+
+export function systemReleasesKey(
+  userId: string | null | undefined,
+): readonly ["system", "releases", string];
+
 export function signalsQueryKey(
   orgId: string | null | undefined,
   projectId: string | null | undefined,

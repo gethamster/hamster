@@ -5,6 +5,9 @@ import {
   releasesChangesKey,
   releasesChangeDetailKey,
   releasesSourceProviderKey,
+  releasesBuildsKey,
+  releasesBuildDetailKey,
+  systemReleasesKey,
   signalsQueryKey,
   settingsQueryKey,
   threadDetailKey,
@@ -23,6 +26,8 @@ test("all query keys strictly isolate by orgId, projectId, and userId", () => {
     (o, p, u) => releasesChangesKey(o, p, u),
     (o, p, u) => releasesChangeDetailKey(o, p, u, "change-1"),
     (o, p, u) => releasesSourceProviderKey(o, p, u),
+    (o, p, u) => releasesBuildsKey(o, p, u, "repo-1"),
+    (o, p, u) => releasesBuildDetailKey(o, p, u, "repo-1", "build-1"),
     (o, p, u) => signalsQueryKey(o, p, u, "/api/v1/telemetry/traces"),
     (o, p, u) => settingsQueryKey(o, p, u, "organization"),
     (o, p, u) => threadDetailKey(o, p, u, "thread-1"),
@@ -41,4 +46,20 @@ test("all query keys strictly isolate by orgId, projectId, and userId", () => {
     assert.notDeepEqual(base, otherProject, "project switch must produce a distinct query key");
     assert.notDeepEqual(base, otherUser, "account/user switch must produce a distinct query key");
   }
+});
+
+test("releasesBuildsKey and releasesBuildDetailKey isolate by repositoryId and buildId, and systemReleasesKey isolates by userId", () => {
+  assert.notDeepEqual(
+    releasesBuildsKey("org-a", "proj-1", "user-1", "repo-1"),
+    releasesBuildsKey("org-a", "proj-1", "user-1", "repo-2"),
+  );
+  assert.notDeepEqual(
+    releasesBuildDetailKey("org-a", "proj-1", "user-1", "repo-1", "build-1"),
+    releasesBuildDetailKey("org-a", "proj-1", "user-1", "repo-2", "build-1"),
+  );
+  assert.notDeepEqual(
+    releasesBuildDetailKey("org-a", "proj-1", "user-1", "repo-1", "build-1"),
+    releasesBuildDetailKey("org-a", "proj-1", "user-1", "repo-1", "build-2"),
+  );
+  assert.notDeepEqual(systemReleasesKey("user-1"), systemReleasesKey("user-2"));
 });

@@ -12,9 +12,92 @@ use axum::{
 use reqwest::{Client as HttpClient, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
+const UPSTREAM_CACHE_TTL: Duration = Duration::from_secs(120);
+const MAX_CACHE_ENTRIES: usize = 64;
+
+type CacheKey = (String, Option<String>);
+
+struct CacheEntry {
+    overview: Overview,
+    expires_at: Instant,
+}
+
+struct UpstreamCache {
+    ttl: Duration,
+    max_entries: usize,
+    store: Mutex<(HashMap<CacheKey, CacheEntry>, VecDeque<CacheKey>)>,
+    refresh_lock: tokio::sync::Mutex<()>,
+}
+
+static UPSTREAM_CACHE: OnceLock<UpstreamCache> = OnceLock::new();
+
+impl UpstreamCache {
+    fn new(ttl: Duration, max_entries: usize) -> Self {
+        Self {
+            ttl,
+            max_entries: max_entries.max(1),
+            store: Mutex::new((HashMap::new(), VecDeque::new())),
+            refresh_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    fn shared() -> &'static Self {
+        UPSTREAM_CACHE.get_or_init(|| Self::new(UPSTREAM_CACHE_TTL, MAX_CACHE_ENTRIES))
+    }
+
+    fn get(&self, key: &CacheKey, now: Instant) -> Option<Overview> {
+        let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.0.get(key)?;
+        (entry.expires_at > now).then(|| entry.overview.clone())
+    }
+
+    fn insert(&self, key: CacheKey, overview: Overview, now: Instant) {
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let (entries, order) = &mut *guard;
+        entries.retain(|_, entry| entry.expires_at > now);
+        order.retain(|existing| entries.contains_key(existing));
+        if !entries.contains_key(&key) {
+            while entries.len() >= self.max_entries {
+                let Some(oldest) = order.pop_front() else {
+                    break;
+                };
+                entries.remove(&oldest);
+            }
+            order.push_back(key.clone());
+        }
+        entries.insert(
+            key,
+            CacheEntry {
+                overview,
+                expires_at: now + self.ttl,
+            },
+        );
+    }
+
+    async fn read(&self, client: &Client, digest: Option<&str>) -> AppResult<Overview> {
+        let key = (
+            client.endpoint.as_str().to_owned(),
+            digest.map(str::to_owned),
+        );
+        if let Some(cached) = self.get(&key, Instant::now()) {
+            return Ok(cached);
+        }
+        let _refresh = self.refresh_lock.lock().await;
+        if let Some(cached) = self.get(&key, Instant::now()) {
+            return Ok(cached);
+        }
+        let overview = client.read(digest).await?;
+        self.insert(key, overview.clone(), Instant::now());
+        Ok(overview)
+    }
+}
 
 pub(super) async fn overview(
     State(state): State<AppState>,
@@ -38,9 +121,8 @@ pub(super) async fn candidate(
 
 async fn response(digest: Option<&str>) -> AppResult<Value> {
     let mut value = match Client::configured()? {
-        Some(client) => {
-            serde_json::to_value(client.read(digest).await?).map_err(|_| unavailable())?
-        }
+        Some(client) => serde_json::to_value(UpstreamCache::shared().read(&client, digest).await?)
+            .map_err(|_| unavailable())?,
         None => json!({"available":false}),
     };
     // A damaged or temporarily absent local snapshot must not conceal published tracks.
@@ -186,7 +268,7 @@ impl Client {
 }
 
 // Reserializing these projections prevents internal service fields reaching a browser.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Overview {
     available: bool,
@@ -199,13 +281,13 @@ struct Overview {
     history: Vec<Progress>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Policy {
     Automatic,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Track {
     id: wire::Track,
@@ -217,7 +299,7 @@ struct Track {
     feature_flags: BTreeMap<String, bool>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Component {
     id: String,
@@ -226,7 +308,7 @@ struct Component {
     artifacts: Vec<Artifact>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Artifact {
     target: String,
     sha256: String,
@@ -236,7 +318,7 @@ struct Artifact {
     source_commit: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Progress {
     id: String,
