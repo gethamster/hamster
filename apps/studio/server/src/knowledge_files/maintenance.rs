@@ -13,7 +13,7 @@ use crate::chat::ambient::{
 use sqlx::{Postgres, Transaction};
 use std::collections::HashSet;
 
-const ACTOR: Uuid = Uuid::from_u128(0x5b5f0000_0000_4000_8000_00000000000b);
+pub(super) const ACTOR: Uuid = Uuid::from_u128(0x5b5f0000_0000_4000_8000_00000000000b);
 const SEEDS: usize = 24;
 const MAX_COMPARISON_BYTES: usize = 16_000;
 

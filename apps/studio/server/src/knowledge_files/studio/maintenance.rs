@@ -8,10 +8,20 @@ pub(super) struct MaintenanceSettings {
     comparisons: i64,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MaintenanceView {
+    #[serde(default)]
+    permission_only: bool,
+    document: Option<Uuid>,
+    revision: Option<Uuid>,
+}
+
 pub(super) async fn settings(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(project): Path<Uuid>,
+    Query(view): Query<MaintenanceView>,
 ) -> AppResult<Json<Value>> {
     let org = authority(&state, &user, project).await?;
     state
@@ -36,13 +46,21 @@ pub(super) async fn settings(
                 .await
                 .is_ok()
     );
-    // Project-level counts do not expose subjects whose access changed after the review.
-    let counts=sqlx::query("SELECT count(*) AS compared,count(result_revision) AS repaired,count(*) FILTER(WHERE model_used) AS calls FROM knowledge_maintenance_reviews WHERE project_id=$1").bind(project).fetch_one(&state.pool).await?;
-    status["compared"] = json!(counts.get::<i64, _>("compared"));
-    status["repaired"] = json!(counts.get::<i64, _>("repaired"));
-    status["modelComparisons"] = json!(counts.get::<i64, _>("calls"));
-    let repairs=sqlx::query("SELECT m.id,m.survivor,m.other_id,m.reason,m.reviewed_revision,m.undone_revision,r.data->>'title' AS title FROM knowledge_maintenance_reviews m LEFT JOIN resources r ON r.id=m.survivor WHERE m.project_id=$1 AND result_revision IS NOT NULL ORDER BY m.created_at DESC LIMIT 25")
-        .bind(project).fetch_all(&state.pool).await?;
+    if view.permission_only {
+        return Ok(Json(status));
+    }
+    if view.document.is_some() != view.revision.is_some() {
+        return Err(invalid("Choose a document and version to see its repair."));
+    }
+    if view.document.is_none() {
+        // Project-level counts do not expose subjects whose access changed after the review.
+        let counts=sqlx::query("SELECT count(*) AS compared,count(result_revision) AS repaired,count(*) FILTER(WHERE model_used) AS calls FROM knowledge_maintenance_reviews WHERE project_id=$1").bind(project).fetch_one(&state.pool).await?;
+        status["compared"] = json!(counts.get::<i64, _>("compared"));
+        status["repaired"] = json!(counts.get::<i64, _>("repaired"));
+        status["modelComparisons"] = json!(counts.get::<i64, _>("calls"));
+    }
+    let repairs=sqlx::query("SELECT m.id,m.survivor,m.other_id,m.reason,m.reviewed_revision,m.result_revision,m.undone_revision,r.data->>'title' AS title FROM knowledge_maintenance_reviews m LEFT JOIN resources r ON r.id=m.survivor WHERE m.project_id=$1 AND result_revision IS NOT NULL AND ($2::uuid IS NULL OR $2 IN (m.survivor,m.other_id)) AND ($3::uuid IS NULL OR m.result_revision=$3) ORDER BY m.created_at DESC LIMIT 25")
+        .bind(project).bind(view.document).bind(view.revision).fetch_all(&state.pool).await?;
     let viewer = Authority {
         actor_id: user.user_id,
         org_id: org,
@@ -57,7 +75,7 @@ pub(super) async fn settings(
     let visible = readable_files(&state, &viewer, ids).await?;
     status["repairs"]=json!(repairs.iter().filter(|r| visible.contains(&r.get("survivor")) && visible.contains(&r.get("other_id"))).map(|r| json!({
         "id":r.get::<Uuid,_>("id"),"survivor":r.get::<Uuid,_>("survivor"),"other":r.get::<Uuid,_>("other_id"),"title":r.get::<Option<String>,_>("title").unwrap_or_else(||"Current guidance".into()),
-        "reviewedRevision":r.get::<Uuid,_>("reviewed_revision"),"reason":r.get::<String,_>("reason"),"undone":r.get::<Option<Uuid>,_>("undone_revision").is_some()
+        "resultRevision":r.get::<Uuid,_>("result_revision"),"reviewedRevision":r.get::<Uuid,_>("reviewed_revision"),"reason":r.get::<String,_>("reason"),"undone":r.get::<Option<Uuid>,_>("undone_revision").is_some()
     })).collect::<Vec<_>>());
     Ok(Json(status))
 }
@@ -66,6 +84,7 @@ pub(super) async fn update(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(project): Path<Uuid>,
+    Query(view): Query<MaintenanceView>,
     Json(input): Json<MaintenanceSettings>,
 ) -> AppResult<Json<Value>> {
     let org = authority(&state, &user, project).await?;
@@ -79,10 +98,10 @@ pub(super) async fn update(
             .check_in_tx(&mut tx, user.user_id, org, project, action)
             .await?;
     }
-    sqlx::query("INSERT INTO knowledge_maintenance_projects(project_id,granted_by,enabled,comparisons) VALUES($1,$2,$3,$4) ON CONFLICT(project_id) DO UPDATE SET granted_by=EXCLUDED.granted_by,enabled=EXCLUDED.enabled,comparisons=EXCLUDED.comparisons")
-        .bind(project).bind(user.user_id).bind(input.enabled).bind(input.comparisons).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO knowledge_maintenance_projects(project_id,granted_by,enabled,comparisons) VALUES($1,$2,$3,$4) ON CONFLICT(project_id) DO UPDATE SET granted_by=EXCLUDED.granted_by,enabled=EXCLUDED.enabled,comparisons=CASE WHEN $5 THEN knowledge_maintenance_projects.comparisons ELSE EXCLUDED.comparisons END")
+        .bind(project).bind(user.user_id).bind(input.enabled).bind(input.comparisons).bind(view.permission_only).execute(&mut *tx).await?;
     tx.commit().await?;
-    settings(State(state), user, Path(project)).await
+    settings(State(state), user, Path(project), Query(view)).await
 }
 
 pub(super) async fn undo(
