@@ -689,11 +689,7 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool, car
     // in the other unfinished states, a request that has to wait is saved, and the team and a
     // first task come next.
     if ready && readiness["mustConnectGitHub"] == true {
-        let recovery = github_pending_step(readiness, admin, "member_not_authorized");
-        let link = card
-            .then(|| card_github(&recovery.step))
-            .flatten()
-            .unwrap_or(recovery.instruction);
+        let link = github_advice(readiness, admin, card, |recovery| recovery.instruction);
         readiness["nextStep"] = json!(format!("{NOT_LINKED} {link} {SAVE_WAITING} {team}"));
         return;
     }
@@ -759,7 +755,7 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool, car
         if card {
             next.push_str(SUBSCRIPTION_CHOICE);
             next.push(' ');
-            next.push_str(&card_sign_in("set to that provider"));
+            next.push_str("Call show_source with service set to that provider: its Connect button starts the sign-in. If no card shows, give the person show_source's studioUrl.");
         } else {
             next.push_str(SUBSCRIPTION_IN_CHAT);
             next.push_str(SUBSCRIPTION_WHEN_NEEDED);
@@ -796,12 +792,18 @@ fn card_github(step: &Value) -> Option<String> {
     (step["tool"] == "update").then(|| card_sign_in(service))
 }
 
-/// What to tell the member about GitHub; on a card host a sign-in goes through the card.
-fn github_advice(readiness: &Value, admin: bool, card: bool) -> String {
+/// What to tell the member about GitHub, in the words `plain` picks; on a card host a sign-in
+/// goes through the card.
+fn github_advice(
+    readiness: &Value,
+    admin: bool,
+    card: bool,
+    plain: fn(GitHubRecovery) -> String,
+) -> String {
     let recovery = github_pending_step(readiness, admin, "member_not_authorized");
     card.then(|| card_github(&recovery.step))
         .flatten()
-        .unwrap_or(recovery.advice)
+        .unwrap_or_else(|| plain(recovery))
 }
 
 /// GitHub is one way to connect code, not a requirement. A missing Our Git repository
@@ -839,7 +841,10 @@ fn source_next(
         "Continue with the coding subscription."
     };
     if readiness["githubUnavailable"] == true {
-        format!("{} {carry_on}", github_advice(readiness, admin, card))
+        format!(
+            "{} {carry_on}",
+            github_advice(readiness, admin, card, |recovery| recovery.advice)
+        )
     } else if readiness["appConfigured"] == false && readiness["githubAppMissing"] == false {
         format!(
             "{} An operator must correct the GitHub callback or this {PRODUCT_NAME} instance's public address. {carry_on}",
@@ -866,7 +871,9 @@ fn source_next(
     } else if readiness["provider"] == "our_git" {
         format!("an admin of this instance can reconnect Our Git in {PRODUCT_NAME} at {url}.")
     } else if manages {
-        let mut how = vec![github_advice(readiness, admin, card)];
+        let mut how = vec![github_advice(readiness, admin, card, |recovery| {
+            recovery.advice
+        })];
         if readiness["repositories"]
             .as_array()
             .is_none_or(Vec::is_empty)
@@ -888,7 +895,7 @@ fn source_next(
     } else {
         format!(
             "{} The responsible repository binder or an admin of this instance must address the source access described here: {}",
-            github_advice(readiness, admin, card),
+            github_advice(readiness, admin, card, |recovery| recovery.advice),
             source_steps(readiness)
         )
     }
