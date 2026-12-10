@@ -1689,10 +1689,11 @@ pub(super) async fn send(
     let error = match &outcome {
         Delivery::Delivered | Delivery::Gone => None,
         Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),
-        Delivery::Failed(failure) => Some(format!(
-            "Not delivered after retries. {}",
-            failure.describe()
-        )),
+        Delivery::Failed(failure) => Some(if failure.is_retryable() {
+            format!("Not delivered after retries. {}", failure.describe())
+        } else {
+            format!("Not delivered. {}", failure.describe())
+        }),
     };
     for subscription in &subscriptions {
         if outcome != Delivery::Gone
@@ -1710,8 +1711,13 @@ pub(super) async fn send(
             Delivery::TooLarge => {
                 tracing::warn!(subscription = %subscription.id, event = %id, "subscriber refused the event size; dropped");
             }
-            Delivery::Failed(_) => {
-                tracing::warn!(subscription = %subscription.id, event = %id, "event undeliverable after retries");
+            Delivery::Failed(failure) => {
+                tracing::warn!(
+                    subscription = %subscription.id,
+                    event = %id,
+                    retryable = failure.is_retryable(),
+                    "event undeliverable"
+                );
             }
         }
     }

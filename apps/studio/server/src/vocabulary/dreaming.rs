@@ -119,7 +119,8 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
     }
     let row = sqlx::query(
         "SELECT s.project_id,s.org_id,s.due_reason,(s.review_due_at<=now()) AS review FROM vocabulary_settings s \
-         WHERE NOT s.paused \
+         JOIN projects p ON p.id=s.project_id \
+         WHERE NOT s.paused AND p.archived_at IS NULL \
          AND ((s.next_due_at<=now() AND EXISTS(SELECT 1 FROM vocabulary_evidence e WHERE e.project_id=s.project_id AND e.state='pending' AND e.excerpt IS NOT NULL)) \
               OR (s.review_due_at<=now() AND EXISTS(SELECT 1 FROM knowledge_file_heads h WHERE h.project_id=s.project_id AND h.revision IS NOT NULL))) \
          AND NOT EXISTS(SELECT 1 FROM vocabulary_runs r WHERE r.project_id=s.project_id AND r.state='proposing') \
@@ -136,8 +137,17 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
         .bind(project).bind(settings::CADENCE_HOURS).bind(settings::REVIEW_HOURS).execute(&mut *tx).await?;
     // At most one author's private text per run: the author of the oldest private item.
     // Their run conversation is their own, so the text stays with them.
-    let private_author: Option<Uuid> = sqlx::query_scalar("SELECT author_id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND excerpt IS NOT NULL AND private ORDER BY captured_at,id LIMIT 1")
-        .bind(project).fetch_optional(&mut *tx).await?.flatten();
+    let private_author: Option<Uuid> = sqlx::query_scalar(
+        "SELECT author_id FROM vocabulary_evidence \
+         WHERE project_id=$1 AND state='pending' AND excerpt IS NOT NULL AND private \
+         AND author_id IS NOT NULL \
+         AND authz_permission_valid(org_id,author_id,project_id,'read',false,ARRAY[]::uuid[]) \
+         ORDER BY captured_at,id LIMIT 1",
+    )
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
     // Bootstrap reads one code area per run, most identifier-rich first, so the first
     // vocabulary arrives in bounded batches; the project stays due until every area ran.
     let area: Option<Uuid> = sqlx::query_scalar("SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND excerpt IS NOT NULL AND source='inventory' AND reference LIKE 'inventory:%#%' ORDER BY captured_at,id LIMIT 1 FOR UPDATE SKIP LOCKED")
@@ -234,20 +244,38 @@ async fn review_slice(
 }
 
 /// The member a shared run's conversation belongs to: the newest author of its evidence
-/// who may still edit the project, or else any member who may.
+/// who may still edit and read the project, or else any member who may.
 async fn run_actor(
     tx: &mut Transaction<'_, Postgres>,
     org: Uuid,
     project: Uuid,
     leased: &[Uuid],
 ) -> AppResult<Option<Uuid>> {
-    let author: Option<Uuid> = sqlx::query_scalar("SELECT author_id FROM vocabulary_evidence WHERE id=ANY($1) AND author_id IS NOT NULL AND authz_permission_valid(org_id,author_id,project_id,'edit',false,ARRAY[]::uuid[]) ORDER BY captured_at DESC LIMIT 1")
-        .bind(leased).fetch_optional(&mut **tx).await?.flatten();
+    let author: Option<Uuid> = sqlx::query_scalar(
+        "SELECT author_id FROM vocabulary_evidence \
+         WHERE id=ANY($1) AND author_id IS NOT NULL \
+         AND authz_permission_valid(org_id,author_id,project_id,'edit',false,ARRAY[]::uuid[]) \
+         AND authz_permission_valid(org_id,author_id,project_id,'read',false,ARRAY[]::uuid[]) \
+         ORDER BY captured_at DESC LIMIT 1",
+    )
+    .bind(leased)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
     if author.is_some() {
         return Ok(author);
     }
-    Ok(sqlx::query_scalar("SELECT m.user_id FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.active AND u.active AND authz_permission_valid($1,m.user_id,$2,'edit',false,ARRAY[]::uuid[]) ORDER BY m.user_id LIMIT 1")
-        .bind(org).bind(project).fetch_optional(&mut **tx).await?)
+    Ok(sqlx::query_scalar(
+        "SELECT m.user_id FROM memberships m JOIN users u ON u.id=m.user_id \
+         WHERE m.org_id=$1 AND m.active AND u.active \
+         AND authz_permission_valid($1,m.user_id,$2,'edit',false,ARRAY[]::uuid[]) \
+         AND authz_permission_valid($1,m.user_id,$2,'read',false,ARRAY[]::uuid[]) \
+         ORDER BY m.user_id LIMIT 1",
+    )
+    .bind(org)
+    .bind(project)
+    .fetch_optional(&mut **tx)
+    .await?)
 }
 
 fn instructions(run: Uuid) -> String {
@@ -323,15 +351,53 @@ async fn send(
     }
 }
 
+fn dispatch_backoff_seconds(error: &AppError, consecutive_failures: i64) -> i64 {
+    let (base, cap) = match error {
+        AppError::Forbidden => (3600_i64, 24 * 3600_i64),
+        _ => (300_i64, 6 * 3600_i64),
+    };
+    let shift = (consecutive_failures - 1).clamp(0, 10) as u32;
+    base.saturating_mul(1_i64 << shift).min(cap)
+}
+
 async fn fail_dispatch(state: &AppState, run: Uuid, error: &AppError) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
-    let changed = sqlx::query("UPDATE vocabulary_runs SET state='failed',error=$2,updated_at=now() WHERE id=$1 AND state='proposing'")
-        .bind(run).bind(format!("Dispatch failed: {error}")).execute(&mut *tx).await?.rows_affected();
-    if changed == 1 {
+    let project: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE vocabulary_runs SET state='failed',error=$2,updated_at=now() \
+         WHERE id=$1 AND state='proposing' RETURNING project_id",
+    )
+    .bind(run)
+    .bind(format!("Dispatch failed: {error}"))
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(project) = project {
         release(&mut tx, run, true).await?;
+        let consecutive_failures: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM vocabulary_runs \
+             WHERE project_id=$1 AND state='failed' \
+             AND created_at > GREATEST(\
+                 now() - interval '24 hours', \
+                 COALESCE(\
+                     (SELECT max(created_at) FROM vocabulary_runs \
+                      WHERE project_id=$1 AND state NOT IN ('failed','expired')), \
+                     '-infinity'::timestamptz\
+                 )\
+             )",
+        )
+        .bind(project)
+        .fetch_one(&mut *tx)
+        .await?;
+        let backoff_secs = dispatch_backoff_seconds(error, consecutive_failures);
         // Back off rather than claiming the same project again at once.
-        sqlx::query("UPDATE vocabulary_settings s SET next_due_at=now()+interval '5 minutes' FROM vocabulary_runs r WHERE r.id=$1 AND s.project_id=r.project_id")
-            .bind(run).execute(&mut *tx).await?;
+        sqlx::query(
+            "UPDATE vocabulary_settings \
+             SET next_due_at=GREATEST(next_due_at, now()+make_interval(secs=>$2)) \
+             WHERE project_id=$1",
+        )
+        .bind(project)
+        .bind(backoff_secs as f64)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     tracing::warn!(%error, %run, "Vocabulary dispatch failed");
@@ -995,4 +1061,34 @@ pub async fn status(state: &AppState, project: Uuid) -> AppResult<Value> {
 /// Only a vocabulary run's own conversation holds its two capabilities, and nothing else.
 pub fn is_run_capability(capability: &str) -> bool {
     RUN_CAPABILITIES.contains(&capability)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_backoff_scales_exponentially_and_caps() {
+        let forbidden = AppError::Forbidden;
+        assert_eq!(dispatch_backoff_seconds(&forbidden, 0), 3600);
+        assert_eq!(dispatch_backoff_seconds(&forbidden, 1), 3600);
+        assert_eq!(dispatch_backoff_seconds(&forbidden, 2), 7200);
+        assert_eq!(dispatch_backoff_seconds(&forbidden, 3), 14400);
+        assert_eq!(dispatch_backoff_seconds(&forbidden, 4), 28800);
+        assert_eq!(dispatch_backoff_seconds(&forbidden, 5), 57600);
+        assert_eq!(dispatch_backoff_seconds(&forbidden, 6), 86400);
+        assert_eq!(dispatch_backoff_seconds(&forbidden, 20), 86400);
+
+        let other = AppError::NotFound;
+        assert_eq!(dispatch_backoff_seconds(&other, 0), 300);
+        assert_eq!(dispatch_backoff_seconds(&other, 1), 300);
+        assert_eq!(dispatch_backoff_seconds(&other, 2), 600);
+        assert_eq!(dispatch_backoff_seconds(&other, 3), 1200);
+        assert_eq!(dispatch_backoff_seconds(&other, 4), 2400);
+        assert_eq!(dispatch_backoff_seconds(&other, 5), 4800);
+        assert_eq!(dispatch_backoff_seconds(&other, 6), 9600);
+        assert_eq!(dispatch_backoff_seconds(&other, 7), 19200);
+        assert_eq!(dispatch_backoff_seconds(&other, 8), 21600);
+        assert_eq!(dispatch_backoff_seconds(&other, 20), 21600);
+    }
 }
