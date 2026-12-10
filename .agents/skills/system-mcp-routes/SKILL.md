@@ -53,13 +53,13 @@ Code: `apps/studio/server/src/system_mcp/` (`tools.rs`, `tools/route.rs`, `ontol
 
 ## Do not add a tool
 
-- Not a `do_x`, `get_x`, `show_x` or `x_action` tool, and not a new `Verb`. A tool name
-  is a public contract, and each extra tool costs every client context and routing
-  accuracy.
+- A capability is a route, never a tool: no `do_x`, `get_x`, `show_x` or `x_action` tool,
+  and no new `Verb`. A tool name is a public contract, and each extra tool costs every
+  client context and routing accuracy.
 - Beside the five, card hosts list the eight MCP Apps card tools
   (`open_decisions`, `find_decisions`, `show_decision`, `capture`, `show_thread`,
-  `get_guidance`, `show_message`, `show_source`; `find_decisions`, `show_message` and `capture` draw no
-  card and the model answers in words), and the app-only person actions (`decide_proposal`,
+  `get_guidance`, `show_message`, `show_source`; `find_decisions`, `show_message` and
+  `capture` draw no card and the model answers in words), and the app-only person actions (`decide_proposal`,
   `ChangeAction`). Each card tool already translates to one path call
   (`Card::request` in `mcp_apps.rs`). They stay tools because MCP Apps and the OpenAI
   Apps SDK bind a card to a whole tool, with no per-result opt-out: on `read`, every read
@@ -67,9 +67,12 @@ Code: `apps/studio/server/src/system_mcp/` (`tools.rs`, `tools/route.rs`, `ontol
   `submit_feedback` (now `create feedback/hamster` with `about=tool`) and `delete` (now `update` to an end
   state) are unlisted and kept only so old clients get served or redirected. Removing or
   adding any tool changes the public contract: agree it with the person who asked first.
+  A card tool is only a binding: one path call that already exists, added when a person
+  must see or act on its result in a card, agreed with the person who asked and recorded
+  as an accepted decision.
 - `mcp_apps::tests::mcp_apps_surface_is_gated` and
   `five_tools_named_by_verb_with_honest_hints` pin the listed tools. A change that makes
-  either fail by adding a tool is wrong: use a route instead.
+  either fail by adding anything but such a card binding is wrong: use a route instead.
 
 ## Check
 
