@@ -183,7 +183,49 @@ try {
   await tall.getByRole('button', { name: 'Show less' }).click();
   assert.equal(await boxHeight(), 400);
 
-  console.log('html-media: hostile page contained in Studio and as a tab; CDN chart drawn; moved frames stopped; heights strict; frames run only on screen; theme followed and switched while running; a tall page folds at 400 px with Show more');
+  // 10. Expand button reveals on hover/focus, opens the near-full-screen sandboxed modal without extra page-load
+  // requests, follows theme, offers Open in new tab, and closes via Escape, close button, and backdrop click.
+  let chartRequests = 0;
+  const countRequest = req => { if (new URL(req.url()).pathname === '/media-test/chart') chartRequests += 1; };
+  page.on('request', countRequest);
+  await page.goto(`${base}tests/html-media.html?frames=chart`);
+  await pageFrame(page, () => document.querySelectorAll('#chart rect').length === 4);
+  assert.equal(chartRequests, 1, 'no extra requests on page load before opening the modal');
+  assert.equal(await page.locator('[data-html-modal-frame]').count(), 0);
+  const expandWrap = page.locator('[data-case="chart"] .html-frame-expand');
+  const expandButton = page.locator('[data-case="chart"]').getByRole('button', { name: 'Expand chart' });
+  assert.equal(await expandWrap.evaluate(el => getComputedStyle(el).opacity), '0', 'expand button is hidden at rest on desktop');
+  await page.locator('[data-case="chart"] [data-html-frame]').hover();
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-case="chart"] .html-frame-expand')).opacity === '1');
+  await expandButton.click();
+  const modal = page.locator('.attachment-lightbox');
+  await modal.locator('[data-html-modal-frame="running"] iframe').waitFor();
+  const modalIframe = modal.locator('[data-html-modal-frame="running"] iframe');
+  assert.equal(await modalIframe.getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(await modalIframe.getAttribute('referrerpolicy'), 'no-referrer');
+  assert.ok((await modalIframe.getAttribute('src')).includes('theme=light'));
+  const openTab = modal.getByRole('link', { name: 'Open in new tab' });
+  assert.equal(await openTab.getAttribute('href'), '/media-test/chart');
+  assert.equal(await openTab.getAttribute('target'), '_blank');
+  // Close with Escape
+  await page.keyboard.press('Escape');
+  await modal.waitFor({ state: 'hidden' });
+  // Re-open via keyboard focus + Enter, close via close button
+  await expandButton.focus();
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-case="chart"] .html-frame-expand')).opacity === '1');
+  await page.keyboard.press('Enter');
+  await modal.locator('[data-html-modal-frame="running"] iframe').waitFor();
+  await modal.getByRole('button', { name: 'Close preview' }).click();
+  await modal.waitFor({ state: 'hidden' });
+  // Re-open and close via backdrop click
+  await page.locator('[data-case="chart"] [data-html-frame]').hover();
+  await expandButton.click();
+  await modal.locator('[data-html-modal-frame="running"] iframe').waitFor();
+  await page.mouse.click(4, 4);
+  await modal.waitFor({ state: 'hidden' });
+  page.off('request', countRequest);
+
+  console.log('html-media: hostile page contained in Studio and as a tab; CDN chart drawn; moved frames stopped; heights strict; frames run only on screen; theme followed and switched while running; a tall page folds at 400 px with Show more; expand modal opens sandboxed and closes via Esc, button, and backdrop');
 } finally {
   await browser.close();
   await server.close();
