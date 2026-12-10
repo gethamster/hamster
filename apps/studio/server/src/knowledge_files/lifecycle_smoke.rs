@@ -735,6 +735,51 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
     assert_eq!(metrics["compared"], 1, "{metrics}");
     assert_eq!(metrics["modelCalls"], 0);
     assert_eq!(metrics["repairs"][0]["id"], json!(review));
+    let repaired = w.head().await?;
+    assert_eq!(metrics["repairs"][0]["resultRevision"], json!(repaired));
+    let document = app
+        .clone()
+        .oneshot(http(
+            "GET",
+            &format!("/api/v1/projects/{}/knowledge/documents/{b}", w.project),
+            String::new(),
+        ))
+        .await?;
+    assert!(document.status().is_success());
+    let document: Value =
+        serde_json::from_slice(&to_bytes(document.into_body(), 1024 * 1024).await?)?;
+    let history = document["history"].as_array().unwrap();
+    assert!(
+        history
+            .iter()
+            .any(|v| v["revision"] == json!(repaired) && v["maintenance"] == true)
+    );
+    assert!(history.iter().any(|v| v.get("maintenance").is_none()));
+    let permission = app
+        .clone()
+        .oneshot(http(
+            "PUT",
+            &format!("{path}?permissionOnly=true"),
+            json!({"enabled": true, "comparisons": 12}).to_string(),
+        ))
+        .await?;
+    assert!(permission.status().is_success());
+    let permission: Value = serde_json::from_slice(&to_bytes(permission.into_body(), 8192).await?)?;
+    assert_eq!(permission["comparisons"], 1);
+    assert!(permission.get("repairs").is_none());
+    for (document, revision, expected) in [(b, repaired, 1), (hidden, repaired, 0), (b, base, 0)] {
+        let response = app
+            .clone()
+            .oneshot(http(
+                "GET",
+                &format!("{path}?document={document}&revision={revision}"),
+                String::new(),
+            ))
+            .await?;
+        assert!(response.status().is_success());
+        let details: Value = serde_json::from_slice(&to_bytes(response.into_body(), 8192).await?)?;
+        assert_eq!(details["repairs"].as_array().unwrap().len(), expected);
+    }
     let reverted = app
         .oneshot(http(
             "POST",

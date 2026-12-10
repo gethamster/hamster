@@ -42,7 +42,6 @@ const loadAlerts = () => import("./Alerts");
 const loadTelemetrySettings = () => import("./TelemetrySettings");
 const loadSystemUpdates = () => import("./SystemUpdates");
 const loadProjectVariables = () => import("./ProjectVariables");
-const loadKnowledgeMaintenanceSettings = () => import("./KnowledgeMaintenanceSettings");
 const loadDeliverySettings = () => import("./DeliverySettings");
 const loadDependencyPreparations = () => import("./DependencyPreparations");
 
@@ -66,7 +65,6 @@ const Alerts = lazy(() => loadAlerts().then(module => ({ default: module.Alerts 
 const TelemetrySettings = lazy(() => loadTelemetrySettings().then(module => ({ default: module.TelemetrySettings })));
 const SystemUpdates = lazy(() => loadSystemUpdates().then(module => ({ default: module.SystemUpdates })));
 const ProjectVariables = lazy(() => loadProjectVariables().then(module => ({ default: module.ProjectVariables })));
-const KnowledgeMaintenanceSettings = lazy(() => loadKnowledgeMaintenanceSettings().then(module => ({ default: module.KnowledgeMaintenanceSettings })));
 const DeliverySettings = lazy(() => loadDeliverySettings().then(module => ({ default: module.DeliverySettings })));
 const DependencyPreparations = lazy(() => loadDependencyPreparations().then(module => ({ default: module.DependencyPreparations })));
 
@@ -74,7 +72,6 @@ const TAB_LOADERS: Partial<Record<SettingsPage, () => Promise<unknown>>> = {
   "web-search": loadWebSearchSettings,
   profile: loadProfileSettings,
   source: loadSourceSettings,
-  knowledge: loadKnowledgeMaintenanceSettings,
   delivery: loadDeliverySettings,
   build: loadProjectBuildSettings,
   dependencies: loadDependencyPreparations,
@@ -135,7 +132,6 @@ const projectPages: SettingsNavItem[] = [
   { id: "variables", label: "Variables and secrets", icon: LockKeyhole },
   { id: "source", label: "Source", icon: GitBranch },
   { id: "delivery", label: "Delivery", icon: Box },
-  { id: "knowledge", label: "Knowledge", icon: History },
   { id: "build", label: "Build", icon: Package },
   { id: "dependencies", label: "Dependencies", icon: Package },
   { id: "telemetry", label: "Telemetry", icon: Radio },
@@ -206,7 +202,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const canOpenSource = canOpenProjectSource(session, activeProjectId);
   const orgPages = orgId && managesOrg ? organizationPages : [];
   // Every project member reads Dependencies and Telemetry; their actions check project permissions. Source also shows for a member who manages the project's repositories.
-  const projPages = !orgId || !hasProject ? [] : projectPages.filter(p => (p.id === "access" || p.id === "knowledge") ? canManageAccess : p.id === "source" ? canOpenSource : managesOrg || p.id === "dependencies" || p.id === "telemetry");
+  const projPages = !orgId || !hasProject ? [] : projectPages.filter(p => p.id === "access" ? canManageAccess : p.id === "source" ? canOpenSource : managesOrg || p.id === "dependencies" || p.id === "telemetry");
   const instPages = instancePages.filter(p => ["web-search", "updates", "secrets", "networks", "build-providers", "instance-source"].includes(p.id) ? session.canManageInstance : true);
   const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
   const selectedProjectPage = projectPages.some(item => item.id === selected);
@@ -305,7 +301,6 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
               {open && page === "organization-source" && orgId && <OrganizationSourceSettings orgId={orgId} />}
               {open && page === "organization-agents" && orgId && <AgentProviderSettings orgId={orgId} projects={projects} />}
               {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
-              {open && page === "knowledge" && orgId && <KnowledgeMaintenanceSettings orgId={orgId} projectId={activeProjectId} />}
               {open && page === "delivery" && orgId && <DeliverySettings orgId={orgId} projectId={activeProjectId} />}
               {open && page === "build" && orgId && <ProjectBuildSettings orgId={orgId} projectId={activeProjectId} />}
               {open && page === "dependencies" && orgId && <DependencyPreparations key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
