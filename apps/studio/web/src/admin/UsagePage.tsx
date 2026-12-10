@@ -144,7 +144,7 @@ export function UsagePage({ orgId }: { orgId: string }) {
   const error = !monthQuery.isFetching && monthQuery.error ? userMessage(monthQuery.error) : '';
   const retryable = !monthQuery.isFetching && monthQuery.error && !refused ? isTransientError(monthQuery.error) : false;
   const usage = refused || error ? null : (monthQuery.data ?? null);
-  const before = prevMonthQuery.data?.billed ? prevMonthQuery.data.total.billedUsd : null;
+  const before = !monthQuery.isPlaceholderData && prevMonthQuery.data?.billed ? prevMonthQuery.data.total.billedUsd : null;
 
   const picker = <Input id="usage-month" type="month" aria-label="Month" value={month} max={thisMonth()}
     onChange={event => event.target.value && setMonth(event.target.value)} className="w-44" />;
