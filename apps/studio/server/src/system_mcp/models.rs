@@ -1,4 +1,4 @@
-//! `models`: what Settings > Models shows and changes, the model each job (Default, Discovery,
+//! `models`: what Settings → Personal → Inference / Instance → Inference (Models tab) shows and changes, the model each job (Default, Discovery,
 //! Delivery, Decisions) runs on, through the same Studio code under the member's own role. Only an
 //! installation administrator changes the instance's defaults; every member changes their own.
 use crate::{

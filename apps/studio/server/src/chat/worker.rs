@@ -462,8 +462,10 @@ pub(super) async fn list_comment(
             install,
             message,
             &format!(
-                "{} is not set up for a project yet. Ask an admin of this instance to choose one in Hamster under Settings → Agents.",
-                install.provider.label()
+                "{} is not set up for a project yet. Ask an admin of this instance to choose one in {} under {}.",
+                install.provider.label(),
+                studio_core::PRODUCT_NAME,
+                crate::system_mcp::links::SettingsPage::OrganizationAgents.label(),
             ),
         )
         .await?;
@@ -474,8 +476,7 @@ pub(super) async fn list_comment(
     else {
         return Ok(true);
     };
-    let ingested =
-        ingest_slack_files(state, install, &grant, project, message, event_id).await?;
+    let ingested = ingest_slack_files(state, install, &grant, project, message, event_id).await?;
     if let Some(note) = ingested.note_only {
         tell(install, message, note).await?;
         return Ok(true);
@@ -2396,7 +2397,11 @@ fn failed_ask(error: &Value) -> String {
 
 /// The ask's original linked account, while its explicit delegation remains live. Never
 /// substitute a newer link or another member's connection to recover a read failure.
-async fn answer_link(state: &AppState, install: Uuid, link: Uuid) -> AppResult<Option<(Uuid, Uuid)>> {
+async fn answer_link(
+    state: &AppState,
+    install: Uuid,
+    link: Uuid,
+) -> AppResult<Option<(Uuid, Uuid)>> {
     Ok(sqlx::query_as(
         "SELECT c.id, c.org_id FROM chat_links l \
          JOIN agent_connections c ON c.id=l.connection_id AND c.actor_id=l.actor_id \
@@ -2508,13 +2513,12 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             remember_deliveries(state, &install, &ask, link, &result).await?;
             let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
             let action = github_source_action(&result, grant.project_id, state.config.origin());
-            let picker = if buttons(&install)
-                && install.provider.private_conversation(&ask.conversation)
-            {
-                source_picker_for_reply(state, &grant, &result, state.config.origin()).await
-            } else {
-                None
-            };
+            let picker =
+                if buttons(&install) && install.provider.private_conversation(&ask.conversation) {
+                    source_picker_for_reply(state, &grant, &result, state.config.origin()).await
+                } else {
+                    None
+                };
             let read_card = if buttons(&install) && picker.is_none() {
                 result
                     .get("card")
@@ -2821,7 +2825,9 @@ fn github_source_action(
     origin: &str,
 ) -> Option<super::slack::AskActionButton> {
     let card = result.get("card")?;
-    let kind = card["kind"].as_str().and_then(crate::cards::CardKind::parse)?;
+    let kind = card["kind"]
+        .as_str()
+        .and_then(crate::cards::CardKind::parse)?;
     if kind != crate::cards::CardKind::Source {
         return super::card_render::fallback_action_from_json(card);
     }
@@ -2868,7 +2874,9 @@ async fn source_picker_for_reply(
     origin: &str,
 ) -> Option<super::card_render::SourcePicker> {
     let card = result.get("card")?;
-    let kind = card["kind"].as_str().and_then(crate::cards::CardKind::parse)?;
+    let kind = card["kind"]
+        .as_str()
+        .and_then(crate::cards::CardKind::parse)?;
     if kind != crate::cards::CardKind::Source || card["provider"].as_str() == Some("our_git") {
         return None;
     }
@@ -2892,7 +2900,8 @@ async fn source_picker_for_reply(
     )
     .await
     .ok()?;
-    let settings_url = crate::source::readiness::settings_url(origin.trim().trim_end_matches('/'), project_id);
+    let settings_url =
+        crate::source::readiness::settings_url(origin.trim().trim_end_matches('/'), project_id);
     let settings_label = format!("Open Source settings in {PRODUCT_NAME}");
     super::card_render::source_picker_from_list(project_id, &listed, settings_url, settings_label)
 }
@@ -2975,7 +2984,9 @@ async fn source_select_click(
 
     let Some((actor_id, org_id)) = linked else {
         let blocks = super::card_render::source_error_blocks(
-            &format!("Link your {PRODUCT_NAME} account first, then save repositories in Source settings."),
+            &format!(
+                "Link your {PRODUCT_NAME} account first, then save repositories in Source settings."
+            ),
             &settings_url,
         );
         let _ = super::slack::api::update_blocks(
@@ -4634,8 +4645,12 @@ pub(in crate::chat) mod tests {
             .is_none()
         );
         assert!(
-            super::github_source_action(&json!({"result": {"text": "Done."}}), default_project, origin)
-                .is_none()
+            super::github_source_action(
+                &json!({"result": {"text": "Done."}}),
+                default_project,
+                origin
+            )
+            .is_none()
         );
         assert!(
             super::github_source_action(
@@ -4662,7 +4677,10 @@ pub(in crate::chat) mod tests {
         )
         .expect("source alias button");
         assert_eq!(source_alias.action_id, "open_link");
-        assert_eq!(source_alias.label, format!("Connect GitHub in {PRODUCT_NAME}"));
+        assert_eq!(
+            source_alias.label,
+            format!("Connect GitHub in {PRODUCT_NAME}")
+        );
 
         // Any other registered card kind with a safe `link` falls back to an `open_link` button.
         let generic_decision = super::github_source_action(
@@ -4680,7 +4698,10 @@ pub(in crate::chat) mod tests {
         .expect("generic fallback button");
         assert_eq!(generic_decision.action_id, "open_link");
         assert_eq!(generic_decision.label, "Review in Hamster");
-        assert_eq!(generic_decision.url, "https://foundry.tryhamster.dev/knowledge/doc-1");
+        assert_eq!(
+            generic_decision.url,
+            "https://foundry.tryhamster.dev/knowledge/doc-1"
+        );
 
         // Generic fallback still rejects unsafe URLs.
         assert!(
@@ -4722,7 +4743,11 @@ pub(in crate::chat) mod tests {
         assert!(sanitized.contains("&amp;"), "{sanitized}");
         assert!(sanitized.contains("\\[now\\]"), "{sanitized}");
         assert!(
-            !sanitized.split("\n\n").nth(1).unwrap_or_default().contains('\n'),
+            !sanitized
+                .split("\n\n")
+                .nth(1)
+                .unwrap_or_default()
+                .contains('\n'),
             "{sanitized}"
         );
 

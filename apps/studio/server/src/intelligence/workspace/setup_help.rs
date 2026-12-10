@@ -8,7 +8,7 @@ use crate::{
     AppState,
     error::{AppError, AppResult},
     intelligence::ExecutionContext,
-    system_mcp::links,
+    system_mcp::links::{self, ProjectSettingsPage, SettingsPage},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -63,9 +63,7 @@ const AVAILABLE_TOPICS: &[&str] = &[
 ];
 
 fn normalize_topic(raw: &str) -> String {
-    raw.trim()
-        .to_ascii_lowercase()
-        .replace(['-', ' '], "_")
+    raw.trim().to_ascii_lowercase().replace(['-', ' '], "_")
 }
 
 fn parse_topic(raw: Option<&str>) -> (Topic, Option<String>) {
@@ -184,7 +182,7 @@ fn overview(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions) ->
         json!({
             "topic": "slack",
             "title": "Connect Slack",
-            "studioUrl": links::settings(origin, Some("organization-agents")),
+            "studioUrl": links::settings(origin, Some(SettingsPage::OrganizationAgents)),
             "summary": "Connect your organization's Slack workspace so Chief can answer in channels and DMs.",
             "requiresOrgAdmin": true,
             "memberCanConfigure": perms.can_manage_org,
@@ -192,7 +190,7 @@ fn overview(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions) ->
         json!({
             "topic": "agent_kit",
             "title": "Connect local coding agents (Claude Code, Codex, Cursor, Antigravity)",
-            "studioUrl": links::settings(origin, Some("agents")),
+            "studioUrl": links::settings(origin, Some(SettingsPage::PersonalAgents)),
             "connectGuideUrl": format!("{origin}/connect.md"),
             "summary": "Connect Claude Code, Codex, Cursor, or Antigravity over MCP and install the Hamster agent kit.",
             "requiresOrgAdmin": false,
@@ -201,7 +199,7 @@ fn overview(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions) ->
         json!({
             "topic": "invite",
             "title": "Invite teammates & manage access",
-            "studioUrl": links::settings(origin, Some("people")),
+            "studioUrl": links::settings(origin, Some(SettingsPage::OrganizationPeople)),
             "summary": "Invite people to the workspace and assign organization or project roles.",
             "requiresOrgAdmin": true,
             "memberCanConfigure": perms.can_manage_org,
@@ -209,7 +207,7 @@ fn overview(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions) ->
         json!({
             "topic": "models",
             "title": "Configure models & inference providers",
-            "studioUrl": links::settings(origin, Some("personal-inference")),
+            "studioUrl": links::settings(origin, Some(SettingsPage::PersonalInference)),
             "summary": "Connect personal or instance model providers and choose default models.",
             "requiresOrgAdmin": false,
             "memberCanConfigure": true,
@@ -217,15 +215,15 @@ fn overview(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions) ->
         json!({
             "topic": "webhooks",
             "title": "Configure agent webhooks & notifications",
-            "studioUrl": links::settings(origin, Some("agents")),
+            "studioUrl": links::settings(origin, Some(SettingsPage::PersonalAgents)),
             "summary": "Add a webhook URL and token on a connected agent and choose notification levels.",
             "requiresOrgAdmin": false,
             "memberCanConfigure": true,
         }),
     ];
     let source_url = match project_id {
-        Some(project) => links::project_settings(origin, project, "source"),
-        None => links::settings(origin, Some("organization-source")),
+        Some(project) => links::project_settings(origin, project, ProjectSettingsPage::Source),
+        None => links::settings(origin, Some(SettingsPage::OrganizationSource)),
     };
     topics.push(json!({
         "topic": "source",
@@ -249,8 +247,8 @@ fn overview(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions) ->
 }
 
 fn slack_help(origin: &str, perms: MemberPermissions) -> Value {
-    let org_agents_url = links::settings(origin, Some("organization-agents"));
-    let personal_agents_url = links::settings(origin, Some("agents"));
+    let org_agents_url = links::settings(origin, Some(SettingsPage::OrganizationAgents));
+    let personal_agents_url = links::settings(origin, Some(SettingsPage::PersonalAgents));
     let permission_note = if perms.can_manage_org {
         "You have organization admin access and can connect Slack now."
     } else {
@@ -277,7 +275,7 @@ fn slack_help(origin: &str, perms: MemberPermissions) -> Value {
 }
 
 fn agent_kit_help(origin: &str, client: Option<AgentClient>) -> Value {
-    let agents_url = links::settings(origin, Some("agents"));
+    let agents_url = links::settings(origin, Some(SettingsPage::PersonalAgents));
     let mcp_url = format!("{origin}/mcp");
     let connect_guide_url = agent_connect::connect_guide_url(&mcp_url);
     let server = agent_connect::server_name(&agent_connect::instance_name(&mcp_url));
@@ -289,22 +287,30 @@ fn agent_kit_help(origin: &str, client: Option<AgentClient>) -> Value {
         Some(AgentClient::ClaudeCode) => (
             "Connect Claude Code",
             Some("claude-code"),
-            format!("Run `{claude_cmd}` in your terminal (or copy the connect prompt from Settings → Personal → Agents)."),
+            format!(
+                "Run `{claude_cmd}` in your terminal (or copy the connect prompt from Settings → Personal → Agents)."
+            ),
         ),
         Some(AgentClient::Codex) => (
             "Connect Codex",
             Some("codex"),
-            format!("Run `{codex_cmd}` in your terminal (or copy the connect prompt from Settings → Personal → Agents)."),
+            format!(
+                "Run `{codex_cmd}` in your terminal (or copy the connect prompt from Settings → Personal → Agents)."
+            ),
         ),
         Some(AgentClient::Cursor) => (
             "Connect Cursor",
             Some("cursor"),
-            format!("Add the MCP server `{server}` (`{mcp_url}`) to Cursor's `mcpServers` config: `{config_entry}`, or follow the connect guide."),
+            format!(
+                "Add the MCP server `{server}` (`{mcp_url}`) to Cursor's `mcpServers` config: `{config_entry}`, or follow the connect guide."
+            ),
         ),
         Some(AgentClient::Antigravity) => (
             "Connect Antigravity",
             Some("antigravity"),
-            format!("Add the MCP server `{server}` (`{mcp_url}`) to Antigravity's `mcpServers` config: `{config_entry}`, or follow the connect guide."),
+            format!(
+                "Add the MCP server `{server}` (`{mcp_url}`) to Antigravity's `mcpServers` config: `{config_entry}`, or follow the connect guide."
+            ),
         ),
         None => (
             "Connect local coding agents (Claude Code, Codex, Cursor, Antigravity)",
@@ -347,9 +353,9 @@ fn agent_kit_help(origin: &str, client: Option<AgentClient>) -> Value {
 }
 
 fn invite_help(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions) -> Value {
-    let people_url = links::settings(origin, Some("people"));
-    let project_access_url =
-        project_id.map(|project| links::project_settings(origin, project, "access"));
+    let people_url = links::settings(origin, Some(SettingsPage::OrganizationPeople));
+    let project_access_url = project_id
+        .map(|project| links::project_settings(origin, project, ProjectSettingsPage::Access));
     let mut page_links = vec![link_entry(
         "Settings → Organization → People (Invitations)",
         people_url.clone(),
@@ -394,8 +400,8 @@ fn invite_help(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions)
 }
 
 fn models_help(origin: &str) -> Value {
-    let personal_url = links::settings(origin, Some("personal-inference"));
-    let instance_url = links::settings(origin, Some("instance-inference"));
+    let personal_url = links::settings(origin, Some(SettingsPage::PersonalInference));
+    let instance_url = links::settings(origin, Some(SettingsPage::InstanceInference));
     json!({
         "topic": "models",
         "title": "Configure models & inference providers",
@@ -416,8 +422,8 @@ fn models_help(origin: &str) -> Value {
 }
 
 fn webhooks_help(origin: &str) -> Value {
-    let agents_url = links::settings(origin, Some("agents"));
-    let alerts_url = links::settings(origin, Some("alerts"));
+    let agents_url = links::settings(origin, Some(SettingsPage::PersonalAgents));
+    let alerts_url = links::settings(origin, Some(SettingsPage::InstanceAlerts));
     json!({
         "topic": "webhooks",
         "title": "Configure agent webhooks & notifications",
@@ -438,22 +444,32 @@ fn webhooks_help(origin: &str) -> Value {
 }
 
 fn source_help(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions) -> Value {
-    let project_source_url =
-        project_id.map(|project| links::project_settings(origin, project, "source"));
-    let org_source_url = links::settings(origin, Some("organization-source"));
-    let personal_source_url = links::settings(origin, Some("personal-source"));
+    let project_source_url = project_id
+        .map(|project| links::project_settings(origin, project, ProjectSettingsPage::Source));
+    let org_source_url = links::settings(origin, Some(SettingsPage::OrganizationSource));
+    let instance_source_url = links::settings(origin, Some(SettingsPage::InstanceSource));
+    let personal_source_url = links::settings(origin, Some(SettingsPage::PersonalSource));
     let primary_url = project_source_url
         .clone()
         .unwrap_or_else(|| org_source_url.clone());
 
     let mut page_links = Vec::new();
     if let Some(url) = &project_source_url {
-        page_links.push(link_entry("Settings → Project → Source", url.clone(), false));
+        page_links.push(link_entry(
+            "Settings → Project → Source",
+            url.clone(),
+            false,
+        ));
     }
     page_links.push(link_entry(
-        "Settings → Organization → Source (GitHub App)",
+        "Settings → Organization → Source (GitHub installations)",
         org_source_url,
         true,
+    ));
+    page_links.push(link_entry(
+        "Settings → Instance → Source (GitHub App)",
+        instance_source_url,
+        false,
     ));
     page_links.push(link_entry(
         "Settings → Personal → Source (Your GitHub account)",
@@ -477,6 +493,7 @@ fn source_help(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions)
         "steps": [
             "For this project's repositories, open Settings → Project → Source (or use the inline Source step in chat via source_readiness).",
             "To connect the organization's GitHub installation, an organization admin opens Settings → Organization → Source.",
+            "To configure the instance's GitHub App, an instance administrator opens Settings → Instance → Source.",
             "To link your personal GitHub account so delivery can push branches and open pull requests as you, open Settings → Personal → Source."
         ],
     })
@@ -514,17 +531,35 @@ mod tests {
             can_manage_project_access: true,
         };
         let cases: &[(&str, &str)] = &[
-            ("slack", "https://noodler.tryhamster.dev/#settings/organization-agents"),
-            ("agent_kit", "https://noodler.tryhamster.dev/#settings/agents"),
-            ("claude_code", "https://noodler.tryhamster.dev/#settings/agents"),
+            (
+                "slack",
+                "https://noodler.tryhamster.dev/#settings/organization-agents",
+            ),
+            (
+                "agent_kit",
+                "https://noodler.tryhamster.dev/#settings/agents",
+            ),
+            (
+                "claude_code",
+                "https://noodler.tryhamster.dev/#settings/agents",
+            ),
             ("codex", "https://noodler.tryhamster.dev/#settings/agents"),
             ("cursor", "https://noodler.tryhamster.dev/#settings/agents"),
-            ("antigravity", "https://noodler.tryhamster.dev/#settings/agents"),
+            (
+                "antigravity",
+                "https://noodler.tryhamster.dev/#settings/agents",
+            ),
             ("invite", "https://noodler.tryhamster.dev/#settings/people"),
             ("members", "https://noodler.tryhamster.dev/#settings/people"),
             ("access", "https://noodler.tryhamster.dev/#settings/people"),
-            ("models", "https://noodler.tryhamster.dev/#settings/personal-inference"),
-            ("webhooks", "https://noodler.tryhamster.dev/#settings/agents"),
+            (
+                "models",
+                "https://noodler.tryhamster.dev/#settings/personal-inference",
+            ),
+            (
+                "webhooks",
+                "https://noodler.tryhamster.dev/#settings/agents",
+            ),
             (
                 "source",
                 &format!("https://noodler.tryhamster.dev/#settings/projects/{project}/source"),
@@ -559,7 +594,10 @@ mod tests {
         let perms = MemberPermissions::default();
         let overview = build_help(ORIGIN, Some(project), None, perms).unwrap();
         assert_eq!(overview["topic"], "overview");
-        assert_eq!(overview["studioUrl"], "https://noodler.tryhamster.dev/#settings");
+        assert_eq!(
+            overview["studioUrl"],
+            "https://noodler.tryhamster.dev/#settings"
+        );
         assert_eq!(overview["topics"].as_array().map(Vec::len), Some(6));
         assert!(overview.get("requestedTopic").is_none());
 
@@ -572,8 +610,13 @@ mod tests {
 
     #[test]
     fn agent_kit_includes_exact_mcp_commands_and_connect_guide() {
-        let result = build_help(ORIGIN, None, Some("claude-code"), MemberPermissions::default())
-            .unwrap();
+        let result = build_help(
+            ORIGIN,
+            None,
+            Some("claude-code"),
+            MemberPermissions::default(),
+        )
+        .unwrap();
         assert_eq!(result["client"], "claude-code");
         assert_eq!(
             result["connectGuideUrl"],
@@ -611,7 +654,8 @@ mod tests {
                 .contains("requires an organization admin")
         );
 
-        let invite_non_admin = build_help(ORIGIN, Some(project), Some("invite"), non_admin).unwrap();
+        let invite_non_admin =
+            build_help(ORIGIN, Some(project), Some("invite"), non_admin).unwrap();
         assert_eq!(invite_non_admin["memberCanInvite"], false);
         assert_eq!(
             invite_non_admin["projectAccessUrl"],

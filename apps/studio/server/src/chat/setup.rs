@@ -1,5 +1,5 @@
 //! Connect, choose the project, disconnect: an organization admin manages the organization's
-//! own app for each provider (Settings → Integrations). Credentials are taken once, proved with
+//! own app for each provider (Settings → Organization → Agents). Credentials are taken once, proved with
 //! the provider, and kept in the secret store. Reads only say that they are set.
 use super::{Connected, Provider, ingress::request_url};
 use crate::{

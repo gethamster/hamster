@@ -323,10 +323,9 @@ async fn authorized(
     if let Err(error) = finish(&state, provider, back).await {
         tracing::warn!(provider = provider.as_str(), %error, "chat app consent not finished");
     }
-    Redirect::to(&format!(
-        "{}/#settings/integrations",
-        state.config.origin().trim_end_matches('/')
-    ))
+    Redirect::to(
+        &crate::system_mcp::links::SettingsPage::OrganizationAgents.url(state.config.origin()),
+    )
     .into_response()
 }
 

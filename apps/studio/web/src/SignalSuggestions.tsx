@@ -9,6 +9,7 @@ import { SignalResults } from "./SignalResults";
 import { feedbackAbout, metricKey, metricSelection, signalLabel, signalsHash } from "./signals.mjs";
 import { useSignalRead } from "./signals-requests";
 import type { SignalSuggestion } from "./signals-types";
+import { threadUrl } from "./navigation.mjs";
 
 const suggestionLabels: Record<string, string> = {
   pending: "Investigating", suggested: "Suggested", insufficient_evidence: "Insufficient evidence",
@@ -100,7 +101,7 @@ function FeedbackReport({ report, path, refresh }: {
     {report.started && <p className="signal-evidence">{suggestionLabels.started}</p>}
     <div className="flex flex-wrap gap-2">
       {report.threadId && <a className={buttonVariants({ size: "sm", variant: "outline" })}
-        href={`#thread=${encodeURIComponent(report.threadId)}`}>Open Thread <ArrowUpRight aria-hidden="true" /></a>}
+        href={threadUrl({ thread: report.threadId })}>Open Thread <ArrowUpRight aria-hidden="true" /></a>}
       {!report.started && <Button size="sm" disabled={busy}
         onClick={() => void start()}>{busy ? "Starting…" : "Start Thread"}</Button>}
     </div>
@@ -144,7 +145,7 @@ function Suggestion({ item, base, project, onChanged }: {
     <p className="signal-evidence">{[signalLabel(display.kind), suggestionLabels[display.status] ?? signalLabel(display.status)].filter(Boolean).join(" · ")}</p>
     {display.summary && <p className="whitespace-pre-wrap wrap-anywhere">{display.summary}</p>}
     <div className="flex flex-wrap gap-2">
-      {display.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline" })} href={`#thread=${encodeURIComponent(display.thread_id)}`}>Open Thread <ArrowUpRight aria-hidden="true" /></a>}
+      {display.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline" })} href={threadUrl({ thread: display.thread_id })}>Open Thread <ArrowUpRight aria-hidden="true" /></a>}
       {display.status === "suggested" && <Button size="sm" disabled={busy} onClick={() => void start()}>{busy ? "Starting…" : "Start Thread"}</Button>}
       {evidence && <a className={buttonVariants({ size: "sm", variant: "ghost" })} href={evidence.href}>{evidence.label}</a>}
     </div>

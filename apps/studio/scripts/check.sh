@@ -37,7 +37,8 @@ if [[ "${1:-}" != --web ]]; then
   cargo fmt --manifest-path server/Cargo.toml --all --check
   cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locked -- -D warnings
   cargo test --manifest-path server/Cargo.toml --workspace --locked
-  (cd scripts && python3 -m unittest migrations_test)
+  python3 -I scripts/check_settings_links.py
+  (cd scripts && python3 -m unittest migrations_test check_settings_links_test)
   if git merge-base origin/main HEAD >/dev/null 2>&1; then
     if squawk_bin="$(command -v squawk 2>/dev/null)"; then
       python3 -I scripts/migrations.py guard --base origin/main --squawk "$squawk_bin"

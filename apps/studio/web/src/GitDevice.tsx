@@ -136,7 +136,7 @@ export function GitDeviceForm({ view, busy, error, onDecide }: {
     <p>{view.git.ceiling === 'write'
       ? 'Git can clone and push branches in every project where you have Git access. Only a change moves the base branch, and branches under threads/ stay with delivery.'
       : 'Git can clone every project where you have Git access. It cannot push.'}</p>
-    <p>Continue only if you started Git on that machine yourself. You can revoke this credential at any time in <a href="/#settings/agents" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Settings → Agents</a>.</p>
+    <p>Continue only if you started Git on that machine yourself. You can revoke this credential at any time in <a href="/#settings/personal-source" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Settings → Personal → Source</a>.</p>
     <div className="flex flex-wrap gap-2">
       <Button type="button" disabled={busy} onClick={() => onDecide(true)}><BusyLabel busy={busy} busyLabel="Allowing…">Allow Git access</BusyLabel></Button>
       <Button type="button" variant="ghost" disabled={busy} onClick={() => onDecide(false)}>Deny</Button>
@@ -152,6 +152,6 @@ export function GitDeviceDone({ outcome }: { outcome: Outcome }) {
   return <>
     <PageHeader title="Git access allowed" />
     <p><strong>{outcome.label}</strong> can now use Git as you. Go back to that machine: Git continues by itself within a few seconds.</p>
-    <p>You can revoke it at any time in <a href="/#settings/agents" className="underline underline-offset-4">Settings → Agents</a>.</p>
+    <p>You can revoke it at any time in <a href="/#settings/personal-source" className="underline underline-offset-4">Settings → Personal → Source</a>.</p>
   </>;
 }

@@ -53,17 +53,92 @@ pub(crate) fn validated_origin(origin: &str) -> Option<&str> {
     Some(trimmed)
 }
 
+/// Canonical top-level Settings pages in Hamster. Keep aligned with `SettingsPanel.tsx`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsPage {
+    PersonalAgents,
+    PersonalInference,
+    PersonalSource,
+    InstanceAlerts,
+    InstanceInference,
+    InstanceSource,
+    InstanceWebSearch,
+    OrganizationAgents,
+    OrganizationPeople,
+    OrganizationSource,
+}
+
+impl SettingsPage {
+    pub(crate) const fn hash(self) -> &'static str {
+        match self {
+            Self::PersonalAgents => "#settings/agents",
+            Self::PersonalInference => "#settings/personal-inference",
+            Self::PersonalSource => "#settings/personal-source",
+            Self::InstanceAlerts => "#settings/alerts",
+            Self::InstanceInference => "#settings/instance-inference",
+            Self::InstanceSource => "#settings/instance-source",
+            Self::InstanceWebSearch => "#settings/web-search",
+            Self::OrganizationAgents => "#settings/organization-agents",
+            Self::OrganizationPeople => "#settings/people",
+            Self::OrganizationSource => "#settings/organization-source",
+        }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::PersonalAgents => "Settings → Personal → Agents",
+            Self::PersonalInference => "Settings → Personal → Inference",
+            Self::PersonalSource => "Settings → Personal → Source",
+            Self::InstanceAlerts => "Settings → Instance → Alerts",
+            Self::InstanceInference => "Settings → Instance → Inference",
+            Self::InstanceSource => "Settings → Instance → Source",
+            Self::InstanceWebSearch => "Settings → Instance → Web search",
+            Self::OrganizationAgents => "Settings → Organization → Agents",
+            Self::OrganizationPeople => "Settings → Organization → People",
+            Self::OrganizationSource => "Settings → Organization → Source",
+        }
+    }
+
+    pub(crate) fn url(self, origin: &str) -> String {
+        let origin = origin.trim_end_matches('/');
+        format!("{origin}/{}", self.hash())
+    }
+}
+
+/// Canonical project-scoped Settings pages in Hamster. Keep aligned with `SettingsPanel.tsx`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProjectSettingsPage {
+    Source,
+    Variables,
+    Access,
+}
+
+impl ProjectSettingsPage {
+    pub(crate) const fn id(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Variables => "variables",
+            Self::Access => "access",
+        }
+    }
+
+    pub(crate) fn url(self, origin: &str, project: Uuid) -> String {
+        let origin = origin.trim_end_matches('/');
+        format!("{origin}/#settings/projects/{project}/{}", self.id())
+    }
+}
+
 /// `{origin}/#settings` or `{origin}/#settings/{page}`: a Settings page in Hamster.
-pub(crate) fn settings(origin: &str, page: Option<&str>) -> String {
+pub(crate) fn settings(origin: &str, page: Option<SettingsPage>) -> String {
     match page {
-        Some(page) if !page.is_empty() => format!("{origin}/#settings/{page}"),
-        _ => format!("{origin}/#settings"),
+        Some(page) => page.url(origin),
+        None => format!("{}/#settings", origin.trim_end_matches('/')),
     }
 }
 
 /// `{origin}/#settings/projects/{project}/{page}`: a project-scoped Settings page in Hamster.
-pub(crate) fn project_settings(origin: &str, project: Uuid, page: &str) -> String {
-    format!("{origin}/#settings/projects/{project}/{page}")
+pub(crate) fn project_settings(origin: &str, project: Uuid, page: ProjectSettingsPage) -> String {
+    page.url(origin, project)
 }
 
 /// `{origin}/projects/{project}/knowledge/{id}`: the document's current version. A link never pins
@@ -475,5 +550,91 @@ mod tests {
             artifacts[1],
             json!({"id":"b","kind":"decision","review":"pending"})
         );
+    }
+
+    #[test]
+    fn settings_page_helpers_format_canonical_hashes_labels_and_urls() {
+        let cases = [
+            (
+                SettingsPage::PersonalAgents,
+                "#settings/agents",
+                "Settings → Personal → Agents",
+            ),
+            (
+                SettingsPage::PersonalInference,
+                "#settings/personal-inference",
+                "Settings → Personal → Inference",
+            ),
+            (
+                SettingsPage::PersonalSource,
+                "#settings/personal-source",
+                "Settings → Personal → Source",
+            ),
+            (
+                SettingsPage::InstanceAlerts,
+                "#settings/alerts",
+                "Settings → Instance → Alerts",
+            ),
+            (
+                SettingsPage::InstanceInference,
+                "#settings/instance-inference",
+                "Settings → Instance → Inference",
+            ),
+            (
+                SettingsPage::InstanceSource,
+                "#settings/instance-source",
+                "Settings → Instance → Source",
+            ),
+            (
+                SettingsPage::InstanceWebSearch,
+                "#settings/web-search",
+                "Settings → Instance → Web search",
+            ),
+            (
+                SettingsPage::OrganizationAgents,
+                "#settings/organization-agents",
+                "Settings → Organization → Agents",
+            ),
+            (
+                SettingsPage::OrganizationPeople,
+                "#settings/people",
+                "Settings → Organization → People",
+            ),
+            (
+                SettingsPage::OrganizationSource,
+                "#settings/organization-source",
+                "Settings → Organization → Source",
+            ),
+        ];
+        for (page, expected_hash, expected_label) in cases {
+            assert_eq!(page.hash(), expected_hash);
+            assert_eq!(page.label(), expected_label);
+            assert_eq!(
+                page.url("https://studio.example///"),
+                format!("https://studio.example/{expected_hash}")
+            );
+            assert_eq!(
+                settings(ORIGIN, Some(page)),
+                format!("https://studio.example/{expected_hash}")
+            );
+        }
+        assert_eq!(settings(ORIGIN, None), "https://studio.example/#settings");
+
+        let project = Uuid::new_v4();
+        for (page, expected_id) in [
+            (ProjectSettingsPage::Source, "source"),
+            (ProjectSettingsPage::Variables, "variables"),
+            (ProjectSettingsPage::Access, "access"),
+        ] {
+            assert_eq!(page.id(), expected_id);
+            assert_eq!(
+                page.url("https://studio.example/", project),
+                format!("https://studio.example/#settings/projects/{project}/{expected_id}")
+            );
+            assert_eq!(
+                project_settings(ORIGIN, project, page),
+                format!("https://studio.example/#settings/projects/{project}/{expected_id}")
+            );
+        }
     }
 }

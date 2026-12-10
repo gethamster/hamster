@@ -4,9 +4,9 @@
 //! one decision provider with its model, thresholds and, for a bring-your-own key, a reference
 //! into the secret store (as the chat app tokens do). Jev's own key is the team's OpenRouter key,
 //! which the broker uses instead of the platform key; the team pays OpenRouter. With no Jev key
-//! of its own, the key the Decisions job chose in Settings > Models serves (the broker's own
+//! of its own, the key the Decisions job chose in Settings → Instance → Inference serves (the broker's own
 //! key, or an instance OpenRouter connection: `provider_models::decisions`); with nothing
-//! chosen, the OpenRouter connection saved in Settings > Providers does
+//! chosen, the OpenRouter connection saved in Settings → Instance → Inference does
 //! (`provider_models::saved_openrouter`). There is no
 //! fallback: a row that cannot be built or read fails the decision, and the channel stays
 //! silent. It never falls back to Jev.
@@ -242,7 +242,7 @@ async fn stored(
 /// The provider for a burst: the project's row, else the organization's, else the default.
 /// Jev with no key of its own uses, in order: the key the Decisions job chose in Settings >
 /// Models (the broker's own key, or an instance OpenRouter connection); with nothing chosen,
-/// the OpenRouter key saved in Settings > Providers (`provider_models::saved_openrouter`);
+/// the OpenRouter key saved in Settings → Instance → Inference (`provider_models::saved_openrouter`);
 /// else the broker's own key.
 pub(crate) async fn resolve(
     pool: &sqlx::PgPool,

@@ -128,7 +128,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         off["message"]
             .as_str()
             .unwrap()
-            .contains("Settings > Web search")
+            .contains("Settings → Instance → Web search")
     );
     let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM web_research_usage")
         .fetch_one(&pool)

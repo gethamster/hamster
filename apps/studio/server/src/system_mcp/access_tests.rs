@@ -291,7 +291,7 @@ fn link_entry() -> Value {
         "actor": "member", "action": "link_own_github_identity",
         "tool": "update", "path": "github/account", "toolAvailable": true,
         "browserAction": "redirectUrl",
-        "page": "#settings/github", "readAfter": "source",
+        "page": "#settings/personal-source", "readAfter": "source",
     }})
 }
 
@@ -984,8 +984,8 @@ async fn postgres_read_root_agent_kit_and_per_connection_declination() -> anyhow
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_agent_kit_claude_host_classification_and_inactive_declination() -> anyhow::Result<()>
-{
+async fn postgres_agent_kit_claude_host_classification_and_inactive_declination()
+-> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_agent_kit_hosts_inactive", |pool| async move {
         let state = state_for(pool.clone()).await?;
         let conn1 = member(&state, "jay").await?;

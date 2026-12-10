@@ -5,6 +5,7 @@ import { repositoryLabel } from './repository-label.mjs';
 import type { ReleaseChange } from './release-changes';
 import { ChangeStatus, CommitId, DetailTitle, MetaLine } from './release-parts';
 import { DocumentReviewActions } from './components/DocumentReviewActions';
+import { threadUrl } from './navigation.mjs';
 
 /**
  * The shared review footer: where a change stands and the step the reader may take on it.
@@ -32,7 +33,7 @@ export function ChangeReviewHeader({ change, summary = true }: { change: Release
   return <header className="grid min-w-0 gap-3 px-2">
     <DetailTitle>{title}</DetailTitle>
     {summary && (thread || change.threadId) && <p className="change-thread m-0 text-sm text-muted-foreground">{thread && 'on '}{change.threadId
-      ? <a className="text-foreground underline decoration-border underline-offset-3 hover:decoration-current" href={`#thread=${encodeURIComponent(change.threadId)}`}>{thread || 'View thread'}</a>
+      ? <a className="text-foreground underline decoration-border underline-offset-3 hover:decoration-current" href={threadUrl({ thread: change.threadId })}>{thread || 'View thread'}</a>
       : thread}</p>}
     {summary && description && <div className="change-description mt-1 max-w-prose text-sm text-foreground"><MarkdownView compact frontmatter={false} content={description} /></div>}
   </header>;

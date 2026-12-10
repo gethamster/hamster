@@ -11,6 +11,7 @@ import { LoadingPulse } from '@/components/LoadingPulse';
 import { userMessage } from '../api-errors.mjs';
 import { hours, tokens } from '../work-summary-text.mjs';
 import { previousMonth, projected, usd } from './usage-format.mjs';
+import { threadUrl } from '../navigation.mjs';
 
 type Amounts = { billedUsd: number; modelUsd: number; sandboxUsd: number; tokens: number; sandboxSeconds: number };
 type Named = Amounts & { id: string; name: string };
@@ -70,7 +71,7 @@ function Breakdown({ usage, group }: { usage: Extract<Usage, { billed: true }>; 
     <TableBody>{usage.threads.map(thread => <TableRow key={thread.id}>
       <TableCell className="max-w-72">
         <div className="flex items-center gap-2">
-          <a className="truncate underline-offset-4 hover:underline" href={`#thread=${encodeURIComponent(thread.id)}`} title={thread.title}>{thread.title}</a>
+          <a className="truncate underline-offset-4 hover:underline" href={threadUrl({ thread: thread.id })} title={thread.title}>{thread.title}</a>
           {thread.running && <Badge>Running</Badge>}
         </div>
       </TableCell>
