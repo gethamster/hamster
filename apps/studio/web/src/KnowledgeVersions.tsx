@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link2 } from "lucide-react";
-import { request } from "./api";
+import { VersionRepair } from "./KnowledgeMaintenance";
+import { apiSession, request } from "./api";
 import { userMessage } from "./api-errors.mjs";
 import { statusLabel } from "./knowledge.mjs";
 import { knowledgeUrl } from "./navigation.mjs";
@@ -86,6 +87,8 @@ export function KnowledgeVersions({ view, projectId, initial }: {
           })}
         </ol>
         {entry && <section className="flex min-w-0 flex-col gap-3 px-2" aria-label="Selected version">
+          {entry.maintenance && apiSession()?.projects.some(p => p.id === projectId && p.canManageAccess) &&
+            <VersionRepair key={entry.revision} project={projectId} document={view.document.id} revision={entry.revision} />}
           {comparable && <div><Button variant="ghost" size="sm" aria-pressed={showChanges} onClick={() => setShowChanges(value => !value)}>{showChanges ? "Show document" : "Compare with previous"}</Button></div>}
           {at.error ? <p role="alert">{userMessage(at.error, "This version is unavailable. Try again.")}</p>
             : !at.data ? <LoadingPulse label="Loading version…" />

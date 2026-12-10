@@ -706,14 +706,22 @@ async fn entries(
     let mut publications: Vec<Vec<Option<Value>>> =
         ids.iter().map(|_| Vec::with_capacity(rows.len())).collect();
     for (row, manifest) in rows.iter().zip(manifests) {
+        let actor: Uuid = row.get("actor_id");
         for file_publications in &mut publications {
             file_publications.push(None);
         }
         for file in &manifest.files {
             if let Some(&i) = wanted.get(&file.id) {
-                *publications[i].last_mut().expect("pushed above") = Some(
-                    json!({"revision":row.get::<Uuid,_>("revision"),"path":file.path,"contentSha256":file.object.sha256(),"object":file.object,"actorId":row.get::<Uuid,_>("actor_id"),"actor":row.get::<String,_>("name"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")}),
-                );
+                let mut version = json!({
+                    "revision": row.get::<Uuid, _>("revision"), "path": file.path,
+                    "contentSha256": file.object.sha256(), "object": file.object,
+                    "actorId": actor, "actor": row.get::<String, _>("name"),
+                    "at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at")
+                });
+                if actor == super::maintenance::ACTOR {
+                    version["maintenance"] = json!(true);
+                }
+                *publications[i].last_mut().expect("pushed above") = Some(version);
             }
         }
     }
