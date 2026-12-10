@@ -575,23 +575,44 @@ fn recorded(graph: &Graph, id: Uuid) -> Option<&str> {
     graph.nodes[&id].concept.as_ref()?.recorded.as_deref()
 }
 
-/// Lessons to know for the work: every one that matches, (lesson, why) best first, and how
-/// many were left out (none: there is no count cap).
-/// A lesson matches by an `applies_to` key the work names itself (a key of its scope, of the
-/// knowledge on its thread or of a term its request names, or a key the request spells out),
-/// or by the request's words (`relevance`). A key of a document seeded only because the words
-/// matched it does not choose a lesson: such notes carry broad keys, and every lesson sharing
-/// one would crowd out the lessons the work's words match. Nor does a key the request merely
-/// spells out unless the lesson's own words match the request as well: on Foundry, broad keys
-/// such as `threads` and `studio` chose 252 of 264 delivered lessons, and none was cited.
-/// Key matches come before word matches; within each, the stronger word match first, then
-/// the newest `recorded`.
+/// A topic key carried by at least this many effective lessons is broad (`delivery`, `threads`,
+/// `studio`, `local-sessions`). A seed document carrying a broad key does not pull every lesson
+/// on that key unless the lesson's own words match the work too (decision 7fa5b838).
+pub const BROAD_KEY_LESSONS: usize = 5;
+/// Most lessons served up front at session start (2 full + 5 one-liners); runtime hooks inject
+/// additional lessons on concrete error and path triggers from `lesson-index.json`.
+pub const MAX_SESSION_START_LESSONS: usize = 7;
+
+/// Lessons to know for the work at session start, best first, capped at
+/// [`MAX_SESSION_START_LESSONS`], plus how many additional matching lessons were left for
+/// runtime trigger lookup (`lessons_truncated`).
+/// A lesson matches by a narrow `applies_to` key the work names itself (a key of its scope,
+/// thread knowledge, or named term), by a broad key only when the lesson's own words match too,
+/// or by the request's words (`relevance`). Key matches come before word matches; within each,
+/// the stronger word match first, then the newest `recorded`.
 fn lessons_to_know(
     graph: &Graph,
     work: &WorkKeys,
     relevance: &BTreeMap<Uuid, f64>,
     bound: &BTreeMap<Uuid, Vec<Value>>,
 ) -> (Vec<(Uuid, Value)>, usize) {
+    let mut key_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for id in graph.nodes.keys() {
+        if is_lesson(&kind(graph, *id)) && lesson_effective(graph, *id) {
+            let unique: BTreeSet<String> = applies_to(graph, *id)
+                .into_iter()
+                .map(|k| normalize(&k))
+                .collect();
+            for key in unique {
+                *key_counts.entry(key).or_default() += 1;
+            }
+        }
+    }
+    let is_broad = |reason: &Value| {
+        reason["key"]
+            .as_str()
+            .is_some_and(|k| key_counts.get(&normalize(k)).copied().unwrap_or(0) >= BROAD_KEY_LESSONS)
+    };
     let mut found: Vec<(u8, Option<&str>, f64, Uuid, Value)> = graph
         .nodes
         .keys()
@@ -601,9 +622,11 @@ fn lessons_to_know(
         .filter_map(|id| {
             let score = relevance.get(&id).copied();
             if let Some(reason) = key_match(&applies_to(graph, id), work)
-                // A key the request merely spells out (`threads`, `studio`) is in most
-                // requests; it chooses a lesson only when the lesson's own words match too.
-                && (reason["matched"] != "request" || score.is_some())
+                // A key the request merely spells out (`threads`, `studio`) or a broad seed key
+                // carried by many lessons chooses a lesson only when its own words match too.
+                && ((reason["matched"] != "request"
+                    && !(reason["matched"] == "seed" && is_broad(&reason)))
+                    || score.is_some())
             {
                 return Some((0, recorded(graph, id), score.unwrap_or(0.0), id, reason));
             }
@@ -624,11 +647,13 @@ fn lessons_to_know(
             .then_with(|| b.1.cmp(&a.1))
             .then_with(|| a.3.cmp(&b.3))
     });
+    let truncated = found.len().saturating_sub(MAX_SESSION_START_LESSONS);
     (
         found
             .into_iter()
+            .take(MAX_SESSION_START_LESSONS)
             .map(|(_, _, _, id, why)| (id, why))
             .collect(),
-        0,
+        truncated,
     )
 }

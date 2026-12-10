@@ -34,6 +34,18 @@ pub(crate) struct Item {
     pub text: String,
 }
 
+/// Structured triggers a delivery sandbox lesson can declare for just-in-time matching.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LessonTriggers {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub errors: Vec<String>,
+    #[serde(default)]
+    pub commands: Vec<String>,
+}
+
 /// What a file asks for, once its shape is right.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -44,6 +56,10 @@ pub(crate) enum Written {
     Lesson {
         title: String,
         body: String,
+        #[serde(default, rename = "appliesTo")]
+        applies_to: Vec<String>,
+        #[serde(default)]
+        triggers: Option<LessonTriggers>,
     },
     Proposal {
         title: String,
@@ -162,7 +178,38 @@ pub(crate) fn shape(text: &str) -> Result<Written, String> {
                 ));
             }
         }
-        Written::Lesson { title, body } | Written::Proposal { title, body, .. } => {
+        Written::Lesson { title, body, .. } => {
+            if !one_line(title) {
+                return Err(format!(
+                    "The title is one line of at most {TITLE_CHARS} characters."
+                ));
+            }
+            let body = body.trim();
+            if body.is_empty() || body.chars().count() > BODY_CHARS || body.starts_with("---") {
+                return Err(format!(
+                    "The body is Markdown of at most {BODY_CHARS} characters, with no front matter: System writes it."
+                ));
+            }
+            let lower = format!("{title}\n{body}").to_ascii_lowercase();
+            for needle in ["/users/", "/home/", "/opt/homebrew/", "my laptop", "my mac"] {
+                if lower.contains(needle) {
+                    return Err(format!(
+                        "The lesson was not published: it names `{needle}`. Keep shared lessons team-wide and reproducible on any checkout."
+                    ));
+                }
+            }
+            let title_lower = title.trim().to_ascii_lowercase();
+            if title_lower.ends_with(": fixed")
+                || title_lower.ends_with("— fixed")
+                || title_lower.ends_with("(fixed)")
+            {
+                return Err(
+                    "The lesson was not published: its title describes a bug already fixed. Put bug-fix details on the change description instead."
+                        .into(),
+                );
+            }
+        }
+        Written::Proposal { title, body, .. } => {
             if !one_line(title) {
                 return Err(format!(
                     "The title is one line of at most {TITLE_CHARS} characters."
@@ -255,14 +302,34 @@ pub(crate) async fn send<E: Effects>(effects: &E, progress: &mut Progress, endin
                     other => other.map(|_| "sent"),
                 }
             }
-            Written::Lesson { title, body } | Written::Proposal { title, body, .. } => {
-                let kind = if matches!(written, Written::Lesson { .. }) {
-                    "lesson"
-                } else {
-                    "proposal"
-                };
+            Written::Lesson {
+                title,
+                body,
+                applies_to,
+                triggers,
+            } => {
+                let mut payload = json!({
+                    "operationId": operation(&item),
+                    "kind": "lesson",
+                    "title": title.trim(),
+                    "body": body.trim(),
+                });
+                if !applies_to.is_empty() {
+                    payload["appliesTo"] = json!(applies_to);
+                }
+                if let Some(t) = triggers {
+                    payload["triggers"] = json!(t);
+                }
+                let sent = effects.knowledge(payload).await;
+                match sent {
+                    Ok(_) => Ok("sent"),
+                    Err(error) if not_offered(&error) => Ok("unsent"),
+                    Err(error) => Err(error),
+                }
+            }
+            Written::Proposal { title, body, .. } => {
                 let sent = effects
-                    .knowledge(json!({"operationId": operation(&item), "kind": kind,
+                    .knowledge(json!({"operationId": operation(&item), "kind": "proposal",
                         "title": title.trim(), "body": body.trim()}))
                     .await;
                 match sent {

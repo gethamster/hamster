@@ -672,6 +672,7 @@ impl Supervisor {
         }
         let home = self.root.join("home");
         std::fs::create_dir_all(&home)?;
+        install_lesson_hooks(harness, &home, &self.root.join("codex-home"));
         command
             .current_dir(&self.app)
             .env_clear()
@@ -1381,6 +1382,67 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
             .then(|| tail(&Vec::from(plain).join("\n"), ERROR_CHARS))
     });
     Ok(summary)
+}
+
+/// Installs lightweight local lesson-trigger hooks for Claude Code and Codex inside a delivery
+/// sandbox when `/sandbox/knowledge/lesson-index.json` is present. Purely additive and silent
+/// on failure so older Studios or missing indexes never block a coding session.
+fn install_lesson_hooks(harness: Harness, home: &Path, codex_home: &Path) {
+    if !Path::new("/sandbox/knowledge/lesson-index.json").exists() {
+        return;
+    }
+    let pre_cmd = "/usr/local/bin/system-agent knowledge match-hook --phase pre";
+    let post_cmd = "/usr/local/bin/system-agent knowledge match-hook --phase post";
+    match harness {
+        Harness::Claude => {
+            let dir = home.join(".claude");
+            let path = dir.join("settings.json");
+            let _ = std::fs::create_dir_all(&dir);
+            let mut root: Value = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_else(|| json!({}));
+            if let Some(obj) = root.as_object_mut() {
+                obj.entry("hooks").or_insert_with(|| {
+                    json!({
+                        "PreToolUse": [{
+                            "matcher": "^(Edit|Write|MultiEdit|NotebookEdit)$",
+                            "hooks": [{"type": "command", "command": pre_cmd, "timeout": 5}]
+                        }],
+                        "PostToolUse": [{
+                            "matcher": "^Bash$",
+                            "hooks": [{"type": "command", "command": post_cmd, "timeout": 5}]
+                        }]
+                    })
+                });
+                if let Ok(text) = serde_json::to_string_pretty(&root) {
+                    let _ = std::fs::write(&path, text);
+                }
+            }
+        }
+        Harness::Codex => {
+            let _ = std::fs::create_dir_all(codex_home);
+            let path = codex_home.join("hooks.json");
+            if !path.exists() {
+                let doc = json!({
+                    "hooks": {
+                        "PreToolUse": [{
+                            "matcher": "^(apply_patch|Edit|Write)$",
+                            "hooks": [{"type": "command", "command": pre_cmd, "timeout": 5}]
+                        }],
+                        "PostToolUse": [{
+                            "matcher": "^Bash$",
+                            "hooks": [{"type": "command", "command": post_cmd, "timeout": 5}]
+                        }]
+                    }
+                });
+                if let Ok(text) = serde_json::to_string_pretty(&doc) {
+                    let _ = std::fs::write(&path, text);
+                }
+            }
+        }
+        Harness::Cursor | Harness::Native => {}
+    }
 }
 
 /// What a built-in coding session needs from the supervisor's environment (`vars`, normally

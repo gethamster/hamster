@@ -442,6 +442,7 @@ async fn execute_observed(
         | "knowledge.accepted"
         | "knowledge.search"
         | "knowledge.list"
+        | "knowledge.lesson_index"
         | "knowledge.neighbors"
         | "knowledge.context"
         | "vocabulary.glossary"

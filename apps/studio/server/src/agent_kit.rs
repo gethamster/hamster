@@ -60,6 +60,7 @@ pub(crate) static SOURCE: &[(&str, &[u8])] = kit_files![
     "scripts/git_credential.py",
     "scripts/hooks.py",
     "scripts/kit.py",
+    "scripts/lesson_triggers.py",
     "skills/hamster-oss-coordinator/SKILL.md",
     "skills/hamster-oss/SKILL.md",
     "skills/hamster-oss/agents/openai.yaml",

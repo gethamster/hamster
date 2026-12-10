@@ -1577,21 +1577,58 @@ def record_evidence(root, event):
         pass
 
 
+def _lesson_triggers():
+    """Loads sibling `lesson_triggers.py` lazily so quiet hook exits pay no import cost."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import lesson_triggers  # noqa: PLC0415
+        return lesson_triggers
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _needs_lesson_post(payload):
+    """True when PostToolUse may cache `lesson-index` or match a shell command."""
+    call = payload.get("toolCall")
+    if isinstance(call, dict):
+        name = str(call.get("name") or "")
+        given = call.get("args") if isinstance(call.get("args"), dict) else {}
+        if name == "call_mcp_tool":
+            name = str(given.get("ToolName") or "")
+            given = given.get("Arguments") if isinstance(given.get("Arguments"), dict) else {}
+    else:
+        name = str(payload.get("tool_name") or "")
+        given = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    path = given.get("path")
+    if isinstance(path, str) and "lesson-index" in path:
+        return True
+    return bool(given.get("command") or given.get("cmd") or given.get("CommandLine"))
+
+
 def post_context(client, root, home, now, payload, project_hook=False):
-    """After a tool call: record what the session shared on the thread, or nudge it once
-    to share progress. Returns the context for the agent, or None."""
+    """After a tool call: record what the session shared on the thread, match failing
+    commands against the cached lesson trigger index, or nudge it once to share progress.
+    Returns the context for the agent, or None."""
+    triggers = _lesson_triggers()
+    if triggers is not None and triggers.cache_index_from_tool(root, payload):
+        return None
     event = tool_event(payload) or ("idle", [])
     record_evidence(root, event)
     asked = raise_nudge(client, root, home, payload, event, project_hook)
     if asked:
         return asked
+    lesson_hit = None
+    on, _, _ = switched_on(root, home, project_hook)
+    if (triggers is not None and on
+            and not (project_hook and client in installed_clients(home))):
+        lesson_hit = triggers.match_command(root, payload)
     work, thread = thread_work(client, root, home, project_hook)
     if event[0] == "posted" and work is not None:
         relay = relay_nudge(root, event[1], event[3], event[2])
         if relay:
             return relay
     if not work or not thread:
-        return None
+        return lesson_hit
     record_help(work, thread, event)
     if event[0] == "posted" and is_revision(event[1]) and not refused(event[2]):
         # A revision of a document is this work's proposal, as a new proposal is.
@@ -1620,7 +1657,8 @@ def post_context(client, root, home, now, payload, project_hook=False):
     if event[0] == "commit":
         line, state = commit_nudge(root, work, thread, now, state)
         design, state = design_nudge(root, work, thread, state)
-        line = " ".join(part for part in (line, design) if part) or None
+        commit_lessons = triggers.match_commit(root) if triggers is not None else None
+        line = "\n\n".join(part for part in (line, design, commit_lessons) if part) or None
     if not line and event[1]:
         line, state = media_nudge(root, work, thread, now, state, event[1],
                                   Path(payload.get("cwd") or workspace_of(payload) or root))
@@ -1634,7 +1672,9 @@ def post_context(client, root, home, now, payload, project_hook=False):
             pass
         if not is_yes(work["fields"].get("joined")):
             line = join_line(root, current_branch(root), thread, home) + " " + line
-    return line
+    if lesson_hit and line:
+        return lesson_hit + "\n\n" + line
+    return lesson_hit or line
 
 
 def marker_age_minutes(folder, now):
@@ -1902,8 +1942,10 @@ def stop_reasons(client, root, home, now, project_hook=False):
         )
         reasons.append((
             "unsaved-lessons:" + digest(unsaved),
-            f"{len(unsaved)} lesson(s) are not saved yet: check for duplicates and "
-            f"publish each as its own note{onto}, or drop the ones that turned out wrong.",
+            f"{len(unsaved)} lesson candidate(s) are still unsaved: drop any that are "
+            "laptop-specific, already fixed on this branch, or one-off verification steps "
+            "(move personal machine quirks to private memory instead). Publish only those "
+            f"that pass the 4-part team bar{onto}, revising an existing lesson when one covers it.",
         ))
     missing_build = missing_web_build(work, names)
     if missing_build:
@@ -2172,15 +2214,31 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
         payload = {}
     if args.event == "pre-inv":
         return pop_pending_nudge(payload, args.client)
-    if args.event == "post" and tool_event(payload) is None and not idle_due(
-            payload.get("cwd") or workspace_of(payload) or os.getcwd(), now):
+    if (args.event == "post" and tool_event(payload) is None
+            and not _needs_lesson_post(payload)
+            and not idle_due(
+                payload.get("cwd") or workspace_of(payload) or os.getcwd(), now)):
         return None  # most tool calls: decided without git or files
     root = repo_root(payload.get("cwd") or workspace_of(payload) or os.getcwd())
     if root is None:
         return None
     if args.event == "pre":
         reason = edit_gate(args.client, root, home, payload, args.project_hook)
-        return pre_output(args.client, reason) if reason else None
+        if reason:
+            return pre_output(args.client, reason)
+        on, _, _ = switched_on(root, home, args.project_hook)
+        if on and not (args.project_hook and args.client in installed_clients(home)):
+            triggers = _lesson_triggers()
+            hit = triggers.match_edit(root, edited_paths(payload, args.client)) if triggers else None
+            if hit:
+                if args.client == "cursor":
+                    return {"additional_context": hit}
+                if args.client == "antigravity":
+                    stage_pending_nudge(root, payload, hit, now)
+                    return {}
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                               "additionalContext": hit}}
+        return None
     if args.event == "start":
         context = start_context(args.client, root, home, now, args.project_hook, fetch)
         if context is None:
