@@ -28,6 +28,13 @@ let firstRunStatus = {
   hostedCoding: true,
 };
 
+const longConversationEvents = Array.from({ length: 24 }, (_, i) => {
+  const at = new Date(Date.UTC(2026, 11, 10, 12, i)).toISOString();
+  return i % 2 === 0
+    ? { type: 'message.received', meta: { id: `m-${i}`, at }, data: { sequence: i + 1, turnId: `t-${i}`, message: `User turn ${i / 2 + 1}: checking long conversation scroll behavior before reopening setup.` } }
+    : { type: 'message.completed', meta: { id: `m-${i}`, at }, data: { sequence: i + 1, turnId: `t-${i - 1}`, stepIndex: 0, message: `Chief reply ${(i + 1) / 2}: here is a multi-line response so the conversation overflows the viewport and scrolls down to the latest message at the bottom.` } };
+});
+
 const sockets = new Set();
 const json = (res, body, status = 200) => {
   res.statusCode = status;
@@ -58,7 +65,12 @@ const server = await createServer({
           return json(res, { installed: false, linked: false });
         }
         if (path === '/api/v1/threads') return json(res, []);
-        if (path === '/api/v1/conversations' && req.method === 'GET') return json(res, []);
+        if (path === '/api/v1/conversations' && req.method === 'GET') {
+          return json(res, [{ id: 'conv-long', orgId: 'org-1', projectId: 'proj-1', scope: 'personal', title: 'Long chat', waiting: 0 }]);
+        }
+        if (path === '/api/v1/conversations/conv-long' && req.method === 'GET') {
+          return json(res, { id: 'conv-long', orgId: 'org-1', projectId: 'proj-1', scope: 'personal', title: 'Long chat', agentSessionId: null, events: longConversationEvents, pendingMessages: [] });
+        }
         if (path === '/api/v1/intelligence/presentation') return json(res, { inputs: [], records: [] });
         if (path.endsWith('/outbound-connections')) return json(res, { requests: [] });
         if (path.endsWith('/ended-questions')) return json(res, { questions: [] });
@@ -174,6 +186,55 @@ try {
     assert.equal(await page.getByTestId('first-run-guide').count(), 0);
     assert.equal(await finishSetup.count(), 0);
 
+    await context.close();
+  }
+
+  if (!before) {
+    // 5. Inside a long scrolled conversation, clicking Finish setup in the PageHeader
+    // disables followLatest and scrolls the reopened guide into view at the top.
+    firstRunStatus = {
+      sourceConnected: false,
+      ourGitAvailable: false,
+      ourGitCreationAvailable: false,
+      localAgentConnected: false,
+      codingSubscription: false,
+      hostedCoding: true,
+    };
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    page.on('pageerror', error => errors.push(`scrolled-conv: ${error.message}`));
+    await page.addInitScript(() => {
+      sessionStorage.setItem('studio:first-run:max:org-1:hidden', 'yes');
+    });
+    await page.goto(`${server.resolvedUrls.local[0]}#system&conversation=conv-long`);
+    await page.getByText('Chief reply 12:').waitFor();
+    const messagesEl = page.locator('section[aria-label="Chief conversation"] .messages');
+    await page.waitForFunction(() => {
+      const el = document.querySelector('section[aria-label="Chief conversation"] .messages');
+      return !!el && el.scrollHeight > el.clientHeight + 100 && el.scrollTop > 100;
+    });
+
+    const headerFinish = page.getByRole('button', { name: 'Finish setup' });
+    await headerFinish.waitFor();
+    await headerFinish.click();
+
+    const guide = page.getByTestId('first-run-guide');
+    await guide.waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const scrollTop = await messagesEl.evaluate(el => el.scrollTop);
+    assert.equal(scrollTop, 0, 'Reopening setup from a scrolled conversation scrolls to the top');
+    const [containerBox, guideBox] = await Promise.all([messagesEl.boundingBox(), guide.boundingBox()]);
+    assert.ok(containerBox && guideBox, 'Container and reopened guide have layout boxes');
+    assert.ok(
+      guideBox.y >= containerBox.y - 1 && guideBox.y < containerBox.y + containerBox.height,
+      `Reopened guide is visible in view (guide.y=${guideBox.y}, container=${containerBox.y}..${containerBox.y + containerBox.height})`,
+    );
+    assert.equal(
+      await page.getByRole('button', { name: 'Collapse setup guide' }).getAttribute('aria-expanded'),
+      'true',
+      'Reopened guide in scrolled conversation starts expanded',
+    );
     await context.close();
   }
   assert.deepEqual(errors, []);

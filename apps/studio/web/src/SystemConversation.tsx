@@ -63,11 +63,6 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
     setGuideHidden(true);
     setGuideReopened(false);
   };
-  const reopenGuide = () => {
-    try { sessionStorage.removeItem(guideHiddenKey); } catch { /* Reopen for this mounted visit. */ }
-    setGuideReopened(true);
-    setGuideHidden(false);
-  };
   const setupUnfinished = Boolean(firstRun && connectData && !(firstRun.localAgentConnected && (firstRun.hostedCoding || firstRun.codingSubscription)) && !connectData?.browserOnlyOrgIds?.includes(orgId));
   const showGuide = active && !guideHidden && setupUnfinished;
   const showReopenGuide = active && guideHidden && setupUnfinished;
@@ -157,6 +152,16 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const awaitingDelivery=useRef<PendingMessage|undefined>(undefined);
   const followLatest=useRef(true);
   const lastScrollTop=useRef(0);
+  const reopenGuide = () => {
+    try { sessionStorage.removeItem(guideHiddenKey); } catch { /* Reopen for this mounted visit. */ }
+    followLatest.current = false;
+    if (container.current) {
+      container.current.scrollTop = 0;
+      lastScrollTop.current = 0;
+    }
+    setGuideReopened(true);
+    setGuideHidden(false);
+  };
   const messageWindow=useVirtualWindow({
     count:messages.length,
     threshold:50,
@@ -546,6 +551,12 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
       window.removeEventListener("online",resume);
     };
   },[active,conversationId,routeConversationId]);
+  useEffect(()=>{
+    if(!active||!showGuide||!guideReopened)return;
+    followLatest.current=false;
+    const el=container.current;
+    if(el){el.scrollTop=0;lastScrollTop.current=0;}
+  },[active,showGuide,guideReopened]);
   useEffect(()=>{
     const el=container.current;if(!active||!el)return;
     // Setup is read from the top. Expanding a step must not follow the bottom
