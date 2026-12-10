@@ -129,7 +129,22 @@ impl Owner {
         record: &Record,
         work: &Value,
     ) -> Result<String> {
-        let authority = record.authority.clone().context("thread authority")?;
+        let mut authority = record.authority.clone().context("thread authority")?;
+        // A saved uncreated record can carry a size from another runtime or an earlier
+        // host configuration (Foundry, Dec 2026: a Docker replacement inherited the
+        // project's Large size from the Standard runtime). Clamp to the sizes this
+        // runtime actually declares before placing so the sandbox wakes without manual
+        // state edits.
+        let size = self.placed_size(authority.runtime, authority.size);
+        if authority.size != size {
+            authority.size = size;
+            self.store.update(thread, |mut r| {
+                if let Some(saved) = r.authority.as_mut() {
+                    saved.size = size;
+                }
+                r
+            })?;
+        }
         // Coding sessions bill the member who started the thread (ADR 0006).
         // Studio records whether the member saved a subscription; access and
         // Studio authorize attaching it to this actor's thread only.
@@ -180,6 +195,25 @@ impl Owner {
         Ok(sandbox.id)
     }
 
+    /// The size this host may place for `runtime`. A runtime whose sizes the operator
+    /// did not declare (such as a standalone host's Kata Docker runtime, which already
+    /// runs on the host's whole VM profile) always places the base `Standard` template;
+    /// otherwise sandbox access refuses `<template>-<size>` as differing from the
+    /// operator-pinned template and policy.
+    pub(super) fn placed_size(
+        &self,
+        runtime: crate::openshell::runtime::Runtime,
+        size: delivery::size::Size,
+    ) -> delivery::size::Size {
+        if self.config.step_up_runtimes.contains(&runtime)
+            && self.config.thread_sizes.contains(&size)
+        {
+            size
+        } else {
+            delivery::size::Size::Standard
+        }
+    }
+
     /// Where a thread's new sandbox goes (Settings > Delivery): on the Docker runtime from
     /// the start when its project has Docker always on and this host has both runtimes,
     /// and at the project's default size on a runtime whose sizes the operator declared.
@@ -194,11 +228,7 @@ impl Owner {
             self.config.runtime()
         };
         let mut authority = thread_authority(env, runtime)?;
-        if self.config.step_up_runtimes.contains(&runtime)
-            && self.config.thread_sizes.contains(&delivery.size)
-        {
-            authority.size = delivery.size;
-        }
+        authority.size = self.placed_size(runtime, delivery.size);
         Ok(authority)
     }
 
@@ -225,16 +255,15 @@ impl Owner {
         if docker {
             authority.runtime = Runtime::Docker;
         }
+        authority.size = self.placed_size(authority.runtime, authority.size);
         let size = if authority.runtime == before.runtime || docker {
             before.size
         } else {
             authority.size
         };
-        if size > authority.size
-            && self.config.step_up_runtimes.contains(&authority.runtime)
-            && self.config.thread_sizes.contains(&size)
-        {
-            authority.size = size;
+        let candidate = self.placed_size(authority.runtime, size);
+        if candidate > authority.size {
+            authority.size = candidate;
         }
         Ok(authority)
     }
