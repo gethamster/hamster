@@ -523,6 +523,9 @@ test("Chief's latest card result places the one inline card, in its reply or aft
   const readiness=result("source_readiness",{projectId:"proj-1",provider:"github",githubConnected:false,sourceReady:false,ourGitCreationAvailable:true});
   const beforeReply=projectAgentConversation([readiness]);
   assert.deepEqual(beforeReply.inlineCard,{kind:"github",projectId:"proj-1",provider:"github",sourceReady:false,ourGitCreationAvailable:true,assistantId:undefined,precedingId:null,revision:1});
+  // When ourGitCreationAvailable rides on `card` instead of top-level output, the card still reads it.
+  const cardScoped=result("source_readiness",{projectId:"proj-1",provider:"github",sourceReady:false,card:{kind:"github",projectId:"proj-1",ourGitCreationAvailable:true}});
+  assert.equal(projectAgentConversation([cardScoped]).inlineCard?.ourGitCreationAvailable,true);
   const listed=result("source_repositories_list",{projectId:"proj-1",provider:"github",card:{kind:"github",projectId:"proj-2"}});
   const afterReply=projectAgentConversation([readiness,listed,reply("Use the GitHub card below.")]);
   assert.equal(afterReply.inlineCard?.assistantId,afterReply.messages[0].id);
