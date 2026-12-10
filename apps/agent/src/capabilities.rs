@@ -737,7 +737,7 @@ fn native_tool_definitions(
             "source_readiness",
             "source.readiness",
             Connections,
-            "Read whether the project's code is connected: its provider, whether GitHub is connected, whether the member's GitHub account is linked, the chosen repositories and what is still missing. nextStep says what to tell the person. Call it when the person asks to connect code or GitHub, install the GitHub app, choose repositories or start a new repository. In Hamster's web app a GitHub card under your reply shows the live state and does each step in the chat."
+            "Read whether the project's code is connected: its provider, whether GitHub is connected, whether the member's GitHub account is linked, the chosen repositories and what is still missing. nextStep says what to tell the person so your reply matches what the card under it actually shows (Built-in Git status on a Built-in Git project, or GitHub connection and repository steps on a GitHub project). Call it when the person asks to connect code or GitHub, install the GitHub app, choose repositories or start a new repository. Never mention internal field names from the result."
         );
         tool!(
             SourceProjectQuery,
@@ -758,7 +758,7 @@ fn native_tool_definitions(
             "source_repositories_new",
             "source.repositories.new",
             Connections,
-            "Start a new GitHub repository for the project when the person asks for one. Nothing is created by this call: it answers GitHub's new-repository page for each connected account, with the name filled in when the person gave one, and the GitHub card under your reply opens it; after the person creates the repository there, the card shows it ready to choose. Needs the member's own right to choose the project's repositories, in a conversation only they read."
+            "Start a new GitHub repository for the project when the person asks for one. Nothing is created by this call: on a GitHub project with a connected account, it returns GitHub's new-repository page with the name filled in when given and the Source card under your reply opens it so the repository is ready to choose once created. On a Built-in Git project or when GitHub is not connected yet, follow nextStep and share any returned createUrl directly rather than promising a GitHub card or actions the card does not show. Never mention internal field names from the result. Needs the member's own right to choose the project's repositories, in a conversation only they read."
         );
         tool!(
             SourceChangesList,
