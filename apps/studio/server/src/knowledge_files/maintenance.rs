@@ -1,6 +1,7 @@
 //! Project-authorized maintenance of published guidance. A quiet project still gets
 //! a rotating review. Writes and searches never call a model on the request path.
 mod clauses;
+mod quiet;
 use super::{
     graph::Node,
     okf::{self, Status},
@@ -17,14 +18,7 @@ pub(super) const ACTOR: Uuid = Uuid::from_u128(0x5b5f0000_0000_4000_8000_0000000
 const SEEDS: usize = 24;
 const MAX_COMPARISON_BYTES: usize = 16_000;
 
-pub async fn run(state: AppState) {
-    loop {
-        if let Err(error) = tick(&state).await {
-            tracing::warn!(%error, "Project knowledge review deferred");
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-    }
-}
+pub(crate) use quiet::run;
 
 /// Only documents inheriting the project's audience throughout their ancestry may
 /// participate. A narrower or separately shared document belongs to its own audience.
@@ -225,6 +219,9 @@ fn fingerprint(a: &Node, b: &Node) -> String {
 }
 
 pub(super) async fn tick(state: &AppState) -> AppResult<()> {
+    if quiet::busy(&state.pool).await? {
+        return Ok(());
+    }
     // Reserve the window before doing I/O. A crash costs one window, never an
     // unbounded retry loop or two replicas spending the same project's budget.
     let row = sqlx::query(
@@ -242,6 +239,17 @@ pub(super) async fn tick(state: &AppState) -> AppResult<()> {
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         .execute(&mut *tx)
         .await?;
+    let owner: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended('studio.knowledge-maintenance',0))",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !owner {
+        sqlx::query("UPDATE knowledge_maintenance_projects SET next_review=now()+interval '1 minute' WHERE project_id=$1 AND next_review=$2")
+            .bind(project).bind(window).execute(&mut *tx).await?;
+        tx.commit().await?;
+        return Ok(());
+    }
     let grant=sqlx::query("SELECT g.granted_by,g.comparisons,g.cursor_id,g.last_review,r.org_id FROM knowledge_maintenance_projects g JOIN resources r ON r.id=g.project_id JOIN projects p ON p.id=g.project_id WHERE p.archived_at IS NULL AND g.project_id=$1 AND g.enabled AND g.next_review=$2 FOR UPDATE OF g")
         .bind(project).bind(window).fetch_optional(&mut *tx).await?;
     let Some(grant) = grant else { return Ok(()) };
@@ -450,6 +458,14 @@ pub(super) async fn tick(state: &AppState) -> AppResult<()> {
             break;
         }
     }
+    if !updates.is_empty() && quiet::busy(&state.pool).await? {
+        // Retry mechanical work in the next quiet window. A model comparison has
+        // already spent this window's budget, even when publication yields to traffic.
+        sqlx::query("UPDATE knowledge_maintenance_projects SET next_review=CASE WHEN $2::bigint=0 THEN now()+interval '1 minute' ELSE next_review END, model_calls=model_calls+$2 WHERE project_id=$1")
+            .bind(project).bind(model_calls).execute(&mut *tx).await?;
+        tx.commit().await?;
+        return Ok(());
+    }
     let result = if updates.is_empty() {
         None
     } else {
@@ -481,6 +497,14 @@ pub(super) async fn tick(state: &AppState) -> AppResult<()> {
     sqlx::query("UPDATE knowledge_maintenance_projects SET cursor_id=$2,last_review=now(),model_calls=model_calls+$3 WHERE project_id=$1")
         .bind(project).bind(next).bind(model_calls).execute(&mut *tx).await?;
     tx.commit().await?;
+    if let Some(revision) = result {
+        let storage = Storage::configured()?;
+        if let Err(error) =
+            retrieval::published_graph(state, project, Some(revision), &storage).await
+        {
+            tracing::warn!(%project, %revision, %error, "Search index for committed knowledge repair awaits warmup");
+        }
+    }
     Ok(())
 }
 

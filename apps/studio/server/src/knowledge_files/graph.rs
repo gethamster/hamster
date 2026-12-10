@@ -11,6 +11,7 @@ pub struct Node {
     pub path: String,
     pub content: String,
     pub concept: Option<Concept>,
+    pub(super) object: Option<super::ObjectRef>,
     terms: HashMap<String, f64>,
     length: f64,
 }
@@ -101,63 +102,81 @@ fn without_list_marker(line: &str) -> &str {
         .map_or(line, str::trim_start)
 }
 
+impl Node {
+    pub(super) fn index(
+        id: Uuid,
+        path: String,
+        content: String,
+        object: Option<super::ObjectRef>,
+    ) -> Self {
+        // An older kit lesson note reads as a lesson (`okf::effective_kind`).
+        let concept = okf::parse(&content).ok().map(|mut c| {
+            c.kind = okf::effective_kind(&path, &c.kind);
+            c
+        });
+        let mut terms: HashMap<String, f64> = HashMap::new();
+        let mut length = 0.0;
+        let mut add = |text: &str, weight: f64| {
+            for t in tokens(text) {
+                *terms.entry(t).or_default() += weight;
+                length += 1.0;
+            }
+        };
+        add(&path.replace(['/', '-', '_'], " "), 1.0);
+        if let Some(c) = &concept {
+            add(&c.title, 3.0);
+            add(&c.kind, 1.0);
+            add(&c.applies_to.join(" "), 3.0);
+            add(c.rationale.as_deref().unwrap_or(""), 1.0);
+            add(&c.body, 1.0);
+            // A term is found by any name it answers to as readily as by its title.
+            if let Some(term) = &c.term {
+                for name in term
+                    .aliases
+                    .iter()
+                    .chain(term.avoid.iter().map(|a| &a.name))
+                {
+                    add(name, 3.0);
+                }
+                add(&term.definition, 1.0);
+            }
+        } else {
+            add(&content, 1.0);
+        }
+        Self {
+            id,
+            path,
+            content,
+            concept,
+            object,
+            terms,
+            length,
+        }
+    }
+}
+
 impl Graph {
     pub fn build(revision: Uuid, files: Vec<(Uuid, String, String)>) -> Self {
+        Self::from_nodes(revision, files.into_iter().map(|(id, path, content)| {
+            Arc::new(Node::index(id, path, content, None))
+        }))
+    }
+
+    /// Links and ranking statistics describe this entire revision even when some
+    /// immutable documents were already indexed for its parent.
+    pub(super) fn from_nodes(revision: Uuid, indexed: impl IntoIterator<Item = Arc<Node>>) -> Self {
         let mut nodes = BTreeMap::new();
         let mut by_path = HashMap::new();
         let mut document_frequency: HashMap<String, usize> = HashMap::new();
         let mut total = 0.0;
-        for (id, path, content) in files {
-            // An older kit lesson note reads as a lesson (`okf::effective_kind`).
-            let concept = okf::parse(&content).ok().map(|mut c| {
-                c.kind = okf::effective_kind(&path, &c.kind);
-                c
-            });
-            let mut terms: HashMap<String, f64> = HashMap::new();
-            let mut length = 0.0;
-            let mut add = |text: &str, weight: f64| {
-                for t in tokens(text) {
-                    *terms.entry(t).or_default() += weight;
-                    length += 1.0;
-                }
-            };
-            add(&path.replace(['/', '-', '_'], " "), 1.0);
-            if let Some(c) = &concept {
-                add(&c.title, 3.0);
-                add(&c.kind, 1.0);
-                add(&c.applies_to.join(" "), 3.0);
-                add(c.rationale.as_deref().unwrap_or(""), 1.0);
-                add(&c.body, 1.0);
-                // A term is found by any name it answers to as readily as by its title.
-                if let Some(term) = &c.term {
-                    for name in term
-                        .aliases
-                        .iter()
-                        .chain(term.avoid.iter().map(|a| &a.name))
-                    {
-                        add(name, 3.0);
-                    }
-                    add(&term.definition, 1.0);
-                }
-            } else {
-                add(&content, 1.0);
-            }
-            for t in terms.keys() {
+        for node in indexed {
+            let id = node.id;
+            for t in node.terms.keys() {
                 *document_frequency.entry(t.clone()).or_default() += 1;
             }
-            total += length;
-            by_path.insert(path.clone(), id);
-            nodes.insert(
-                id,
-                Arc::new(Node {
-                    id,
-                    path,
-                    content,
-                    concept,
-                    terms,
-                    length,
-                }),
-            );
+            by_path.insert(node.path.clone(), id);
+            total += node.length;
+            nodes.insert(id, node);
         }
         let mut edges = Vec::new();
         let mut dangling = Vec::new();
