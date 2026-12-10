@@ -76,7 +76,7 @@ export function KnowledgeVersions({ view, projectId, initial }: {
                   {status.label !== "Reference" && <span className="ml-auto text-xs font-normal text-muted-foreground">{status.label}</span>}
                 </span>
                 <span className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                  <span className="wrap-anywhere">{item.actor}</span>
+                  <span className="wrap-anywhere">{item.maintenance ? "Knowledge dreaming" : item.actor}</span>
                   <time dateTime={item.at}>{new Date(item.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
                 </span>
                 {item.reason && <span className="text-xs wrap-anywhere">{item.reason}</span>}
