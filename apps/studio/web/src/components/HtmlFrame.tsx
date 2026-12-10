@@ -73,7 +73,8 @@ export function HtmlFrame({ src, title, className, onExpand }: {
         if (leftItsPage(loads.current)) setStopped(true);
       }} />}
     {!stopped && <div className="html-frame-expand absolute top-3 right-3 z-10 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 pointer-coarse:opacity-100">
-      <Button type="button" variant="floating" size="icon-sm"
+      <Button type="button" variant="secondary" size="icon-sm"
+        className="bg-secondary/90 text-foreground shadow-xs backdrop-blur-xs"
         aria-label={`Expand ${title}`} title="Expand" onClick={expand}>
         <Maximize2 size={14} aria-hidden="true" />
       </Button>
