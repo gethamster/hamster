@@ -23,13 +23,14 @@ try {
   await page.route('**/resources/*/access', route => reply(route, { resource: { ...project, kind: 'project', private: false },
     effectiveActions: ['read', 'manage_access', 'approve', 'edit'], grants: [], canChangeInheritance: false }));
   const api = `**/api/v1/projects/${project.id}/knowledge`;
+  let budgetWrites = 0;
   await page.route(`${api}/maintenance?*`, route => {
     const params = new URL(route.request().url()).searchParams;
     if (params.get('permissionOnly') === 'true') {
       permissions++;
       if (route.request().method() === 'PUT') {
         const input = route.request().postDataJSON();
-        assert.equal(input.comparisons, 7);
+        assert.equal(input.comparisons, status.comparisons, 'Turning dreaming on or off keeps the stored budget');
         status.enabled = input.enabled;
       }
       return reply(route, status);
@@ -39,18 +40,43 @@ try {
     repairReads++;
     return reply(route, { canChange: true, repairs: [repair] });
   });
+  // Changing the budget saves the chosen number.
+  await page.route(new RegExp(`/api/v1/projects/${project.id}/knowledge/maintenance$`), route => {
+    assert.equal(route.request().method(), 'PUT');
+    const input = route.request().postDataJSON();
+    budgetWrites++;
+    status.comparisons = input.comparisons;
+    status.enabled = input.enabled;
+    return reply(route, { ...status, compared: 0, repaired: 0, repairs: [] });
+  });
   await page.route(`${api}/maintenance/repair/undo`, route => { repair.undone = true; return reply(route, { revision: prior }); });
   const root = server.resolvedUrls.local[0];
   const switcher = page.getByRole('switch', { name: 'Knowledge dreaming' });
-  const openAccess = suffix => page.goto(`${root}tests/source-branches.html?projectId=${project.id}#settings/projects/${project.id}/${suffix}`);
-  await openAccess('access');
+  const budget = page.getByRole('combobox', { name: 'Comparisons per review' });
+  const openSettings = suffix => page.goto(`${root}tests/source-branches.html?projectId=${project.id}#settings/projects/${project.id}/${suffix}`);
+  // Project Access no longer carries the switch, nor reads it.
+  await openSettings('access');
+  await page.getByRole('heading', { name: 'Access', exact: true }).waitFor();
+  assert.equal(await switcher.count(), 0);
+  assert.equal(permissions, 0, 'Project Access makes no knowledge dreaming request');
+  // Settings > Project > Knowledge holds it, with its budget.
+  await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Knowledge', exact: true }).click();
+  await page.waitForURL(new RegExp(`#settings/projects/${project.id}/knowledge$`));
+  await page.getByRole('heading', { name: 'Knowledge', exact: true }).waitFor();
   await switcher.waitFor();
   assert.equal(await switcher.isChecked(), false);
+  assert.equal(await budget.count(), 0, 'The budget shows only while dreaming is on');
   await switcher.click();
   await page.getByRole('switch', { name: 'Knowledge dreaming', checked: true }).waitFor();
   assert.ok(status.enabled);
-  assert.equal(await page.getByRole('button', { name: 'Knowledge', exact: true }).count(), 0);
-  assert.equal(await page.getByRole('combobox', { name: 'Comparisons per review' }).count(), 0);
+  await budget.waitFor();
+  assert.equal(await budget.textContent(), '7', 'The stored budget is kept');
+  await budget.click();
+  await page.getByRole('option', { name: '4', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="Comparisons per review"]')?.textContent === '4');
+  assert.equal(budgetWrites, 1);
+  assert.equal(status.comparisons, 4);
+  assert.ok(status.enabled);
   assert.equal(repairReads, 0);
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 850 });
@@ -60,13 +86,17 @@ try {
       if (process.env.KNOWLEDGE_REPAIR_SCREENSHOT) await page.screenshot({ path: `${process.env.KNOWLEDGE_REPAIR_SCREENSHOT}-${width}-${mode}.png`, animations: 'disabled' });
     }
   }
+  await page.setViewportSize({ width: 1280, height: 850 });
+  // An old Knowledge bookmark opens the Knowledge page with the stored state.
   await page.goto('about:blank');
-  await openAccess('knowledge');
+  await openSettings('knowledge');
+  await page.getByRole('heading', { name: 'Knowledge', exact: true }).waitFor();
   await switcher.waitFor();
   assert.ok(await switcher.isChecked());
   await switcher.click();
   await page.getByRole('switch', { name: 'Knowledge dreaming', checked: false }).waitFor();
   assert.equal(status.enabled, false);
+  assert.equal(status.comparisons, 4, 'Turning dreaming off keeps the budget');
   const permissionCount = permissions;
   const doc = { id: file, revision, title: 'Lesson selection', type: 'decision', standing: 'accepted', path: 'decisions/selection.md', content: 'Every qualifying lesson is served.' };
   const history = [{ revision, maintenance: true, path: doc.path, actor: 'Knowledge maintenance', at: '2026-12-09T10:00:00Z' },
@@ -75,7 +105,6 @@ try {
   await page.route(`${api}/documents**`, route => reply(route, new URL(route.request().url()).pathname.endsWith(file)
     ? { revision, head: revision, document: doc, history, receipts: [], links: { outgoing: [], backlinks: [], unresolved: [] }, historyComplete: true }
     : { revision, documents: [doc], types: ['decision'], total: 1, nextOffset: null }));
-  await page.setViewportSize({ width: 1280, height: 850 });
   await page.evaluate(async () => (await import('/src/appearance.mjs')).setAppearance('light', window, document));
   await page.goto(`${root}tests/knowledge.html#knowledge&project=${project.id}&doc=${file}`);
   const versions = page.getByRole('button', { name: 'Versions', exact: true });
