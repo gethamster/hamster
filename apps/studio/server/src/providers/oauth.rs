@@ -197,17 +197,30 @@ async fn start(
     Ok(routes::response(open(state, user, request).await?))
 }
 
+/// Each coding subscription: its name in `update providers/subscription`, its library and what
+/// people call it.
+const SUBSCRIPTIONS: [(&str, &str, &str); 3] = [
+    ("claude", "claude-code", "Claude"),
+    ("codex", "codex", "Codex"),
+    ("cursor", "cursor", "Cursor"),
+];
+
+/// The coding subscription named by its name or its library, as (name, library, what people call it).
+pub(crate) fn subscription(which: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    let which = which.trim();
+    SUBSCRIPTIONS
+        .into_iter()
+        .find(|(name, library, _)| which == *name || which == *library)
+}
+
 /// Starts Claude, Codex or Cursor sign-in for the member an agent grant already authenticated.
 pub(crate) async fn start_for_member(
     state: &AppState,
     actor: Uuid,
     which: &str,
 ) -> AppResult<Value> {
-    let (library_id, name) = match which.trim() {
-        "claude" | "claude-code" => ("claude-code", "Claude"),
-        "codex" => ("codex", "Codex"),
-        "cursor" => ("cursor", "Cursor"),
-        _ => return Err(AppError::Invalid("Choose Claude, Codex, or Cursor.".into())),
+    let Some((_, library_id, name)) = subscription(which) else {
+        return Err(AppError::Invalid("Choose Claude, Codex, or Cursor.".into()));
     };
     open(
         state.clone(),
