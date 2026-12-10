@@ -863,13 +863,27 @@ impl SystemMcp {
                     || models::OPERATIONS.contains(&call.operation())
                     || source_export::OPERATIONS.contains(&call.operation()) =>
             {
-                tools::outcome_recorded(
+                let result = tools::outcome_recorded(
                     &self.state.pool,
                     &access.grant,
                     &call,
                     self.setup(&call, access).await?,
                 )
-                .await
+                .await;
+                let service = match call.operation() {
+                    setup::GITHUB_CONNECT => Some("github"),
+                    setup::GITHUB_LINK => Some("github-account"),
+                    setup::SUBSCRIPTION_START => call.arguments["body"].as_str(),
+                    _ => None,
+                };
+                match service {
+                    Some(service)
+                        if result["isError"] == false && self.mcp_apps(context).await.is_some() =>
+                    {
+                        mcp_apps::sign_in_for_card(result, service)
+                    }
+                    _ => result,
+                }
             }
             Ok(tools::Resolved::Call(call)) => {
                 let outcome = self.perform(&call, access, context, None).await?;

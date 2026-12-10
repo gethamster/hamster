@@ -26,7 +26,7 @@ Which host a connection is comes from its OAuth client (`studio-identity` `agent
 `classify`): its redirects first (a host's own HTTPS callback pins it, `HOST_REDIRECTS`; a loopback callback never
 pins), then its configured provider, then its registered name (`registered_kind`).
 
-- **ChatGPT and Claude: the card.** Kinds in `CARD_KINDS` (`mcp_apps.rs`) get the seven card tools and the view
+- **ChatGPT and Claude: the card.** Kinds in `CARD_KINDS` (`mcp_apps.rs`) get the eight card tools and the view
   whether pinned or not, and pinning decides the rest: only a pinned host is `routed` (its model gets the routing
   instructions) and `decides` (its card may carry the person's own actions). The card renders in our iframe. The
   host draws its own chrome around it and passes its theme, style variables and fonts in `hostContext`, which
@@ -41,7 +41,7 @@ pins), then its configured provider, then its registered name (`registered_kind`
   or change, then the Studio link. A decision's card opens when the person asks (`events/settings.rs`
   `WATCH_INSTRUCTIONS`): it renders in a Work chat or a Chat; a card asked for in a dot was observed not to render,
   with every app. An event itself carries no images.
-- **Grok Bot and Codex: the card tools and the view, unpinned.** Both are in `CARD_KINDS`, so they get the seven
+- **Grok Bot and Codex: the card tools and the view, unpinned.** Both are in `CARD_KINDS`, so they get the eight
   card tools and the view like any card host; whether a card is drawn is the host's call. Codex registers by name and
   is never pinned (`registered_kind`); Grok Bot registers as Cursor, and over a loopback callback it is unpinned too.
   Unpinned hosts get no routing paragraph and no card actions (`decides`). Grok Bot's desktop app has an MCP Apps
@@ -163,7 +163,7 @@ Link to the flow files from docs and reviews; never copy their text, which goes 
 - A card acts in the connection's home project unless its call names another with `project` (`mcp_apps.rs`
   `PROJECT_ARGUMENT`). The result then carries the project, and `bridge.callTool` sends it back on every follow-up
   call (`../mcp-apps-cards.mjs` `cardProject`, `inProject`): a card never needs to pass it itself.
-- The seven card tools reach nothing the path tools don't: each is one path call under the connection's own grant
+- The eight card tools reach nothing the path tools don't: each is one path call under the connection's own grant
   (`mcp_apps.rs` module docs). They are drift to fold into paths: a new capability is a path route, never a card tool
   ([system-mcp-routes](../../../../../.agents/skills/system-mcp-routes/SKILL.md)). The person-only actions (`decide_proposal`, `ChangeAction`) have no path tool and
   are gated by `decides`.

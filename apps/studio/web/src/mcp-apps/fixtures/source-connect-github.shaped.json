@@ -1,0 +1,23 @@
+{
+  "structuredContent": {
+    "provider": "github",
+    "connected": false,
+    "ready": false,
+    "repositories": [],
+    "studioUrl": "https://foundry.tryhamster.dev/#settings/projects/1111/source",
+    "untrusted": [
+      "repositories"
+    ],
+    "connect": {
+      "service": "github",
+      "connected": false
+    }
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "source",
+      "title": "Source"
+    }
+  }
+}

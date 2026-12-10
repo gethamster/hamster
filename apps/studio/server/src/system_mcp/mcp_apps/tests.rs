@@ -64,7 +64,8 @@ fn card_tools_are_complete_and_explicit() {
             "capture",
             "show_thread",
             "get_guidance",
-            "show_message"
+            "show_message",
+            "show_source"
         ]
     );
     // Each says what it returns, then when to use it, then that card hosts show a card. The three
@@ -84,6 +85,7 @@ fn card_tools_are_complete_and_explicit() {
         "Returns a thread's status",
         "Returns the guidance a feature or change must follow",
         "Returns one message a teammate sent the person",
+        "Returns what the project's threads build with",
     ];
     let titles = [
         "Decisions",
@@ -93,6 +95,7 @@ fn card_tools_are_complete_and_explicit() {
         "Show threads",
         "Get guidance",
         "Open message",
+        "Show source",
     ];
     for (((card, tool), start), title) in Card::ALL
         .into_iter()
@@ -359,6 +362,13 @@ fn cards_translate_to_one_routed_operation() {
             "messages.get",
             json!({"messageId":document.to_string()}),
         ),
+        (Card::ShowSource, json!({}), "source.get", json!({})),
+        (
+            Card::ShowSource,
+            json!({"service":"claude"}),
+            "source.get",
+            json!({}),
+        ),
     ];
     for (card, arguments, operation, expected) in cases {
         let call = routed(&translated(card, arguments));
@@ -378,6 +388,7 @@ fn cards_translate_to_one_routed_operation() {
         (Card::ShowThread, json!({"thread_id":"x"})),
         (Card::GetGuidance, json!({})),
         (Card::ShowMessage, json!({"message_id":"x"})),
+        (Card::ShowSource, json!({"service":"gitlab"})),
     ] {
         let Err(refusal) = card.request(&arguments) else {
             panic!("{} accepted {arguments}", card.name());
@@ -532,6 +543,90 @@ fn card_of(card: Card, arguments: Value, content: Value) -> Value {
         translated(card, arguments).card(card, content, "https://studio.example", PROJECT, false);
     conforms(card, &result).unwrap_or_else(|error| panic!("{error} in {result}"));
     result
+}
+
+/// `show_source` draws the one service it was asked about from `read source`: GitHub by the
+/// project's connection, the person's own account by their authorization, and a subscription by
+/// theirs, which links their own settings. A read after connecting redraws the row as connected.
+#[test]
+fn the_source_card_says_whether_the_service_it_was_asked_about_is_connected() {
+    let read = json!({
+        "provider": "github", "githubConnected": true, "sourceReady": true,
+        "githubMemberAuthorized": false, "codingSubscription": true, "hostedCoding": false,
+        "repositories": [{"fullName":"acme/api","baseBranch":"main","provider":"github","repositoryId":"r-1"}],
+        "studioUrl": "https://studio.example/#settings/projects/p/source",
+    });
+    for (service, connected, page) in [
+        ("github", true, "source"),
+        ("github-account", false, "source"),
+        ("claude", true, "personal-inference"),
+    ] {
+        let card = card_of(Card::ShowSource, json!({"service":service}), read.clone());
+        let content = &card["structuredContent"];
+        assert_eq!(
+            content["connect"],
+            json!({"service":service,"connected":connected}),
+            "{service}"
+        );
+        assert!(
+            content["studioUrl"].as_str().unwrap().contains(page),
+            "{service}: {content}"
+        );
+        assert_eq!(card["_meta"][CARD_META]["kind"], "source");
+    }
+    let repositories = card_of(Card::ShowSource, json!({}), read);
+    assert!(repositories["structuredContent"].get("connect").is_none());
+    assert_eq!(
+        repositories["structuredContent"]["repositories"],
+        json!([{"fullName":"acme/api","baseBranch":"main","private":false}])
+    );
+}
+
+/// On a card host a started sign-in carries its links only in widget-only `_meta`, for the
+/// card's Connect button: the model gets none to write out, and is sent to `show_source`. A
+/// subscription keeps what finishes it from the chat: its attempt and code.
+#[test]
+fn a_sign_in_on_a_card_host_keeps_its_link_for_the_card() {
+    let github = sign_in_for_card(
+        tools::result(
+            json!({"installUrl":"https://github.com/apps/x/installations/new","redirectUrl":"https://studio.example/github/connect?state=s","expiresInMinutes":15,"userCode":"ABCD-1234","verificationUri":"https://github.com/login/device"}),
+            false,
+        ),
+        "github",
+    );
+    let text = github["content"][0]["text"].as_str().unwrap();
+    assert!(!text.contains("https://"), "{text}");
+    assert!(
+        github["structuredContent"]["signInGuidance"]
+            .as_str()
+            .unwrap()
+            .contains("show_source and service github")
+    );
+    assert_eq!(github["structuredContent"]["expiresInMinutes"], 15);
+    assert_eq!(
+        github["_meta"][SIGN_IN_META]["redirectUrl"],
+        "https://studio.example/github/connect?state=s"
+    );
+    assert_eq!(github["_meta"][SIGN_IN_META]["userCode"], "ABCD-1234");
+    assert_eq!(github["isError"], false);
+    let claude = sign_in_for_card(
+        tools::result(
+            json!({"attemptId":"a-1","authorizationUrl":"https://claude.ai/oauth/authorize","userCode":null,"codeEntry":true}),
+            false,
+        ),
+        "claude",
+    );
+    assert_eq!(claude["structuredContent"]["attemptId"], "a-1");
+    assert_eq!(claude["structuredContent"]["codeEntry"], true);
+    assert!(
+        claude["structuredContent"]
+            .get("authorizationUrl")
+            .is_none()
+    );
+    assert_eq!(
+        claude["_meta"][SIGN_IN_META]["authorizationUrl"],
+        "https://claude.ai/oauth/authorize"
+    );
 }
 
 #[test]
@@ -1190,6 +1285,11 @@ fn every_card_result_carries_its_text_and_studio_url() {
             json!({"message_id":id}),
             json!({"messageId":id,"from":{"memberId":id,"name":"Ana"},"to":[],"body":"Hi","replyTo":null,"sentAt":"2026-11-04T00:00:00Z","replies":[]}),
         ),
+        (
+            Card::ShowSource,
+            json!({"service":"github"}),
+            json!({"provider":"github","githubConnected":false,"sourceReady":false,"repositories":[]}),
+        ),
     ];
     for (card, arguments, content) in samples {
         let result = card_of(card, arguments, content);
@@ -1258,16 +1358,16 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     let listed = listed["result"]["tools"].as_array().unwrap().clone();
     assert_eq!(
         listed.len(),
-        16,
+        17,
         "a new capability is a path route, not a tool (.agents/skills/system-mcp-routes)"
     );
     assert_eq!(
-        listed[5..12],
+        listed[5..13],
         tools_json()[..],
         "the SDK passes every card field through"
     );
-    assert_eq!(listed[12], serde_json::to_value(decide_definition())?);
-    for (listed, action) in listed[13..].iter().zip(ChangeAction::ALL) {
+    assert_eq!(listed[13], serde_json::to_value(decide_definition())?);
+    for (listed, action) in listed[14..].iter().zip(ChangeAction::ALL) {
         assert_eq!(listed, &serde_json::to_value(action.definition())?);
     }
     let resources = rpc(chatgpt(), "resources/list", json!({})).await?;
@@ -1317,7 +1417,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 16, "{listed}");
+    assert_eq!(names.len(), 17, "{listed}");
     assert!(names.contains(&DECIDE), "{listed}");
     for action in ChangeAction::ALL {
         assert!(names.contains(&action.name()), "{listed}");
@@ -1337,7 +1437,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     for (client, kind) in [("claude-unpinned", "Claude"), ("codex-fixture", "Codex")] {
         let listed = rpc(grant_for(client), "tools/list", json!({})).await?;
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 12, "{kind}: cards, never decide");
+        assert_eq!(tools.len(), 13, "{kind}: cards, never decide");
         assert!(
             tools.iter().all(|tool| tool["name"] != DECIDE
                 && ChangeAction::parse(tool["name"].as_str().unwrap()).is_none()),

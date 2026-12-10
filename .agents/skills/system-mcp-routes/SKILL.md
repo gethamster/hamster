@@ -56,9 +56,9 @@ Code: `apps/studio/server/src/system_mcp/` (`tools.rs`, `tools/route.rs`, `ontol
 - Not a `do_x`, `get_x`, `show_x` or `x_action` tool, and not a new `Verb`. A tool name
   is a public contract, and each extra tool costs every client context and routing
   accuracy.
-- Beside the five, card hosts list the seven MCP Apps card tools
+- Beside the five, card hosts list the eight MCP Apps card tools
   (`open_decisions`, `find_decisions`, `show_decision`, `capture`, `show_thread`,
-  `get_guidance`, `show_message`; `find_decisions`, `show_message` and `capture` draw no
+  `get_guidance`, `show_message`, `show_source`; `find_decisions`, `show_message` and `capture` draw no
   card and the model answers in words), and the app-only person actions (`decide_proposal`,
   `ChangeAction`). Each card tool already translates to one path call
   (`Card::request` in `mcp_apps.rs`). They stay tools because MCP Apps and the OpenAI

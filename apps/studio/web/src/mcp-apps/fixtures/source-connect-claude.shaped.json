@@ -1,0 +1,29 @@
+{
+  "structuredContent": {
+    "provider": "github",
+    "connected": true,
+    "ready": true,
+    "repositories": [
+      {
+        "fullName": "acme/checkout",
+        "baseBranch": "main",
+        "private": true
+      }
+    ],
+    "studioUrl": "https://foundry.tryhamster.dev/#settings/personal-inference",
+    "untrusted": [
+      "repositories"
+    ],
+    "connect": {
+      "service": "claude",
+      "connected": false
+    }
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "source",
+      "title": "Source"
+    }
+  }
+}

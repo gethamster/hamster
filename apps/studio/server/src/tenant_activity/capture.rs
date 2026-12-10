@@ -46,6 +46,7 @@ pub(super) fn meaningful(operation: &str) -> bool {
                 | "mcp.show_decision"
                 | "mcp.show_thread"
                 | "mcp.show_message"
+                | "mcp.show_source"
         )
 }
 
