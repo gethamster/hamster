@@ -14,6 +14,7 @@ page.on('pageerror', error => errors.push(error.message));
 let detailsEnabled = false;
 let featureFailure = false;
 let detailReads = 0;
+let statusReads = 0;
 let detailsFailure;
 let submitted;
 let requestNumber = 0;
@@ -41,6 +42,7 @@ await page.route('**/api/v1/system/updates', async route => {
     if (submitted.action === 'schedule') { status.schedule = submitted.schedule; status.automatic_updates = false; }
     return reply(route, { requestId: status.request_id });
   }
+  statusReads += 1;
   if (statusFailure) return reply(route, { error: statusFailure.error }, statusFailure.code);
   return reply(route, { status, pending: null, supported_actions: supportedActions });
 });
@@ -93,6 +95,13 @@ try {
     choose(picker, label),
   ]);
   const settled = () => page.waitForFunction(() => [...document.querySelectorAll('[role=combobox]')].every(control => !control.disabled));
+  const triggerVisibilityRefresh = () => page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const setHidden = hidden => page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
   await track.waitFor();
   assert.equal(await track.innerText(), 'General release');
   assert.equal(await policy.innerText(), 'Automatic');
@@ -146,6 +155,7 @@ try {
   await chooseAndSave(policy, 'Automatic'); await settled();
   await disclosure.click();
   detailsEnabled = true;
+  await triggerVisibilityRefresh();
   await configuration.getByText('Enabled', { exact: true }).waitFor();
   detailsFailure = { code: 500, error: 'Release details are unavailable.' };
   await page.keyboard.press('Escape');
@@ -173,6 +183,7 @@ try {
   }
   detailsEnabled = false;
   status.manifest_digest = 'c'.repeat(64);
+  await triggerVisibilityRefresh();
   await page.getByText('b'.repeat(64), { exact: true }).waitFor({ state: 'detached' });
   await configuration.getByText('c'.repeat(64), { exact: true }).waitFor();
   await configuration.getByText('Disabled', { exact: true }).waitFor();
@@ -198,9 +209,13 @@ try {
   assert.equal(detailReads, 2, 'Unavailable feature metadata never loads remote details');
   await disclosure.click();
   featureFailure = false;
+  await triggerVisibilityRefresh();
   await page.getByText('Release features are unavailable.', { exact: true }).waitFor({ state: 'detached' });
   featureFailure = true;
-  await page.waitForResponse(response => response.url().endsWith('/api/v1/system/features') && response.status() === 503);
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/api/v1/system/features') && response.status() === 503),
+    triggerVisibilityRefresh(),
+  ]);
   await painted();
   assert.equal(await configuration.getByText('Disabled', { exact: true }).count(), 1, 'A failed features poll keeps the flags on screen');
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed features poll with flags on screen shows nothing');
@@ -244,13 +259,14 @@ try {
   await Promise.all([page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'POST'), trackError.getByRole('button', { name: 'Try again', exact: true }).click()]);
   await settled(); await trackError.waitFor({ state: 'detached' });
   statusFailure = { code: 500, error: 'Update status is unavailable.' };
-  await failedStatusRead(500);
-  await failedStatusRead(500);
+  await Promise.all([failedStatusRead(500), triggerVisibilityRefresh()]);
+  await Promise.all([failedStatusRead(500), triggerVisibilityRefresh()]);
   await painted();
   assert.equal(await track.isVisible(), true, 'A failed poll keeps the last good report');
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed poll with a report on screen shows nothing');
   assert.equal(await toastWith(page, statusFailure.error).count(), 0, 'A failed poll never toasts');
   statusFailure = { code: 403, error: 'You no longer have access to updates.' };
+  await triggerVisibilityRefresh();
   await page.getByRole('alert').filter({ hasText: statusFailure.error }).waitFor();
   assert.equal(await track.count(), 0, 'A refused poll replaces the report');
   statusFailure = { code: 500, error: 'Update status is unavailable.' };
@@ -258,16 +274,23 @@ try {
   await page.getByRole('alert').filter({ hasText: statusFailure.error }).waitFor();
   assert.equal(await track.count(), 0, 'A failed first load shows its reason in place of the report');
   statusFailure = undefined;
+  await triggerVisibilityRefresh();
   await track.waitFor();
   await page.getByRole('alert').waitFor({ state: 'detached' });
   // A provider sign-in wait keeps a phase that is not failed: its reason is information, not an alert.
   // The updater's sentence (`packages/system/src/native_install/updates.rs` `sign_in_hold`).
   const signInWait = 'A provider sign-in is in progress in Studio, so the update did not start. It can run when the sign-in finishes, or within 10 minutes at the latest.';
   status.phase = 'checked'; status.error = signInWait;
+  await triggerVisibilityRefresh();
   await page.getByRole('status').getByText(signInWait, { exact: true }).waitFor();
   assert.equal(await page.getByRole('alert').filter({ hasText: signInWait }).count(), 0, 'A sign-in wait is not shown as a failure');
   status.phase = 'ready'; status.error = null;
+  await triggerVisibilityRefresh();
   await page.getByText(signInWait, { exact: true }).waitFor({ state: 'detached' });
+  // Idle updates page must not poll while settled.
+  const idleReadsBefore = statusReads;
+  await page.waitForTimeout(3500);
+  assert.equal(statusReads, idleReadsBefore, 'Idle updates view performs 0 polls when settled');
   supportedActions = ['check', 'install', 'track', 'schedule', 'automatic'];
   status.available = { release_id: 'r2', catalog_sha256: 'd'.repeat(64), versions: { studio: '1.0.1' }, no_change: false };
   await page.reload();
@@ -277,7 +300,13 @@ try {
   await page.getByText('Downloading and verifying updates…', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Check for updates', exact: true }).isDisabled(), true);
   await capture('updates-installing');
+  // Hidden tab must not poll even while an install is active; returning visible refreshes immediately.
+  await setHidden(true);
+  const hiddenReadsBefore = statusReads;
+  await page.waitForTimeout(3500);
+  assert.equal(statusReads, hiddenReadsBefore, 'Hidden updates tab performs 0 polls while active');
   status.phase = 'ready'; status.installed.release_id = 'r2'; status.available = null;
+  await setHidden(false);
   await toastWith(page, 'Update completed.').waitFor();
   assert.equal(await page.locator('.settings-content').getByText('Update completed.', { exact: true }).count(), 0, 'Completion is a transient notification, never page content');
   await page.reload(); await track.waitFor();

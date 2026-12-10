@@ -24,6 +24,8 @@ const trace = { trace_id: traceId, span_id: spanId, timestamp, operation: "POST 
 const incident = { id: "incident-1", issue_id: "issue-1", status: "open", opened_at: timestamp, summary: "Queue errors", scope, environment };
 const suggestion = { id: "suggestion-1", kind: "metric", title: "Investigate queue latency", status: "suggested", summary: "p95 increased in QA.\n\nHypotheses\n\n- A slow consumer\n- A smaller pool" };
 let proposal;
+let extraSuggestions = [];
+let suggestionReads = 0;
 const traceRequests = [];
 const metricRequests = [];
 const base = "/api/v1/organizations/org-1/projects/11111111-1111-4111-8111-111111111111/telemetry";
@@ -143,8 +145,9 @@ await page.route(url => url.pathname.startsWith(base), async route => {
       return reply(route, suggestion);
     }
     case "/suggestions":
+      suggestionReads++;
       if (failSuggestions) return failure(route, failSuggestions, failSuggestions === 403 ? "Signals access removed." : "Suggestions could not load.");
-      return reply(route, { items: proposal ? [proposal] : [] });
+      return reply(route, { items: [...(proposal ? [proposal] : []), ...extraSuggestions] });
     case "/feedback":
       if (failFeedback) return failure(route, failFeedback, failFeedback === 403 ? "Feedback access removed." : "Feedback could not load.");
       return reply(route, feedbackReports);
@@ -383,11 +386,13 @@ try {
   await startFailure.waitFor();
   assert.equal(await startUncertain.count(), 0, "the next Start Thread clears the line about the last one");
   failStart = false;
+  extraSuggestions = [{ ...suggestion, id: "suggestion-pending", status: "pending", title: "Pending check" }];
   const started = page.waitForResponse(response => response.url().endsWith(`${base}/suggestions/suggestion-1/start`) && response.status() === 200);
   await page.getByRole("button", { name: "Start Thread", exact: true }).click();
   await started;
   await startFailure.waitFor({ state: "detached", timeout: 2000 });
   await page.getByRole("link", { name: "Open Thread" }).waitFor();
+  await detailPanel.getByText("Pending check", { exact: true }).waitFor();
 
   failSuggestions = 500;
   await page.waitForResponse(response => response.url().endsWith(`${base}/suggestions`) && response.status() === 500);
@@ -398,9 +403,15 @@ try {
   failSuggestions = 403;
   await detailPanel.getByRole("alert").filter({ hasText: "Signals access removed." }).waitFor();
   assert.equal(await page.getByRole("link", { name: "Open Thread" }).count(), 0, "lost access drops the retained suggestions");
-  await detailPanel.getByRole("button", { name: "Retry", exact: true }).waitFor();
+  const retrySuggestions = detailPanel.getByRole("button", { name: "Retry", exact: true });
+  await retrySuggestions.waitFor();
   failSuggestions = 0;
+  extraSuggestions = [];
+  await retrySuggestions.click();
   await page.getByRole("link", { name: "Open Thread" }).waitFor();
+  const settledSuggestionReads = suggestionReads;
+  await page.waitForTimeout(4500);
+  assert.equal(suggestionReads, settledSuggestionReads, "suggestions polling stops once all items are settled");
   // The Feedback poll keeps its list the same way: a failed poll is quiet, a refusal replaces it.
   const feedbackList = detailPanel.getByRole("region", { name: "Feedback", exact: true });
   feedbackReports = [feedbackReport];

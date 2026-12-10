@@ -128,3 +128,23 @@ export function chiefConversationSnapshotKey(orgId, projectId, userId, conversat
 export function chiefEndedQuestionsKey(orgId, projectId, userId, conversationId) {
   return /** @type {const} */ (["chief", "ended-questions", ...queryScope(orgId, projectId, userId), conversationId || ""]);
 }
+
+/**
+ * @param {string | null | undefined} orgId
+ * @param {string | null | undefined} projectId
+ * @param {string | null | undefined} userId
+ * @param {string | null | undefined} query
+ */
+export function knowledgeSearchKey(orgId, projectId, userId, query) {
+  return /** @type {const} */ (["knowledge", "search", ...queryScope(orgId, projectId, userId), query || ""]);
+}
+
+/**
+ * @param {string | null | undefined} orgId
+ * @param {string | null | undefined} projectId
+ * @param {string | null | undefined} userId
+ * @param {string | null | undefined} conversationId
+ */
+export function intelligencePresentationKey(orgId, projectId, userId, conversationId) {
+  return /** @type {const} */ (["intelligence", "presentation", ...queryScope(orgId, projectId, userId), conversationId || ""]);
+}

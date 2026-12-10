@@ -645,17 +645,25 @@ pub(crate) async fn check(
             return Found::default();
         }
     };
-    let mut readable = Vec::with_capacity(all.len());
-    for candidate in all {
-        if state
+    let mut visible = std::collections::HashSet::with_capacity(all.len());
+    let thread_ids: Vec<Uuid> = all.iter().map(|c| c.thread).collect();
+    for chunk in thread_ids.chunks(500) {
+        match state
             .authz
-            .check(actor, org, candidate.thread, "read")
+            .filter_visible(actor, org, chunk.to_vec(), "read")
             .await
-            .is_ok()
         {
-            readable.push(candidate);
+            Ok(allowed) => visible.extend(allowed),
+            Err(error) => {
+                tracing::warn!(%org, %project, %error, "overlap check could not authorize threads");
+                return Found::default();
+            }
         }
     }
+    let readable: Vec<_> = all
+        .into_iter()
+        .filter(|candidate| visible.contains(&candidate.thread))
+        .collect();
     judge(state, org, project, idea, readable).await
 }
 

@@ -1114,21 +1114,29 @@ async fn execute_authorized(
             with_discussion(state, grant.org_id, found).await
         }
         "knowledge.context" => {
-            let mut package = context::prepare(state, grant, args, storage).await?;
+            authorize(state, grant, "read").await?;
+            let Some(request) = args["request"].as_str() else {
+                return Err(invalid(
+                    "Provide the feature request text, an optional revision and optional seed document IDs.",
+                ));
+            };
+            if request.trim().is_empty() || request.len() > 8000 {
+                return Err(invalid("Provide a feature request up to 8000 characters."));
+            }
+            let overlap_fut = Box::pin(crate::workspace::overlap::check(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                grant.project_id,
+                request,
+                None,
+            ));
+            let (package, overlap) =
+                tokio::join!(context::prepare(state, grant, args, storage), overlap_fut);
+            let mut package = package?;
             // The overlap check (decision 144ffc24): other threads on the same idea, judged by
             // meaning, which Chief names before it opens a thread.
-            if let Some(request) = args["request"].as_str() {
-                package["overlap"] = Box::pin(crate::workspace::overlap::check(
-                    state,
-                    grant.actor_id,
-                    grant.org_id,
-                    grant.project_id,
-                    request,
-                    None,
-                ))
-                .await
-                .json();
-            }
+            package["overlap"] = overlap.json();
             Ok(package)
         }
         // Line search for a delivery sandbox's `knowledge search` (`team.knowledge.search`);

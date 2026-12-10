@@ -12,6 +12,7 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
+use futures::stream::{self, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -360,13 +361,17 @@ async fn reachable_github_repositories(
     if permissions.github {
         return Ok(repos);
     }
-    let mut allowed = Vec::with_capacity(repos.len());
-    for repo in repos {
-        let reach = cache::reach(state, actor, &repo.binder, false).await?;
-        if reach >= crate::github::repositories::Reach::Read {
-            allowed.push(repo);
-        }
-    }
+    let allowed = stream::iter(repos)
+        .map(|repo| async move {
+            let reach = cache::reach(state, actor, &repo.binder, false).await?;
+            Ok::<_, AppError>((reach >= crate::github::repositories::Reach::Read).then_some(repo))
+        })
+        .buffered(4)
+        .try_collect::<Vec<_>>()
+        .await?
+        .into_iter()
+        .flatten()
+        .collect();
     Ok(allowed)
 }
 
@@ -1483,17 +1488,24 @@ async fn read_changes(
         .bind(org)
         .fetch_one(&member.pool)
         .await?;
-    let mut visible = Vec::new();
-    for change in changes {
-        match visible_change(member, actor, org, project, &change, permissions).await {
-            Ok(access) => visible.push(ThreadChange {
-                pull_request: change.url.clone().filter(|_| change.provider == "github"),
-                summary: summary(access.apply(change), access, &name),
-            }),
-            Err(AppError::Forbidden | AppError::NotFound) => {}
-            Err(error) => return Err(error),
-        }
-    }
+    let name_ref = &name;
+    let visible = stream::iter(changes)
+        .map(move |change| async move {
+            match visible_change(member, actor, org, project, &change, permissions).await {
+                Ok(access) => Ok(Some(ThreadChange {
+                    pull_request: change.url.clone().filter(|_| change.provider == "github"),
+                    summary: summary(access.apply(change), access, name_ref),
+                })),
+                Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
+                Err(error) => Err(error),
+            }
+        })
+        .buffered(4)
+        .try_collect::<Vec<_>>()
+        .await?
+        .into_iter()
+        .flatten()
+        .collect();
     Ok(visible)
 }
 
@@ -1809,6 +1821,7 @@ pub(crate) async fn submit_thread_head(
         },
     )
     .await?;
+    cache::invalidate_project(project);
     let mut receipt = receipt(&change);
     receipt["evidence"] =
         json!(evidence(state, context.actor_id, &change.id, &input.media_ids).await);

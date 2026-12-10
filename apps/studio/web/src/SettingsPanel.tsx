@@ -1,10 +1,8 @@
-import { OrganizationAdmin } from "./admin/OrganizationAdmin";
-import { UsagePage } from "./admin/UsagePage";
 import { isOrganizationPage } from "./admin/admin-types";
 import { canonicalSettingsPage, consumeSettingsLinkReturn, recordSettingsLinkReturn, setSettingsBeneathHash, settingsPageFromHash, type SettingsPage } from "./settings-route";
 import { effectiveHash, syncTrackedUrl } from "./navigation.mjs";
 export { canonicalSettingsPage, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./settings-route";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Bell, Box, Package, Radio, BadgeCheck, Building2, CloudDownload, Cpu, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, Receipt, X, type LucideIcon } from "lucide-react";
@@ -15,35 +13,102 @@ import { PageTabs } from "./components/PageTabs";
 import { DividedList } from "./components/DividedList";
 import { SettingsRow, SettingsSection } from "./components/SettingsSection";
 import { SettingsLayout } from "./components/SettingsLayout";
+import { LoadingPulse } from "./components/LoadingPulse";
 import { setAppearance } from "./appearance.mjs";
 import { canOpenProjectSource, request } from "./api";
 import { loadVariables } from "./variables";
 import { settingsQueryKey } from "./workspace-query-keys.mjs";
 import { useHoverPrefetch } from "./hooks/useHoverPrefetch";
 import { useAppearanceMode } from "./useAppearanceMode";
-import { Infrastructure } from "./Infrastructure";
-import { ProjectBuildSettings } from "./BuildSettings";
-import { InferenceSettings } from "./InferenceSettings";
 import { PillPicker } from "./components/PillPicker";
 import { ProjectPicker } from "./components/ProjectPicker";
-import { AgentConnections } from "./AgentConnections";
-import { AppSecretKeys } from "./AppSecretKeys";
-import { PersonalSourceSettings, InstanceSourceSettings, OrganizationSourceSettings } from "./SourceProviderSettings";
-import { AgentProviderSettings } from "./IntegrationsSettings";
-import { SourceSettings } from "./SourceSettings";
-import { SignInSettings } from "./admin/SignInSettings";
-import { AccountSecurity } from "./AccountSecurity";
-import { WebSearchSettings } from "./WebSearchSettings";
-import { ProfileSettings } from "./ProfileSettings";
-
-import { Alerts } from "./Alerts";
-import { TelemetrySettings } from "./TelemetrySettings";
-import { SystemUpdates } from "./SystemUpdates";
-import { ProjectVariables } from "./ProjectVariables";
-import { KnowledgeMaintenanceSettings } from "./KnowledgeMaintenanceSettings";
-import { DeliverySettings } from "./DeliverySettings";
-import { DependencyPreparations } from "./DependencyPreparations";
 import { useAuth } from "./auth/AuthBoundary";
+
+const loadOrganizationAdmin = () => import("./admin/OrganizationAdmin");
+const loadUsagePage = () => import("./admin/UsagePage");
+const loadSignInSettings = () => import("./admin/SignInSettings");
+const loadInfrastructure = () => import("./Infrastructure");
+const loadProjectBuildSettings = () => import("./BuildSettings");
+const loadInferenceSettings = () => import("./InferenceSettings");
+const loadAgentConnections = () => import("./AgentConnections");
+const loadAppSecretKeys = () => import("./AppSecretKeys");
+const loadSourceProviderSettings = () => import("./SourceProviderSettings");
+const loadAgentProviderSettings = () => import("./IntegrationsSettings");
+const loadSourceSettings = () => import("./SourceSettings");
+const loadAccountSecurity = () => import("./AccountSecurity");
+const loadWebSearchSettings = () => import("./WebSearchSettings");
+const loadProfileSettings = () => import("./ProfileSettings");
+const loadAlerts = () => import("./Alerts");
+const loadTelemetrySettings = () => import("./TelemetrySettings");
+const loadSystemUpdates = () => import("./SystemUpdates");
+const loadProjectVariables = () => import("./ProjectVariables");
+const loadKnowledgeMaintenanceSettings = () => import("./KnowledgeMaintenanceSettings");
+const loadDeliverySettings = () => import("./DeliverySettings");
+const loadDependencyPreparations = () => import("./DependencyPreparations");
+
+const OrganizationAdmin = lazy(() => loadOrganizationAdmin().then(module => ({ default: module.OrganizationAdmin })));
+const UsagePage = lazy(() => loadUsagePage().then(module => ({ default: module.UsagePage })));
+const SignInSettings = lazy(() => loadSignInSettings().then(module => ({ default: module.SignInSettings })));
+const Infrastructure = lazy(() => loadInfrastructure().then(module => ({ default: module.Infrastructure })));
+const ProjectBuildSettings = lazy(() => loadProjectBuildSettings().then(module => ({ default: module.ProjectBuildSettings })));
+const InferenceSettings = lazy(() => loadInferenceSettings().then(module => ({ default: module.InferenceSettings })));
+const AgentConnections = lazy(() => loadAgentConnections().then(module => ({ default: module.AgentConnections })));
+const AppSecretKeys = lazy(() => loadAppSecretKeys().then(module => ({ default: module.AppSecretKeys })));
+const PersonalSourceSettings = lazy(() => loadSourceProviderSettings().then(module => ({ default: module.PersonalSourceSettings })));
+const InstanceSourceSettings = lazy(() => loadSourceProviderSettings().then(module => ({ default: module.InstanceSourceSettings })));
+const OrganizationSourceSettings = lazy(() => loadSourceProviderSettings().then(module => ({ default: module.OrganizationSourceSettings })));
+const AgentProviderSettings = lazy(() => loadAgentProviderSettings().then(module => ({ default: module.AgentProviderSettings })));
+const SourceSettings = lazy(() => loadSourceSettings().then(module => ({ default: module.SourceSettings })));
+const AccountSecurity = lazy(() => loadAccountSecurity().then(module => ({ default: module.AccountSecurity })));
+const WebSearchSettings = lazy(() => loadWebSearchSettings().then(module => ({ default: module.WebSearchSettings })));
+const ProfileSettings = lazy(() => loadProfileSettings().then(module => ({ default: module.ProfileSettings })));
+const Alerts = lazy(() => loadAlerts().then(module => ({ default: module.Alerts })));
+const TelemetrySettings = lazy(() => loadTelemetrySettings().then(module => ({ default: module.TelemetrySettings })));
+const SystemUpdates = lazy(() => loadSystemUpdates().then(module => ({ default: module.SystemUpdates })));
+const ProjectVariables = lazy(() => loadProjectVariables().then(module => ({ default: module.ProjectVariables })));
+const KnowledgeMaintenanceSettings = lazy(() => loadKnowledgeMaintenanceSettings().then(module => ({ default: module.KnowledgeMaintenanceSettings })));
+const DeliverySettings = lazy(() => loadDeliverySettings().then(module => ({ default: module.DeliverySettings })));
+const DependencyPreparations = lazy(() => loadDependencyPreparations().then(module => ({ default: module.DependencyPreparations })));
+
+const TAB_LOADERS: Partial<Record<SettingsPage, () => Promise<unknown>>> = {
+  "web-search": loadWebSearchSettings,
+  profile: loadProfileSettings,
+  source: loadSourceSettings,
+  knowledge: loadKnowledgeMaintenanceSettings,
+  delivery: loadDeliverySettings,
+  build: loadProjectBuildSettings,
+  dependencies: loadDependencyPreparations,
+  variables: loadProjectVariables,
+  telemetry: loadTelemetrySettings,
+  alerts: loadAlerts,
+  github: loadSourceProviderSettings,
+  "github-organization": loadSourceProviderSettings,
+  "personal-source": loadSourceProviderSettings,
+  "instance-source": loadSourceProviderSettings,
+  "organization-source": loadSourceProviderSettings,
+  "organization-agents": loadAgentProviderSettings,
+  integrations: loadAgentProviderSettings,
+  "personal-inference": loadInferenceSettings,
+  "instance-inference": loadInferenceSettings,
+  providers: loadInferenceSettings,
+  models: loadInferenceSettings,
+  updates: loadSystemUpdates,
+  secrets: loadAppSecretKeys,
+  security: loadAccountSecurity,
+  identity: loadOrganizationAdmin,
+  "sign-in": loadSignInSettings,
+  agents: loadAgentConnections,
+  networks: loadInfrastructure,
+  "build-providers": loadInfrastructure,
+  usage: loadUsagePage,
+  people: loadOrganizationAdmin,
+  units: loadOrganizationAdmin,
+  projects: loadOrganizationAdmin,
+  groups: loadOrganizationAdmin,
+  roles: loadOrganizationAdmin,
+  access: loadOrganizationAdmin,
+  activity: loadOrganizationAdmin,
+};
 
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
@@ -160,6 +225,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
     }
   };
   const prefetchPage = (id: SettingsPage) => {
+    void TAB_LOADERS[id]?.().catch(() => {});
     if (!orgId) return;
     if (isOrganizationPage(id) && id !== "access") {
       const base = `/api/v1/admin/organizations/${encodeURIComponent(orgId)}`;
@@ -219,47 +285,49 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
       <div ref={content} tabIndex={-1} className="settings-content min-h-0 min-w-0 overflow-auto outline-none wrap-anywhere sm:pe-14" key={`${session.user.id}:${orgId}:${page}`}>
         <div className="mx-auto w-full max-w-4xl p-4 sm:px-8 sm:pt-6 sm:pb-8">
           <SettingsLayout>
-            {isOrganizationPage(page) && orgId && <OrganizationAdmin key={page === "access" ? activeProjectId : page} orgId={orgId} projectId={activeProjectId} page={page} />}
-            {open && page === "web-search" && <WebSearchSettings />}
-            {open && page === "updates" && <SystemUpdates />}
-            {open && page === "secrets" && <AppSecretKeys />}
-            {open && page === "alerts" && <Alerts onOpenAgents={() => setPage("agents")} />}
-            {open && page === "profile" && <ProfileSettings />}
-            {open && page === "security" && <AccountSecurity />}
-            {open && page === "sign-in" && orgId && <SignInSettings orgId={orgId} />}
-            {open && page === "usage" && orgId && <UsagePage orgId={orgId} />}
-            {open && (page === "personal-inference" || legacyInference) && <InferenceSettings scope="personal" initialView={page === "models" ? "models" : "connections"} onOpenInstance={() => openPage("instance-inference")} />}
-            {open && page === "instance-inference" && <InferenceSettings scope="instance" />}
-            {open && page === "networks" && <Infrastructure key="networks" kind="networks" />}
-            {open && page === "build-providers" && <Infrastructure key="builds" kind="builds" heading="Build" onOpenNetworks={() => setPage("networks")} />}
-            {open && page === "agents" && <AgentConnections orgId={orgId} />}
-            {open && page === "personal-source" && <PersonalSourceSettings />}
-            {open && page === "instance-source" && <InstanceSourceSettings />}
-            {open && page === "organization-source" && orgId && <OrganizationSourceSettings orgId={orgId} />}
-            {open && page === "organization-agents" && orgId && <AgentProviderSettings orgId={orgId} projects={projects} />}
-            {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
-            {open && page === "knowledge" && orgId && <KnowledgeMaintenanceSettings orgId={orgId} projectId={activeProjectId} />}
-            {open && page === "delivery" && orgId && <DeliverySettings orgId={orgId} projectId={activeProjectId} />}
-            {open && page === "build" && orgId && <ProjectBuildSettings orgId={orgId} projectId={activeProjectId} />}
-            {open && page === "dependencies" && orgId && <DependencyPreparations key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
-            {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}
-            {open && page === "telemetry" && orgId && <TelemetrySettings key={activeProjectId} orgId={orgId} projectId={activeProjectId} canManageAccess={canManageAccess} />}
-            {page === "appearance" && <>
-              <PanelContentHeader title="Appearance" />
-              <SettingsSection>
-                <DividedList as="div" card>
-                  <SettingsRow label="Mode" control={<PageTabs ariaLabel="Appearance mode" value={mode} onChange={value => {
-                    let saved = false;
-                    try { saved = setAppearance(value, window, document); } catch { /* reported below as not saved */ }
-                    if (saved) toast.dismiss("settings:appearance"); else toast.error("Appearance changed, but could not be saved.", { id: "settings:appearance" });
-                  }} items={[
-                    { value: "system", label: <><Monitor size={16} />System</> },
-                    { value: "light", label: <><Sun size={16} />Light</> },
-                    { value: "dark", label: <><Moon size={16} />Dark</> },
-                  ]} />} />
-                </DividedList>
-              </SettingsSection>
-            </>}
+            <Suspense fallback={<LoadingPulse label="Loading…" />}>
+              {isOrganizationPage(page) && orgId && <OrganizationAdmin key={page === "access" ? activeProjectId : page} orgId={orgId} projectId={activeProjectId} page={page} />}
+              {open && page === "web-search" && <WebSearchSettings />}
+              {open && page === "updates" && <SystemUpdates />}
+              {open && page === "secrets" && <AppSecretKeys />}
+              {open && page === "alerts" && <Alerts onOpenAgents={() => setPage("agents")} />}
+              {open && page === "profile" && <ProfileSettings />}
+              {open && page === "security" && <AccountSecurity />}
+              {open && page === "sign-in" && orgId && <SignInSettings orgId={orgId} />}
+              {open && page === "usage" && orgId && <UsagePage orgId={orgId} />}
+              {open && (page === "personal-inference" || legacyInference) && <InferenceSettings scope="personal" initialView={page === "models" ? "models" : "connections"} onOpenInstance={() => openPage("instance-inference")} />}
+              {open && page === "instance-inference" && <InferenceSettings scope="instance" />}
+              {open && page === "networks" && <Infrastructure key="networks" kind="networks" />}
+              {open && page === "build-providers" && <Infrastructure key="builds" kind="builds" heading="Build" onOpenNetworks={() => setPage("networks")} />}
+              {open && page === "agents" && <AgentConnections orgId={orgId} />}
+              {open && page === "personal-source" && <PersonalSourceSettings />}
+              {open && page === "instance-source" && <InstanceSourceSettings />}
+              {open && page === "organization-source" && orgId && <OrganizationSourceSettings orgId={orgId} />}
+              {open && page === "organization-agents" && orgId && <AgentProviderSettings orgId={orgId} projects={projects} />}
+              {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
+              {open && page === "knowledge" && orgId && <KnowledgeMaintenanceSettings orgId={orgId} projectId={activeProjectId} />}
+              {open && page === "delivery" && orgId && <DeliverySettings orgId={orgId} projectId={activeProjectId} />}
+              {open && page === "build" && orgId && <ProjectBuildSettings orgId={orgId} projectId={activeProjectId} />}
+              {open && page === "dependencies" && orgId && <DependencyPreparations key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
+              {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}
+              {open && page === "telemetry" && orgId && <TelemetrySettings key={activeProjectId} orgId={orgId} projectId={activeProjectId} canManageAccess={canManageAccess} />}
+              {page === "appearance" && <>
+                <PanelContentHeader title="Appearance" />
+                <SettingsSection>
+                  <DividedList as="div" card>
+                    <SettingsRow label="Mode" control={<PageTabs ariaLabel="Appearance mode" value={mode} onChange={value => {
+                      let saved = false;
+                      try { saved = setAppearance(value, window, document); } catch { /* reported below as not saved */ }
+                      if (saved) toast.dismiss("settings:appearance"); else toast.error("Appearance changed, but could not be saved.", { id: "settings:appearance" });
+                    }} items={[
+                      { value: "system", label: <><Monitor size={16} />System</> },
+                      { value: "light", label: <><Sun size={16} />Light</> },
+                      { value: "dark", label: <><Moon size={16} />Dark</> },
+                    ]} />} />
+                  </DividedList>
+                </SettingsSection>
+              </>}
+            </Suspense>
           </SettingsLayout>
           </div>
       </div>

@@ -47,7 +47,10 @@ export function SignalSuggestions({ base, project, configured, maintenance, queu
   onClose: () => void;
   onFocus?: () => void;
 }) {
-  const data = useSignalRead<{ items: SignalSuggestion[] }>(configured ? `${base}/suggestions` : null, 4000);
+  const data = useSignalRead<{ items: SignalSuggestion[] }>(
+    configured ? `${base}/suggestions` : null,
+    current => (queued?.status === "pending" || current?.items?.some(item => item.status === "pending") ? 4000 : false),
+  );
   const feedback = useSignalRead<MaintenanceReport[]>(maintenance ? `${base}/feedback` : null, 4000);
   const items = data.data?.items ?? [];
   const visible = data.refused ? [] : queued && !items.some(item => item.id === queued.id) ? [queued, ...items] : items;

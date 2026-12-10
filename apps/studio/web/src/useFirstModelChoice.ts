@@ -1,6 +1,43 @@
-import { useEffect, useMemo, useState } from 'react';
-import { loadModelSettings } from './model-settings';
+import { useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { apiSession } from './api';
+import { loadModelSettings, type ModelSettings } from './model-settings';
 import { needsModelChoice, skippedModelChoice } from './first-model.mjs';
+import { settingsQueryKey } from './workspace-query-keys.mjs';
+
+function loadModelSettingsWithDeadline(signal?: AbortSignal, onTimeout?: () => void): Promise<ModelSettings> {
+  return new Promise<ModelSettings>((resolve, reject) => {
+    const controller = new AbortController();
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      signal?.removeEventListener('abort', onAbort);
+      fn();
+    };
+    const onAbort = () => {
+      controller.abort();
+      finish(() => reject(new DOMException('Aborted', 'AbortError')));
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const deadline = setTimeout(() => {
+      controller.abort();
+      onTimeout?.();
+      finish(() => reject(new DOMException('Timed out', 'AbortError')));
+    }, 15_000);
+    loadModelSettings(controller.signal).then(
+      value => finish(() => resolve(value)),
+      error => finish(() => reject(error)),
+    );
+  });
+}
 
 /**
  * Whether to ask this administrator for Chief’s model: Chief has no model yet, even with a
@@ -8,22 +45,24 @@ import { needsModelChoice, skippedModelChoice } from './first-model.mjs';
  * `false` when they cannot load, so a failed read never blocks Studio.
  */
 export function useFirstModelChoice(userId: string, canManageInstance: boolean) {
-  const [needed, setNeeded] = useState<boolean>();
+  const [finishedFor, setFinishedFor] = useState<string | null>(null);
+  const [timedOutFor, setTimedOutFor] = useState<string | null>(null);
   const checkModel = useMemo(() => canManageInstance && !skippedModelChoice(userId), [userId, canManageInstance]);
-  useEffect(() => {
-    if (!checkModel) { setNeeded(undefined); return; }
-    const controller = new AbortController();
-    const deadline = setTimeout(() => {
-      controller.abort();
-      setNeeded(false);
-    }, 15_000);
-    loadModelSettings(controller.signal)
-      .then(settings => { if (!controller.signal.aborted) setNeeded(needsModelChoice(settings)); })
-      .catch(() => { if (!controller.signal.aborted) setNeeded(false); })
-      .finally(() => clearTimeout(deadline));
-    return () => { clearTimeout(deadline); controller.abort(); };
-  }, [userId, checkModel]);
-  return { needed: checkModel ? needed : false, finish: () => setNeeded(false) };
+  const query = useQuery<ModelSettings>({
+    queryKey: settingsQueryKey('', '', userId, 'models', 'settings'),
+    enabled: checkModel,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: ({ signal }) => loadModelSettingsWithDeadline(signal, () => setTimedOutFor(userId)),
+  });
+  const needed = !checkModel || finishedFor === userId || timedOutFor === userId
+    ? false
+    : query.isLoading
+      ? undefined
+      : query.data
+        ? needsModelChoice(query.data)
+        : false;
+  return { needed, finish: () => setFinishedFor(userId) };
 }
 
 export type MissingChiefModel = { role: 'admin' | 'member'; administrators: string[] };
@@ -34,26 +73,28 @@ export type MissingChiefModel = { role: 'admin' | 'member'; administrators: stri
  * a failed read never hides the composer. While it is missing, checked again every few seconds, so the
  * composer returns once someone chooses a model.
  */
-export function useMissingChiefModel(active: boolean) {
-  const [missing, setMissing] = useState<MissingChiefModel | null>(null);
-  const stillMissing = !!missing;
-  useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    const check = () => loadModelSettings(controller.signal)
-      .then(settings => setMissing(
-        settings.chiefHasModel !== false
-          ? null
-          : {
-              role: settings.canManageInstance ? 'admin' : 'member',
-              administrators: Array.isArray(settings.administrators)
-                ? settings.administrators.filter((name): name is string => typeof name === 'string' && !!name.trim())
-                : [],
-            },
-      ), () => undefined);
-    if (!stillMissing) void check();
-    const timer = stillMissing ? window.setInterval(() => { if (!document.hidden) void check(); }, 4000) : undefined;
-    return () => { controller.abort(); window.clearInterval(timer); };
-  }, [active, stillMissing]);
-  return missing;
+export function useMissingChiefModel(active: boolean): MissingChiefModel | null {
+  const userId = apiSession()?.user.id || '';
+  const query = useQuery<ModelSettings>({
+    queryKey: settingsQueryKey('', '', userId, 'models', 'settings'),
+    enabled: active,
+    staleTime: 30_000,
+    retry: false,
+    refetchInterval: q => (
+      active
+      && (typeof document === 'undefined' || !document.hidden)
+      && q.state.data?.chiefHasModel === false
+        ? 4000
+        : false
+    ),
+    queryFn: ({ signal }) => loadModelSettings(signal),
+  });
+  const settings = query.data;
+  if (!active || !settings || settings.chiefHasModel !== false) return null;
+  return {
+    role: settings.canManageInstance ? 'admin' : 'member',
+    administrators: Array.isArray(settings.administrators)
+      ? settings.administrators.filter((name): name is string => typeof name === 'string' && !!name.trim())
+      : [],
+  };
 }
