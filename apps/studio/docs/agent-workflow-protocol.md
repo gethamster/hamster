@@ -227,7 +227,7 @@ audited as an agent operation (`system_mcp/people.rs`):
   member, so a role change is a grant and a removal.
 
 A member's agent chooses the model each job runs on through the same Studio functions as
-Settings > Models (`provider_models::{settings_for, catalog_for, save_default}`), audited as an
+Settings → Personal → Inference / Instance → Inference (Models tab) (`provider_models::{settings_for, catalog_for, save_default}`), audited as an
 agent operation (`system_mcp/models.rs`): `read models`, `read
 models/connections/<connectionId>/catalog`, `update
 models/defaults/<job>?scope=personal|instance&connection=<connectionId>` with the model ID as
@@ -614,7 +614,7 @@ instructions a Studio-configured routine is given.
   once per conversation, and the steps after a yes. `read /` returns the same `suggestion`
   and a `messageDeliveryNextStep` (`action` and `routes`). It always returns
   `pendingMessages`, including zero. The offer does not wait for setup: `read /` writes
-  the missing setup (`## Connections for coding work`) after the offer, in the same read. Without a hosted model, setup starts the coding subscription sign-in in the chat (`update providers/subscription`) and links Settings > Providers only when that sign-in cannot start there.
+  the missing setup (`## Connections for coding work`) after the offer, in the same read. Without a hosted model, setup starts the coding subscription sign-in in the chat (`update providers/subscription`) and links Settings → Personal → Inference only when that sign-in cannot start there.
   For `none` (`set_up_message_delivery`), the steps after a yes create a webhook routine,
   then call `update webhook`. An `openai` connection (ChatGPT)
   subscribes itself in a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot,

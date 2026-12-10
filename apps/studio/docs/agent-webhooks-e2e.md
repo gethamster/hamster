@@ -32,7 +32,7 @@ SUPABUILD_DEV_SLOT=4 cargo dev login      # the founder's email and password
 ```
 
 Open the tunnel URL and sign in as the founder. Before you start any work, go to
-**Settings → Providers → Claude → Sign in** (on this Mac: the sign-in returns to a
+**Settings → Personal → Inference → Claude → Sign in** (on this Mac: the sign-in returns to a
 `localhost` port). A thread that starts before the subscription is connected cannot code
 until its workspace is suspended and woken.
 

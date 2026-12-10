@@ -7,6 +7,7 @@ import { request, type ThreadCommand } from "./api";
 import { userMessage } from "./api-errors.mjs";
 import { toast } from "./components/ui/sonner";
 import type { ThreadStatus } from "./thread-shapes";
+import { threadUrl } from "./navigation.mjs";
 
 type Reason = "finished" | "replaced" | "dropped";
 const REASONS: [Reason, string][] = [["finished", "Finished"], ["replaced", "Replaced by another thread"], ["dropped", "Dropped"]];
@@ -14,7 +15,7 @@ const REASONS: [Reason, string][] = [["finished", "Finished"], ["replaced", "Rep
 /** The thread this one follows from, shown under the thread's title (decision 3b0dca1d). */
 export function FollowsFrom({ from }: { from?: { id: string; title: string } | null }) {
   if (!from) return null;
-  return <p className="text-sm text-muted-foreground">Follows from <a className="underline underline-offset-2" href={`#thread=${encodeURIComponent(from.id)}`}>{from.title}</a></p>;
+  return <p className="text-sm text-muted-foreground">Follows from <a className="underline underline-offset-2" href={threadUrl({ thread: from.id })}>{from.title}</a></p>;
 }
 
 /**

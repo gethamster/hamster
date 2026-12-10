@@ -1,5 +1,6 @@
 //! Source setup and coding subscription status for System MCP.
 use crate::error::{AppError, AppResult};
+use crate::system_mcp::links::{ProjectSettingsPage, SettingsPage};
 use serde_json::{Value, json};
 use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
@@ -7,7 +8,7 @@ use uuid::Uuid;
 /// `{origin}/#settings/projects/<id>/source`: where a person connects GitHub and chooses the
 /// project's repositories and base branches.
 pub(crate) fn settings_url(origin: &str, project: Uuid) -> String {
-    format!("{origin}/#settings/projects/{project}/source")
+    ProjectSettingsPage::Source.url(origin, project)
 }
 
 /// `{origin}/git/<owner>/<name>.git`: where a member clones and pushes an Our Git repository.
@@ -283,9 +284,15 @@ pub(crate) async fn github_waiting_authorizations(
 /// relative link opens nothing from the person's chat.
 fn subscription_fallback(origin: &str) -> String {
     if origin.is_empty() {
-        format!("{SUBSCRIPTION_FALLBACK} in {PRODUCT_NAME} Settings → Providers.")
+        format!(
+            "{SUBSCRIPTION_FALLBACK} in {PRODUCT_NAME} {}.",
+            SettingsPage::PersonalInference.label()
+        )
     } else {
-        format!("{SUBSCRIPTION_FALLBACK} at {origin}/#settings/providers.")
+        format!(
+            "{SUBSCRIPTION_FALLBACK} at {}.",
+            SettingsPage::PersonalInference.url(origin)
+        )
     }
 }
 const SUBSCRIPTION_FALLBACK: &str = "Only if the sign-in cannot start in this chat, send the person the Settings link instead: they choose their coding subscription and sign in there, then reply";
@@ -443,7 +450,7 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
                 "actor": "member", "action": "link_own_github_identity",
                 "tool": "update", "path": "github/account", "toolAvailable": true,
                 "browserAction": "redirectUrl",
-                "page": "#settings/github", "readAfter": "source",
+                "page": SettingsPage::PersonalSource.hash(), "readAfter": "source",
             }),
             format!(
                 "{OWN_GITHUB_LINK} {OWN_GITHUB_LINK_STEPS}{}",
@@ -651,7 +658,7 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
             readiness["githubNextStep"] = json!({
                 "actor": if readiness["githubAppManagement"] == "operator" { "operator" } else { "installation_admin" },
                 "action": if readiness["githubAppManagement"] == "operator" { "configure_github_app" } else { "check_own_app_support_in_browser" },
-                "page": if readiness["githubAppManagement"] == "operator" { Value::Null } else { json!("#settings/instance-source") },
+                "page": if readiness["githubAppManagement"] == "operator" { Value::Null } else { json!(SettingsPage::InstanceSource.hash()) },
                 "toolAvailable": false,
                 "readAfter": "source",
             });
@@ -1176,7 +1183,7 @@ mod tests {
                 && next.contains("coding session")
                 && next.contains("update providers/subscription")
                 && next.find("update providers/subscription")
-                    < next.find("https://studio.test/#settings/providers")
+                    < next.find("https://studio.test/#settings/personal-inference")
                 && next.contains("Only if the sign-in cannot start in this chat"),
             "{next}"
         );
@@ -1277,7 +1284,7 @@ mod tests {
         for_member(&mut no_origin, false);
         let next = no_origin["nextStep"].as_str().unwrap();
         assert!(
-            next.contains("Settings → Providers") && !next.contains("/#settings"),
+            next.contains("Settings → Personal → Inference") && !next.contains("/#settings"),
             "{next}"
         );
     }
@@ -1302,7 +1309,7 @@ mod tests {
             assert!(!next.contains(forbidden), "{next}");
         }
         assert!(
-            !next.contains("cannot run yet") && !next.contains("Settings → Providers"),
+            !next.contains("cannot run yet") && !next.contains("Settings → Personal → Inference"),
             "{next}"
         );
         // Connected own subscription: nothing to mention.

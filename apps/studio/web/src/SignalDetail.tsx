@@ -13,6 +13,7 @@ import { useSignalRead } from "./signals-requests";
 import { errorRowKey, evidenceTitle, inferenceReference, metricKey, productFailure, signalDuration, signalKey, signalLabel, signalsHash, thresholdComparison } from "./signals.mjs";
 import type { IncidentWork, LegacySignalView, MetricEvidence, ProductEvidence, SignalIssue, SignalRecord } from "./signals-types";
 import { userMessage } from "./api-errors.mjs";
+import { threadUrl } from "./navigation.mjs";
 
 type Section = "overview" | "activity" | "investigations" | "fixes";
 const timings = [
@@ -180,7 +181,7 @@ function IncidentNextAction({ data, project }: { data: IncidentWork; project: st
     </a>}
     {data.thread_id && <div className="flex flex-wrap items-center gap-2">
       <a className={buttonVariants({ size: "sm", variant: canOpenSource ? "ghost" : "outline" })}
-        href={`#thread=${encodeURIComponent(data.thread_id)}`}>
+        href={threadUrl({ thread: data.thread_id })}>
         Open Thread <ArrowUpRight aria-hidden="true" />
       </a>
       {data.work_state && <span className="flex items-center gap-1">
@@ -213,7 +214,7 @@ function IncidentMilestones({ item, status, work }: { item: SignalRecord; status
         <strong className="font-medium">Merge that shipped the failing revision</strong>
         {data.shipping.rationale && <p className="m-0">Merge thread brief: {data.shipping.rationale}</p>}
         {data.shipping.commit && <p className="signal-evidence">Revision <code>{data.shipping.commit}</code></p>}
-        {data.shipping.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline", className: "justify-self-start" })} href={`#thread=${encodeURIComponent(data.shipping.thread_id)}`}>Open merge thread <ArrowUpRight aria-hidden="true" /></a>}
+        {data.shipping.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline", className: "justify-self-start" })} href={threadUrl({ thread: data.shipping.thread_id })}>Open merge thread <ArrowUpRight aria-hidden="true" /></a>}
       </TimelineRow>}
       {data?.fix_merge_commit && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}>
         <strong className="font-medium">Linked change merged</strong>

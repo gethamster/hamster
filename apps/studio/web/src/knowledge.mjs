@@ -1,4 +1,5 @@
 import { splitFrontmatter } from "./markdown.mjs";
+import { threadUrl } from "./navigation.mjs";
 // Hash routes for the Knowledge page: #knowledge&project=<id>&doc=<id>[&version=<revision>].
 // A document always opens on its current version. `version` opens its version history at that
 // version; an old link's `revision` is ignored and only noted (`pinned`).
@@ -111,7 +112,7 @@ export function documentThreads(threads) {
   return (threads ?? []).filter(thread => thread?.threadId).map(thread => ({
     threadId: thread.threadId,
     title: thread.title || "Untitled thread",
-    href: `#thread=${encodeURIComponent(thread.threadId)}`,
+    href: threadUrl({ thread: thread.threadId }),
     note: notes[thread.role] ?? null,
   }));
 }

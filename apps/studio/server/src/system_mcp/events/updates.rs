@@ -442,7 +442,8 @@ async fn send_tests(
     .await?;
     let configured_secret = state.config.harness_service_secret.as_deref();
     let mut results = Vec::new();
-    for (sub_id, connection, url, auth_legacy, auth_sealed, secret_legacy, secret_sealed) in webhooks
+    for (sub_id, connection, url, auth_legacy, auth_sealed, secret_legacy, secret_sealed) in
+        webhooks
     {
         let owner = connection.to_string();
         let secret = studio_core::column_seal::open_required_sealed(
@@ -526,9 +527,10 @@ pub async fn execute(
                 ));
             }
             let Some((_, linked)) = slack(&state.pool, org, member).await? else {
-                return Err(AppError::NotConfigured(
-                    "This instance has no Slack app that can send direct messages. An admin connects one in Settings > Integrations. Offer another destination.".into(),
-                ));
+                return Err(AppError::NotConfigured(format!(
+                    "This instance has no Slack app that can send direct messages. An admin connects one in {}. Offer another destination.",
+                    crate::system_mcp::links::SettingsPage::OrganizationAgents.label(),
+                )));
             };
             choose(&state.pool, org, member, "slack").await?;
             let mut result = self::state(&state.pool, org, member).await?;

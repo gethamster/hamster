@@ -458,7 +458,7 @@ fn effect(operation: &str) -> Effect {
         | "providers.subscription.start"
         | "providers.subscription.code"
         | "projects.create"
-        // Settings > Models under the member's own role.
+        // Settings → Personal → Inference (Models tab) under the member's own role.
         | "models.save"
         | "models.clear"
         // A message word for word to teammates: it starts no agent turn and steers no thread.

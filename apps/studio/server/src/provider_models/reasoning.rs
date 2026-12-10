@@ -2,7 +2,7 @@
 //!
 //! A reasoning model counts its reasoning as output. A call therefore asks for enough
 //! output to hold the reasoning of its level and then the answer or tool call. Chief's level
-//! is the Discovery setting in Settings > Models (or Auto once-per-session Jev classification
+//! is the Discovery setting in Settings → Personal → Inference (Models tab) (or Auto once-per-session Jev classification
 //! when unset); a thread's delivery agent uses medium.
 use super::catalog::{EFFORTS, Reasoning as Advertised};
 use super::*;

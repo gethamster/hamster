@@ -49,14 +49,15 @@ pub(crate) async fn execute(
         "web.search.report" => report(state, ctx, ask, args).await,
         "web.search" => {
             let settings = settings::load(state).await?;
+            let web_search = crate::system_mcp::links::SettingsPage::InstanceWebSearch.label();
             if settings.provider == "off" {
                 return Ok(
-                    json!({"message":"Web search is off. An instance admin can turn it on in Settings > Web search."}),
+                    json!({"message": format!("Web search is off. An instance admin can turn it on in {web_search}.")}),
                 );
             }
             if matches!(settings.provider.as_str(), "auto") {
                 return Ok(
-                    json!({"message":"Use the model’s search with Claude, GPT or OpenRouter. Otherwise, an instance admin can add a provider in Settings > Web search."}),
+                    json!({"message": format!("Use the model’s search with Claude, GPT or OpenRouter. Otherwise, an instance admin can add a provider in {web_search}.")}),
                 );
             }
             let query = args["query"]
