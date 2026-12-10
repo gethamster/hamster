@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session hooks for the hamster-oss skill (Claude Code, Codex, Cursor and Antigravity).
+"""Session hooks for the hamster-oss skill (Claude Code, Codex, Cursor, Antigravity and Capy).
 
 `hooks.py start --client claude|codex` runs at session start and adds context that
 tells the agent to read the team's Hamster instance first and to check for overlapping
@@ -17,7 +17,7 @@ branch for design-choice signals (design.py: a new dependency, migration, agent-
 MCP route or ontology section, top-level area, or many removed files) and asks once per new
 set for a decision proposal on the thread; a published proposal, or a revision of a document,
 is recorded as `proposed:`.
-`hooks.py pre --client claude|codex|cursor|antigravity` runs before a file edit (decision
+`hooks.py pre --client claude|codex|cursor|antigravity|capy` runs before a file edit (decision
 144ffc24, rule 6) and refuses an edit to any file outside the work folder until the work
 file says `joined: yes` or `scale: small`, with a reason that says how to get there: run the
 overlap check and join the idea's thread, or mark the work small.
@@ -337,6 +337,9 @@ def client_servers(client, root, home):
         return json_servers(Path(home) / ".gemini" / "config" / "mcp_config.json",
                             Path(home) / ".gemini" / "antigravity" / "mcp_config.json",
                             Path(home) / ".gemini" / "settings.json")
+    if client == "capy":
+        return json_servers(root / ".capy" / "mcp.json",
+                            Path(home) / ".capy" / "plugins" / SKILL / "mcp.json")
     return claude_servers(root, home)
 
 
@@ -1439,6 +1442,13 @@ def tool_event(payload):
         error = payload.get("error")
         if reply is None and isinstance(error, str) and error.strip():
             reply = {"error": {"code": "tool_error", "message": error}}
+    elif "tool" in payload and "tool_name" not in payload:  # Capy
+        name = str(payload.get("tool") or "")
+        raw = payload.get("input")
+        given = raw if isinstance(raw, dict) else {}
+        reply = payload.get("summary")
+        if reply is None and payload.get("isError"):
+            reply = {"error": {"code": "tool_error", "message": "tool failed"}}
     else:
         name = str(payload.get("tool_name") or "")
         raw = payload.get("tool_input")
@@ -1452,8 +1462,8 @@ def tool_event(payload):
     if isinstance(command, list):
         command = " ".join(str(part) for part in command)
     command = str(command)
-    written = (given.get("file_path") or given.get("path") or given.get("Path")
-               or given.get("TargetFile") or "")
+    written = (given.get("file_path") or given.get("filePath") or given.get("path")
+               or given.get("Path") or given.get("TargetFile") or "")
     found = []
     if isinstance(written, str) and written.lower().endswith(MEDIA_SUFFIXES):
         found.append(written)
@@ -1734,7 +1744,7 @@ def client_label(client):
 
 
 CLIENT_LABELS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor",
-                 "antigravity": "Antigravity"}
+                 "antigravity": "Antigravity", "capy": "Capy"}
 
 
 # --------------------------------------------------------------------- pre-edit gate
@@ -1742,7 +1752,7 @@ CLIENT_LABELS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor",
 # The tools that edit files, per client. The gate reads their target paths only.
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "write_file",
               "edit_file", "write_to_file", "replace_file_content",
-              "multi_replace_file_content"}
+              "multi_replace_file_content", "edit", "write"}
 PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.MULTILINE)
 
 
@@ -1751,6 +1761,8 @@ def edit_call(payload):
     call = payload.get("toolCall")
     if isinstance(call, dict):  # Antigravity
         return str(call.get("name") or ""), call.get("args") or {}
+    if "tool" in payload and "tool_name" not in payload:  # Capy
+        return str(payload.get("tool") or ""), payload.get("input") or {}
     return str(payload.get("tool_name") or ""), payload.get("tool_input") or {}
 
 
@@ -1762,12 +1774,17 @@ def edited_paths(payload, client="claude"):
     if not isinstance(args, dict):
         args = {}
     if name == "apply_patch" or (not name and "command" in args):
-        patch = args.get("command") or args.get("input") or ""
+        file_paths = args.get("filePaths")
+        if isinstance(file_paths, list):
+            clean = [str(p) for p in file_paths if isinstance(p, str) and p]
+            if clean:
+                return clean
+        patch = args.get("patch") or args.get("command") or args.get("input") or ""
         if isinstance(patch, list):
             patch = "\n".join(str(part) for part in patch)
         return PATCH_FILE.findall(str(patch)) or None
-    for key in ("file_path", "notebook_path", "path", "Path", "target_file", "TargetFile",
-                "AbsolutePath"):
+    for key in ("file_path", "filePath", "notebook_path", "path", "Path", "target_file",
+                "TargetFile", "AbsolutePath"):
         value = args.get(key) or payload.get(key)
         if isinstance(value, str) and value:
             return [value]
@@ -1834,6 +1851,8 @@ def pre_output(client, reason):
                 "agent_message": reason}
     if client == "antigravity":
         return {"decision": "deny", "reason": reason}
+    if client == "capy":
+        return {"block": reason}
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                    "permissionDecision": "deny",
                                    "permissionDecisionReason": reason}}
@@ -2073,14 +2092,14 @@ def _find_pending_nudge(payload):
     return None
 
 
-def pop_pending_nudge(payload):
-    """Pop a staged Antigravity nudge for the matching conversation, or return {}."""
+def pop_pending_nudge(payload, client="antigravity"):
+    """Pop a staged nudge for the matching conversation, or return {}."""
     path = _find_pending_nudge(payload)
     if path is None:
         return {}
     pending = _load_json(path)
     pending_conv = str(pending.get("conversationId") or "").strip()
-    current_conv = str(payload.get("conversationId") or "").strip()
+    current_conv = str(payload.get("conversationId") or payload.get("threadCode") or "").strip()
     if pending_conv and current_conv and pending_conv != current_conv:
         return {}
     try:
@@ -2090,6 +2109,8 @@ def pop_pending_nudge(payload):
     nudge = str(pending.get("nudge") or "").strip()
     if not nudge:
         return {}
+    if client == "capy":
+        return {"context": nudge}
     return {
         "injectSteps": [
             {
@@ -2109,7 +2130,8 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("event", choices=["start", "post", "pre", "pre-inv", "stop", "signed-in",
                                           "repos", "install", "uninstall", "doctor", "check"])
-    parser.add_argument("--client", choices=["claude", "claude-code", "codex", "cursor", "antigravity"],
+    parser.add_argument("--client", choices=["claude", "claude-code", "codex", "cursor",
+                                             "antigravity", "capy"],
                         default="claude")
     parser.add_argument("--url", help="MCP address, for signed-in, repos and check")
     parser.add_argument("--version", help="Expected kit version, for check")
@@ -2149,7 +2171,7 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
     except ValueError:
         payload = {}
     if args.event == "pre-inv":
-        return pop_pending_nudge(payload)
+        return pop_pending_nudge(payload, args.client)
     if args.event == "post" and tool_event(payload) is None and not idle_due(
             payload.get("cwd") or workspace_of(payload) or os.getcwd(), now):
         return None  # most tool calls: decided without git or files
@@ -2167,6 +2189,8 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
             return {"additional_context": context}
         if args.client == "antigravity":
             return {"injectSteps": [{"systemMessage": {"systemMessage": context}}]}
+        if args.client == "capy":
+            return {"context": context}
         return {"hookSpecificOutput": {"hookEventName": "SessionStart",
                                        "additionalContext": context}}
     if args.event == "post":
@@ -2176,13 +2200,17 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
         if args.client == "antigravity":
             stage_pending_nudge(root, payload, context, now)
             return {}
+        if args.client == "capy":
+            return {"context": context}
         return {"hookSpecificOutput": {"hookEventName": "PostToolUse",
                                        "additionalContext": context}}
     if (payload.get("stop_hook_active") or payload.get("continuationActive")
-            or payload.get("loop_count")):
+            or payload.get("loop_count")
+            or (isinstance(payload.get("attempt"), int) and payload["attempt"] > 1)):
         return None
     reasons = stop_reasons(args.client, root, home, now, args.project_hook)
-    session = str(payload.get("session_id") or payload.get("conversationId") or "unknown")
+    session = str(payload.get("session_id") or payload.get("conversationId")
+                  or payload.get("threadCode") or "unknown")
     fresh = unseen(root, session, reasons) if reasons else []
     if not fresh:
         return None
@@ -2191,6 +2219,8 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
         return {"followup_message": blocked["reason"]}
     if args.client == "antigravity":
         return {"decision": "continue", "reason": blocked["reason"]}
+    if args.client == "capy":
+        return {"block": blocked["reason"]}
     return blocked
 
 
