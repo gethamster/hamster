@@ -518,15 +518,17 @@ async fn thread_change(pool: sqlx::PgPool) -> anyhow::Result<()> {
         let mut pulls = vec![pull(109, &format!("system/{own}-green"), 9, merged)];
         pulls.extend(others.iter().cloned());
         fixture.lock().unwrap().pulls = pulls;
+        super::super::cache::invalidate_project(project);
         assert_eq!(
-            thread_repository_pull_requests(&app, &repo, "fixture-token", thread).await?,
+            thread_repository_pull_requests(project, &app, &repo, "fixture-token", thread).await?,
             [address],
             "merged: {merged}"
         );
     }
     fixture.lock().unwrap().pulls = others.to_vec();
+    super::super::cache::invalidate_project(project);
     assert!(
-        thread_repository_pull_requests(&app, &repo, "fixture-token", thread)
+        thread_repository_pull_requests(project, &app, &repo, "fixture-token", thread)
             .await?
             .is_empty()
     );

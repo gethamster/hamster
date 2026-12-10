@@ -27,10 +27,24 @@ pub(super) async fn results(
     .bind(thread)
     .fetch_all(&state.pool)
     .await?;
-    let mut results = Vec::new();
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.get::<Uuid, _>("id")).collect();
+    let mut visible = std::collections::HashSet::with_capacity(ids.len());
+    for chunk in ids.chunks(500) {
+        for id in state
+            .authz
+            .filter_visible(actor, org, chunk.to_vec(), "read")
+            .await?
+        {
+            visible.insert(id);
+        }
+    }
+    let mut results = Vec::with_capacity(visible.len());
     for row in rows {
         let id: Uuid = row.get("id");
-        if state.authz.check(actor, org, id, "read").await.is_ok() {
+        if visible.contains(&id) {
             let mut result: Value = row.get("data");
             result["fileId"] = json!(id);
             // When the delivery reported it, for the thread page's timeline.
