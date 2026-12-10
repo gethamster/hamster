@@ -5,7 +5,7 @@ export { canonicalSettingsPage, leavesSettingsToPageBeneath, settingsPageFromHas
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { Bell, Box, Package, Radio, BadgeCheck, Building2, CloudDownload, Cpu, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, Receipt, X, type LucideIcon } from "lucide-react";
+import { Bell, BookOpen, Box, Package, Radio, BadgeCheck, Building2, CloudDownload, Cpu, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, Receipt, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/sonner";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -22,6 +22,7 @@ import { useHoverPrefetch } from "./hooks/useHoverPrefetch";
 import { useAppearanceMode } from "./useAppearanceMode";
 import { PillPicker } from "./components/PillPicker";
 import { ProjectPicker } from "./components/ProjectPicker";
+import { SectionLinks } from "./components/SectionLinks";
 import { useAuth } from "./auth/AuthBoundary";
 
 const loadOrganizationAdmin = () => import("./admin/OrganizationAdmin");
@@ -44,6 +45,7 @@ const loadSystemUpdates = () => import("./SystemUpdates");
 const loadProjectVariables = () => import("./ProjectVariables");
 const loadDeliverySettings = () => import("./DeliverySettings");
 const loadDependencyPreparations = () => import("./DependencyPreparations");
+const loadKnowledgeSettings = () => import("./KnowledgeSettings");
 
 const OrganizationAdmin = lazy(() => loadOrganizationAdmin().then(module => ({ default: module.OrganizationAdmin })));
 const UsagePage = lazy(() => loadUsagePage().then(module => ({ default: module.UsagePage })));
@@ -67,6 +69,7 @@ const SystemUpdates = lazy(() => loadSystemUpdates().then(module => ({ default: 
 const ProjectVariables = lazy(() => loadProjectVariables().then(module => ({ default: module.ProjectVariables })));
 const DeliverySettings = lazy(() => loadDeliverySettings().then(module => ({ default: module.DeliverySettings })));
 const DependencyPreparations = lazy(() => loadDependencyPreparations().then(module => ({ default: module.DependencyPreparations })));
+const KnowledgeSettings = lazy(() => loadKnowledgeSettings().then(module => ({ default: module.KnowledgeSettings })));
 
 const TAB_LOADERS: Partial<Record<SettingsPage, () => Promise<unknown>>> = {
   "web-search": loadWebSearchSettings,
@@ -75,6 +78,7 @@ const TAB_LOADERS: Partial<Record<SettingsPage, () => Promise<unknown>>> = {
   delivery: loadDeliverySettings,
   build: loadProjectBuildSettings,
   dependencies: loadDependencyPreparations,
+  knowledge: loadKnowledgeSettings,
   variables: loadProjectVariables,
   telemetry: loadTelemetrySettings,
   alerts: loadAlerts,
@@ -133,10 +137,16 @@ const projectPages: SettingsNavItem[] = [
   { id: "source", label: "Source", icon: GitBranch },
   { id: "delivery", label: "Delivery", icon: Box },
   { id: "build", label: "Build", icon: Package },
-  { id: "dependencies", label: "Dependencies", icon: Package },
+  { id: "knowledge", label: "Knowledge", icon: BookOpen },
   { id: "telemetry", label: "Telemetry", icon: Radio },
   { id: "access", label: "Access", icon: LockKeyhole },
 ];
+// Delivery's tabs: each keeps its own address, and the nav marks Delivery while either is open.
+const deliverySections: { value: SettingsPage; label: string }[] = [
+  { value: "delivery", label: "General" },
+  { value: "dependencies", label: "Dependencies" },
+];
+const isProjectPage = (id: SettingsPage) => id === "dependencies" || projectPages.some(item => item.id === id);
 const instancePages: SettingsNavItem[] = [
   { id: "alerts", label: "Alerts", icon: Bell },
   { id: "networks", label: "Networks", icon: Plug },
@@ -205,27 +215,34 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const canManageAccess = !!projects.find(project => project.id === activeProjectId)?.canManageAccess;
   const canOpenSource = canOpenProjectSource(session, activeProjectId);
   const orgPages = orgId && managesOrg ? organizationPages : [];
-  // Every project member reads Dependencies and Telemetry; their actions check project permissions. Source also shows for a member who manages the project's repositories.
-  const projPages = !orgId || !hasProject ? [] : projectPages.filter(p => p.id === "access" ? canManageAccess : p.id === "source" ? canOpenSource : managesOrg || p.id === "dependencies" || p.id === "telemetry");
+  // Every project member reads Dependencies (a Delivery tab) and Telemetry; their actions check project permissions. Source also shows for a member who manages the project's repositories.
+  const allowed = (id: SettingsPage) => !!orgId && hasProject && ((id === "access" || id === "knowledge") ? canManageAccess : id === "source" ? canOpenSource : managesOrg || id === "dependencies" || id === "telemetry");
+  const deliveryTabs = deliverySections.filter(section => allowed(section.value));
+  const projPages = projectPages.filter(p => p.id === "delivery" ? deliveryTabs.length > 0 : allowed(p.id));
   const instPages = instancePages.filter(p => ["web-search", "updates", "secrets", "networks", "build-providers", "instance-source"].includes(p.id) ? session.canManageInstance : true);
-  const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
-  const selectedProjectPage = projectPages.some(item => item.id === selected);
-  const legacyInference = selected === "providers" || selected === "models";
-  const page: SettingsPage = (visible.includes(selected) || legacyInference) && (!selectedProjectPage || !unknownProject) ? selected : "appearance";
-  const navPage = legacyInference ? "personal-inference" : page;
-  const onProjectPage = projectPages.some(item => item.id === page);
+  // The nav's Delivery item stands for its tabs; the pages themselves are the tabs this member can use.
+  const visible = [...[...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id).filter(id => id !== "delivery"), ...deliveryTabs.map(section => section.value)];
+  // A Delivery link for a member who reads only Dependencies opens Dependencies.
+  const wanted: SettingsPage = selected === "delivery" && !allowed("delivery") ? deliveryTabs[0]?.value ?? selected : selected;
+  const selectedProjectPage = isProjectPage(wanted);
+  const legacyInference = wanted === "providers" || wanted === "models";
+  const page: SettingsPage = (visible.includes(wanted) || legacyInference) && (!selectedProjectPage || !unknownProject) ? wanted : "appearance";
+  const navPage = legacyInference ? "personal-inference" : page === "dependencies" ? "delivery" : page;
+  const onProjectPage = isProjectPage(page);
   const destination = onProjectPage ? `projects/${encodeURIComponent(activeProjectId)}/${page}` : page;
   useEffect(() => {
     if (!open) return;
     const target = `#settings/${destination}`;
     if (location.hash.split("?")[0] !== target) replaceHash(target);
   }, [open, destination]);
-  const openPage = (id: SettingsPage) => { if (unknownProject) setSettingsProjectId(activeProjectId); setPage(id); };
+  // Delivery opens on its first tab this member can use.
+  const landing = (id: SettingsPage) => id === "delivery" ? deliveryTabs[0]?.value ?? id : id;
+  const openPage = (id: SettingsPage) => { if (unknownProject) setSettingsProjectId(activeProjectId); setPage(landing(id)); };
   // Changing project from outside its settings opens Source when it is available.
   const chooseProject = (id: string) => {
     setSettingsProjectId(id);
-    if (!onProjectPage || (page === "access" && !projects.find(project => project.id === id)?.canManageAccess)) {
-      setPage(projPages.find(item => item.id === "source")?.id ?? projPages.find(item => item.id !== "access")?.id ?? "appearance");
+    if (!onProjectPage || ((page === "access" || page === "knowledge") && !projects.find(project => project.id === id)?.canManageAccess)) {
+      setPage(landing(projPages.find(item => item.id === "source")?.id ?? projPages.find(item => item.id !== "access" && item.id !== "knowledge")?.id ?? "appearance"));
     }
   };
   const prefetchPage = (id: SettingsPage) => {
@@ -244,6 +261,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
       });
     }
   };
+  const deliveryNav = <SectionLinks ariaLabel="Delivery sections" items={deliveryTabs} value={page} onChange={openPage} />;
   const projectPicker = (variant?: "field") => <ProjectPicker projects={projects} value={activeProjectId} onChange={chooseProject} variant={variant} />;
   const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" aria-current={navPage === id ? "page" : undefined}
     onPointerEnter={() => prefetchNav.schedule(`settings:${id}`, () => prefetchPage(id))}
@@ -309,9 +327,10 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
               {open && page === "organization-source" && orgId && <OrganizationSourceSettings orgId={orgId} />}
               {open && page === "organization-agents" && orgId && <AgentProviderSettings orgId={orgId} projects={projects} />}
               {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
-              {open && page === "delivery" && orgId && <DeliverySettings orgId={orgId} projectId={activeProjectId} />}
+              {open && page === "delivery" && orgId && <DeliverySettings orgId={orgId} projectId={activeProjectId} tabs={deliveryNav} />}
               {open && page === "build" && orgId && <ProjectBuildSettings orgId={orgId} projectId={activeProjectId} />}
-              {open && page === "dependencies" && orgId && <DependencyPreparations key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
+              {open && page === "dependencies" && orgId && <DependencyPreparations key={activeProjectId} orgId={orgId} projectId={activeProjectId} tabs={deliveryNav} />}
+              {open && page === "knowledge" && orgId && <KnowledgeSettings key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
               {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}
               {open && page === "telemetry" && orgId && <TelemetrySettings key={activeProjectId} orgId={orgId} projectId={activeProjectId} canManageAccess={canManageAccess} />}
               {page === "appearance" && <>

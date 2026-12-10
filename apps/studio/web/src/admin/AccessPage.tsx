@@ -1,6 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { MaintenancePermission } from '../KnowledgeMaintenance';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Shield } from 'lucide-react';
 import { isTransientError, request } from '@/api';
@@ -31,11 +30,7 @@ export function AccessPage(props: AccessPageProps & { projectId: string; orgId?:
   // The general resource directory can be truncated; the project list is complete.
   const selected = props.data.projects.some(project => project.id === props.projectId) ? props.projectId : '';
   const resource = useResourceAccess(props.base, selected, props.orgId);
-  return <>
-    <AccessView key={selected} {...props} {...resource} />
-    {selected && resource.access?.resource.id === selected && resource.access.effectiveActions.includes('manage_access') &&
-      <MaintenancePermission key={`maintenance-${selected}`} project={selected} />}
-  </>;
+  return <AccessView key={selected} {...props} {...resource} />;
 }
 
 /** One resource's access, loaded from `base` and reloaded after a change. */

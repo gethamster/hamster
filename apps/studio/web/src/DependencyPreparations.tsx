@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { post, request } from "./api";
 import { Button } from "./components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./components/ui/collapsible";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
@@ -8,26 +9,27 @@ import { runAction } from "./run-action";
 import { DividedList } from "./components/DividedList";
 import { DetailRow } from "./components/DetailRow";
 import { EvidenceDialog } from "./components/EvidenceDialog";
-import { SettingsStatus } from "./components/SettingsSection";
-import { Package } from "lucide-react";
+import { SettingsNote, SettingsStatus } from "./components/SettingsSection";
+import { ListToolbar } from "./components/ListToolbar";
+import { SearchInput } from "./components/SearchInput";
+import { StatusPill } from "./components/StatusPill";
+import { ChevronRight, Package } from "lucide-react";
+import { STATES, STATE_LABELS, countStates, ecosystemLabel, folderLabel, groupPreparations, platformLabel, preparationKey, preparationState,
+  type Preparation, type PreparationGroup, type PreparationState } from "./dependency-groups";
 
-type Preparation = {
-  repositoryId: string;
-  workspace: string;
-  ecosystem: string;
-  platform: string;
-  buildId: string;
-  status: { logTail?: string; build?: { state?: string }; result?: { outcome?: { status?: string; reason?: string; code?: string } } };
-};
 type Listing = { preparations: Preparation[]; available: boolean; permissions: { retry: boolean } };
-const ecosystems: Record<string, string> = { node: "Node.js", python: "Python", rust: "Rust", go: "Go" };
-const platforms: Record<string, string> = { "linux/arm64": "Linux ARM64", "linux/amd64": "Linux x86-64" };
-const preparationFailed = (item: Preparation) => (item.status.result?.outcome?.status ?? item.status.build?.state) === "failed";
+/** Above this many caches the page offers search and state filters. */
+const FILTER_FROM = 8;
+/** A repository shows this many caches until the person asks for the rest. */
+const PAGE = 20;
 
-export function DependencyPreparations({ orgId, projectId }: { orgId: string; projectId: string }) {
+/** Settings > Delivery > Dependencies: the project's dependency caches, grouped by repository. `tabs` are Delivery's. */
+export function DependencyPreparations({ orgId, projectId, tabs }: { orgId: string; projectId: string; tabs?: ReactNode }) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState("");
   const [retrying, setRetrying] = useState(false);
+  const [search, setSearch] = useState("");
+  const [state, setState] = useState<PreparationState | "all">("all");
   // A retry whose outcome is not known, said until a read issued after it (`after`, a count of reads issued) answers.
   const [uncertain, setUncertain] = useState<{ message: string; after: number } | null>(null);
   const reads = useRef(0);
@@ -65,27 +67,77 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
       });
     } finally { setRetrying(false); }
   }
-  const canRebuild = listing?.available && listing.permissions.retry && listing.preparations.some(preparationFailed);
+  const preparations = listing?.available ? listing.preparations : [];
+  const counts = useMemo(() => countStates(preparations), [preparations]);
+  const groups = useMemo(() => groupPreparations(preparations, state, search), [preparations, state, search]);
+  const filtering = preparations.length > FILTER_FROM;
+  const canRebuild = listing?.available && listing.permissions.retry && counts.failed > 0;
   return <section className="grid gap-5" aria-label="Dependencies" aria-busy={retrying}>
-    <PanelContentHeader title="Dependencies" actions={canRebuild && <Button variant="secondary" size="sm" disabled={retrying} onClick={retry}>{retrying ? "Requesting rebuild…" : "Rebuild caches"}</Button>} />
+    {/* The header and the list's controls stay put; only the caches scroll. */}
+    <div className="sticky top-0 z-10 grid bg-surface-control">
+      <PanelContentHeader title="Delivery" tabs={tabs} actions={canRebuild && <Button variant="secondary" size="sm" disabled={retrying} onClick={retry}>{retrying ? "Requesting rebuild…" : "Rebuild caches"}</Button>} />
+      {filtering && <div className="pt-4 pb-3 [&_.list-panel-toolbar]:mb-0">
+        <ListToolbar search={<SearchInput label="Search dependencies" value={search} onChange={setSearch} />}
+          tabs={{ ariaLabel: "Cache state", value: state, onChange: value => setState(value as PreparationState | "all"),
+            items: [{ value: "all", label: `All ${preparations.length}` }, ...STATES.filter(key => counts[key] > 0 || state === key).map(key => ({ value: key, label: `${STATE_LABELS[key]} ${counts[key]}` }))] }} />
+      </div>}
+    </div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!listing && !error && <LoadingPulse label="Loading dependencies…" />}
     {listing && !listing.available && <SettingsStatus label="Dependency caches unavailable" description="Threads install dependencies normally." />}
-    {listing?.available && listing.preparations.length === 0 && <SettingsStatus label="No dependency caches" description="Caches are prepared automatically for connected repositories with supported dependency files." />}
-    {listing?.available && !!listing.preparations.length && <p className="text-sm text-muted-foreground">New threads reuse these caches to install dependencies faster.{canRebuild && " Rebuilding refreshes all dependency caches for this project."}</p>}
-    {listing?.available && !!listing.preparations.length && <DividedList card>{listing.preparations.map(item => {
-      const outcome = item.status.result?.outcome;
-      const failed = preparationFailed(item);
-      const label = outcome?.status === "succeeded" ? "Ready for new threads" : failed ? "Preparation failed. Threads install dependencies normally." : outcome?.status === "unsupported" ? "Not supported. Threads install dependencies normally." : item.status.build?.state === "queued" ? "Queued for preparation…" : "Preparing dependency cache…";
-      return <DetailRow key={`${item.repositoryId}/${item.workspace}/${item.ecosystem}/${item.platform}`} icon={<Package size={16} />} title={`${ecosystems[item.ecosystem] ?? item.ecosystem} dependencies`} meta={`Folder: ${item.workspace === "." ? "Repository root" : item.workspace} · ${platforms[item.platform] ?? item.platform}`}>
-        <p className="text-sm">{label}</p>
-        {outcome?.reason && <p className="text-sm">{outcome.reason}</p>}
-        {(item.status.logTail || outcome?.code) && <EvidenceDialog label={item.status.logTail ? "Preparation log" : "Preparation details"}>
-          {outcome?.code && <p>Build stopped: {outcome.code.replaceAll("_", " ")}.</p>}
-          {item.status.logTail && <pre className="whitespace-pre-wrap break-all text-xs">{item.status.logTail}</pre>}
-        </EvidenceDialog>}
-      </DetailRow>;
-    })}</DividedList>}
+    {listing?.available && preparations.length === 0 && <SettingsStatus label="No dependency caches" description="Caches are prepared automatically for connected repositories with supported dependency files." />}
+    {!!preparations.length && <SettingsNote>New threads reuse these caches to install dependencies faster.{canRebuild && " Rebuilding refreshes all dependency caches for this project."}</SettingsNote>}
+    {!!preparations.length && !groups.length && <SettingsStatus label="No matching dependency caches" description="Change the search or choose another state." />}
+    {groups.length === 1 && !filtering ? <CacheList key={groups[0].id} group={groups[0]} />
+      : !!groups.length && <div className="grid gap-1">
+        {/* Several repositories start closed: their counts say where to look, and a state or search opens the matches. */}
+        {groups.map(group => <RepositoryGroup key={`${group.id}:${state}:${!!search}`} group={group} openByDefault={groups.length === 1 || !!search || state !== "all"} />)}
+      </div>}
     {uncertain && <p className="uncertain-line text-sm text-destructive" role="alert">{uncertain.message}</p>}
   </section>;
+}
+
+/** One repository's caches, with what needs a look counted on its row. */
+function RepositoryGroup({ group, openByDefault }: { group: PreparationGroup; openByDefault: boolean }) {
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const open = chosen ?? openByDefault;
+  const attention = STATES.filter(key => key !== "ready" && group.counts[key] > 0);
+  return <Collapsible open={open} onOpenChange={setChosen} className="grid gap-2">
+    <CollapsibleTrigger render={<Button variant="ghost" className="h-auto min-h-(--height-control) w-full min-w-0 flex-wrap justify-start gap-x-2 gap-y-1 px-(--card-inset) py-1 font-normal" />}>
+      <ChevronRight aria-hidden="true" className={open ? "rotate-90 transition-transform" : "transition-transform"} />
+      <span className="min-w-0 truncate font-medium" title={group.name}>{group.name}</span>
+      <span className="text-sm text-muted-foreground tabular-nums">{group.items.length}</span>
+      <span className="ml-auto flex min-w-0 flex-wrap justify-end gap-1 max-sm:ml-6 max-sm:basis-full max-sm:justify-start empty:hidden">
+        {attention.map(key => <StatusPill key={key} tone={key === "failed" ? "attention" : key === "preparing" ? "waiting" : "ended"}>{`${group.counts[key]} ${STATE_LABELS[key].toLowerCase()}`}</StatusPill>)}
+      </span>
+    </CollapsibleTrigger>
+    <CollapsibleContent>{open && <CacheList group={group} />}</CollapsibleContent>
+  </Collapsible>;
+}
+
+/** A repository's caches, the first page at once and the rest on request. */
+function CacheList({ group }: { group: PreparationGroup }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? group.items : group.items.slice(0, PAGE);
+  return <div className="grid gap-2">
+    <DividedList card aria-label={`${group.name} dependency caches`}>{shown.map(item => <CacheRow key={preparationKey(item)} item={item} />)}</DividedList>
+    {shown.length < group.items.length && <Button variant="ghost" size="sm" className="justify-self-start" onClick={() => setAll(true)}>
+      Show {group.items.length - shown.length} more
+    </Button>}
+  </div>;
+}
+
+function CacheRow({ item }: { item: Preparation }) {
+  const outcome = item.status.result?.outcome;
+  const state = preparationState(item);
+  const label = state === "ready" ? "Ready for new threads" : state === "failed" ? "Preparation failed. Threads install dependencies normally."
+    : state === "unsupported" ? "Not supported. Threads install dependencies normally." : item.status.build?.state === "queued" ? "Queued for preparation…" : "Preparing dependency cache…";
+  return <DetailRow icon={<Package size={16} />} title={`${ecosystemLabel(item)} dependencies`} meta={`Folder: ${folderLabel(item)} · ${platformLabel(item)}`}>
+    <p className="text-sm">{label}</p>
+    {outcome?.reason && <p className="text-sm">{outcome.reason}</p>}
+    {(item.status.logTail || outcome?.code) && <EvidenceDialog label={item.status.logTail ? "Preparation log" : "Preparation details"}>
+      {outcome?.code && <p>Build stopped: {outcome.code.replaceAll("_", " ")}.</p>}
+      {item.status.logTail && <pre className="whitespace-pre-wrap break-all text-xs">{item.status.logTail}</pre>}
+    </EvidenceDialog>}
+  </DetailRow>;
 }
