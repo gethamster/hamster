@@ -635,7 +635,7 @@ pub(crate) async fn status_with(
     let verdict_mode = work
         .as_ref()
         .and_then(|r| r.get::<Option<String>, _>("verdict_mode"))
-        .unwrap_or_else(|| "report".into());
+        .unwrap_or_else(|| "off".into());
     let frozen_contract = work
         .as_ref()
         .and_then(|r| r.get::<Option<String>, _>("verdict_frozen_contract"));

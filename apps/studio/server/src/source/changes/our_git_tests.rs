@@ -1586,6 +1586,21 @@ async fn finished_thread_resolves_its_conflict(
         .bind(json!({"/sandbox/repos/repo":{"commit":resolved,"dirty":false}}))
         .bind(json!({"workingDirectory":"/sandbox/repos/repo"}))
         .bind("failed check\n  exact output\n").execute(pool).await?;
+    let without_verdict = detail(accepted.id.clone()).await?.0;
+    assert!(without_verdict.can_approve && without_verdict.blockers.is_empty());
+    assert!(
+        without_verdict
+            .checks
+            .iter()
+            .all(|check| check["name"] != "oss-verdict"),
+        "VERDICT_MODE defaults off, so no oss-verdict check is attached: {:?}",
+        without_verdict.checks
+    );
+    sqlx::query("INSERT INTO project_variables(id,project_id,name,value,environment,kind) VALUES($1,$2,'VERDICT_MODE','report','','variable')")
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .execute(pool)
+        .await?;
     let with_verdict = detail(accepted.id.clone()).await?.0;
     assert!(with_verdict.can_approve && with_verdict.blockers.is_empty());
     let verdict = with_verdict
