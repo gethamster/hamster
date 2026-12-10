@@ -38,7 +38,7 @@ pub const CONNECT_GUIDE_PATH: &str = "/connect.md";
 const BUNDLE_NAME: &str = "agent-kit.tar.gz";
 
 /// The kit's source files that ship, as `build_kit.py`'s `source_files` selects them: every file
-/// under `skills/`, `claude/`, `codex/`, `cursor/` and `antigravity/`, plus the scripts. `tests.rs` fails when a file is
+/// under `skills/`, `claude/`, `codex/`, `cursor/`, `antigravity/` and `capy/`, plus the scripts. `tests.rs` fails when a file is
 /// added to the folder and not here.
 macro_rules! kit_files {
     ($($path:literal),* $(,)?) => {
@@ -48,6 +48,9 @@ macro_rules! kit_files {
 
 pub(crate) static SOURCE: &[(&str, &[u8])] = kit_files![
     "antigravity/hooks.json",
+    "capy/hooks.ts",
+    "capy/mcp.json",
+    "capy/plugin.json",
     "claude/.claude-plugin/marketplace.json",
     "claude/plugin/.claude-plugin/plugin.json",
     "claude/plugin/hooks/hooks.json",
@@ -209,10 +212,31 @@ fn files(version: &str, instance: &Instance) -> BTreeMap<String, Vec<u8>> {
         }
         out.insert(market_path.to_owned(), pretty(&market));
     }
-    // The Claude Code plugin carries the coder skill only; the coordinator skill is for Grok Bot.
+    // The Claude Code and Capy plugins carry the coder skill only; the coordinator skill is for Grok Bot.
     for (name, data) in SOURCE {
         if name.starts_with("skills/hamster-oss/") || name.starts_with("scripts/") {
             out.insert(format!("claude/plugin/{name}"), data.to_vec());
+        }
+        if name.starts_with("skills/hamster-oss/") {
+            out.insert(format!("capy/{name}"), data.to_vec());
+        }
+    }
+    let server = studio_core::agent_connect::server_name(&instance.name);
+    let capy_plugin_path = "capy/plugin.json";
+    if let Some(raw) = out.get(capy_plugin_path).cloned() {
+        let rendered = String::from_utf8_lossy(&raw).replace("{{MCP_SERVER}}", &server);
+        if let Ok(mut plugin) = serde_json::from_str::<Value>(&rendered) {
+            plugin["version"] = json!(version);
+            out.insert(capy_plugin_path.to_owned(), pretty(&plugin));
+        }
+    }
+    let capy_mcp_path = "capy/mcp.json";
+    if let Some(raw) = out.get(capy_mcp_path).cloned() {
+        let rendered = String::from_utf8_lossy(&raw)
+            .replace("{{MCP_SERVER}}", &server)
+            .replace("{{MCP_URL}}", &instance.mcp_url);
+        if let Ok(mcp) = serde_json::from_str::<Value>(&rendered) {
+            out.insert(capy_mcp_path.to_owned(), pretty(&mcp));
         }
     }
     out.insert("instance.json".to_owned(), pretty(&instance.json()));
@@ -296,6 +320,7 @@ fn connect_guide_response(kit: &Kit) -> Response {
         min_codex: min["codex"].as_str().unwrap_or("0.163.0"),
         min_cursor: min["cursor"].as_str().unwrap_or("2.0.0"),
         min_antigravity: min["antigravity"].as_str().unwrap_or("1.0.0"),
+        min_capy: min["capy"].as_str().unwrap_or("1.0.0"),
     };
     let body =
         studio_core::agent_connect::connect_guide_markdown(&kit.instance.mcp_url, &guide_kit);

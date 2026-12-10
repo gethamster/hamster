@@ -12,6 +12,8 @@ Run from a built kit (`build_kit.py`), unpacked at `~/.hamster-oss/agent-kit/<ve
   kit's hooks (session start, pre-edit gate, stop) into `~/.cursor/hooks.json`.
 - `install --client antigravity` copies the skill to `~/.gemini/config/skills/hamster-oss`
   and adds the kit's five hooks to `~/.gemini/config/hooks.json`.
+- `install --client capy` writes the Capy plugin folder to `~/.capy/plugins/hamster-oss`
+  (plugin.json, mcp.json, native TypeScript hooks.ts, and skills/hamster-oss).
 - Every client also points Git at the kit's credential helper for the instance's Git address only
   (`credential.<origin>/git.helper`), so the first fetch, clone or push signs Git in once in
   the browser (git_credential.py).
@@ -216,6 +218,41 @@ def _file_uninstall(client, home):
     return {"skill": "removed", "hooks": str(path)}
 
 
+def _capy_plugin(home):
+    return Path(home) / ".capy" / "plugins" / PLUGIN
+
+
+def _capy_install(active, home):
+    plugin = _capy_plugin(home)
+    if plugin.exists() or plugin.is_symlink():
+        shutil.rmtree(plugin) if plugin.is_dir() and not plugin.is_symlink() else plugin.unlink()
+    plugin.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(active / "capy", plugin)
+    hooks_ts = plugin / "hooks.ts"
+    script = json.dumps(str(active / "scripts" / "hooks.py"))[1:-1]
+    hooks_ts.write_text(hooks_ts.read_text().replace(HOOKS_PY, script))
+    return {
+        "plugin": str(plugin),
+        "skill": str(plugin / "skills" / PLUGIN),
+        "hooks": str(hooks_ts),
+        "mcp": str(plugin / "mcp.json"),
+        "next": (
+            f"Ask the person to save {plugin} in a Capy thread (with plugin_save), click "
+            "Add plugin on the review link, connect the MCP server, and approve its hooks "
+            "for this device in Settings → Devices → Plugin hooks."
+        ),
+    }
+
+
+def _capy_uninstall(home):
+    plugin = _capy_plugin(home)
+    if plugin.is_dir():
+        shutil.rmtree(plugin)
+    elif plugin.is_symlink() or plugin.is_file():
+        plugin.unlink()
+    return {"plugin": "removed", "path": str(plugin)}
+
+
 def _claude_install(active):
     listed = _run("claude", "plugin", "marketplace", "list", max_output=None)
     steps = []
@@ -259,6 +296,8 @@ def install(client, home, now, cwd=None):
         result = _claude_install(active)
     elif client in ("cursor", "antigravity"):
         result = _file_install(client, active, home)
+    elif client == "capy":
+        result = _capy_install(active, home)
     else:
         result = _codex_install(active, home)
     if result.get("ok", True):
@@ -277,6 +316,8 @@ def uninstall(client, home, now, cwd=None):
         result = {"steps": steps}
     elif client in ("cursor", "antigravity"):
         result = _file_uninstall(client, home)
+    elif client == "capy":
+        result = _capy_uninstall(home)
     else:
         skill = _codex_skill(home)
         if skill.is_dir():
@@ -321,6 +362,16 @@ def _client_check(client, home):
         skill, path, _ = _file_client(client, home)
         return {"skill": (skill / "SKILL.md").is_file(),
                 "hooks": json.dumps(hooks._load_json(path)).count(MARK)}
+    if client == "capy":
+        plugin = _capy_plugin(home)
+        hooks_ts = plugin / "hooks.ts"
+        has_hooks = hooks_ts.is_file() and "hamster-oss-kit" in hooks_ts.read_text(errors="replace")
+        return {
+            "plugin": (plugin / "plugin.json").is_file(),
+            "skill": (plugin / "skills" / PLUGIN / "SKILL.md").is_file(),
+            "hooks": has_hooks,
+            "mcp": (plugin / "mcp.json").is_file(),
+        }
     config = hooks._load_json(_codex_home(home) / "hooks.json")
     commands = [h.get("command", "") for groups in (config.get("hooks") or {}).values()
                 for g in groups or [] for h in g.get("hooks") or []]

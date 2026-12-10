@@ -1,5 +1,5 @@
 {
-  "clients": ["claude-code", "codex", "cursor", "antigravity"],
+  "clients": ["claude-code", "codex", "cursor", "antigravity", "capy"],
   "coordinators": ["grok-bot"],
-  "minimumClient": {"claudeCode": "2.1.0", "codex": "0.163.0", "cursor": "2.0.0", "antigravity": "1.0.0"}
+  "minimumClient": {"claudeCode": "2.1.0", "codex": "0.163.0", "cursor": "2.0.0", "antigravity": "1.0.0", "capy": "1.0.0"}
 }

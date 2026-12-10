@@ -24,7 +24,7 @@ fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
 fn embedded_files_are_the_kit_folder() {
     let root = kit_dir();
     let mut found = Vec::new();
-    for part in ["skills", "claude", "codex", "cursor", "antigravity"] {
+    for part in ["skills", "claude", "codex", "cursor", "antigravity", "capy"] {
         walk(&root.join(part), &mut found);
     }
     let mut names: Vec<String> = found
@@ -113,6 +113,23 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
         files["scripts/hooks.py"]
     );
     assert!(files.contains_key("claude/plugin/skills/hamster-oss/SKILL.md"));
+    assert!(files.contains_key("capy/skills/hamster-oss/SKILL.md"));
+    assert!(!files.contains_key("capy/skills/hamster-oss-coordinator/SKILL.md"));
+    let capy_plugin: Value = serde_json::from_slice(&files["capy/plugin.json"]).expect("capy plugin");
+    assert_eq!(capy_plugin["version"], kit.version.as_str());
+    assert_eq!(
+        capy_plugin["extensions"]["ai.capy"]["hooks"],
+        json!("./hooks.ts")
+    );
+    assert_eq!(
+        capy_plugin["extensions"]["ai.capy"]["recipes"]["hamster-acme"]["connection"],
+        json!("member")
+    );
+    let capy_mcp: Value = serde_json::from_slice(&files["capy/mcp.json"]).expect("capy mcp");
+    assert_eq!(
+        capy_mcp["mcpServers"]["hamster-acme"]["url"],
+        json!("https://acme.tryhamster.dev/mcp")
+    );
     assert!(files.contains_key("skills/hamster-oss/references/pre-raise-review.md"));
     assert!(files.contains_key("claude/plugin/skills/hamster-oss/references/pre-raise-review.md"));
     let thread_writing =
@@ -140,10 +157,11 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
     );
     assert_eq!(
         served["clients"],
-        json!(["claude-code", "codex", "cursor", "antigravity"])
+        json!(["claude-code", "codex", "cursor", "antigravity", "capy"])
     );
     assert_eq!(served["coordinators"], json!(["grok-bot"]));
     assert!(served["minimumClient"]["claudeCode"].is_string());
+    assert!(served["minimumClient"]["capy"].is_string());
 }
 
 #[test]
@@ -154,7 +172,7 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
     );
     let both = steps::result(&kit, None);
     assert_eq!(both["version"], kit.version.as_str());
-    for client in ["claude-code", "codex", "cursor", "antigravity"] {
+    for client in ["claude-code", "codex", "cursor", "antigravity", "capy"] {
         let one = steps::result(&kit, Some(client));
         assert_eq!(one["steps"], both["steps"][client]);
         for flow in ["install", "update", "uninstall", "doctor"] {
@@ -232,6 +250,21 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         !agy_install.contains("antigravity --version"),
         "{agy_install}"
     );
+    let capy = steps::result(&kit, Some("capy"));
+    assert_eq!(
+        capy["steps"]["install"][0]["run"],
+        json!("capy dock version")
+    );
+    let capy_install = capy["steps"]["install"].to_string();
+    assert!(
+        capy_install.contains("~/.capy/plugins/hamster-oss"),
+        "{capy_install}"
+    );
+    assert!(capy_install.contains("plugin_save"), "{capy_install}");
+    assert!(
+        capy_install.contains("Settings → Devices → Plugin hooks"),
+        "{capy_install}"
+    );
     let text = both.to_string();
     // Words a person or agent reads say Hamster OSS, and so does the MCP server's name, as
     // the account MCP's connect steps give it.
@@ -251,6 +284,10 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         ),
         (
             "antigravity",
+            r#"{\"hamster-acme\": {\"url\": \"https://acme.tryhamster.dev/mcp\"}}"#,
+        ),
+        (
+            "capy",
             r#"{\"hamster-acme\": {\"url\": \"https://acme.tryhamster.dev/mcp\"}}"#,
         ),
     ] {
@@ -425,7 +462,7 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
     assert!(body.contains(&expected_kit.version), "{body}");
     assert!(body.contains(&expected_kit.bundle_url()), "{body}");
     assert!(body.contains(&expected_kit.sha256), "{body}");
-    for client_flag in ["claude", "codex", "cursor", "antigravity"] {
+    for client_flag in ["claude", "codex", "cursor", "antigravity", "capy"] {
         assert!(
             body.contains(&format!(
                 "python3 ~/.hamster-oss/agent-kit/{}/scripts/hooks.py install --client {client_flag}",
