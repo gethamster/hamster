@@ -1,4 +1,4 @@
-//! Project-authorized maintenance of published guidance. A quiet project still gets
+//! Knowledge dreaming reviews published guidance with project permission. A quiet project still gets
 //! a rotating review. Writes and searches never call a model on the request path.
 mod clauses;
 mod quiet;
@@ -15,6 +15,7 @@ use sqlx::{Postgres, Transaction};
 use std::collections::HashSet;
 
 pub(super) const ACTOR: Uuid = Uuid::from_u128(0x5b5f0000_0000_4000_8000_00000000000b);
+pub(super) const DISPLAY_NAME: &str = "Knowledge dreaming";
 const SEEDS: usize = 24;
 const MAX_COMPARISON_BYTES: usize = 16_000;
 
@@ -220,7 +221,7 @@ fn fingerprint(a: &Node, b: &Node) -> String {
 
 pub(super) async fn tick(state: &AppState) -> AppResult<()> {
     if quiet::busy(&state.pool).await? {
-        tracing::debug!("Due knowledge review yielded to active database clients");
+        tracing::debug!("Knowledge dreaming yielded to active database clients");
         return Ok(());
     }
     // Reserve the window before doing I/O. A crash costs one window, never an
@@ -246,7 +247,7 @@ pub(super) async fn tick(state: &AppState) -> AppResult<()> {
     .fetch_one(&mut *tx)
     .await?;
     if !owner {
-        tracing::debug!(%project, "Due knowledge review yielded to another review");
+        tracing::debug!(%project, "Knowledge dreaming yielded to another review");
         sqlx::query("UPDATE knowledge_maintenance_projects SET next_review=now()+interval '1 minute' WHERE project_id=$1 AND next_review=$2")
             .bind(project).bind(window).execute(&mut *tx).await?;
         tx.commit().await?;
@@ -461,7 +462,7 @@ pub(super) async fn tick(state: &AppState) -> AppResult<()> {
         }
     }
     if !updates.is_empty() && quiet::busy(&state.pool).await? {
-        tracing::debug!(%project, "Knowledge repair publication yielded to active database clients");
+        tracing::debug!(%project, "Knowledge dreaming deferred publication for active database clients");
         // Retry mechanical work in the next quiet window. A model comparison has
         // already spent this window's budget, even when publication yields to traffic.
         sqlx::query("UPDATE knowledge_maintenance_projects SET next_review=CASE WHEN $2::bigint=0 THEN now()+interval '1 minute' ELSE next_review END, model_calls=model_calls+$2 WHERE project_id=$1")
@@ -472,7 +473,8 @@ pub(super) async fn tick(state: &AppState) -> AppResult<()> {
     let result = if updates.is_empty() {
         None
     } else {
-        sqlx::query("INSERT INTO users(id,name,active) VALUES($1,'Knowledge maintenance',false) ON CONFLICT(id) DO NOTHING").bind(ACTOR).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO users(id,name,active) VALUES($1,$2,false) ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name WHERE users.name='Knowledge maintenance'")
+            .bind(ACTOR).bind(DISPLAY_NAME).execute(&mut *tx).await?;
         Some(
             apply_system_tx(
                 state,

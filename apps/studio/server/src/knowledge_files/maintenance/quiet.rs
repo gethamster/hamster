@@ -70,7 +70,7 @@ pub(crate) async fn run(state: AppState) {
     loop {
         clock.tick().await;
         if let Err(error) = step(&state, &mut demand, &mut warmed).await {
-            tracing::warn!(%error, "Project knowledge review deferred");
+            tracing::warn!(%error, "Knowledge dreaming deferred");
         }
     }
 }
@@ -97,7 +97,7 @@ async fn step(
             transactions_per_second = demand.rates.back(),
             samples = demand.rates.len(),
             quiet,
-            "Sampled database demand for a due knowledge review"
+            "Sampled database demand for knowledge dreaming"
         );
     }
     if quiet {

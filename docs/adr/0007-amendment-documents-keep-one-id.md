@@ -28,13 +28,13 @@ person read. No table or migration was added. Under ADR 0015 a pending version m
 proposed `Document` with an edge to the document it revises.
 
 
-## Project knowledge maintenance
+## Knowledge dreaming
 
-Decision `60b1a5cd` adds standing project authority for routine repairs. A project administrator who can edit and approve guidance can enable it in Project → Access → Chief and undo a repair from the document’s version history. A project without a grant keeps its existing publication and approval behavior.
+Knowledge dreaming is Chief’s background review of shared project guidance. Decision `60b1a5cd` gives it standing project authority for routine repairs. A project administrator who can edit and approve guidance can enable it in Project → Access → Chief and undo a repair from the document’s version history. A project without a grant keeps its existing publication and approval behavior.
 
-A revision can consolidate several records. Once it takes effect, a historical record links to the surviving document and retains its own versions. An accepted decision may give exact partial replacements in `supabuild.replaces_passages`, using the target document ID, the unique `before` passage and an `after` passage quoted in the decision body. The maintainer checks the current versions and the project audience before committing. A merge can bring a topic up for comparison. Binding wording requires an accepted decision as its source.
+A revision can consolidate several records. Once it takes effect, a historical record links to the surviving document and retains its own versions. An accepted decision may give exact partial replacements in `supabuild.replaces_passages`, using the target document ID, the unique `before` passage and an `after` passage quoted in the decision body. Chief checks the current versions and the project audience before committing. A merge can bring a topic up for comparison. Binding wording requires an accepted decision as its source.
 
 
-A due review waits for five quiet one-minute samples of the Studio database, shared by all serving processes. A newly started process uses a ceiling of one transaction per second. Once it has a full day of samples, it can also admit a sustained trough at or below the day’s lower quartile and 90% of its upper quartile. Two active database clients or a client waiting on a lock defer a review. Studio checks again before publishing repairs and serializes maintenance across projects. The normal project comparison budget still applies.
+A due review waits for five quiet one-minute samples of the Studio database, shared by all serving processes. A newly started process uses a ceiling of one transaction per second. Once it has a full day of samples, it can also admit a sustained trough at or below the day’s lower quartile and 90% of its upper quartile. Two active database clients or a client waiting on a lock defer a review. Studio checks again before publishing repairs and allows only one project to run knowledge dreaming at a time. The normal project comparison budget still applies.
 
 After publication the writer warms the new revision’s search index. Other serving processes check committed repair heads during quiet periods and warm one per minute. A reader that arrives earlier can reuse documents indexed from the parent revision when their paths and immutable object references match. Each read still checks current access.

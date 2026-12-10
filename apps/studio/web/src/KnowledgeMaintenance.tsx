@@ -22,8 +22,8 @@ export function MaintenancePermission({ project }: { project: string }) {
   });
   const data = query.data;
   return <SettingsSection label="Chief">
-    <DividedList as="div" card><SettingsRow label="Maintain shared knowledge" htmlFor="knowledge-maintenance" controlLayout="inline"
-      description="Allow Chief to combine duplicate guidance and apply corrections settled by accepted decisions."
+    <DividedList as="div" card><SettingsRow label="Knowledge dreaming" htmlFor="knowledge-maintenance" controlLayout="inline"
+      description="Allow Chief to combine duplicate guidance and apply corrections from accepted decisions during quiet periods."
       control={data ? <Switch id="knowledge-maintenance" checked={data.enabled} disabled={!data.canChange || save.isPending}
         onCheckedChange={enabled => save.mutate({ enabled, comparisons: data.comparisons })} />
         : query.isLoading ? <LoadingPulse label="Loading permission…" />
