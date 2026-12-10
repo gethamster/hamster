@@ -30,6 +30,8 @@ pub(crate) const MAX_REFERENCES: usize = 20;
 const INDEX_FILE: &str = "INDEX.md";
 /// The bound revision's file (`apps/agent/src/knowledge_use.rs` `REVISION_FILE`).
 const REVISION_FILE: &str = ".revision";
+/// Compact revision-keyed lesson trigger index for local hook matching inside the sandbox.
+const LESSON_INDEX_FILE: &str = "lesson-index.json";
 /// Longest one-line summary in the index.
 const LINE_CHARS: usize = 160;
 
@@ -239,6 +241,10 @@ pub(crate) async fn guidance_and_index(
     files.push(
         json!({"path": INDEX_FILE, "content": index(&graph, &placed, &on_demand_ids(binding))}),
     );
+    files.push(json!({
+        "path": LESSON_INDEX_FILE,
+        "content": serde_json::to_string(&graph.lesson_index().json()).unwrap_or_else(|_| "{}".into()),
+    }));
     files.push(json!({"path": REVISION_FILE, "content": format!("{revision}\n")}));
     Ok(
         json!({"revision": revision, "start": "index", "guidance": placed.len(),

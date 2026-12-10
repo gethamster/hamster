@@ -23,15 +23,19 @@ lessons (plus an optional **Result** note at close-out).
 ## Lesson
 
 One lesson per document. A lesson applies as soon as it is published, with no accept:
-every later thread it matches (a delivery sandbox, or a local session reading the thread's
-guidance) gets it with its text, as a lesson to know. It never binds like a decision.
+every later thread it matches — and every local or delivery session whose runtime signals
+match its `triggers` — gets it with its text. It never binds like a decision.
 
-Search first (`search knowledge?q=<symptom words>&type=lesson`). When a lesson already
-covers it, revise that one (see "Revising a document") instead of adding another:
-publishing a lesson whose title closely matches an existing one for the same work is
-refused, and the refusal names it. When the new lesson replaces an older one, name it under
-`supersedes`; the older one then stops being listed. A person retires a lesson that no
-longer holds.
+Before publishing, check the **4-part publishing bar**:
+1. **Team-wide and reproducible** on a clean checkout or sandbox (never laptop-specific home
+   paths, Homebrew paths, local slot state, or personal machine quirks — put those in private
+   memory with `create memory` or drop them).
+2. **Still true after this change merges** (never a bug your own branch just fixed or a
+   one-off verification recipe — keep those on the change description or Result note).
+3. **Concrete trigger** (`triggers` with `paths`, `errors`, or `commands`, plus Symptom and Fix).
+4. **Revise before creating:** search first (`search knowledge?q=<symptom words>&type=lesson`)
+   across all topics. When an existing lesson covers it, revise that one instead of adding
+   another; publishing a near-duplicate or a lesson with personal machine paths is refused.
 
 - **Path:** `lessons/<short-slug>.md`; key `lesson-<short-slug>`.
 
@@ -39,6 +43,10 @@ longer holds.
 ---
 type: lesson
 title: '<Symptom in a few words> — <fix in a few words>'
+triggers:
+  paths: ['<repo directory prefix, e.g. apps/studio/server/src/knowledge_files>']
+  errors: ['<exact error substring or exit symptom>']
+  commands: ['<command token, e.g. cargo test>']
 supabuild:
   applies_to: [<its topic: the scope or component keys it is about, from the context search>]
   recorded: <YYYY-MM-DD>

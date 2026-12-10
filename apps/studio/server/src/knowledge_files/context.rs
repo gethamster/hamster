@@ -35,15 +35,13 @@ const EXCERPT: usize = 1200;
 /// Excerpt budget shared by all required records. Excerpts shorten to fit it; the
 /// records themselves are never dropped (ADR 0010).
 const REQUIRED_EXCERPTS: usize = 24_000;
-/// Characters of one lesson to know shown in full, and the budget the full ones share. A
-/// lesson is short advice the work must know, so the strongest come with their text, like
-/// required guidance.
+/// Characters of one lesson to know shown in full at session start, and the budget the full
+/// ones share (decision 7fa5b838). Runtime trigger hooks inject additional lessons on demand.
 const LESSON_EXCERPT: usize = 1200;
-const LESSON_EXCERPTS: usize = 6000;
-/// How many of the best-matching lessons come with their text; the rest come as a title and
-/// a one-line hook, for the work to read when one fits. Every lesson that clears the
-/// relevance bar is listed, with no count cap: this bounds the size instead.
-pub(crate) const FULL_LESSONS: usize = 3;
+const LESSON_EXCERPTS: usize = 2400;
+/// How many of the best-matching lessons come with their text at session start; up to 5 more
+/// come as a title and a one-line hook (`selection::MAX_SESSION_START_LESSONS`).
+pub(crate) const FULL_LESSONS: usize = 2;
 /// Longest one-line hook of a lesson listed by title.
 const LESSON_HOOK: usize = 160;
 /// Characters of an open question shown; the thread has the whole question.
