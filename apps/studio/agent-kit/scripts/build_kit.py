@@ -24,7 +24,7 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPTS = ("hooks.py", "kit.py", "git_credential.py", "design.py")
+SCRIPTS = ("hooks.py", "kit.py", "git_credential.py", "design.py", "lesson_triggers.py")
 # The clients and their minimum versions: shared with Studio, which serves the kit.
 _SETTINGS = json.loads((ROOT / "kit.json").read_text())
 CLIENTS = _SETTINGS["clients"]

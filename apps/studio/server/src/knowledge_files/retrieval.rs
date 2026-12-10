@@ -253,6 +253,12 @@ pub(super) async fn execute(
             document["rationale"] = json!(graph.rationale(node.id));
             Ok(json!({"revision":graph.revision,"document":document,"links":graph.links(node.id)}))
         }
+        "knowledge.lesson_index" => {
+            let revision: Option<Uuid> = serde_json::from_value(args["revision"].clone())
+                .map_err(|_| invalid("Give revision as a revision ID."))?;
+            let graph = graph_at(state, authority, revision, storage).await?;
+            Ok(graph.lesson_index().json())
+        }
         "knowledge.neighbors" => {
             let input: Neighbors = serde_json::from_value(args.clone()).map_err(|_| {
                 invalid("Provide id and optional revision, depth, rels, direction, limit.")

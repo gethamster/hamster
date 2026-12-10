@@ -39,6 +39,7 @@ fn embedded_files_are_the_kit_folder() {
     names.extend(
         [
             "scripts/design.py",
+            "scripts/lesson_triggers.py",
             "scripts/git_credential.py",
             "scripts/hooks.py",
             "scripts/kit.py",

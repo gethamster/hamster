@@ -49,6 +49,7 @@ pub struct Graph {
     document_frequency: HashMap<String, usize>,
     average_length: f64,
     vocabulary: OnceLock<super::vocabulary::TermIndex>,
+    lesson_index: OnceLock<super::lesson_index::LessonIndex>,
 }
 
 const STOP: &[&str] = &[
@@ -197,6 +198,7 @@ impl Graph {
             document_frequency,
             average_length,
             vocabulary: OnceLock::new(),
+            lesson_index: OnceLock::new(),
         }
     }
 
@@ -319,6 +321,7 @@ impl Graph {
             document_frequency,
             average_length,
             vocabulary: OnceLock::new(),
+            lesson_index: OnceLock::new(),
         }
     }
 
@@ -326,6 +329,12 @@ impl Graph {
     pub fn vocabulary(&self) -> &super::vocabulary::TermIndex {
         self.vocabulary
             .get_or_init(|| super::vocabulary::TermIndex::build(self))
+    }
+
+    /// The revision's compact lesson trigger index, built once per revision on first use.
+    pub fn lesson_index(&self) -> &super::lesson_index::LessonIndex {
+        self.lesson_index
+            .get_or_init(|| super::lesson_index::LessonIndex::build(self))
     }
 
     pub fn status(&self, id: Uuid) -> Option<Status> {

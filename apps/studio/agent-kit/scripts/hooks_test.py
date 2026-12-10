@@ -493,14 +493,15 @@ class WorkFileTest(Base):
         self.work_file(folder=".supabuild")
         self.write("a.rs")
         self.assertIn("Resume the work file .supabuild/work.md", self.context())
-        self.assertIn("1 lesson(s)", self.run_hook("stop")["reason"])
+        self.assertIn("1 lesson candidate(s)", self.run_hook("stop")["reason"])
         self.assertFalse((self.repo / ".hamster-oss").exists())
 
     def test_stop_asks_for_lessons_and_not_close_out_before_push(self):
         self.write("a.rs")
         self.work_file()
         reason = self.run_hook("stop")["reason"]
-        self.assertIn("1 lesson(s)", reason)
+        self.assertIn("1 lesson candidate(s)", reason)
+        self.assertIn("4-part team bar", reason)
         self.assertNotIn("close-out", reason)
 
     def test_stop_asks_for_close_out_once_pushed(self):
@@ -532,7 +533,7 @@ class WorkFileTest(Base):
         self.assertIn(f"read threads/{thread}/guidance) and work from it", text)
         self.write("a.rs")
         reason = self.run_hook("stop")["reason"]
-        self.assertIn(f"publish each as its own note on the thread (&thread={thread})", reason)
+        self.assertIn(f"4-part team bar on the thread (&thread={thread})", reason)
 
     def raised_work_file(self, evidence="- [ ] Evidence attached to the change\n", media=""):
         thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
@@ -1358,7 +1359,7 @@ class DesignNudgeTest(Base):
 
 
 REPO = Path(__file__).resolve().parents[4]
-POST_MATCHER = "^(Bash|mcp__.+__(create|update|message))$"
+POST_MATCHER = "^(Bash|mcp__.+__(read|create|update|message))$"
 FAKE_HOOKS = "import sys\nopen(sys.argv[0] + '.log', 'a').write(sys.stdin.read().strip() + '\\n')\n"
 
 
@@ -1396,10 +1397,10 @@ class PostHookCommandTest(unittest.TestCase):
             matcher = self.post_group(name)["matcher"]
             self.assertEqual(matcher, POST_MATCHER, name)
             pattern = re.compile(matcher)
-            for tool in ("Bash", "mcp__foundry__create", "mcp__hamster__update",
-                         "mcp__foundry__message"):
+            for tool in ("Bash", "mcp__foundry__read", "mcp__foundry__create",
+                         "mcp__hamster__update", "mcp__foundry__message"):
                 self.assertTrue(pattern.search(tool), (name, tool))
-            for tool in ("Write", "Edit", "Read", "mcp__foundry__read", "mcp__foundry__search",
+            for tool in ("Write", "Edit", "Read", "mcp__foundry__search",
                          "BashOutput"):
                 self.assertFalse(pattern.search(tool), (name, tool))
 
@@ -2579,6 +2580,81 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         self.assertIn("gh pr create", skill)
         self.assertIn("&number=", skill)
         self.assertIn("&base=", skill)
+
+
+class LessonTriggersTest(unittest.TestCase):
+    """Local hooks cache `lesson-index` on read and inject <=2 lessons on failing commands
+    or unseen code areas while deduplicating and tracking post-trigger recoveries."""
+
+    def test_caches_index_matches_error_and_area_and_tracks_recovery(self):
+        import lesson_triggers  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            index_payload = {
+                "tool_name": "mcp__foundry__read",
+                "tool_input": {"path": "knowledge/lesson-index"},
+                "tool_response": json.dumps({
+                    "revision": "rev-1",
+                    "count": 2,
+                    "lessons": [
+                        {
+                            "id": "9ca2cbbe-0000-4000-8000-000000000001",
+                            "shortId": "9ca2cbbe",
+                            "path": "lessons/sqlite-lock.md",
+                            "title": "SQLite writer queue returns database is locked",
+                            "paths": ["apps/studio/server/src/knowledge_files"],
+                            "errors": ["database is locked"],
+                            "commands": ["cargo test"],
+                            "fix": "Serialize SQLite writes through the single writer queue.",
+                        },
+                        {
+                            "id": "af1fd001-0000-4000-8000-000000000002",
+                            "shortId": "af1fd001",
+                            "path": "lessons/kata-symlink.md",
+                            "title": "Move to Kata refused with absolute symlink",
+                            "paths": ["apps/agent/src"],
+                            "errors": ["a path led outside of the filesystem"],
+                            "commands": ["docker run"],
+                            "fix": "Carry normalized absolute symlink targets as link text.",
+                        },
+                    ],
+                }),
+            }
+            self.assertTrue(lesson_triggers.cache_index_from_tool(root, index_payload))
+            self.assertTrue((root / ".hamster-oss/lesson-index.json").exists())
+
+            # Failing command injects the matching lesson once.
+            fail = {
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test -p studio"},
+                "tool_response": {"exit_code": 101, "stderr": "Error: database is locked"},
+            }
+            hit = lesson_triggers.match_command(root, fail)
+            self.assertIsNotNone(hit)
+            self.assertIn("9ca2cbbe", hit)
+            self.assertIn("database is locked", hit)
+            # Duplicate failure does not inject the same lesson again.
+            self.assertIsNone(lesson_triggers.match_command(root, fail))
+
+            # Subsequent passing command records a post-trigger recovery.
+            ok = {
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test -p studio"},
+                "tool_response": {"exit_code": 0, "stdout": "test result: ok"},
+            }
+            self.assertIsNone(lesson_triggers.match_command(root, ok))
+            state = json.loads((root / ".hamster-oss/lessons-injected.json").read_text())
+            self.assertEqual(state["recoveries"], 1)
+
+            # Entering a new code area injects the path-matched lesson once.
+            area_hit = lesson_triggers.match_edit(root, [str(root / "apps/agent/src/coding.rs")])
+            self.assertIsNotNone(area_hit)
+            self.assertIn("af1fd001", area_hit)
+            # Second edit in the same area stays quiet.
+            self.assertIsNone(
+                lesson_triggers.match_edit(root, [str(root / "apps/agent/src/delivery_run.rs")])
+            )
 
 
 def kit_module():

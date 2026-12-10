@@ -68,17 +68,17 @@ for agents, a new route or area, or removing a subsystem.
 
 ## Lessons
 
-Save a lesson whenever something cost time: an environment trap, a misleading error, a
-non-obvious invariant, a flaky check, a workaround.
+Save a shared team lesson only when it passes the **4-part publishing bar**:
 
-- One lesson per document, published with the thread. Its title says the symptom and the
-  fix in one line.
+1. **Team-wide and reproducible:** another teammate or delivery sandbox would hit this on a clean checkout. Never publish personal laptop or workstation quirks (local home paths, Homebrew paths, personal dev slot state, disk full, local keychain state): save personal preferences to private memory (`create memory`) or drop them.
+2. **Still true after this change merges:** never publish a lesson for a bug your own branch just fixed (put that in the change description), a transient broken-main failure, or a one-off verification step for one change.
+3. **Concrete trigger:** names at least one concrete future trigger (`errors`, `paths`, or `commands`) alongside Symptom and Fix so local and delivery hooks can inject it when that signal recurs.
+4. **Revise before creating:** search across all lessons first and revise the existing survivor in place instead of adding a near-copy.
+
+- One lesson per document, published with the thread. Its title says the symptom and the fix in one line.
 - The body gives the symptom, then the fix, what was verified and what is only suspected.
-- Look for a lesson that already says it first, and revise that one instead of adding a
-  second.
 
-A lesson applies as soon as it is published: later work on matching threads gets it with
-its text.
+A lesson applies as soon as it is published: later work on matching threads and matching runtime signals gets it with its text.
 
 ## Screenshots and media
 

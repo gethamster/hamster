@@ -50,6 +50,7 @@ mod knowledge_list;
 mod knowledge_pages;
 mod knowledge_scan;
 mod knowledge_use;
+pub mod lesson_match;
 mod lookups;
 pub mod media_files;
 pub mod minion;
