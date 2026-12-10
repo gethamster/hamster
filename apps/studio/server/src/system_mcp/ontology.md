@@ -1099,7 +1099,7 @@ attempt.
 |---|---|---|---|
 | update | `providers/subscription[?via=card]` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl`, `userCode` (a code the person enters on the provider's page, or null) and `codeEntry` (true when the person pastes a code back). Only the card's Connect button sends `via=card`; leave it out. |
 | read | `providers/subscription/<attemptId>` | none | `pending`, `connected`, `error` or `cancelled`. |
-| update | `providers/subscription/code?attempt=<attemptId>` | the pasted code | Only when `codeEntry` is true. Gives that code to the sign-in. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
+| update | `providers/subscription/code[?attempt=<attemptId>]` | the pasted code | Only when `codeEntry` is true. Gives that code to the sign-in. Without attempt, the code goes to your newest sign-in waiting for one. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
 
 ## agent-kit
 

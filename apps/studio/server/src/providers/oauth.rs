@@ -104,6 +104,28 @@ fn hold_seconds(registry: &HashMap<Uuid, Arc<Attempt>>, now: Instant) -> Option<
     )
 }
 
+/// The member's newest sign-in started by an agent that still waits for a pasted code.
+fn waiting_for_code(
+    registry: &HashMap<Uuid, Arc<Attempt>>,
+    actor: Uuid,
+    now: Instant,
+) -> Option<Uuid> {
+    registry
+        .iter()
+        .filter(|(_, item)| {
+            item.user.user_id == actor
+                && item.user.session_id.is_nil()
+                && item.expires > now
+                && item.code_entry.get().is_some()
+                && item
+                    .phase
+                    .try_lock()
+                    .is_ok_and(|phase| matches!(*phase, Phase::Pending))
+        })
+        .max_by_key(|(_, item)| item.expires)
+        .map(|(id, _)| *id)
+}
+
 fn random() -> AppResult<String> {
     let mut value = [0_u8; 32];
     getrandom::fill(&mut value).map_err(|_| invalid("Could not start sign-in. Try again."))?;
@@ -268,11 +290,25 @@ pub(crate) async fn status_for_member(actor: Uuid, attempt: Uuid) -> AppResult<V
 }
 
 /// Hands a code the member pasted from the provider's page, via their agent, to the attempt's
-/// sign-in client. Only an attempt with code entry takes one.
-pub(crate) async fn submit_for_member(actor: Uuid, attempt: Uuid, code: &str) -> AppResult<Value> {
+/// sign-in client, or without one to their newest sign-in waiting for a code. Only an attempt
+/// with code entry takes one.
+pub(crate) async fn submit_for_member(
+    actor: Uuid,
+    attempt: Option<Uuid>,
+    code: &str,
+) -> AppResult<Value> {
     let user = CurrentUser {
         user_id: actor,
         session_id: Uuid::nil(),
+    };
+    let attempt = match attempt {
+        Some(attempt) => attempt,
+        None => {
+            let registry = attempts().lock().await;
+            waiting_for_code(&registry, actor, Instant::now()).ok_or_else(|| {
+                AppError::Conflict("No sign-in is waiting for a code. Start again.".into())
+            })?
+        }
     };
     let attempt = find(attempt, &user).await?;
     if !matches!(*attempt.phase.lock().await, Phase::Pending) {
@@ -746,10 +782,20 @@ pub(super) mod saving_tests {
     }
 
     fn attempt(user: Uuid, phase: Phase) -> Arc<Attempt> {
-        Arc::new(Attempt {
+        attempt_as(user, Uuid::nil(), phase, Instant::now() + LIFETIME, false)
+    }
+
+    fn attempt_as(
+        user: Uuid,
+        session: Uuid,
+        phase: Phase,
+        expires: Instant,
+        takes_code: bool,
+    ) -> Arc<Attempt> {
+        let attempt = Arc::new(Attempt {
             user: CurrentUser {
                 user_id: user,
-                session_id: Uuid::nil(),
+                session_id: session,
             },
             request: Start {
                 library_id: "codex".into(),
@@ -762,11 +808,43 @@ pub(super) mod saving_tests {
             },
             state_hash: [0; 32],
             verifier: String::new(),
-            expires: Instant::now() + LIFETIME,
+            expires,
             phase: Mutex::new(phase),
             task: std::sync::Mutex::new(None),
             code_entry: OnceLock::new(),
-        })
+        });
+        if takes_code {
+            let (codes, _) = tokio::sync::mpsc::channel(1);
+            let entry = super::super::oauth_native::CodeEntry {
+                codes,
+                wait: Duration::ZERO,
+            };
+            assert!(attempt.code_entry.set(entry).is_ok());
+        }
+        attempt
+    }
+
+    #[test]
+    fn a_code_without_an_attempt_goes_to_the_newest_sign_in_waiting_for_one() {
+        let (user, nil) = (Uuid::new_v4(), Uuid::nil());
+        let now = Instant::now();
+        let at = |seconds| now + Duration::from_secs(seconds);
+        let mut registry = HashMap::new();
+        let older = Uuid::new_v4();
+        registry.insert(older, attempt_as(user, nil, Phase::Pending, at(100), true));
+        assert_eq!(waiting_for_code(&registry, user, now), Some(older));
+        let newer = Uuid::new_v4();
+        registry.insert(newer, attempt_as(user, nil, Phase::Pending, at(200), true));
+        for ignored in [
+            attempt_as(Uuid::new_v4(), nil, Phase::Pending, at(300), true),
+            attempt_as(user, Uuid::new_v4(), Phase::Pending, at(300), true),
+            attempt_as(user, nil, Phase::Connected, at(300), true),
+            attempt_as(user, nil, Phase::Pending, at(300), false),
+        ] {
+            registry.insert(Uuid::new_v4(), ignored);
+        }
+        assert_eq!(waiting_for_code(&registry, user, now), Some(newer));
+        assert_eq!(waiting_for_code(&registry, user, at(250)), None);
     }
 
     #[test]

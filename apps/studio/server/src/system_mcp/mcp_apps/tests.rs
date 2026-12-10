@@ -1737,6 +1737,19 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert_eq!(model["structuredContent"]["started"], false, "{model}");
     }
     assert_eq!((flows().await?, attempts().await), (0, 0));
+    let code = || {
+        call(
+            &owner,
+            "update",
+            json!({"path":"providers/subscription/code","body":"pasted"}),
+        )
+    };
+    let none = code().await?;
+    assert!(
+        none.to_string()
+            .contains("No sign-in is waiting for a code"),
+        "{none}"
+    );
     let card = call(
         &owner,
         "update",
@@ -1750,6 +1763,13 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert!(!card["content"].to_string().contains("https://"), "{card}");
     assert_eq!(attempts().await, 1);
+    let parsed = code().await?;
+    assert!(
+        parsed
+            .to_string()
+            .contains("Paste the whole code from Claude."),
+        "{parsed}"
+    );
     let pasted = call(
         &owner,
         "update",

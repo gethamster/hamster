@@ -937,10 +937,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             crate::system_mcp::setup::SUBSCRIPTION_CODE,
-            object(
-                json!({"attemptId": uuid(), "code": text()}),
-                &["attemptId", "code"],
-            ),
+            object(json!({"attemptId": uuid(), "code": text()}), &["code"]),
         ),
         (
             crate::system_mcp::setup::PROJECT_CREATE,

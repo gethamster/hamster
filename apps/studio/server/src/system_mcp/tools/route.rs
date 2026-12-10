@@ -1391,7 +1391,6 @@ pub(super) static ROUTES: [Route; 154] = [
         verb: Verb::Update,
         body: Body::Required("code"),
         query: &[Query::Text("attempt", "attemptId")],
-        requires: Some("attempt"),
         ..base(
             &[
                 Seg::Lit("providers"),

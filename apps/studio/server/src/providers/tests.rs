@@ -765,7 +765,12 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         let refused = match operation {
             "status" => status_for_member(foreign, member_attempt).await,
             "code" => {
-                submit_for_member(foreign, member_attempt, &format!("good#{member_link}")).await
+                submit_for_member(
+                    foreign,
+                    Some(member_attempt),
+                    &format!("good#{member_link}"),
+                )
+                .await
             }
             _ => unreachable!(),
         };
@@ -796,7 +801,8 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
             "status" => status_for_member(owner, member_attempt).await?,
             "code" => {
                 let reply =
-                    submit_for_member(owner, member_attempt, &format!("bad#{member_link}")).await?;
+                    submit_for_member(owner, Some(member_attempt), &format!("bad#{member_link}"))
+                        .await?;
                 retried = reply["authorizationUrl"].as_str().map(state_of);
                 reply
             }
@@ -813,7 +819,8 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         );
     }
     let retried = retried.expect("a rejected code offers a new link");
-    let reached = submit_for_member(owner, member_attempt, &format!("good#{retried}")).await?;
+    let reached =
+        submit_for_member(owner, Some(member_attempt), &format!("good#{retried}")).await?;
     assert_eq!(reached["status"], "pending", "{reached}");
     super::oauth_claude::tests::use_token_endpoint(None);
     Ok(())
