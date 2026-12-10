@@ -71,21 +71,21 @@ export function Providers({ scope: fixedScope, embedded = false, onHeaderChange,
 
   // A refusal drops the list and any open form until a good load; a later non-refusal failure leaves it on screen.
   function refuse(failure:unknown) {
-    queryClient.removeQueries({ queryKey: providersKey, exact: true });
+    queryClient.setQueryData(providersKey, null);
     setRefusal(userMessage(failure));
     setLoadError('');
     close();
     setSignIn(undefined);
   }
   function readFailed(failure:unknown,started:boolean) {
-    const shown = queryClient.getQueryData(providersKey) !== undefined;
+    const shown = queryClient.getQueryData(providersKey) != null;
     const outcome=failedReadOutcome(failure,{shown,started});
     if(outcome==='refused')refuse(failure);
     else if(outcome==='in-place')setLoadError(userMessage(failure));
     else if(outcome==='toast')reloadWarning('providers','providers:reload',failure);
   }
 
-  const providersQuery = useQuery({
+  const providersQuery = useQuery<Awaited<ReturnType<typeof loadProviders>> | null>({
     queryKey: providersKey,
     staleTime: 30_000,
     retry: false,
@@ -186,7 +186,7 @@ export function Providers({ scope: fixedScope, embedded = false, onHeaderChange,
   async function act(work:()=>Promise<void>,toastId?:string) {if(busyRef.current)return;busyRef.current=true;setBusy(true);setError('');setOversizedFile(undefined);try{await runAction(work,{toastId,onFormError:message=>{if(mounted.current)setError(message);},describe:async failure=>{let message=userMessage(failure);try{await providersQuery.refetch({ throwOnError: true });}catch(readFailure){if(isAccessRefusal(readFailure))refuse(readFailure);else message=`${message} Could not refresh provider status.`;}return message;}});}finally{busyRef.current=false;if(mounted.current)setBusy(false);}}
   // Shows only the server's answer for this one connection until the reload confirms it; a finished revoke comes back 'revoked', which the list omits.
   function applied({state,...changed}:Omit<ProviderConnection,'state'>&{state:ProviderConnection['state']|'revoked'}) {
-    queryClient.setQueryData<Awaited<ReturnType<typeof loadProviders>>>(providersKey, current=>current&&{...current,connections:state==='revoked'?current.connections.filter(item=>item.id!==changed.id):current.connections.some(item=>item.id===changed.id)?current.connections.map(item=>item.id===changed.id?{...changed,state}:item):[...current.connections,{...changed,state}]});
+    queryClient.setQueryData<Awaited<ReturnType<typeof loadProviders>> | null>(providersKey, current=>current&&{...current,connections:state==='revoked'?current.connections.filter(item=>item.id!==changed.id):current.connections.some(item=>item.id===changed.id)?current.connections.map(item=>item.id===changed.id?{...changed,state}:item):[...current.connections,{...changed,state}]});
   }
   async function disconnect(connection:ProviderConnection) { await act(async()=>{try{applied(await changeProvider(connection,'revoke'));}finally{setRemoving(undefined);}await reload();},'providers:disconnect'); }
   function close() {setProvider(null);setAdding(false);setExisting(undefined);setValues({});setRemoving(undefined);setError('');setOversizedFile(undefined);}

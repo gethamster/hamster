@@ -25,7 +25,7 @@ export function useSignalRead<T>(url: string | null, pollMs: number | ((data: T 
   const [refusal, setRefusal] = useState<{ key: string; message: string } | null>(null);
   const keyString = `${scope.orgId}:${scope.projectId}:${userId}:${url ?? ""}`;
 
-  const query = useQuery<T>({
+  const query = useQuery<T | null>({
     queryKey,
     enabled: !!url && active,
     staleTime: 15_000,
@@ -33,7 +33,7 @@ export function useSignalRead<T>(url: string | null, pollMs: number | ((data: T 
     refetchInterval: pollMs && active
       ? q => {
           if (typeof document !== "undefined" && document.hidden) return false;
-          return typeof pollMs === "function" ? pollMs(q.state.data) : pollMs;
+          return typeof pollMs === "function" ? pollMs(q.state.data ?? undefined) : pollMs;
         }
       : false,
     queryFn: async ({ signal }) => {
@@ -45,14 +45,14 @@ export function useSignalRead<T>(url: string | null, pollMs: number | ((data: T 
         return next;
       } catch (cause) {
         if (signal.aborted) throw cause;
-        const shown = queryClient.getQueryData<T>(queryKey) !== undefined;
+        const shown = queryClient.getQueryData<T | null>(queryKey) != null;
         const outcome = failedReadOutcome(cause, { shown, started: !!started });
         if (outcome === "toast") {
           if (typeof started === "string") toast.warning(started, { id: "signals:reload", description: userMessage(cause) });
           else toast.error(userMessage(cause), { id: "signals:refresh" });
         } else if (outcome === "refused") {
           setRefusal({ key: keyString, message: userMessage(cause) });
-          queryClient.removeQueries({ queryKey, exact: true });
+          queryClient.setQueryData<T | null>(queryKey, null);
         }
         throw cause;
       }
