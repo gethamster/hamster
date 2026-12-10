@@ -219,8 +219,14 @@ mod tests {
         assert_eq!(media_type(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
         assert_eq!(media_type(b"\0\0\0\x20ftypisom"), Some("video/mp4"));
         // Text output saved as a page is evidence a sandbox can send.
-        assert_eq!(media_type(b"<!doctype html><pre>test a ... ok</pre>"), Some(PAGE));
-        assert_eq!(media_type(b"\xEF\xBB\xBF\n <HTML><pre>ok</pre>"), Some(PAGE));
+        assert_eq!(
+            media_type(b"<!doctype html><pre>test a ... ok</pre>"),
+            Some(PAGE)
+        );
+        assert_eq!(
+            media_type(b"\xEF\xBB\xBF\n <HTML><pre>ok</pre>"),
+            Some(PAGE)
+        );
         assert_eq!(media_type(b"test a ... ok"), None);
         assert_eq!(media_type(b"<svg xmlns='x'/>"), None);
         assert_eq!(media_type(&[0x1a, 0x45, 0xdf, 0xa3, 0]), Some("video/webm"));

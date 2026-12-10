@@ -99,7 +99,10 @@ fn public_webhook_url(origins: &[String]) -> Option<String> {
         if matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") {
             return None;
         }
-        Some(format!("{}/api/v1/github/webhook", origin.trim_end_matches('/')))
+        Some(format!(
+            "{}/api/v1/github/webhook",
+            origin.trim_end_matches('/')
+        ))
     })
 }
 

@@ -35,10 +35,7 @@ pub(super) struct TelemetryBatcher {
 }
 
 impl TelemetryBatcher {
-    pub(super) fn spawn(
-        handle: &tokio::runtime::Handle,
-        config: BatchConfig,
-    ) -> Self {
+    pub(super) fn spawn(handle: &tokio::runtime::Handle, config: BatchConfig) -> Self {
         let (sender, receiver) = mpsc::channel::<Message>(config.capacity);
         let pending = Arc::new(AtomicUsize::new(0));
         let worker_pending = pending.clone();
@@ -114,9 +111,7 @@ impl TelemetryBatcher {
         }
         let wait = || ack_rx.recv_timeout(timeout).is_ok();
         match tokio::runtime::Handle::try_current() {
-            Ok(handle)
-                if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
-            {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
                 tokio::task::block_in_place(wait)
             }
             Ok(_) => self.pending() == 0,
@@ -205,13 +200,7 @@ async fn run_worker(
             match tokio::time::timeout(config.flush_interval, receiver.recv()).await {
                 Ok(msg) => msg,
                 Err(_) => {
-                    flush_batches(
-                        buffer.drain_all(),
-                        &pending,
-                        config,
-                        &mut batch_supported,
-                    )
-                    .await;
+                    flush_batches(buffer.drain_all(), &pending, config, &mut batch_supported).await;
                     continue;
                 }
             }
@@ -268,23 +257,11 @@ async fn run_worker(
                         }
                     }
                 }
-                flush_batches(
-                    buffer.drain_all(),
-                    &pending,
-                    config,
-                    &mut batch_supported,
-                )
-                .await;
+                flush_batches(buffer.drain_all(), &pending, config, &mut batch_supported).await;
                 let _ = ack.try_send(());
             }
             None => {
-                flush_batches(
-                    buffer.drain_all(),
-                    &pending,
-                    config,
-                    &mut batch_supported,
-                )
-                .await;
+                flush_batches(buffer.drain_all(), &pending, config, &mut batch_supported).await;
                 break;
             }
         }
@@ -410,9 +387,7 @@ mod tests {
                 self.calls.fetch_add(1, Ordering::AcqRel);
                 let body: Value = serde_json::from_slice(&request.body).unwrap();
                 assert_eq!(body["capability"], "telemetry.agent");
-                let count = body["arguments"]["spans"]
-                    .as_array()
-                    .map_or(1, Vec::len);
+                let count = body["arguments"]["spans"].as_array().map_or(1, Vec::len);
                 self.spans.fetch_add(count, Ordering::AcqRel);
                 ResponseTemplate::new(200)
                     .set_delay(Duration::from_millis(15))
@@ -499,8 +474,7 @@ mod tests {
                 let body: Value = serde_json::from_slice(&request.body).unwrap();
                 if body["arguments"].get("spans").is_some() {
                     self.rejected_batches.fetch_add(1, Ordering::AcqRel);
-                    return ResponseTemplate::new(403)
-                        .set_body_json(json!({"error": "Forbidden"}));
+                    return ResponseTemplate::new(403).set_body_json(json!({"error": "Forbidden"}));
                 }
                 self.accepted.fetch_add(1, Ordering::AcqRel);
                 ResponseTemplate::new(200).set_body_json(json!({"accepted": true}))
