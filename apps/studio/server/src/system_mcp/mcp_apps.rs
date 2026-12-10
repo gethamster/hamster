@@ -1626,12 +1626,6 @@ pub fn sign_in_pointer(service: &str) -> Value {
     )
 }
 
-/// `read source` on a pinned card host: its sign-ins go through `show_source`.
-pub fn with_card_sign_in(body: &mut Value) {
-    let next = body["nextStep"].as_str().unwrap_or_default();
-    body["nextStep"] = json!(format!("{next} On this host, don't call update github/installations, update github/account or update providers/subscription: show_source with the service draws a card whose Connect button starts the sign-in, and its studioUrl is the link to give when no card shows.").trim());
-}
-
 /// A sign-in the card's Connect started on a pinned card host: what the card reads moves to
 /// widget-only `_meta`, merged into any the result has, and GitHub's install page, which the card
 /// doesn't open, is dropped. A subscription keeps `attemptId` and `codeEntry` for the code the

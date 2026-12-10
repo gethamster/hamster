@@ -761,7 +761,7 @@ impl SystemMcp {
             {
                 tools::outcome(&call, self.project_feedback(&call, access).await?)
             }
-            Ok(tools::Resolved::Call(call))
+            Ok(tools::Resolved::Call(mut call))
                 if [
                     source::READINESS_OPERATION,
                     source::LIST_OPERATION,
@@ -769,8 +769,10 @@ impl SystemMcp {
                 ]
                 .contains(&call.operation()) =>
             {
-                let routed = self.routed(context).await;
-                match self.source(&call, access, routed).await? {
+                if call.operation() == source::READINESS_OPERATION && self.routed(context).await {
+                    call.arguments[crate::source::readiness::SIGN_IN_BY_CARD] = Value::Bool(true);
+                }
+                match self.source(&call, access).await? {
                     Ok(body) => {
                         let finished = call.operation() == source::READINESS_OPERATION
                             && tools::setup_finished(&body);
@@ -1296,7 +1298,7 @@ impl SystemMcp {
             }
         }
         let settled = if card == mcp_apps::Card::ShowSource {
-            self.source(&call, access, mcp_apps::routed(host)).await?
+            self.source(&call, access).await?
         } else {
             let outcome = self.perform(&call, access, context, card.wait()).await?;
             if let Some(refused) = self.thread_elsewhere(&call, access, &outcome).await {
@@ -1890,29 +1892,21 @@ impl SystemMcp {
     }
 
     /// `read source` and `source/repositories`, settled the same for the path tool and
-    /// `show_source`. On a pinned card host, `read source` sends sign-ins to `show_source`.
+    /// `show_source`.
     async fn source(
         &self,
         call: &tools::Call,
         access: &Access,
-        routed: bool,
     ) -> Result<Result<Value, Value>, ErrorData> {
         let outcome = self.project_repositories(call, access).await?;
-        let mut settled = source::settled(
+        Ok(source::settled(
             call,
             outcome,
             &self.state.pool,
             (access.grant.org_id, access.grant.actor_id),
             || source::is_admin(&self.state, &access.grant),
         )
-        .await;
-        if routed
-            && call.operation() == source::READINESS_OPERATION
-            && let Ok(body) = &mut settled
-        {
-            mcp_apps::with_card_sign_in(body);
-        }
-        Ok(settled)
+        .await)
     }
 
     /// `read`/`update source/repositories`: under the member's own `manage_org`, for the
