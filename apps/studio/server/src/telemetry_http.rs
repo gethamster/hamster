@@ -376,8 +376,6 @@ pub(crate) fn native_inference(
     Ok(())
 }
 
-/// The broker uses its existing lease authority. Ownership is taken from the
-/// committed call, so its shared process never selects a tenant's OTLP token.
 /// One attribute of a span the model broker relays: the accepted copy, `None` for an
 /// attribute Studio sets itself from the permit, or a refusal for anything else. The
 /// provider's generation id is copied only in a plain form; another form is left out.
@@ -386,6 +384,7 @@ fn broker_attribute(key: &str, value: &Value) -> crate::error::AppResult<Option<
     Ok(match key {
         "model.admission.duration_ms"
         | "model.credentials.duration_ms"
+        | "model.configuration.duration_ms"
         | "model.upstream_headers.duration_ms"
         | "inference.first_byte_ms"
         | "inference.first_token_ms"
@@ -461,6 +460,8 @@ fn broker_attribute(key: &str, value: &Value) -> crate::error::AppResult<Option<
     })
 }
 
+/// The broker uses its existing lease authority. Ownership is taken from the
+/// committed call, so its shared process never selects a tenant's OTLP token.
 pub(crate) fn broker_inference(
     row: &sqlx::postgres::PgRow,
     spans: &[Value],
@@ -478,6 +479,7 @@ pub(crate) fn broker_inference(
             "gen_ai.client.inference"
                 | "model.admission"
                 | "model.credentials"
+                | "model.configuration"
                 | "model.upstream_headers"
         ) {
             return Err(AppError::Forbidden);
@@ -785,6 +787,10 @@ mod native_tests {
         assert_eq!(
             broker_attribute("http.response.retry_after_ms", &number(3000.0)).unwrap(),
             Some(json!({"key":"http.response.retry_after_ms","value":{"doubleValue":3000.0}}))
+        );
+        assert_eq!(
+            broker_attribute("model.configuration.duration_ms", &number(42.0)).unwrap(),
+            Some(json!({"key":"model.configuration.duration_ms","value":{"doubleValue":42.0}}))
         );
         assert!(
             broker_attribute("error.type", &string("provider_rate_limited"))
