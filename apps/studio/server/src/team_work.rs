@@ -446,10 +446,10 @@ fn question_view(r: &sqlx::postgres::PgRow, stopped: bool) -> Value {
 }
 /// The newest sandbox allocation's size and Docker state, with the words people read
 /// ("Large, with Docker"); null when no owner reported them.
-async fn sandbox_shape(state: &AppState, thread: Uuid) -> AppResult<Option<Value>> {
+async fn sandbox_shape(conn: &mut sqlx::PgConnection, thread: Uuid) -> AppResult<Option<Value>> {
     let row: Option<(Option<String>, Option<bool>)> = sqlx::query_as("SELECT sandbox_size,sandbox_docker FROM team_delivery_bindings WHERE thread_id=$1 AND (sandbox_size IS NOT NULL OR sandbox_docker IS NOT NULL) ORDER BY generation DESC,created_at DESC LIMIT 1")
         .bind(thread)
-        .fetch_optional(&state.pool)
+        .fetch_optional(&mut *conn)
         .await?;
     Ok(row.map(|(size, docker)| {
         json!({"size": size, "docker": docker,
@@ -475,29 +475,61 @@ pub(crate) async fn status_with(
     view: Option<ExecutionView<'_>>,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, thread, "read").await?;
-    // previewHeld: a member's preview use defers the runtime's asked suspension, so a
-    // "suspending" observation is not yet pausing.
-    let work = sqlx::query(&format!(
-        "SELECT state,progress,updated_at,workspace_id,(SELECT p.model_id FROM model_interactive_budgets b JOIN model_call_permits p ON p.interactive_budget_id=b.id WHERE b.org_id=team_work.org_id AND b.conversation_id=team_work.conversation_id AND p.class='coding' AND p.claimed_at IS NOT NULL ORDER BY p.created_at DESC LIMIT 1) AS coding_model,workspace_observation||jsonb_build_object('previewHeld',EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND {})) AS workspace_observation,scope_binding,coding_agent,(SELECT preferred_coding_agent FROM users WHERE id=team_work.actor_id) AS preferred_coding_agent,(SELECT value FROM project_variables WHERE project_id=team_work.project_id AND name='VERDICT_MODE' AND environment='' AND kind='variable') AS verdict_mode,(SELECT value FROM project_variables WHERE project_id=team_work.project_id AND name='VERDICT_FROZEN_CONTRACT' AND environment='' AND kind='variable') AS verdict_frozen_contract FROM team_work WHERE thread_id=$1 AND org_id=$2",
-        minion::preview_held()
-    ))
-    .bind(thread)
-    .bind(org)
-    .fetch_optional(&state.pool)
-    .await?;
-    let sandbox = sandbox_shape(state, thread).await?;
-    let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at,wait_for_answer,answer_operation FROM team_questions WHERE thread_id=$1 ORDER BY id")
-        .bind(thread).fetch_all(&state.pool).await?;
-    let coding: Vec<Value> = sqlx::query("SELECT attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,updated_at FROM team_coding_attempts WHERE thread_id=$1 ORDER BY created_at")
-        .bind(thread).fetch_all(&state.pool).await?.iter().map(|r| json!({
-            "attemptId":r.get::<String,_>("attempt_id"),"harness":r.get::<String,_>("harness"),
-            "nativeSessionId":r.get::<Option<String>,_>("native_session_id"),"turn":r.get::<i32,_>("turn"),
-            "state":r.get::<String,_>("state"),"generation":r.get::<i64,_>("generation"),
-            "exitCode":r.get::<Option<i32>,_>("exit_code"),"cancelled":r.get::<bool,_>("cancelled"),
-            "memberId":r.get::<Uuid,_>("member_id"),"updatedAt":r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")})).collect();
-    let deliveries = sqlx::query("SELECT id,sequence,state,attempts,failure_code FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence")
-        .bind(thread).fetch_all(&state.pool).await?;
-    let deliveries: Vec<Value> = deliveries
+
+    // Cap DB concurrency at 3 connections across three bounded groups so `project_thread`'s
+    // outer 7-way `try_join!` cannot exhaust Studio's 12-connection `PgPool`.
+    let group_core = Box::pin(async {
+        let mut conn = state.pool.acquire().await?;
+        // previewHeld: a member's preview use defers the runtime's asked suspension, so a
+        // "suspending" observation is not yet pausing.
+        let work = sqlx::query(&format!(
+            "SELECT state,progress,updated_at,workspace_id,(SELECT p.model_id FROM model_interactive_budgets b JOIN model_call_permits p ON p.interactive_budget_id=b.id WHERE b.org_id=team_work.org_id AND b.conversation_id=team_work.conversation_id AND p.class='coding' AND p.claimed_at IS NOT NULL ORDER BY p.created_at DESC LIMIT 1) AS coding_model,workspace_observation||jsonb_build_object('previewHeld',EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND {})) AS workspace_observation,scope_binding,coding_agent,(SELECT preferred_coding_agent FROM users WHERE id=team_work.actor_id) AS preferred_coding_agent,(SELECT value FROM project_variables WHERE project_id=team_work.project_id AND name='VERDICT_MODE' AND environment='' AND kind='variable') AS verdict_mode,(SELECT value FROM project_variables WHERE project_id=team_work.project_id AND name='VERDICT_FROZEN_CONTRACT' AND environment='' AND kind='variable') AS verdict_frozen_contract,(SELECT preview_links FROM projects WHERE id=team_work.project_id) AS preview_links FROM team_work WHERE thread_id=$1 AND org_id=$2",
+            minion::preview_held()
+        ))
+        .bind(thread)
+        .bind(org)
+        .fetch_optional(&mut *conn)
+        .await?;
+        // The thread's title, and the phase and last recorded execution status the thread list
+        // reads. Without a detail's `ExecutionView`, the status words its stage and state from
+        // these, as the list does; a detail passes its refreshed phase and status instead.
+        // No current path writes that stored status: commands store only their receipts' keys and
+        // the detail's live refresh doesn't write back, so for an execution that predates the
+        // Run-build retirement, it goes stale as soon as that execution changes state (see
+        // `workspace::list`).
+        let thread_row: Option<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT t.title,t.phase,r.data->'backend'->'summary'->>'status' FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1 AND r.org_id=$2",
+        )
+        .bind(thread)
+        .bind(org)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let sandbox = sandbox_shape(&mut conn, thread).await?;
+        let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at,wait_for_answer,answer_operation FROM team_questions WHERE thread_id=$1 ORDER BY id")
+            .bind(thread)
+            .fetch_all(&mut *conn)
+            .await?;
+        let coding: Vec<Value> = sqlx::query("SELECT attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,updated_at FROM team_coding_attempts WHERE thread_id=$1 ORDER BY created_at")
+            .bind(thread)
+            .fetch_all(&mut *conn)
+            .await?
+            .iter()
+            .map(|r| {
+                json!({
+                    "attemptId":r.get::<String,_>("attempt_id"),"harness":r.get::<String,_>("harness"),
+                    "nativeSessionId":r.get::<Option<String>,_>("native_session_id"),"turn":r.get::<i32,_>("turn"),
+                    "state":r.get::<String,_>("state"),"generation":r.get::<i64,_>("generation"),
+                    "exitCode":r.get::<Option<i32>,_>("exit_code"),"cancelled":r.get::<bool,_>("cancelled"),
+                    "memberId":r.get::<Uuid,_>("member_id"),"updatedAt":r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")
+                })
+            })
+            .collect();
+        let deliveries: Vec<Value> = sqlx::query(
+            "SELECT id,sequence,state,attempts,failure_code FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence",
+        )
+        .bind(thread)
+        .fetch_all(&mut *conn)
+        .await?
         .iter()
         .map(|r| {
             json!({
@@ -507,55 +539,68 @@ pub(crate) async fn status_with(
             })
         })
         .collect();
-    let results = completion::results(state, actor, org, thread).await?;
-    let audience = crate::intelligence::browser_context(state, actor, org, Some(thread))
-        .await?
-        .audience;
-    let respondents = state
-        .authz
-        .filter_actors(org, thread, audience, "comment")
-        .await?;
-    // The thread's title, and the phase and last recorded execution status the thread list
-    // reads. Without a detail's `ExecutionView`, the status words its stage and state from
-    // these, as the list does; a detail passes its refreshed phase and status instead.
-    // No current path writes that stored status: commands store only their receipts' keys and
-    // the detail's live refresh doesn't write back, so for an execution that predates the
-    // Run-build retirement, it goes stale as soon as that execution changes state (see
-    // `workspace::list`).
-    let thread_row: Option<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT t.title,t.phase,r.data->'backend'->'summary'->>'status' FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1 AND r.org_id=$2",
-    )
-    .bind(thread)
-    .bind(org)
-    .fetch_optional(&state.pool)
-    .await?;
+        Ok::<_, AppError>((work, thread_row, sandbox, questions, coding, deliveries))
+    });
+
+    let group_authz_and_attention = Box::pin(async {
+        let results = completion::results(state, actor, org, thread).await?;
+        let knowledge = knowledge(state, actor, org, thread).await?;
+        let audience = crate::intelligence::browser_context(state, actor, org, Some(thread))
+            .await?
+            .audience;
+        let respondents = state
+            .authz
+            .filter_actors(org, thread, audience, "comment")
+            .await?;
+        let projections = {
+            let mut conn = state.pool.acquire().await?;
+            attention::projections_in_tx(&mut conn, &[thread], actor).await?
+        };
+        Ok::<_, AppError>((results, knowledge, respondents, projections))
+    });
+
+    let group_lists = Box::pin(async {
+        let validation_runs = validation::list(state, thread).await?;
+        let recovery = recovery::latest(state, thread).await?;
+        let start_images = start_image::list(state, org, thread).await?;
+        let previews = preview::list(state, actor, org, thread).await?;
+        let screenshots = screenshot::list(state, org, thread).await?;
+        Ok::<_, AppError>((validation_runs, recovery, start_images, previews, screenshots))
+    });
+
+    let (
+        (work, thread_row, sandbox, questions, coding, deliveries),
+        (results, knowledge, respondents, (mut attentions, mut activities)),
+        (validation_runs, recovery, start_images, previews, screenshots),
+    ) = tokio::try_join!(group_core, group_authz_and_attention, group_lists)?;
+
     let (title, phase, execution) = match &thread_row {
         Some((title, phase, execution)) => (Some(title), phase.as_str(), execution.as_deref()),
         None => (None, "discovery", None),
     };
     let view = match view {
         Some(view) => view,
-        None => ExecutionView {
-            source_access: crate::workspace::source_access(state, actor, org, thread).await?,
-            asked: crate::workspace::open_questions(state, actor, &[thread])
-                .await?
-                .contains(&thread),
-            phase,
-            execution,
-        },
+        None => {
+            let threads = [thread];
+            let (source_access, open_questions) = tokio::try_join!(
+                crate::workspace::source_access(state, actor, org, thread),
+                crate::workspace::open_questions(state, actor, &threads),
+            )?;
+            ExecutionView {
+                source_access,
+                asked: open_questions.contains(&thread),
+                phase,
+                execution,
+            }
+        }
     };
-    let (mut attentions, mut activities) = {
-        let mut conn = state.pool.acquire().await?;
-        attention::projections_in_tx(&mut conn, &[thread], actor).await?
-    };
-    let attention = crate::workspace::thread_attention(
+    let mut attention = crate::workspace::thread_attention(
         attentions.remove(&thread),
         view.phase,
         view.execution,
         view.source_access,
         view.asked,
     );
-    let mut attention = attention;
     status::add_one(state, actor, org, thread, &mut attention).await;
     let activity = attention::project_activity(
         activities.remove(&thread),
@@ -596,16 +641,11 @@ pub(crate) async fn status_with(
         .and_then(|r| r.get::<Option<String>, _>("verdict_frozen_contract"));
     // Level 5 of studio-agent-api: the project asks the agent to declare a preview.
     let preview_link = preview::offered()
-        && sqlx::query_scalar::<_, bool>(
-            "SELECT p.preview_links FROM team_work w JOIN projects p ON p.id=w.project_id WHERE w.thread_id=$1 AND w.org_id=$2",
-        )
-        .bind(thread)
-        .bind(org)
-        .fetch_optional(&state.pool)
-        .await?
-        .unwrap_or(false);
-    let knowledge = knowledge(state, actor, org, thread).await?;
-    let mut status = json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"verdictMode":verdict_mode,"frozenContractPath":frozen_contract,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingModel":work.as_ref().and_then(|r|r.get::<Option<String>,_>("coding_model")),"codingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("coding_agent")),"preferredCodingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("preferred_coding_agent")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
+        && work
+            .as_ref()
+            .and_then(|r| r.get::<Option<bool>, _>("preview_links"))
+            .unwrap_or(false);
+    let mut status = json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"verdictMode":verdict_mode,"frozenContractPath":frozen_contract,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingModel":work.as_ref().and_then(|r|r.get::<Option<String>,_>("coding_model")),"codingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("coding_agent")),"preferredCodingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("preferred_coding_agent")),"codingAttempts":coding,"validationRuns":validation_runs,"recovery":recovery,"startImages":start_images,"previews":previews,"previewLink":preview_link,"screenshots":screenshots,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
     // On a billed instance, what the thread's models and sandbox time cost so far.
     add_spend(state, thread, &mut status).await;
     Ok(status)
@@ -623,10 +663,23 @@ async fn knowledge(
         .bind(org)
         .fetch_all(&state.pool)
         .await?;
-    let mut documents = Vec::with_capacity(rows.len());
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<Uuid> = rows
+        .iter()
+        .map(|row| row.get::<Uuid, _>("document_id"))
+        .collect();
+    let visible: std::collections::HashSet<Uuid> = state
+        .authz
+        .filter_visible(actor, org, ids, "read")
+        .await?
+        .into_iter()
+        .collect();
+    let mut documents = Vec::with_capacity(visible.len());
     for row in rows {
         let id: Uuid = row.get("document_id");
-        if state.authz.check(actor, org, id, "read").await.is_ok() {
+        if visible.contains(&id) {
             documents.push(json!({"documentId":id,"title":row.get::<Option<String>,_>("title"),"path":row.get::<Option<String>,_>("path"),"kind":crate::knowledge_files::artifacts::kind_of(&row.get::<String,_>("kind")),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")}));
         }
     }
@@ -5150,4 +5203,219 @@ fn the_delegation_names_the_vocabulary_to_use_and_avoid() {
         tiny.len() <= 1200 && tiny.contains("more terms: read them"),
         "{tiny}"
     );
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+async fn postgres_status_with_filters_restricted_knowledge_and_results_and_includes_spend()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("team_work_status_with", |pool| async move {
+        let (mut state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+        let owner: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+
+        // Enable Tenant billing mode so `add_spend` populates `spend` in `status_with`.
+        let mut cfg = (*state.config).clone();
+        cfg.federation.mode = crate::auth::federation::config::Mode::Tenant;
+        state.config = std::sync::Arc::new(cfg);
+
+        let member = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,email,name) VALUES($1,'member-tw@test.local','Member TW')")
+            .bind(member)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+            .bind(org)
+            .bind(member)
+            .execute(&pool)
+            .await?;
+
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug,preview_links) VALUES($1,$2,'TW Status','tw-status',true)")
+            .bind(project)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        {
+            let mut tx = pool.begin().await?;
+            crate::authz::test_roles::seed_test_roles(&mut tx, org).await?;
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+                .bind(Uuid::new_v4())
+                .bind(org)
+                .bind(project)
+                .bind(member)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+        }
+
+        let (thread, conversation_id, grant) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','StatusTest',$5,now()+interval '1 hour')")
+            .bind(grant)
+            .bind(owner)
+            .bind(org)
+            .bind(project)
+            .bind(Uuid::new_v4().to_string())
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+            .bind(thread)
+            .bind(org)
+            .bind(project)
+            .bind(owner)
+            .bind(conversation_id)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Status Perf Thread','Brief','delivery')")
+            .bind(thread)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+            .bind(conversation_id)
+            .bind(org)
+            .bind(thread)
+            .bind(project)
+            .bind(owner)
+            .bind(thread.to_string())
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,progress) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','running','Building...')")
+            .bind(thread)
+            .bind(org)
+            .bind(project)
+            .bind(conversation_id)
+            .bind(owner)
+            .bind(grant)
+            .execute(&pool)
+            .await?;
+
+        // Seed a delivery environment + sandbox allocation binding so `add_spend` computes non-zero sandbox seconds.
+        {
+            let mut tx = pool.begin().await?;
+            minion::place_in_tx(&mut tx, thread).await?;
+            tx.commit().await?;
+        }
+        sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,sandbox_size,sandbox_docker,created_at) VALUES($1,$2,1,'sbx-spend','spend-test','http://127.0.0.1:1/','medium',false,now() - interval '1 hour')")
+            .bind(Uuid::new_v4())
+            .bind(thread)
+            .execute(&pool)
+            .await?;
+
+        // Seed 2 knowledge documents on the thread: 1 public, 1 private (owner-only).
+        let public_doc = Uuid::new_v4();
+        let private_doc = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6)")
+            .bind(public_doc)
+            .bind(org)
+            .bind(project)
+            .bind(thread)
+            .bind(owner)
+            .bind(json!({"format":"okf","title":"Public Note","path":"notes/public.md","deleted":false}))
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id,data) VALUES($1,$2,$3,$4,'document',true,$5,$6)")
+            .bind(private_doc)
+            .bind(org)
+            .bind(project)
+            .bind(thread)
+            .bind(owner)
+            .bind(json!({"format":"okf","title":"Secret Note","path":"notes/secret.md","deleted":false}))
+            .execute(&pool)
+            .await?;
+        {
+            let mut tx = pool.begin().await?;
+            state
+                .authz
+                .grant_owner_in_tx(&mut tx, org, private_doc, owner)
+                .await?;
+            tx.commit().await?;
+        }
+        for doc_id in [public_doc, private_doc] {
+            sqlx::query("INSERT INTO workspace_artifacts(thread_id,document_id,kind) VALUES($1,$2,'document')")
+                .bind(thread)
+                .bind(doc_id)
+                .execute(&pool)
+                .await?;
+        }
+
+        // Seed 2 completion results on the thread: 1 public, 1 private (owner-only).
+        let public_res = Uuid::new_v4();
+        let private_res = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6)")
+            .bind(public_res)
+            .bind(org)
+            .bind(project)
+            .bind(thread)
+            .bind(owner)
+            .bind(json!({"deliveryOperationId":"op-public","summary":"Public delivery result"}))
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id,data) VALUES($1,$2,$3,$4,'document',true,$5,$6)")
+            .bind(private_res)
+            .bind(org)
+            .bind(project)
+            .bind(thread)
+            .bind(owner)
+            .bind(json!({"deliveryOperationId":"op-private","summary":"Private delivery result"}))
+            .execute(&pool)
+            .await?;
+        {
+            let mut tx = pool.begin().await?;
+            state
+                .authz
+                .grant_owner_in_tx(&mut tx, org, private_res, owner)
+                .await?;
+            tx.commit().await?;
+        }
+
+        // Owner sees both knowledge docs, both results, and populated spend.
+        let owner_status = status_with(&state, owner, org, thread, None).await?;
+        let owner_docs: Vec<Uuid> = owner_status["knowledge"]
+            .as_array()
+            .expect("knowledge array")
+            .iter()
+            .map(|d| serde_json::from_value(d["documentId"].clone()).unwrap())
+            .collect();
+        assert_eq!(owner_docs, vec![public_doc, private_doc]);
+        let owner_results: Vec<Uuid> = owner_status["results"]
+            .as_array()
+            .expect("results array")
+            .iter()
+            .map(|r| serde_json::from_value(r["fileId"].clone()).unwrap())
+            .collect();
+        assert_eq!(owner_results, vec![public_res, private_res]);
+        assert!(
+            owner_status["spend"]["sandboxSeconds"].as_i64().unwrap_or(0) >= 3500,
+            "status_with must populate spend without relying on a duplicate caller call: {}",
+            owner_status["spend"]
+        );
+
+        // Member sees only the public knowledge doc and public completion result.
+        let member_status = status_with(&state, member, org, thread, None).await?;
+        let member_docs: Vec<Uuid> = member_status["knowledge"]
+            .as_array()
+            .expect("member knowledge array")
+            .iter()
+            .map(|d| serde_json::from_value(d["documentId"].clone()).unwrap())
+            .collect();
+        assert_eq!(member_docs, vec![public_doc]);
+        let member_results: Vec<Uuid> = member_status["results"]
+            .as_array()
+            .expect("member results array")
+            .iter()
+            .map(|r| serde_json::from_value(r["fileId"].clone()).unwrap())
+            .collect();
+        assert_eq!(member_results, vec![public_res]);
+        assert!(member_status["spend"]["sandboxSeconds"].as_i64().unwrap_or(0) >= 3500);
+
+        Ok(())
+    })
+    .await
 }

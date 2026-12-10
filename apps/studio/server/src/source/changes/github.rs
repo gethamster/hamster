@@ -319,6 +319,25 @@ async fn list_pull_requests(
     })
 }
 
+async fn list_pull_requests_cached(
+    project_id: Uuid,
+    app: &GitHubApp,
+    repository: &Repository,
+    token: &str,
+) -> AppResult<Vec<Value>> {
+    let epoch = super::cache::project_epoch(project_id);
+    let key = super::cache::GithubRepoPrListKey {
+        project: project_id,
+        installation_id: repository.binder.installation_id,
+        repository_id: repository.binder.repository_id,
+        base_branch: repository.branch.clone(),
+    };
+    super::cache::get_or_fetch_github_repo_pr_list(key, epoch, || {
+        list_pull_requests(app, repository, token)
+    })
+    .await
+}
+
 /// The ids of the project's GitHub repositories `thread` checked out.
 async fn checkout_ids(
     state: &AppState,
@@ -380,7 +399,7 @@ pub(super) async fn thread_pull_requests(
     let results = stream::iter(repositories)
         .map(|repository| async move {
             let token = app.review_token(&repository.binder.grant()?, false).await?;
-            thread_repository_pull_requests(app, &repository, &token, thread).await
+            thread_repository_pull_requests(project, app, &repository, &token, thread).await
         })
         .buffered(4)
         .collect::<Vec<_>>()
@@ -394,12 +413,13 @@ pub(super) async fn thread_pull_requests(
 }
 
 async fn thread_repository_pull_requests(
+    project_id: Uuid,
     app: &GitHubApp,
     repository: &Repository,
     token: &str,
     thread: Uuid,
 ) -> AppResult<Vec<String>> {
-    let rows = list_pull_requests(app, repository, token).await?;
+    let rows = list_pull_requests_cached(project_id, app, repository, token).await?;
     Ok(thread_rows(&rows, repository, thread)
         .filter_map(address)
         .collect())
@@ -559,95 +579,110 @@ async fn thread_repository_changes(
         .await?;
     let mut changes = Vec::new();
     if checked_out {
-        match list_pull_requests(&app, repository, &token).await {
+        match list_pull_requests_cached(project_id, &app, repository, &token).await {
             Ok(rows) => numbers.extend(
                 thread_rows(&rows, repository, thread).filter_map(|row| row["number"].as_u64()),
             ),
             Err(error) => changes.push(Err(error)),
         }
     }
-    let mut to_reconcile: Vec<(String, DateTime<Utc>, String, String)> = Vec::new();
-    for number in numbers {
-        let link = repo_links.get(&number);
-        let result = async {
-            let row = match read_pr_raw(&app, repository, number, &token).await {
-                Ok(row) => row,
-                Err(error) => {
+    type ReconcileItem = (String, DateTime<Utc>, String, String);
+    let app_ref = &app;
+    let token_ref = token.as_str();
+    let per_pr: Vec<(AppResult<Change>, Option<ReconcileItem>)> = stream::iter(numbers)
+        .map(move |number| async move {
+            let link = repo_links.get(&number);
+            let mut reconcile = None;
+            let result = async {
+                let row = match read_pr_raw(app_ref, repository, number, token_ref).await {
+                    Ok(row) => row,
+                    Err(error) => {
+                        if let Some(link) = link {
+                            let url = format!(
+                                "{}/{}/pull/{}",
+                                app_ref.web().trim_end_matches('/'),
+                                repository.binder.full_name,
+                                link.external_change_id
+                            );
+                            return Ok(unavailable_stub(
+                                thread,
+                                &link.external_repository_id,
+                                &repository.binder.full_name,
+                                &link.external_change_id,
+                                Some(url),
+                                super::public_error(&error),
+                            ));
+                        }
+                        return Err(error);
+                    }
+                };
+                let valid = if link.is_some() {
+                    valid_adopted_pr(&row, repository)
+                } else {
+                    valid_pr(&row, repository)
+                };
+                if !valid {
                     if let Some(link) = link {
-                        let url = format!(
-                            "{}/{}/pull/{}",
-                            app.web().trim_end_matches('/'),
-                            repository.binder.full_name,
-                            link.external_change_id
-                        );
+                        let url = address(&row).or_else(|| {
+                            Some(format!(
+                                "{}/{}/pull/{}",
+                                app_ref.web().trim_end_matches('/'),
+                                repository.binder.full_name,
+                                link.external_change_id
+                            ))
+                        });
                         return Ok(unavailable_stub(
                             thread,
                             &link.external_repository_id,
                             &repository.binder.full_name,
                             &link.external_change_id,
-                            Some(url),
-                            super::public_error(&error),
+                            url,
+                            format!(
+                                "This pull request is no longer between branches in {}.",
+                                repository.binder.full_name
+                            ),
                         ));
                     }
-                    return Err(error);
+                    return Err(AppError::NotFound);
                 }
-            };
-            let valid = if link.is_some() {
-                valid_adopted_pr(&row, repository)
-            } else {
-                valid_pr(&row, repository)
-            };
-            if !valid {
+                if link.is_none() && !is_thread_pr(&row, repository, thread) {
+                    return Err(AppError::NotFound);
+                }
+                let mut change = project(&row, repository, write);
                 if let Some(link) = link {
-                    let url = address(&row).or_else(|| {
-                        Some(format!(
-                            "{}/{}/pull/{}",
-                            app.web().trim_end_matches('/'),
-                            repository.binder.full_name,
-                            link.external_change_id
-                        ))
-                    });
-                    return Ok(unavailable_stub(
-                        thread,
-                        &link.external_repository_id,
-                        &repository.binder.full_name,
-                        &link.external_change_id,
-                        url,
-                        format!(
-                            "This pull request is no longer between branches in {}.",
-                            repository.binder.full_name
-                        ),
-                    ));
+                    apply_link(&mut change, &row, link);
+                    if change.state == "merged" && link.merged_at.is_none() {
+                        reconcile = Some((
+                            link.external_change_id.clone(),
+                            parsed_merged_at(&row),
+                            change.title.clone(),
+                            change.head_sha.clone(),
+                        ));
+                    }
                 }
-                return Err(AppError::NotFound);
+                attach_details_cached(
+                    project_id,
+                    app_ref,
+                    repository,
+                    number,
+                    token_ref,
+                    &mut change,
+                    link.is_some(),
+                )
+                .await?;
+                Ok(change)
             }
-            if link.is_none() && !is_thread_pr(&row, repository, thread) {
-                return Err(AppError::NotFound);
-            }
-            let mut change = project(&row, repository, write);
-            if let Some(link) = link {
-                apply_link(&mut change, &row, link);
-                if change.state == "merged" && link.merged_at.is_none() {
-                    to_reconcile.push((
-                        link.external_change_id.clone(),
-                        parsed_merged_at(&row),
-                        change.title.clone(),
-                        change.head_sha.clone(),
-                    ));
-                }
-            }
-            attach_details_for(
-                &app,
-                repository,
-                number,
-                &token,
-                &mut change,
-                link.is_some(),
-            )
-            .await?;
-            Ok(change)
-        }
+            .await;
+            (result, reconcile)
+        })
+        .buffered(4)
+        .collect()
         .await;
+    let mut to_reconcile: Vec<ReconcileItem> = Vec::new();
+    for (result, reconcile) in per_pr {
+        if let Some(item) = reconcile {
+            to_reconcile.push(item);
+        }
         changes.push(result);
     }
     let repo_str = repository.binder.repository_id.to_string();
@@ -1521,6 +1556,73 @@ async fn attach_details(
     attach_details_for(app, repository, number, token, change, false).await
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn fetch_pr_details(
+    app: &GitHubApp,
+    repository: &Repository,
+    number: u64,
+    token: &str,
+    head_sha: &str,
+    base_sha: Option<&str>,
+    base_branch: &str,
+    adopted: bool,
+) -> AppResult<(super::cache::GithubPrDetails, bool)> {
+    let path = repo_path(repository);
+    let files_path = format!("{path}/pulls/{number}/files?per_page=100");
+    let checks_path = format!("{path}/commits/{head_sha}/check-runs?per_page=100");
+    let statuses_path = format!("{path}/commits/{head_sha}/status?per_page=100");
+    let (files, checks, statuses) = tokio::join!(
+        app.review_request(Method::GET, &files_path, token, None),
+        app.review_request(Method::GET, &checks_path, token, None),
+        app.review_request(Method::GET, &statuses_path, token, None)
+    );
+    let files = project_files(&files?)?;
+    let mut blockers = Vec::new();
+    let mut blocks_approval = false;
+    let check_result = match (checks, statuses) {
+        (Ok(checks), Ok(statuses)) => {
+            evaluate_checks(&files, &checks, &statuses, &mut blockers, &mut blocks_approval)
+        }
+        _ => Err(AppError::Unavailable(
+            "GitHub check results are unavailable.".into(),
+        )),
+    };
+    let (checks, degraded) = match check_result {
+        Ok(projected) => (projected, false),
+        Err(_) => {
+            blocks_approval = true;
+            blockers.push("GitHub checks could not be verified. Check the connection's Checks and Commit statuses read permissions, then refresh.".into());
+            (vec![json!({"name":"GitHub checks","state":"pending"})], true)
+        }
+    };
+    // GitHub's file endpoint follows the PR head. Never return it beside a stale identity.
+    let current = read_pr_for(app, repository, number, token, adopted).await?;
+    if current["head"]["sha"] != json!(head_sha)
+        || current["base"]["sha"] != json!(base_sha)
+        || current["base"]["ref"] != json!(base_branch)
+    {
+        return Err(stale());
+    }
+    Ok((
+        super::cache::GithubPrDetails {
+            files,
+            checks,
+            blockers,
+            blocks_approval,
+        },
+        degraded,
+    ))
+}
+
+fn apply_pr_details(change: &mut Change, details: super::cache::GithubPrDetails) {
+    change.files = Some(details.files);
+    change.checks = details.checks;
+    change.blockers.extend(details.blockers);
+    if details.blocks_approval {
+        change.can_approve = false;
+    }
+}
+
 async fn attach_details_for(
     app: &GitHubApp,
     repository: &Repository,
@@ -1529,39 +1631,67 @@ async fn attach_details_for(
     change: &mut Change,
     adopted: bool,
 ) -> AppResult<()> {
-    let path = repo_path(repository);
-    let files_path = format!("{path}/pulls/{number}/files?per_page=100");
-    let checks_path = format!("{path}/commits/{}/check-runs?per_page=100", change.head_sha);
-    let statuses_path = format!("{path}/commits/{}/status?per_page=100", change.head_sha);
-    let (files, checks, statuses) = tokio::join!(
-        app.review_request(Method::GET, &files_path, token, None),
-        app.review_request(Method::GET, &checks_path, token, None),
-        app.review_request(Method::GET, &statuses_path, token, None)
-    );
-    change.files = Some(project_files(&files?)?);
-    let check_result = match (checks, statuses) {
-        (Ok(checks), Ok(statuses)) => apply_checks(change, &checks, &statuses),
-        _ => Err(AppError::Unavailable(
-            "GitHub check results are unavailable.".into(),
-        )),
-    };
-    if check_result.is_err() {
-        change.can_approve = false;
-        change.blockers.push("GitHub checks could not be verified. Check the connection's Checks and Commit statuses read permissions, then refresh.".into());
-        change.checks = vec![json!({"name":"GitHub checks","state":"pending"})];
-    }
-    // GitHub's file endpoint follows the PR head. Never return it beside a stale identity.
-    let current = read_pr_for(app, repository, number, token, adopted).await?;
-    if current["head"]["sha"] != json!(change.head_sha)
-        || current["base"]["sha"] != json!(change.base_sha)
-        || current["base"]["ref"] != json!(change.base_branch)
-    {
-        return Err(stale());
-    }
+    let (details, _) = fetch_pr_details(
+        app,
+        repository,
+        number,
+        token,
+        &change.head_sha,
+        change.base_sha.as_deref(),
+        &change.base_branch,
+        adopted,
+    )
+    .await?;
+    apply_pr_details(change, details);
     Ok(())
 }
 
-fn apply_checks(change: &mut Change, checks: &Value, statuses: &Value) -> AppResult<()> {
+async fn attach_details_cached(
+    project_id: Uuid,
+    app: &GitHubApp,
+    repository: &Repository,
+    number: u64,
+    token: &str,
+    change: &mut Change,
+    adopted: bool,
+) -> AppResult<()> {
+    let epoch = super::cache::project_epoch(project_id);
+    let key = super::cache::GithubPrDetailsKey {
+        project: project_id,
+        installation_id: repository.binder.installation_id,
+        repository_id: repository.binder.repository_id,
+        number,
+        head_sha: change.head_sha.clone(),
+        base_sha: change.base_sha.clone(),
+        base_branch: change.base_branch.clone(),
+    };
+    let head_sha = change.head_sha.as_str();
+    let base_sha = change.base_sha.as_deref();
+    let base_branch = change.base_branch.as_str();
+    let details = super::cache::get_or_fetch_github_pr_details(key, epoch, || {
+        fetch_pr_details(
+            app,
+            repository,
+            number,
+            token,
+            head_sha,
+            base_sha,
+            base_branch,
+            adopted,
+        )
+    })
+    .await?;
+    apply_pr_details(change, details);
+    Ok(())
+}
+
+fn evaluate_checks(
+    files: &[Value],
+    checks: &Value,
+    statuses: &Value,
+    blockers: &mut Vec<String>,
+    blocks_approval: &mut bool,
+) -> AppResult<Vec<Value>> {
     let check_runs = checks["check_runs"].as_array().ok_or_else(|| {
         AppError::Unavailable(
             "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App."
@@ -1591,23 +1721,20 @@ fn apply_checks(change: &mut Change, checks: &Value, statuses: &Value) -> AppRes
         })
         .collect::<Vec<_>>();
     projected.extend(commit_statuses.iter().map(|status|json!({"name":status["context"],"state":match status["state"].as_str(){Some("success")=>"passed",Some("failure"|"error")=>"failed",_=>"pending"}})));
-    change.checks = projected;
-    if change.checks.iter().any(|check| check["state"] != "passed") {
-        change
-            .blockers
-            .push("Wait for the current revision's checks to pass.".into());
-        change.can_approve = false;
+    if projected.iter().any(|check| check["state"] != "passed") {
+        blockers.push("Wait for the current revision's checks to pass.".into());
+        *blocks_approval = true;
     }
     if checks["total_count"].as_u64().unwrap_or(0) > 100
         || statuses["total_count"].as_u64().unwrap_or(0) > 100
-        || change.files.as_ref().is_some_and(|f| f.len() == 100)
+        || files.len() == 100
     {
-        change.blockers.push(
+        blockers.push(
             "This change exceeds the review limit. Review all files and checks on GitHub.".into(),
         );
-        change.can_approve = false;
+        *blocks_approval = true;
     }
-    Ok(())
+    Ok(projected)
 }
 
 fn method(metadata: &Value, requested: Option<&str>) -> AppResult<String> {
