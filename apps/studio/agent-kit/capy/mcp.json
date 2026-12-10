@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "{{MCP_SERVER}}": {
+      "url": "{{MCP_URL}}"
+    }
+  }
+}

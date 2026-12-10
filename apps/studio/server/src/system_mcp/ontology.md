@@ -906,7 +906,7 @@ Use the common reads above directly. Read the relevant section below when its de
 | Invite teammates to this instance | `invitations` | Read the invitation guidance, then use authorized recipients. |
 | Contact teammates | `teammates` | Find the teammate and send the person's authorized message. |
 | Receive progress and messages | `help` | `read help`; follow the client's supported delivery options below. |
-| Set up local coding agents | `agent-kit` | `read agent-kit` with the client: `claude-code`, `codex`, `cursor` or `antigravity`; Grok Bot desktop reads it with `grok-bot`. |
+| Set up local coding agents | `agent-kit` | `read agent-kit` with the client: `claude-code`, `codex`, `cursor`, `antigravity` or `capy`; Grok Bot desktop reads it with `grok-bot`. |
 
 Connect code when the work needs it so Hamster can inspect and change the actual project.
 Keep knowledge and decisions moving while a required connection waits. Account signup and
@@ -1107,7 +1107,7 @@ hooks that connect a person's own coding agent to this instance, served by this 
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `agent-kit[?client=claude-code\|codex\|cursor\|antigravity\|grok-bot]` | none | The kit's `version`, `instance` (`name`, `mcpUrl`, `origin`), `bundle` (`url`, `sha256`, `bytes`), `clients`, `minimumClient` and `folder`, and `steps` for the named client (for each client when none is named): `install`, `update`, `uninstall` and `doctor`, each a list of `step`, `detail` and, where a command runs, `run`. |
+| read | `agent-kit[?client=claude-code\|codex\|cursor\|antigravity\|capy\|grok-bot]` | none | The kit's `version`, `instance` (`name`, `mcpUrl`, `origin`), `bundle` (`url`, `sha256`, `bytes`), `clients`, `minimumClient` and `folder`, and `steps` for the named client (for each client when none is named): `install`, `update`, `uninstall` and `doctor`, each a list of `step`, `detail` and, where a command runs, `run`. |
 | update | `agent-kit/declination?key=<key>` | none | Records that this connection opted out of the automatic agent-kit check on `read /`. Other connections of the same member are unaffected. |
 
 When the person asks to set up the Hamster agent kit, or for their coding agent to work with

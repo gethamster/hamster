@@ -1625,6 +1625,73 @@ class KitTest(Base):
         self.assertTrue(report["client_setup"]["skill"], report)
         self.assertEqual(report["client_setup"]["hooks"], 5, report)
 
+    def test_capy_install_update_doctor_and_uninstall(self):
+        version, kit_dir = self.build()
+        plugin = self.home / ".capy" / "plugins" / "hamster-oss"
+        installed = self.kit_command(kit_dir, "install", "--client", "capy")
+        self.assertEqual(installed["client"], "capy")
+        self.assertEqual(installed["version"], version)
+        self.assertTrue(installed["git"]["ok"], installed)
+        self.assertEqual(installed["plugin"], str(plugin))
+        self.assertTrue((plugin / "plugin.json").is_file())
+        self.assertTrue((plugin / "mcp.json").is_file())
+        self.assertTrue((plugin / "hooks.ts").is_file())
+        self.assertTrue((plugin / "skills" / "hamster-oss" / "SKILL.md").is_file())
+        self.assertFalse((plugin / "skills" / "hamster-oss-coordinator").exists())
+
+        manifest = json.loads((plugin / "plugin.json").read_text())
+        self.assertEqual(manifest["version"], version)
+        self.assertEqual(manifest["extensions"]["ai.capy"]["hooks"], "./hooks.ts")
+        self.assertEqual(
+            manifest["extensions"]["ai.capy"]["recipes"]["hamster-foundry"]["connection"],
+            "member",
+        )
+        mcp = json.loads((plugin / "mcp.json").read_text())
+        self.assertEqual(mcp["mcpServers"]["hamster-foundry"]["url"], URL)
+        hooks_ts = (plugin / "hooks.ts").read_text()
+        self.assertNotIn("{{HOOKS_PY}}", hooks_ts)
+        self.assertIn(str(hooks.kit_home(self.home) / "current" / "scripts" / "hooks.py"), hooks_ts)
+        for event_name in ("sessionStart", "userPrompt", "beforeTool", "afterTool", "stop"):
+            self.assertIn(f"{event_name}:", hooks_ts)
+        self.assertNotIn('match: ["bash"]', hooks_ts)
+        self.assertIn("MCP_WRITE_TOOL", hooks_ts)
+
+        # Idempotent re-install / update
+        again = self.kit_command(kit_dir, "install", "--client", "capy")
+        self.assertEqual(again["version"], version)
+        self.assertEqual(
+            hooks.find_instance("capy", self.repo, self.home, URL),
+            ("hamster-foundry", URL),
+        )
+
+        report = self.kit_command(kit_dir, "doctor", "--client", "capy")
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(
+            report["client_setup"],
+            {"plugin": True, "skill": True, "hooks": True, "mcp": True},
+        )
+        self.assertTrue(all(g["helper"] for g in report["git"]), report)
+
+        removed = self.kit_command(kit_dir, "uninstall", "--client", "capy")
+        self.assertTrue(removed["uninstalled"], removed)
+        self.assertFalse(plugin.exists())
+        self.assertEqual(git_credential.configured("https://foundry.tryhamster.dev"), [])
+        self.assertIsNone(hooks.find_instance("capy", self.repo, self.home, URL))
+
+    def test_capy_uninstall_removes_symlinked_plugin_dir(self):
+        _, kit_dir = self.build()
+        target = self.home / "external-capy-plugin"
+        target.mkdir(parents=True)
+        (target / "keep.txt").write_text("do not delete target\n")
+        plugin = self.home / ".capy" / "plugins" / "hamster-oss"
+        plugin.parent.mkdir(parents=True, exist_ok=True)
+        plugin.symlink_to(target)
+        removed = self.kit_command(kit_dir, "uninstall", "--client", "capy")
+        self.assertTrue(removed["uninstalled"], removed)
+        self.assertFalse(plugin.is_symlink())
+        self.assertFalse(plugin.exists())
+        self.assertTrue((target / "keep.txt").is_file())
+
     def test_an_update_keeps_the_version_before_and_removes_older_ones(self):
         base = hooks.kit_home(self.home)
         dirs = []
@@ -2196,6 +2263,108 @@ class AntigravityTest(Base):
         self.assertEqual(out["injectSteps"][0]["systemMessage"]["systemMessage"], "Progress: hello")
         self.assertEqual(out["terminationBehavior"], "")
         self.assertFalse((self.repo / ".hamster-oss" / hooks.PENDING_NUDGE_FILE).exists())
+
+
+class CapyHooksTest(unittest.TestCase):
+    """Capy native hook event payloads and return shapes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name) / "home"
+        self.home.mkdir()
+        self.repo = Path(self.tmp.name) / "repo"
+        self.repo.mkdir()
+        sh(self.repo, "git", "init", "-q", "-b", "main")
+        sh(self.repo, "git", "remote", "add", "origin",
+           "https://foundry.tryhamster.dev/git/acme/app.git")
+        sh(self.repo, "git", "config", "user.email", "test@example.com")
+        sh(self.repo, "git", "config", "user.name", "Test")
+        (self.repo / "a.txt").write_text("base\n")
+        sh(self.repo, "git", "add", "a.txt")
+        sh(self.repo, "git", "commit", "-q", "-m", "init")
+        sh(self.repo, "git", "checkout", "-q", "-b", "feature/capy")
+        self.now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=15)
+        hooks.save_repositories(
+            URL,
+            {"provider": "our_git", "repositories": [
+                {"fullName": "acme/app", "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app.git"}
+            ]},
+            self.home,
+            self.now,
+        )
+        plugin = self.home / ".capy" / "plugins" / "hamster-oss"
+        hooks._write_json(plugin / "mcp.json", {"mcpServers": {"hamster-foundry": {"url": URL}}})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_capy(self, event, payload):
+        return hooks.main(
+            [event, "--client", "capy"],
+            stdin=io.StringIO(json.dumps({"cwd": str(self.repo), **payload})),
+            home=self.home,
+            now=self.now,
+            fetch=lambda _url: None,
+        )
+
+    def test_capy_five_hook_events(self):
+        # 1. sessionStart -> {context}
+        started = self.run_capy("start", {"source": "start", "threadCode": "APP-1"})
+        self.assertIn("context", started)
+        self.assertIn("hamster-foundry", started["context"])
+
+        # 2. beforeTool -> {block} before join on edit/write/apply_patch, allows work file
+        for payload in (
+            {"tool": "edit", "input": {"filePath": str(self.repo / "a.txt"), "oldString": "base", "newString": "new"}},
+            {"tool": "write", "input": {"filePath": str(self.repo / "b.txt"), "content": "hi"}},
+            {"tool": "apply_patch", "input": {"patch": "", "filePaths": [str(self.repo / "a.txt")]}},
+        ):
+            blocked = self.run_capy("pre", payload)
+            self.assertIn("block", blocked, payload)
+            self.assertIn("joined", blocked["block"])
+        self.assertIsNone(self.run_capy(
+            "pre",
+            {"tool": "write", "input": {"filePath": str(self.repo / ".hamster-oss" / "work.md"), "content": ""}},
+        ))
+
+        # Join the thread in work.md; beforeTool now allows edits
+        work = self.repo / ".hamster-oss" / "work.md"
+        work.parent.mkdir(exist_ok=True)
+        work.write_text(
+            "# Capy test\nscale: feature\nthread: https://foundry.tryhamster.dev/threads/"
+            "11111111-1111-1111-1111-111111111111\njoined: yes\nchange: none\ndecision: none\n"
+        )
+        self.assertIsNone(self.run_capy(
+            "pre",
+            {"tool": "edit", "input": {"filePath": str(self.repo / "a.txt")}},
+        ))
+
+        # 3. afterTool on bash git commit -> {context} directly
+        (self.repo / "a.txt").write_text("changed\n")
+        sh(self.repo, "git", "add", "a.txt")
+        sh(self.repo, "git", "commit", "-q", "-m", "feat: change")
+        posted = self.run_capy(
+            "post",
+            {"tool": "bash", "input": {"command": "git commit -m 'feat: change'"}, "isError": False, "summary": ""},
+        )
+        self.assertIn("context", posted)
+        self.assertIn("Progress", posted["context"])
+
+        # 4. userPrompt (pre-inv) -> pops staged nudge as {context}
+        (self.repo / ".hamster-oss" / hooks.PENDING_NUDGE_FILE).write_text(json.dumps({
+            "conversationId": "APP-1",
+            "nudge": "Pending capy nudge",
+            "enqueuedAt": "2026-12-10T12:00:00Z",
+        }))
+        prompted = self.run_capy("pre-inv", {"text": "continue", "threadCode": "APP-1"})
+        self.assertEqual(prompted, {"context": "Pending capy nudge"})
+
+        # 5. stop -> {block} on attempt 1, silent on attempt > 1
+        stopped = self.run_capy("stop", {"session_id": "APP-1", "reason": "end_turn", "attempt": 1, "maxAttempts": 3})
+        self.assertIn("block", stopped)
+        self.assertIsNone(self.run_capy(
+            "stop", {"session_id": "APP-1", "reason": "end_turn", "attempt": 2, "maxAttempts": 3}
+        ))
 
 
 class OfflineCheckAndMarkerTest(unittest.TestCase):

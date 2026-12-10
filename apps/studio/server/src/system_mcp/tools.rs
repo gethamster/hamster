@@ -102,7 +102,7 @@ impl Verb {
                 concat!(
                     r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in "#,
                     studio_core::product_name!(),
-                    r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, this connection's notification profile (notifications), and the agent kit that sets up Claude Code, Codex, Cursor or Antigravity on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|cursor|antigravity|grok-bot). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#,
+                    r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, this connection's notification profile (notifications), and the agent kit that sets up Claude Code, Codex, Cursor, Antigravity or Capy on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|cursor|antigravity|capy|grok-bot). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#,
                     studio_core::product_name!(),
                     r#" link where the item has one."#
                 )
@@ -776,7 +776,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::agent_kit::READ,
             object(
-                json!({"client":{"type":"string","enum":["claude-code","codex","cursor","antigravity","grok-bot"]}}),
+                json!({"client":{"type":"string","enum":["claude-code","codex","cursor","antigravity","capy","grok-bot"]}}),
                 &[],
             ),
         ),
