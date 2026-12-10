@@ -780,7 +780,7 @@ pub(crate) const SIGN_IN_BY_CARD: &str = "signInByCard";
 const SUBSCRIPTION_CHOICE: &str = "To run a coding session, the person connects their own coding subscription: reuse the provider they already named, or ask which one they use (claude, codex or cursor). Never infer their coding subscription from this chat app or recommend one without being asked.";
 
 /// A card host's sign-in step for `service`, in place of the `update` call that starts it.
-fn card_sign_in(service: &str) -> String {
+pub(crate) fn card_sign_in(service: &str) -> String {
     format!(
         "Call show_source with service {service}: its Connect button starts the sign-in. If no card shows, give the person show_source's studioUrl."
     )

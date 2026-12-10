@@ -623,7 +623,7 @@ fn a_sign_in_from_the_card_keeps_its_links_for_the_card() {
         pointer["structuredContent"]["signInGuidance"]
             .as_str()
             .unwrap()
-            .contains("show_source and service claude")
+            .contains("show_source with service claude")
     );
 }
 

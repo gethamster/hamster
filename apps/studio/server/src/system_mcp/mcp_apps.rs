@@ -1626,7 +1626,10 @@ pub fn sign_in_pointer(service: &str) -> Value {
     tools::result(
         json!({
             "started": false,
-            "signInGuidance": format!("Nothing started. Show it with show_source and service {service}: the card's Connect button starts the sign-in. If no card shows, give the person show_source's studioUrl."),
+            "signInGuidance": format!(
+                "Nothing started. {}",
+                crate::source::readiness::card_sign_in(service)
+            ),
         }),
         false,
     )

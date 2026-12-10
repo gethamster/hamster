@@ -57,9 +57,10 @@ pub(super) async fn execute(
             crate::providers::status_for_member(grant.actor_id, attempt).await
         }
         SUBSCRIPTION_CODE => {
-            let attempt = match args["attemptId"].is_null() {
-                true => None,
-                false => Some(attempt_id(args)?),
+            let attempt = if args["attemptId"].is_null() {
+                None
+            } else {
+                Some(attempt_id(args)?)
             };
             let code = args["code"].as_str().unwrap_or_default();
             crate::providers::submit_for_member(grant.actor_id, attempt, code).await
