@@ -442,6 +442,12 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     let web_ids: Vec<Uuid> = web_allowed.projects().iter().map(|p| p.id).collect();
     assert_eq!(web_ids, vec![open, restricted_a, restricted_ab]);
     assert!(!web_allowed.contains(archived));
+    assert!(
+        web_allowed
+            .filter_permitted(&pool, &[alice, alice], &[open], "git_read")
+            .await?
+            .contains(&open)
+    );
 
     // 2. Slack DM 1:1 (verified chat link, no chat_ask_audiences row) -> Open, RestrictedA, RestrictedAB.
     let dm_conv = insert_conversation(&pool, org, restricted_a, alice, "slack-dm-alice").await?;

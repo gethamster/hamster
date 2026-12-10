@@ -367,6 +367,12 @@ pub(crate) async fn permitted_by_all_actors(
     if resource_ids.is_empty() || actors.is_empty() {
         return Ok(Vec::new());
     }
+    let actors: Vec<Uuid> = actors
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let needed = actors.len() as i64;
     Ok(sqlx::query_scalar(
         "WITH permitted AS ( \
