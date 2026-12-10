@@ -64,7 +64,7 @@ const MODEL_TOOLS = [...PATH_TOOLS, 'find_decisions', 'show_message', 'capture']
  * the tool itself as an action instead. */
 const CARD_TITLES = {
   open_decisions: 'Decisions', show_decision: 'Decision',
-  show_thread: 'Thread', get_guidance: 'Guidance',
+  show_thread: 'Thread', get_guidance: 'Guidance', show_source: 'Source',
 };
 const DECIDE_TOOL = 'decide_proposal';
 // The card's own actions: hidden from the model, callable only by the card.
@@ -385,7 +385,7 @@ async function checkSurface(token) {
   const tools = appOnly(listed, 'ChatGPT');
   const cards = tools.filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
   assert.deepEqual(tools.filter(tool => !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the path tools and the three tools that draw no card.');
-  assert.equal(cards.length, 4, 'A ChatGPT connection adds four card tools.');
+  assert.equal(cards.length, 5, 'A ChatGPT connection adds five card tools.');
   for (const tool of cards) {
     assert.deepEqual(tool._meta?.ui?.visibility, ['model', 'app'], `${tool.name} visibility`);
     assert.ok(tool._meta['openai/toolInvocation/invoking'] && tool._meta['openai/toolInvocation/invoked'], `${tool.name} invocation text`);
@@ -439,12 +439,12 @@ async function recordCapture(token) {
   return { args, studioUrl: saved };
 }
 
-/** A Claude connection is pinned by its callback: it gets the four card tools and the app-only card actions, and the
+/** A Claude connection is pinned by its callback: it gets the five card tools and the app-only card actions, and the
  * view without ChatGPT's ui.domain, whose format Claude doesn't share. */
 async function checkClaudeSurface(token) {
   const { tools } = await rpc(token, 'tools/list');
   const cards = appOnly(tools, 'Claude').filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
-  assert.equal(cards.length, 4, 'A Claude connection adds four card tools.');
+  assert.equal(cards.length, 5, 'A Claude connection adds five card tools.');
   const { contents } = await rpc(token, 'resources/read', { uri: VIEW_URI });
   // Studio names its origin as ui.domain only for ChatGPT, and only over https; Claude keeps its default sandbox.
   if (origin.startsWith('https://')) assert.equal(contents[0]._meta.ui.domain, undefined, 'Claude gets its default sandbox domain.');
