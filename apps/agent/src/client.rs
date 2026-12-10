@@ -328,6 +328,50 @@ mod lineage_tests {
     }
 }
 
+const TURN_CONTEXT_CACHE_MAX_ENTRIES: usize = 256;
+const TURN_CONTEXT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct TurnContextKey {
+    pub(crate) base: String,
+    pub(crate) organization: String,
+    pub(crate) conversation: String,
+    pub(crate) actor: String,
+    pub(crate) session: String,
+    pub(crate) turn: String,
+    pub(crate) external_grant: Option<String>,
+}
+
+struct CachedTurnContext {
+    cell: std::sync::Arc<tokio::sync::OnceCell<ExecutionContext>>,
+    created: std::time::Instant,
+}
+
+fn turn_context_cache()
+-> &'static std::sync::Mutex<std::collections::BTreeMap<TurnContextKey, CachedTurnContext>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<TurnContextKey, CachedTurnContext>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+}
+
+pub(crate) fn evict_turn_context(session_id: &str, turn_id: &str) {
+    if session_id.is_empty() || turn_id.is_empty() {
+        return;
+    }
+    let Ok(mut cache) = turn_context_cache().lock() else {
+        return;
+    };
+    cache.retain(|key, _| !(key.session == session_id && key.turn == turn_id));
+}
+
+#[cfg(test)]
+pub(crate) fn clear_turn_context_cache() {
+    if let Ok(mut cache) = turn_context_cache().lock() {
+        cache.clear();
+    }
+}
+
 #[derive(Clone)]
 pub struct StudioClient {
     http: reqwest::Client,
@@ -402,7 +446,7 @@ impl StudioClient {
         let canonical = Self::canonical_auth_for_root(auth, &lineage.root_session_id)?;
         Ok(Self {
             lineage,
-            turn: Some(session.turn.id.clone()),
+            turn: (!session.turn.id.is_empty()).then(|| session.turn.id.clone()),
             ..Self::from_session(&canonical, &session.id)?
         })
     }
@@ -424,7 +468,8 @@ impl StudioClient {
         Ok(Self {
             lineage,
             turn: adam::context::get_context(&adam::context::SESSION_KEY)?
-                .map(|session| session.turn.id),
+                .map(|session| session.turn.id)
+                .filter(|id| !id.is_empty()),
             ..Self::from_session(&canonical, session_id)?
         })
     }
@@ -696,6 +741,30 @@ impl StudioClient {
         })
     }
 
+    /// Bind this client to a turn ID, normalizing empty strings to `None`.
+    pub fn with_turn(mut self, turn: Option<String>) -> Self {
+        self.turn = turn.filter(|id| !id.is_empty());
+        self
+    }
+
+    /// Key for turn-scoped memoization. Returns `None` when the client is restricted
+    /// (`allowed.is_some()`) or not bound to a non-empty turn ID.
+    pub(crate) fn turn_context_key(&self) -> Option<TurnContextKey> {
+        if self.allowed.is_some() {
+            return None;
+        }
+        let turn = self.turn.as_deref().filter(|id| !id.is_empty())?;
+        Some(TurnContextKey {
+            base: self.base.to_string(),
+            organization: self.organization.clone(),
+            conversation: self.conversation.clone(),
+            actor: self.actor.clone(),
+            session: self.session.clone(),
+            turn: turn.to_owned(),
+            external_grant: self.external_grant.clone(),
+        })
+    }
+
     /// This client limited to [`RUNTIME_CAPABILITIES`], for calls outside a model turn.
     pub fn runtime_only(self) -> Self {
         Self {
@@ -730,10 +799,48 @@ impl StudioClient {
         }
     }
 
+    /// Fetch a fresh `ExecutionContext` from Studio (never cached).
     pub async fn context(&self) -> anyhow::Result<ExecutionContext> {
         Ok(serde_json::from_value(
             self.execute("context", json!({})).await?,
         )?)
+    }
+
+    /// Opt-in turn-scoped memoization of `ExecutionContext` for turn-bootstrap callers.
+    /// Concurrent callers for the same turn coalesce via `OnceCell`; errors are never cached.
+    pub async fn context_for_turn(&self) -> anyhow::Result<ExecutionContext> {
+        let Some(key) = self.turn_context_key() else {
+            return self.context().await;
+        };
+        let cell = {
+            let Ok(mut cache) = turn_context_cache().lock() else {
+                return self.context().await;
+            };
+            cache.retain(|_, entry| entry.created.elapsed() < TURN_CONTEXT_CACHE_TTL);
+            if let Some(entry) = cache.get(&key) {
+                entry.cell.clone()
+            } else {
+                if cache.len() >= TURN_CONTEXT_CACHE_MAX_ENTRIES
+                    && let Some(oldest) = cache
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.created)
+                        .map(|(k, _)| k.clone())
+                {
+                    cache.remove(&oldest);
+                }
+                let cell = std::sync::Arc::new(tokio::sync::OnceCell::new());
+                cache.insert(
+                    key,
+                    CachedTurnContext {
+                        cell: cell.clone(),
+                        created: std::time::Instant::now(),
+                    },
+                );
+                cell
+            }
+        };
+        let context = cell.get_or_try_init(|| self.context()).await?;
+        Ok(context.clone())
     }
 
     pub async fn execute(&self, capability: &str, arguments: Value) -> anyhow::Result<Value> {
@@ -1355,5 +1462,258 @@ mod runtime_affinity_tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod turn_context_cache_tests {
+    use super::{StudioClient, clear_turn_context_cache, evict_turn_context};
+    use serde_json::{Value, json};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+    const OPS_PATH: &str = "/internal/agent/conversations/conversation/operations";
+
+    fn context_body(actor: &str, revision: i64) -> Value {
+        json!({
+            "organizationId": "org",
+            "actorId": actor,
+            "initiatingActorId": actor,
+            "conversationId": "conversation",
+            "audience": [],
+            "policyRevision": revision,
+            "capabilities": ["memory.recall", "guidance.package"]
+        })
+    }
+
+    #[tokio::test]
+    async fn turn_context_memoizes_within_turn_and_isolates_turn_actor_and_grant() {
+        let studio = MockServer::start().await;
+        let _env = crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        clear_turn_context_cache();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_ref = hits.clone();
+        struct Counter(Arc<AtomicUsize>);
+        impl Respond for Counter {
+            fn respond(&self, request: &Request) -> ResponseTemplate {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                assert_eq!(body["capability"], "context");
+                let n = self.0.fetch_add(1, Ordering::AcqRel) + 1;
+                ResponseTemplate::new(200).set_body_json(context_body("actor", n as i64))
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path(OPS_PATH))
+            .respond_with(Counter(hits_ref))
+            .mount(&studio)
+            .await;
+
+        let base = format!("{}/", studio.uri());
+        let client_t1 = StudioClient::for_tests_at(&base).with_turn(Some("turn-1".into()));
+
+        // 4 calls within the same turn hit Studio only once.
+        for _ in 0..4 {
+            let ctx = client_t1.context_for_turn().await.unwrap();
+            assert_eq!(ctx.policy_revision, 1);
+        }
+        assert_eq!(hits.load(Ordering::Acquire), 1);
+
+        // Fresh context() always bypasses the turn cache.
+        let fresh = client_t1.context().await.unwrap();
+        assert_eq!(fresh.policy_revision, 2);
+        assert_eq!(hits.load(Ordering::Acquire), 2);
+
+        // New turn_id triggers a fresh fetch.
+        let client_t2 = StudioClient::for_tests_at(&base).with_turn(Some("turn-2".into()));
+        let ctx_t2 = client_t2.context_for_turn().await.unwrap();
+        assert_eq!(ctx_t2.policy_revision, 3);
+        assert_eq!(hits.load(Ordering::Acquire), 3);
+
+        // Different actor on the same turn_id triggers a fresh fetch.
+        let mut client_other_actor = client_t1.clone();
+        client_other_actor.actor = "actor-2".into();
+        let ctx_other_actor = client_other_actor.context_for_turn().await.unwrap();
+        assert_eq!(ctx_other_actor.policy_revision, 4);
+        assert_eq!(hits.load(Ordering::Acquire), 4);
+
+        // Different external_grant on the same turn_id triggers a fresh fetch.
+        let mut client_grant = client_t1.clone();
+        client_grant.external_grant = Some("grant-1".into());
+        let ctx_grant = client_grant.context_for_turn().await.unwrap();
+        assert_eq!(ctx_grant.policy_revision, 5);
+        assert_eq!(hits.load(Ordering::Acquire), 5);
+    }
+
+    #[tokio::test]
+    async fn turn_none_or_empty_bypasses_turn_context_cache() {
+        let studio = MockServer::start().await;
+        let _env = crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        clear_turn_context_cache();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_ref = hits.clone();
+        struct Counter(Arc<AtomicUsize>);
+        impl Respond for Counter {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                let n = self.0.fetch_add(1, Ordering::AcqRel) + 1;
+                ResponseTemplate::new(200).set_body_json(context_body("actor", n as i64))
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path(OPS_PATH))
+            .respond_with(Counter(hits_ref))
+            .mount(&studio)
+            .await;
+
+        let base = format!("{}/", studio.uri());
+        let client_none = StudioClient::for_tests_at(&base).with_turn(None);
+        let client_empty = StudioClient::for_tests_at(&base).with_turn(Some(String::new()));
+        assert!(client_none.turn_context_key().is_none());
+        assert!(client_empty.turn_context_key().is_none());
+
+        client_none.context_for_turn().await.unwrap();
+        client_none.context_for_turn().await.unwrap();
+        client_empty.context_for_turn().await.unwrap();
+        client_empty.context_for_turn().await.unwrap();
+        assert_eq!(hits.load(Ordering::Acquire), 4);
+    }
+
+    #[tokio::test]
+    async fn turn_context_error_is_not_cached_and_recovers_on_retry() {
+        let studio = MockServer::start().await;
+        let _env = crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        clear_turn_context_cache();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_ref = hits.clone();
+        struct FailOnce(Arc<AtomicUsize>);
+        impl Respond for FailOnce {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                let n = self.0.fetch_add(1, Ordering::AcqRel);
+                if n == 0 {
+                    ResponseTemplate::new(403).set_body_json(json!({"error": "denied"}))
+                } else {
+                    ResponseTemplate::new(200).set_body_json(context_body("actor", 7))
+                }
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path(OPS_PATH))
+            .respond_with(FailOnce(hits_ref))
+            .mount(&studio)
+            .await;
+
+        let client =
+            StudioClient::for_tests_at(&format!("{}/", studio.uri())).with_turn(Some("turn-err".into()));
+        assert!(client.context_for_turn().await.is_err());
+        assert_eq!(hits.load(Ordering::Acquire), 1);
+
+        let ctx = client.context_for_turn().await.unwrap();
+        assert_eq!(ctx.policy_revision, 7);
+        assert_eq!(hits.load(Ordering::Acquire), 2);
+
+        // Subsequent call reuses the successful cached value.
+        let ctx2 = client.context_for_turn().await.unwrap();
+        assert_eq!(ctx2.policy_revision, 7);
+        assert_eq!(hits.load(Ordering::Acquire), 2);
+    }
+
+    #[tokio::test]
+    async fn turn_context_coalesces_concurrent_callers_and_is_cancellation_safe() {
+        let studio = MockServer::start().await;
+        let _env = crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        clear_turn_context_cache();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_ref = hits.clone();
+        struct Delayed(Arc<AtomicUsize>);
+        impl Respond for Delayed {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                let n = self.0.fetch_add(1, Ordering::AcqRel) + 1;
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(60))
+                    .set_body_json(context_body("actor", n as i64))
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path(OPS_PATH))
+            .respond_with(Delayed(hits_ref))
+            .mount(&studio)
+            .await;
+
+        let base = format!("{}/", studio.uri());
+
+        // Singleflight coalescing: 4 concurrent callers -> 1 HTTP request.
+        let client_c = StudioClient::for_tests_at(&base).with_turn(Some("turn-coalesce".into()));
+        let (r1, r2, r3, r4) = tokio::join!(
+            client_c.context_for_turn(),
+            client_c.context_for_turn(),
+            client_c.context_for_turn(),
+            client_c.context_for_turn(),
+        );
+        assert_eq!(r1.unwrap().policy_revision, 1);
+        assert_eq!(r2.unwrap().policy_revision, 1);
+        assert_eq!(r3.unwrap().policy_revision, 1);
+        assert_eq!(r4.unwrap().policy_revision, 1);
+        assert_eq!(hits.load(Ordering::Acquire), 1);
+
+        // Cancellation safety: cancelling the first caller while in-flight lets the next caller complete.
+        let client_cancel = StudioClient::for_tests_at(&base).with_turn(Some("turn-cancel".into()));
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(15),
+            client_cancel.context_for_turn(),
+        )
+        .await;
+        assert!(cancelled.is_err(), "first caller should time out and drop");
+
+        let recovered = client_cancel.context_for_turn().await.unwrap();
+        assert!(recovered.policy_revision >= 2);
+    }
+
+    #[tokio::test]
+    async fn evict_turn_context_drops_only_matching_session_and_turn() {
+        let studio = MockServer::start().await;
+        let _env = crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        clear_turn_context_cache();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_ref = hits.clone();
+        struct Counter(Arc<AtomicUsize>);
+        impl Respond for Counter {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                let n = self.0.fetch_add(1, Ordering::AcqRel) + 1;
+                ResponseTemplate::new(200).set_body_json(context_body("actor", n as i64))
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path(OPS_PATH))
+            .respond_with(Counter(hits_ref))
+            .mount(&studio)
+            .await;
+
+        let base = format!("{}/", studio.uri());
+        let client_t1 = StudioClient::for_tests_at(&base).with_turn(Some("turn-1".into()));
+        let client_t2 = StudioClient::for_tests_at(&base).with_turn(Some("turn-2".into()));
+
+        client_t1.context_for_turn().await.unwrap();
+        client_t2.context_for_turn().await.unwrap();
+        assert_eq!(hits.load(Ordering::Acquire), 2);
+
+        evict_turn_context("session", "turn-1");
+
+        // turn-2 stays cached.
+        client_t2.context_for_turn().await.unwrap();
+        assert_eq!(hits.load(Ordering::Acquire), 2);
+
+        // turn-1 was evicted and hits Studio again.
+        let refreshed = client_t1.context_for_turn().await.unwrap();
+        assert_eq!(refreshed.policy_revision, 3);
+        assert_eq!(hits.load(Ordering::Acquire), 3);
     }
 }

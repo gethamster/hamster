@@ -37,6 +37,13 @@ async fn observe(event: StreamEvent, ctx: HookContext) -> anyhow::Result<()> {
         return Ok(());
     };
     let session = ctx.session.session();
+    if matches!(
+        event.event_type(),
+        "turn.completed" | "turn.failed" | "turn.cancelled"
+    ) {
+        crate::client::evict_turn_context(&session.id, &session.turn.id);
+        crate::guidance::evict_prefetched_package(&session.id, &session.turn.id);
+    }
     crate::external_native::admit(session).await?;
     if session.auth.current.is_none() {
         return Ok(());
@@ -48,7 +55,7 @@ async fn observe(event: StreamEvent, ctx: HookContext) -> anyhow::Result<()> {
     // HookContext owns this immutable admitted-step snapshot; it is not the original turn author.
     let client = crate::client::StudioClient::from_callback_session(session)?;
     if event.event_type() == "turn.started" {
-        client.context().await?;
+        client.context_for_turn().await?;
         crate::guidance::register_client(&session.id, client.clone());
     }
     // Studio admits committed observations only through the System broker, whose

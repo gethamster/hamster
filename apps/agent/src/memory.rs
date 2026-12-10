@@ -237,15 +237,25 @@ fn vocabulary_message(result: &Value, budget: usize) -> Option<MemoryRecallMessa
     (content.len() <= budget).then_some(MemoryRecallMessage { id: None, content })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecallPhase {
+    TurnStarted,
+    CompactionCompleted,
+}
+
 async fn recall(
     operation: &adam::MemoryOperationContext,
     query: &str,
+    phase: RecallPhase,
 ) -> Result<MemoryRecallResult, BoxError> {
     let session = operation.session.session();
     crate::external_native::admit(session).await?;
     let client = StudioClient::from_callback_session(session)?;
-    // Only a fresh owning context can close recall. Revocation and admission errors propagate.
-    let authority = client.context().await?;
+    // Turn bootstrap shares the turn-scoped context memo; compaction re-reads fresh authority.
+    let authority = match phase {
+        RecallPhase::TurnStarted => client.context_for_turn().await?,
+        RecallPhase::CompactionCompleted => client.context().await?,
+    };
     if !authority
         .capabilities
         .iter()
@@ -263,9 +273,10 @@ async fn recall(
             .capabilities
             .iter()
             .any(|capability| capability == "vocabulary.glossary");
+    let prefetch_guidance = phase == RecallPhase::TurnStarted;
     // Every endpoint independently revalidates its audience. Fetch concurrently,
     // then retain the original memory-first output and context budget.
-    let (memory, knowledge, vocabulary) = tokio::join!(
+    let (memory, knowledge, vocabulary, ()) = tokio::join!(
         client.execute("memory.recall", json!({"limit":20})),
         async {
             if search {
@@ -285,6 +296,11 @@ async fn recall(
                     .map(Some)
             } else {
                 Ok(None)
+            }
+        },
+        async {
+            if prefetch_guidance {
+                crate::guidance::prefetch_for_turn(&client, &authority).await;
             }
         },
     );
@@ -349,14 +365,16 @@ impl MemoryProvider for StudioMemory {
                     _ => None,
                 })
                 .unwrap_or_default();
-            recall(&context.operation, &query).await
+            recall(&context.operation, &query, RecallPhase::TurnStarted).await
         })
     }
     fn recall_compaction_completed(
         &self,
         context: MemoryCompactionCompletedContext,
     ) -> BoxFuture<'_, Result<MemoryRecallResult, BoxError>> {
-        Box::pin(async move { recall(&context.operation, "").await })
+        Box::pin(async move {
+            recall(&context.operation, "", RecallPhase::CompactionCompleted).await
+        })
     }
     fn has_compaction_recall(&self) -> bool {
         true
