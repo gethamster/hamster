@@ -781,7 +781,7 @@ async fn detail_as(
     let id = ChangeId::parse(id)?;
     require_change(state, actor, org, project, &id).await?;
     let mut value = load(state, org, project, id, true).await?;
-    attach_verdict(state, &mut value).await?;
+    attach_verdict(state, project, &mut value).await?;
     let permissions = authorize(state, actor, org, project).await?;
     let access = visible_change(state, actor, org, project, &value, permissions).await?;
     let mut value = access.apply(value);
@@ -795,10 +795,24 @@ async fn evidence_of(state: &AppState, change: &Change) -> Option<Value> {
     super::evidence_check::of_change(state, &change.id, files, change.description.as_deref()).await
 }
 
-/// The dependency's project setting is not available yet. Keep this in one place so
-/// its eventual setting can replace the report default without changing presentation.
-fn effective_verdict_mode() -> &'static str {
-    "report"
+/// Effective verdict mode for a project from `project_variables` (`VERDICT_MODE`).
+/// Absence means `"off"`, matching `team_work::validation::VerdictMode::default()`.
+fn parse_verdict_mode(value: Option<&str>) -> &'static str {
+    match value {
+        Some("report") => "report",
+        Some("enforce") => "enforce",
+        _ => "off",
+    }
+}
+
+async fn project_verdict_mode(state: &AppState, project: Uuid) -> AppResult<&'static str> {
+    let value: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM project_variables WHERE project_id=$1 AND name='VERDICT_MODE' AND environment='' AND kind='variable'",
+    )
+    .bind(project)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(parse_verdict_mode(value.as_deref()))
 }
 
 /// Project a recorded verdict only when it ran in this checkout at this exact clean head.
@@ -833,8 +847,8 @@ fn verdict_check(runs: &[Value], checkout: &str, head: &str) -> Value {
     check
 }
 
-async fn attach_verdict(state: &AppState, change: &mut Change) -> AppResult<()> {
-    if change.provider != "our_git" || effective_verdict_mode() != "report" {
+async fn attach_verdict(state: &AppState, project: Uuid, change: &mut Change) -> AppResult<()> {
+    if change.provider != "our_git" || project_verdict_mode(state, project).await? == "off" {
         return Ok(());
     }
     let Some(thread) = change.thread_id else {
@@ -2351,5 +2365,14 @@ mod verdict_tests {
         let mut passed = run;
         passed["exitCode"] = json!(0);
         assert_eq!(verdict_check(&[passed], "repo", "abc")["state"], "passed");
+    }
+
+    #[test]
+    fn source_verdict_mode_defaults_off_and_opts_in_per_project() {
+        assert_eq!(parse_verdict_mode(None), "off");
+        assert_eq!(parse_verdict_mode(Some("off")), "off");
+        assert_eq!(parse_verdict_mode(Some("invalid")), "off");
+        assert_eq!(parse_verdict_mode(Some("report")), "report");
+        assert_eq!(parse_verdict_mode(Some("enforce")), "enforce");
     }
 }
