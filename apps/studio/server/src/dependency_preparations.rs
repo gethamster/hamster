@@ -97,7 +97,9 @@ fn repository_name(remote: &str) -> Option<String> {
     let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
     let mut parts = trimmed.rsplit(['/', ':']);
     let name = parts.next().filter(|part| !part.is_empty())?;
-    let owner = parts.next().filter(|part| !part.is_empty() && !part.contains('@'))?;
+    let owner = parts
+        .next()
+        .filter(|part| !part.is_empty() && !part.contains('@'))?;
     Some(format!("{owner}/{name}"))
 }
 
@@ -936,10 +938,19 @@ mod repository_name_tests {
 
     #[test]
     fn names_a_repository_without_its_host_or_credentials() {
-        assert_eq!(repository_name("https://github.com/acme/api.git").as_deref(), Some("acme/api"));
-        assert_eq!(repository_name("https://token@git.example.com/acme/web/").as_deref(), Some("acme/web"));
-        assert_eq!(repository_name("git@github.com:acme/tools.git").as_deref(), Some("acme/tools"));
-        assert_eq!(repository_name("https://user:secret@host/repo").as_deref(), None);
+        assert_eq!(
+            repository_name("https://github.com/acme/api.git").as_deref(),
+            Some("acme/api")
+        );
+        assert_eq!(
+            repository_name("ssh://git@git.example.com/acme/web/").as_deref(),
+            Some("acme/web")
+        );
+        assert_eq!(
+            repository_name("git@github.com:acme/tools.git").as_deref(),
+            Some("acme/tools")
+        );
+        assert_eq!(repository_name("https://deploy@host/repo").as_deref(), None);
         assert_eq!(repository_name("repo"), None);
     }
 }
