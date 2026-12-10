@@ -4,7 +4,7 @@ import { EmptyList } from "@/components/EmptyList";
 import { ListRow } from "@/components/ListRow";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { isSafeCardUrl } from "../../agent-events";
-import { CARD_WORDS, INLINE_ROWS, connectCall, connectContext, connectOutcome, type ConnectRow as Row, type SourceCard, type SourceRepository } from "../../mcp-apps-cards.mjs";
+import { CARD_WORDS, INLINE_ROWS, connectCall, connectContext, connectOutcome, type ConnectRow, type SourceCard, type SourceRepository } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { Actions, CardFrame, Heading, Rows, Section, studioAction, useCardAction, useShowAll } from "./shared";
 
@@ -33,7 +33,7 @@ function RepositoryRows({ repositories }: { repositories: SourceRepository[] }) 
 
 /** Studio's Get started row: what to connect, the line under it, and Connect, which starts the sign-in and opens it
  * outside the host. A connected row says Connected and has no button. */
-function ConnectRow({ row }: { row: Row }) {
+function ConnectItem({ row }: { row: ConnectRow }) {
   const { run, busy, locked, notice } = useCardAction(CARD_WORDS.connecting);
   const [next, setNext] = useState("");
   const connect = () => run("connect", async () => {
@@ -62,12 +62,12 @@ function ConnectRow({ row }: { row: Row }) {
   </>;
 }
 
-/** Compact Source card for MCP Card View: shows connected repositories (owner/name + base branch),
- * connection status, and a safe Studio link (`Open in Hamster` or `Connect GitHub`). Never renders
- * OAuth secrets or tokens. */
+/** Compact Source card for MCP Card View: the one connect row `show_source` was asked about, else connected
+ * repositories (owner/name + base branch), connection status, and a safe Studio link (`Open in Hamster` or
+ * `Connect GitHub`). Never renders OAuth secrets or tokens. */
 export function Source({ card, full }: { card: SourceCard; full: boolean }) {
   const all = useShowAll();
-  if (card.connect) return <CardFrame full={full}><ConnectRow row={card.connect} /></CardFrame>;
+  if (card.connect) return <CardFrame full={full}><ConnectItem row={card.connect} /></CardFrame>;
   const safeUrl = isSafeCardUrl(card.studioUrl) ? card.studioUrl : "";
   const title = card.provider === "our_git" ? "Built-in Git" : "Source repositories";
   const hasRepos = card.repositories.length > 0;

@@ -4,7 +4,7 @@
     "connected": false,
     "ready": false,
     "repositories": [],
-    "studioUrl": "https://foundry.tryhamster.dev/#settings/projects/1111/source",
+    "studioUrl": "{origin}/#settings/projects/{project}/source",
     "untrusted": [
       "repositories"
     ],

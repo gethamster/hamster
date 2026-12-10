@@ -552,7 +552,7 @@ fn card_of(card: Card, arguments: Value, content: Value) -> Value {
 fn the_source_card_says_whether_the_service_it_was_asked_about_is_connected() {
     let read = json!({
         "provider": "github", "githubConnected": true, "sourceReady": true,
-        "githubMemberAuthorized": false, "codingSubscription": true, "hostedCoding": false,
+        "githubMemberAuthorized": false, "codingSubscription": true, "codingSubscriptions": ["claude"], "hostedCoding": false,
         "repositories": [{"fullName":"acme/api","baseBranch":"main","provider":"github","repositoryId":"r-1"}],
         "studioUrl": "https://studio.example/#settings/projects/p/source",
     });
@@ -560,6 +560,7 @@ fn the_source_card_says_whether_the_service_it_was_asked_about_is_connected() {
         ("github", true, "source"),
         ("github-account", false, "source"),
         ("claude", true, "personal-inference"),
+        ("codex", false, "personal-inference"),
     ] {
         let card = card_of(Card::ShowSource, json!({"service":service}), read.clone());
         let content = &card["structuredContent"];
@@ -627,6 +628,29 @@ fn a_sign_in_on_a_card_host_keeps_its_link_for_the_card() {
         claude["_meta"][SIGN_IN_META]["authorizationUrl"],
         "https://claude.ai/oauth/authorize"
     );
+}
+
+/// A sign-in names the `show_source` service it is for in that tool's own spelling, and
+/// nothing for a provider the card doesn't offer, which then keeps its link as text.
+#[test]
+fn a_sign_in_names_the_service_show_source_takes() {
+    use crate::system_mcp::setup;
+    for (operation, body, service) in [
+        (setup::GITHUB_CONNECT, None, Some("github")),
+        (setup::GITHUB_LINK, None, Some("github-account")),
+        (
+            setup::SUBSCRIPTION_START,
+            Some(" claude-code "),
+            Some("claude"),
+        ),
+        (setup::SUBSCRIPTION_START, Some("codex"), Some("codex")),
+        (setup::SUBSCRIPTION_START, Some("openrouter"), None),
+        (setup::SUBSCRIPTION_CODE, Some("123"), None),
+    ] {
+        let named = sign_in_service(operation, &json!({ "body": body }));
+        assert_eq!(named, service, "{operation} {body:?}");
+        assert!(named.is_none_or(|name| SERVICES.contains(&name)));
+    }
 }
 
 #[test]

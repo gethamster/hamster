@@ -104,6 +104,19 @@ pub(crate) async fn coding_subscriptions<'a>(
     Ok(sqlx::query_as(&format!("SELECT sandbox.org,sandbox.actor FROM unnest($2::uuid[],$3::uuid[]) sandbox(org,actor) WHERE EXISTS(SELECT 1 FROM provider_connections WHERE {SANDBOX_CONNECTIONS} AND method='subscription' AND library_id IN ('claude-code','codex','cursor'))"))
         .bind(tenant).bind(orgs).bind(actors).fetch_all(executor).await?.into_iter().collect())
 }
+/// The coding subscriptions the sandbox of `org` and `actor` builds with, by provider: claude,
+/// codex or cursor, as `update providers/subscription` names them.
+pub(crate) async fn coding_subscription_providers(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    actor: Uuid,
+) -> AppResult<Vec<String>> {
+    let Ok(tenant) = tenant() else {
+        return Ok(Vec::new());
+    };
+    Ok(sqlx::query_scalar(&format!("SELECT DISTINCT CASE library_id WHEN 'claude-code' THEN 'claude' ELSE library_id END FROM provider_connections,{ONE_SANDBOX} WHERE {SANDBOX_CONNECTIONS} AND method='subscription' AND library_id IN ('claude-code','codex','cursor')"))
+        .bind(tenant).bind(org).bind(actor).fetch_all(pool).await?)
+}
 /// Personal credentials override the same slot only in that person's private thread.
 pub(crate) async fn selected(
     pool: &sqlx::PgPool,

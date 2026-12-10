@@ -10,7 +10,7 @@
         "private": true
       }
     ],
-    "studioUrl": "https://foundry.tryhamster.dev/#settings/personal-inference",
+    "studioUrl": "{origin}/#settings/personal-inference",
     "untrusted": [
       "repositories"
     ],

@@ -1043,12 +1043,12 @@ export function connectCall(service) {
   return body ? { path, body } : { path };
 }
 
-/** A started sign-in: the link Connect opens, from the result's widget-only `_meta`, and what the person does after
- * it. A refusal, or a result with no safe link, says why instead. */
+/** A started sign-in: the link Connect opens, from the result's widget-only `_meta` on a pinned host and from the
+ * result itself elsewhere, and what the person does after it. A refusal, or a result with no safe link, says why instead. */
 export function connectOutcome(result) {
   if (result.isError) return { done: false, url: "", next: "", message: `${CARD_WORDS.notRecorded}${refusal(result, "source").message}`, retry: true, refresh: false };
-  const links = object(object(result._meta)["supabuild/signIn"]);
   const data = object(result.structuredContent);
+  const links = { ...data, ...object(object(result._meta)["supabuild/signIn"]) };
   const url = safeHttpUrl(links.redirectUrl || links.authorizationUrl);
   if (!url) return { done: false, url: "", next: "", message: CARD_WORDS.unreachable, retry: true, refresh: false };
   const next = data.codeEntry === true ? CARD_WORDS.pasteCode : text(data.userCode) ? CARD_WORDS.enterCode(text(data.userCode)) : "";
@@ -1058,7 +1058,7 @@ export function connectOutcome(result) {
 /** What the model knows once Connect opened a sign-in: a subscription's attempt, which the code the person pastes
  * finishes. */
 export function connectContext(row, outcome) {
-  const started = `The person opened the ${row.title.replace(/^Connect /, "")} sign-in from the card.`;
+  const started = `The person opened the sign-in for ${CONNECT_SERVICES[row.service].name} from the card.`;
   if (!outcome.attemptId) return `${started} Show the card again with show_source once they say it finished.`;
   return `${started} Its attemptId is ${outcome.attemptId}. ${outcome.codeEntry ? `When they paste the code, send it as the body of update providers/subscription/code?attempt=${outcome.attemptId}.` : `Check it with read providers/subscription/${outcome.attemptId}.`}`;
 }

@@ -161,15 +161,18 @@ pub(crate) async fn with_subscription(
     if let Err(error) = crate::providers::import_legacy(pool, actor).await {
         tracing::debug!(%error, "legacy coding subscription not imported");
     }
-    let legacy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_connections WHERE owner_user_id=$1 AND legacy_kind IN ('claude','codex') AND state<>'revoked')")
+    let mut providers: Vec<String> = sqlx::query_scalar("SELECT DISTINCT legacy_kind FROM provider_connections WHERE owner_user_id=$1 AND legacy_kind IN ('claude','codex') AND state<>'revoked'")
         .bind(actor)
-        .fetch_one(pool)
+        .fetch_all(pool)
         .await?;
-    let subscribed = legacy
-        || crate::providers::coding_subscriptions(pool, &[(org, actor)])
-            .await?
-            .contains(&(org, actor));
-    readiness["codingSubscription"] = json!(subscribed);
+    for provider in crate::providers::coding_subscription_providers(pool, org, actor).await? {
+        if !providers.contains(&provider) {
+            providers.push(provider);
+        }
+    }
+    readiness["codingSubscription"] = json!(!providers.is_empty());
+    // Which ones, so a card asked about one provider doesn't call another one connected.
+    readiness["codingSubscriptions"] = json!(providers);
     // Why a missing subscription can be fine: this installation offers the hosted model.
     readiness["hostedCoding"] = json!(crate::provider_models::hosted_coding());
     Ok(())

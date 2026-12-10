@@ -1,5 +1,5 @@
-//! MCP Apps cards. A connection of a card host (`CARD_KINDS`) sees seven card tools beside the
-//! five path tools, and the MCP Apps view that renders four of them; `find_decisions`,
+//! MCP Apps cards. A connection of a card host (`CARD_KINDS`) sees eight card tools beside the
+//! five path tools, and the MCP Apps view that renders five of them; `find_decisions`,
 //! `show_message` and `capture` draw no card, so the model answers in words. A pinned card host
 //! also gets the routing paragraph. Each card tool translates its arguments to one path call and runs it
 //! through the same route, schema, grant, links and untrusted marking as the path tools, then
@@ -151,7 +151,7 @@ pub const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 /// none; the last says why a short reply is enough.
 const ROUTING: &str = concat!(
     studio_core::product_name!(),
-    " cards: a thread or PR, show_thread; a decision, show_decision; planning, get_guidance; proposals, open_decisions; connecting code, show_source. Search, find_decisions; messages, show_message; saving, capture: answer in words. Capture needs the person's own edit permission. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The five path tools below cover everything else."
+    " cards: a thread or PR, show_thread; a decision, show_decision; planning, get_guidance; proposals, open_decisions; sign-ins, show_source. Past decisions, find_decisions; messages, show_message; saving, capture: answer in words. Capture needs the person's own edit permission. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The five path tools below cover everything else."
 );
 
 /// The server instructions a pinned card host receives (`managed` as in
@@ -951,7 +951,7 @@ impl Kind {
                     "actionLabel": nullable("string"),
                     "connect": object(
                         json!({
-                            "service": {"type":"string","description":"github, github-account, claude, codex or cursor"},
+                            "service": {"type":"string","enum":SERVICES},
                             "connected": {"type":"boolean","description":"Whether that one is connected; the card offers Connect while it is not"},
                         }),
                         &["service", "connected"],
@@ -1293,7 +1293,7 @@ impl Card {
     }
 
     /// A successful result of this card's kind, or a refusal (`{error}`). Tests hold every
-    /// result to it; it is not listed, since a model reads each result anyway and the seven
+    /// result to it; it is not listed, since a model reads each result anyway and the
     /// schemas were over half the card tools' listed size.
     #[cfg(test)]
     pub(crate) fn output_schema(self) -> Value {
@@ -1568,7 +1568,7 @@ fn source_card(content: Value, service: Option<String>, origin: &str, project: U
             "github-account" => content["githubMemberAuthorized"] == true,
             _ => {
                 card["studioUrl"] = json!(links::settings(origin, Some("personal-inference")));
-                content["codingSubscription"] == true
+                list(content["codingSubscriptions"].clone()).contains(&json!(service))
             }
         };
         card["connect"] = json!({"service": service, "connected": done});
@@ -1579,15 +1579,27 @@ fn source_card(content: Value, service: Option<String>, origin: &str, project: U
 /// The widget-only result `_meta` key holding a sign-in's links on a card host.
 pub const SIGN_IN_META: &str = "supabuild/signIn";
 /// A sign-in result's links: the browser steps of `update github/installations`,
-/// `update github/account` and `update providers/subscription`, and GitHub's device code, which
-/// the card's Connect button replaces. A subscription's `userCode` stays: the person enters it.
-const SIGN_IN_LINKS: [&str; 5] = [
-    "installUrl",
-    "redirectUrl",
-    "authorizationUrl",
-    "verificationUri",
-    "userCode",
-];
+/// `update github/account` and `update providers/subscription`.
+const SIGN_IN_LINKS: [&str; 3] = ["installUrl", "redirectUrl", "authorizationUrl"];
+/// GitHub's device code, which the card's Connect button replaces. A subscription's `userCode`
+/// stays with the model: the person enters it.
+const GITHUB_DEVICE_CODE: [&str; 2] = ["verificationUri", "userCode"];
+
+/// The `show_source` service a started sign-in is for, by its setup operation and arguments as
+/// `update providers/subscription` takes them; none for any other operation.
+pub fn sign_in_service(operation: &str, arguments: &Value) -> Option<&'static str> {
+    match operation {
+        super::setup::GITHUB_CONNECT => Some("github"),
+        super::setup::GITHUB_LINK => Some("github-account"),
+        super::setup::SUBSCRIPTION_START => match arguments["body"].as_str()?.trim() {
+            "claude" | "claude-code" => Some("claude"),
+            "codex" => Some("codex"),
+            "cursor" => Some("cursor"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 /// A sign-in started on a card host, with its links moved to widget-only `_meta`: the card's
 /// Connect button opens them, and the model, which would otherwise write the link out as a
@@ -1597,12 +1609,14 @@ pub fn sign_in_for_card(mut result: Value, service: &str) -> Value {
     let mut content = result["structuredContent"].take();
     let mut links = serde_json::Map::new();
     if let Some(fields) = content.as_object_mut() {
-        for name in SIGN_IN_LINKS {
-            if name == "userCode" && !service.starts_with("github") {
-                continue;
-            }
-            if let Some(link) = fields.remove(name) {
-                links.insert(name.into(), link);
+        let device: &[&str] = if service.starts_with("github") {
+            &GITHUB_DEVICE_CODE
+        } else {
+            &[]
+        };
+        for name in SIGN_IN_LINKS.iter().chain(device) {
+            if let Some(link) = fields.remove(*name) {
+                links.insert((*name).into(), link);
             }
         }
         fields.insert(

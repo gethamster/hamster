@@ -1089,6 +1089,7 @@ test("Connect opens the sign-in from the result's widget-only meta and tells the
   assert.equal(github.next, "");
   assert.doesNotMatch(connectContext({ service: "github", connected: false, title: "Connect GitHub", description: "" }, github), /attempt/);
   assert.equal(connectOutcome({ structuredContent: {}, _meta: { "supabuild/signIn": { redirectUrl: "javascript:alert(1)" } } }).done, false);
+  assert.equal(connectOutcome({ structuredContent: { redirectUrl: "https://studio.test/github/link?state=u" } }).url, "https://studio.test/github/link?state=u", "an unpinned host's result keeps its link");
   assert.equal(connectOutcome({ isError: true, structuredContent: { error: { code: "forbidden", message: "Only an admin can connect GitHub." } } }).done, false);
 });
 

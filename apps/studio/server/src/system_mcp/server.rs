@@ -870,16 +870,8 @@ impl SystemMcp {
                     self.setup(&call, access).await?,
                 )
                 .await;
-                let service = match call.operation() {
-                    setup::GITHUB_CONNECT => Some("github"),
-                    setup::GITHUB_LINK => Some("github-account"),
-                    setup::SUBSCRIPTION_START => call.arguments["body"].as_str(),
-                    _ => None,
-                };
-                match service {
-                    Some(service)
-                        if result["isError"] == false && self.mcp_apps(context).await.is_some() =>
-                    {
+                match mcp_apps::sign_in_service(call.operation(), &call.arguments) {
+                    Some(service) if result["isError"] == false && self.routed(context).await => {
                         mcp_apps::sign_in_for_card(result, service)
                     }
                     _ => result,
