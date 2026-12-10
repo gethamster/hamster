@@ -1496,11 +1496,13 @@ class PreEditHookConfigTest(unittest.TestCase):
             self.assertIn("pre --client antigravity", gate["hooks"][0]["command"])
             post = entry["PostToolUse"][0]
             post_pattern = re.compile(post["matcher"])
-            for tool in ("run_command", "call_mcp_tool", "mcp__foundry__create"):
+            for tool in ("run_command", "call_mcp_tool", "mcp__foundry__create", "mcp__foundry__read"):
                 self.assertTrue(post_pattern.search(tool), (path, tool))
             for tool in ("read_file", "write_file"):
                 self.assertFalse(post_pattern.search(tool), (path, tool))
             self.assertIn("post --client antigravity", post["hooks"][0]["command"])
+            for marker in ("lesson-index", "exited with code", "lessons-pending"):
+                self.assertIn(marker, post["hooks"][0]["command"], (path, marker))
             pre_inv = entry["PreInvocation"][0]
             self.assertEqual(pre_inv["type"], "command")
             self.assertIn("pre-inv --client antigravity", pre_inv["command"])
