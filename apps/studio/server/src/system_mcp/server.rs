@@ -857,11 +857,14 @@ impl SystemMcp {
                     || models::OPERATIONS.contains(&call.operation())
                     || source_export::OPERATIONS.contains(&call.operation()) =>
             {
-                let card = match mcp_apps::sign_in_service(call.operation(), &call.arguments) {
-                    Some(service) if self.routed(context).await => Some(service),
-                    _ => None,
-                };
-                if let Some(service) = card.filter(|_| !mcp_apps::from_card(&call.arguments)) {
+                let card_service =
+                    match mcp_apps::sign_in_service(call.operation(), &call.arguments) {
+                        Some(service) if self.routed(context).await => Some(service),
+                        _ => None,
+                    };
+                if let Some(service) =
+                    card_service.filter(|_| !mcp_apps::from_card(&call.arguments))
+                {
                     return Ok(mcp_apps::sign_in_pointer(service));
                 }
                 let result = tools::outcome_recorded(
@@ -871,7 +874,7 @@ impl SystemMcp {
                     self.setup(&call, access).await?,
                 )
                 .await;
-                if card.is_some() && result["isError"] == false {
+                if card_service.is_some() && result["isError"] == false {
                     mcp_apps::sign_in_for_card(result)
                 } else {
                     result

@@ -208,7 +208,7 @@ async fn start(
 
 /// Each coding subscription: its name in `update providers/subscription`, its library and what
 /// people call it.
-const SUBSCRIPTIONS: [(&str, &str, &str); 3] = [
+pub(crate) const SUBSCRIPTIONS: [(&str, &str, &str); 3] = [
     ("claude", "claude-code", "Claude"),
     ("codex", "codex", "Codex"),
     ("cursor", "cursor", "Cursor"),

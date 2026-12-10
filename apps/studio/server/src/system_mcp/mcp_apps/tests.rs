@@ -646,7 +646,7 @@ fn a_sign_in_names_the_service_show_source_takes() {
     ] {
         let named = sign_in_service(operation, &json!({ "body": body }));
         assert_eq!(named, service, "{operation} {body:?}");
-        assert!(named.is_none_or(|name| SERVICES.contains(&name)));
+        assert!(named.is_none_or(|name| services().contains(&name)));
     }
 }
 

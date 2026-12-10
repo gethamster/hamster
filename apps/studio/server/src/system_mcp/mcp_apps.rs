@@ -951,7 +951,7 @@ impl Kind {
                     "actionLabel": nullable("string"),
                     "connect": object(
                         json!({
-                            "service": {"type":"string","enum":SERVICES},
+                            "service": {"type":"string","enum":services()},
                             "connected": {"type":"boolean","description":"Whether that one is connected; the card offers Connect while it is not"},
                         }),
                         &["service", "connected"],
@@ -1062,7 +1062,12 @@ struct SourceInput {
 
 /// What `show_source` connects: the project's GitHub App, the person's own GitHub account, or
 /// their coding subscription by provider, as `update providers/subscription` takes it.
-const SERVICES: [&str; 5] = ["github", "github-account", "claude", "codex", "cursor"];
+fn services() -> Vec<&'static str> {
+    ["github", "github-account"]
+        .into_iter()
+        .chain(crate::providers::SUBSCRIPTIONS.map(|(name, ..)| name))
+        .collect()
+}
 
 /// The refusal for arguments that don't fit the tool's input schema.
 pub(super) fn invalid(tool: &str, issues: &str) -> Value {
@@ -1263,7 +1268,7 @@ impl Card {
                 &["message_id"],
             ),
             Card::ShowSource => object(
-                json!({"service": {"type":"string","enum":SERVICES,"description":"What the person agreed to connect; omit it to show the repositories"}}),
+                json!({"service": {"type":"string","enum":services(),"description":"What the person agreed to connect; omit it to show the repositories"}}),
                 &[],
             ),
         }
@@ -1556,7 +1561,8 @@ fn source_card(content: Value, service: Option<String>, origin: &str, project: U
         .collect();
     let subscription = service
         .as_deref()
-        .is_some_and(|service| !service.starts_with("github"));
+        .and_then(crate::providers::subscription)
+        .is_some();
     let studio_url = if subscription {
         links::settings(origin, Some(links::SettingsPage::PersonalInference))
     } else {
