@@ -77,7 +77,8 @@ collapsed at the bottom, never the main evidence. Two reminders, each given at m
   before and an after).
 
 Prose, tests, lock files, ignore and licence files, pictures and fonts need nothing. A
-`live-check-blocked: <why>` line in the work file answers either reminder.
+`live-check-blocked: external: <service>; <why>` line in the work file, naming the outside
+service the check needs, answers either reminder; a bare `live-check-blocked: <why>` does not.
 
 ## Progress on the thread
 
