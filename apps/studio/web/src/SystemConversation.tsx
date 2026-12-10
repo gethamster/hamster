@@ -57,11 +57,15 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const [guideHidden, setGuideHidden] = useState(() => {
     try { return sessionStorage.getItem(guideHiddenKey) === "yes"; } catch { return false; }
   });
+  const [guideReopened, setGuideReopened] = useState(false);
   const hideGuide = () => {
     try { sessionStorage.setItem(guideHiddenKey, "yes"); } catch { /* Hide for this mounted visit. */ }
     setGuideHidden(true);
+    setGuideReopened(false);
   };
-  const showGuide = active && !guideHidden && firstRun && connectData && !(firstRun.localAgentConnected && (firstRun.hostedCoding || firstRun.codingSubscription)) && !connectData?.browserOnlyOrgIds?.includes(orgId);
+  const setupUnfinished = Boolean(firstRun && connectData && !(firstRun.localAgentConnected && (firstRun.hostedCoding || firstRun.codingSubscription)) && !connectData?.browserOnlyOrgIds?.includes(orgId));
+  const showGuide = active && !guideHidden && setupUnfinished;
+  const showReopenGuide = active && guideHidden && setupUnfinished;
   // Chief sessions belong to a project: each runs in that project's workspace with its files.
   // Chief opens as a new, empty chat on bare #system; #system&conversation=<id> opens that conversation.
   const queryClient=useQueryClient();
@@ -148,6 +152,16 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const awaitingDelivery=useRef<PendingMessage|undefined>(undefined);
   const followLatest=useRef(true);
   const lastScrollTop=useRef(0);
+  const reopenGuide = () => {
+    try { sessionStorage.removeItem(guideHiddenKey); } catch { /* Reopen for this mounted visit. */ }
+    followLatest.current = false;
+    if (container.current) {
+      container.current.scrollTop = 0;
+      lastScrollTop.current = 0;
+    }
+    setGuideReopened(true);
+    setGuideHidden(false);
+  };
   const messageWindow=useVirtualWindow({
     count:messages.length,
     threshold:50,
@@ -538,6 +552,12 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
     };
   },[active,conversationId,routeConversationId]);
   useEffect(()=>{
+    if(!active||!showGuide||!guideReopened)return;
+    followLatest.current=false;
+    const el=container.current;
+    if(el){el.scrollTop=0;lastScrollTop.current=0;}
+  },[active,showGuide,guideReopened]);
+  useEffect(()=>{
     const el=container.current;if(!active||!el)return;
     // Setup is read from the top. Expanding a step must not follow the bottom
     // as if Chief had appended a reply.
@@ -639,7 +659,8 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   }
   const hasPendingSend=!!conversationId&&!!pendingOperation<{text:string}>(`chief-message:${conversationId}`);
   const recoveryAction=(sessionEnded||requestTooLarge)?{label:"Start new conversation",onSelect:recover}:undefined;
-  const actions=<div className="flex items-center gap-1">
+  const headerActions = (showSetupAction: boolean) => <div className="flex items-center gap-1">
+    {showSetupAction && <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={reopenGuide}>Finish setup</Button>}
     <Button type="button" variant="ghost" size="icon" aria-label="Search" title="Search (⌘K)" onClick={onOpenSearch}><Search/></Button>
     <Button type="button" variant="ghost" size="icon" aria-label="New chat" title="New chat" disabled={pending} onClick={()=>startNew()}><Plus/></Button>
   </div>;
@@ -729,7 +750,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   return <ReorderablePanels scope="chief-panes" className="workspace-panes" hidden={!active}>
     <Panel id="chat" label="Chief" contentWidth="wide" surface="page">
       <PageContent width="conversation" className="conversation-header shrink-0">
-        {start?<div className="page-header flex justify-end">{actions}</div>:<PageHeader title={current?.title||cachedTitle||firstAsk||"Chief"} actions={actions}/>}
+        {start?<div className="page-header flex justify-end">{headerActions(false)}</div>:<PageHeader title={current?.title||cachedTitle||firstAsk||"Chief"} actions={headerActions(showReopenGuide)}/>}
         <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active} revision={connectionRevision} onRevoked={refreshConnections}/>
       </PageContent>
       <section className="conversation data-empty:justify-center data-empty:pb-16 [&[data-empty]>.messages]:flex-none" aria-label="Chief conversation" data-empty={(empty&&!showLoading&&!showGuide)||undefined}>
@@ -750,8 +771,8 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
             </div>
           </div>}
           {empty&&!showLoading&&!accessError&&(loadError||catalogError)&&<p role="alert">{loadError||catalogError}</p>}
-          {showGuide && <FirstRunGuide key={`${session.user.id}:${orgId}:${projectId}`} userId={session.user.id} orgId={orgId} projectId={projectId} status={firstRun} onHide={hideGuide} connectGuideUrl={connectData?.connectGuideUrl} onSourceSaved={onSourceSaved} onBrowserOnly={onBrowserOnly} busy={browserOnlyBusy} />}
-          {start&&!showGuide&&<ChiefStart notice={modelNotice} waiting={waitingCount} onShowWaiting={onOpenSearch} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
+          {showGuide && <FirstRunGuide key={`${session.user.id}:${orgId}:${projectId}`} userId={session.user.id} orgId={orgId} projectId={projectId} status={firstRun!} defaultExpanded={guideReopened} onHide={hideGuide} connectGuideUrl={connectData?.connectGuideUrl} onSourceSaved={onSourceSaved} onBrowserOnly={onBrowserOnly} busy={browserOnlyBusy} />}
+          {start&&!showGuide&&<ChiefStart notice={modelNotice} waiting={waitingCount} onShowWaiting={onOpenSearch} onReopenSetup={showReopenGuide?reopenGuide:undefined} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
             composer={<ChatComposer label="Message Chief" value={draft} error={error} disabled={pending} submitLabel="Send message" textareaProps={{id:"system-message",placeholder:"Ask Chief anything…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,onChange:event=>setDraft(event.target.value)}} onSubmit={()=>void send()}/>}/>}
           {threadReferences(orphanThreadAnchors.get(null))}
           {placedCard("after",null)}
