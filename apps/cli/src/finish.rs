@@ -145,8 +145,7 @@ fn format_installed_summary(
     out
 }
 
-const TEAM_DOMAIN_DOC_URL: &str =
-    "https://github.com/gethamster/hamster/blob/main/docs/install.md#self-hosting-on-your-own-domain";
+const TEAM_DOMAIN_DOC_URL: &str = "https://github.com/gethamster/hamster/blob/main/docs/install.md#self-hosting-on-your-own-domain";
 
 /// How Chief gets a model, said the same way Studio's first-run step says it.
 const MODEL_STEP: [&str; 3] = [
@@ -247,8 +246,11 @@ mod tests {
         assert!(output.contains(
             "Coding agent / MCP: Connect your coding agent at http://127.0.0.1:17410/mcp, then ask it to install the Hamster agent kit (keep account creation, model credentials, and MCP sign-in in your browser)."
         ));
-        assert!(output
-            .contains("Manage: `system status`, `system stop`, `system start`, `system update`."));
+        assert!(
+            output.contains(
+                "Manage: `system status`, `system stop`, `system start`, `system update`."
+            )
+        );
         assert!(output.contains(
             "Team / custom domain: https://github.com/gethamster/hamster/blob/main/docs/install.md#self-hosting-on-your-own-domain"
         ));
@@ -285,8 +287,11 @@ mod tests {
         assert!(output.contains("ssh -L 17410:127.0.0.1:17410 <you>@<this server>"));
         assert!(output.contains("Studio asks for Chief's model"));
         assert!(output.contains("Connect your coding agent at http://127.0.0.1:17410/mcp"));
-        assert!(output
-            .contains("Manage: `system status`, `system stop`, `system start`, `system update`."));
+        assert!(
+            output.contains(
+                "Manage: `system status`, `system stop`, `system start`, `system update`."
+            )
+        );
         assert!(output.contains(TEAM_DOMAIN_DOC_URL));
         assert!(!output.contains(secret));
         assert!(!output.to_lowercase().contains("supabuild"));
