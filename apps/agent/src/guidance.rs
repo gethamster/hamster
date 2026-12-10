@@ -83,16 +83,106 @@ pub(crate) fn admitted_transport(
     Ok(Some(client))
 }
 
+const PREFETCH_MAX_ENTRIES: usize = 256;
+const PREFETCH_TTL: Duration = Duration::from_secs(60);
+
+struct PrefetchedPackage {
+    value: serde_json::Value,
+    created: Instant,
+}
+
+fn prefetched_cache()
+-> &'static Mutex<BTreeMap<crate::client::TurnContextKey, PrefetchedPackage>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<crate::client::TurnContextKey, PrefetchedPackage>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Best-effort prefetch of `guidance.package` during `recall_turn_started`.
+/// Errors are logged at debug level and never fail recall or get cached.
+pub(crate) async fn prefetch_for_turn(
+    client: &StudioClient,
+    context: &crate::contracts::ExecutionContext,
+) {
+    let Some(key) = client.turn_context_key() else {
+        return;
+    };
+    if !context
+        .capabilities
+        .iter()
+        .any(|cap| cap == "guidance.package")
+    {
+        return;
+    }
+    match client.execute("guidance.package", json!({})).await {
+        Ok(value) => {
+            let Ok(mut entries) = prefetched_cache().lock() else {
+                return;
+            };
+            entries.retain(|_, entry| entry.created.elapsed() < PREFETCH_TTL);
+            if entries.len() >= PREFETCH_MAX_ENTRIES
+                && !entries.contains_key(&key)
+                && let Some(oldest) = entries
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.created)
+                    .map(|(k, _)| k.clone())
+            {
+                entries.remove(&oldest);
+            }
+            entries.insert(
+                key,
+                PrefetchedPackage {
+                    value,
+                    created: Instant::now(),
+                },
+            );
+        }
+        Err(error) => {
+            tracing::debug!(error = %error, "guidance.package prefetch failed; will retry on resolution");
+        }
+    }
+}
+
+/// Consume a single-use prefetched `guidance.package` response for this client's turn.
+pub(crate) fn take_prefetched_package(client: &StudioClient) -> Option<serde_json::Value> {
+    let key = client.turn_context_key()?;
+    let mut entries = prefetched_cache().lock().ok()?;
+    entries.retain(|_, entry| entry.created.elapsed() < PREFETCH_TTL);
+    entries.remove(&key).map(|entry| entry.value)
+}
+
+/// Drop any unconsumed prefetched guidance package when a turn ends.
+pub(crate) fn evict_prefetched_package(session_id: &str, turn_id: &str) {
+    if session_id.is_empty() || turn_id.is_empty() {
+        return;
+    }
+    let Ok(mut entries) = prefetched_cache().lock() else {
+        return;
+    };
+    entries.retain(|key, _| !(key.session == session_id && key.turn == turn_id));
+}
+
+#[cfg(test)]
+pub(crate) fn clear_prefetched_packages() {
+    if let Ok(mut entries) = prefetched_cache().lock() {
+        entries.clear();
+    }
+}
+
 /// Retrieve only a client admitted by a real runtime callback, then revalidate its scope.
-pub(crate) async fn admitted_client(
+pub(crate) async fn admitted_client_for_turn(
     auth: &SessionAuthContext,
     session: &str,
+    turn_id: Option<&str>,
 ) -> anyhow::Result<Option<(StudioClient, crate::contracts::ExecutionContext)>> {
     let Some(client) = admitted_transport(auth, session)? else {
         return Ok(None);
     };
+    // Unconditionally rebind the turn ID so a client registered on an earlier turn
+    // cannot leak its stale turn key into this turn's ExecutionContext lookup.
+    let client = client.with_turn(turn_id.map(str::to_owned));
     let canonical = client.canonical_auth(auth)?;
-    let context = client.context().await?;
+    let context = client.context_for_turn().await?;
     let (_, expected) = crate::session_proof::receiver()?;
     verify_scope(&canonical, &context, &expected)?;
     Ok(Some((client, context)))
@@ -107,7 +197,7 @@ pub async fn resolve(
     let Some(auth) = auth else {
         return Ok(DynamicSkillResult::None);
     };
-    definitions(&package(auth, session).await?)
+    definitions(&package_for_turn(auth, session, None).await?)
 }
 
 /// [`resolve`] for a dynamic definition. Adam evaluates a definition before every model
@@ -128,9 +218,9 @@ pub async fn resolve_for_turn(
         .memo
         .get_or_init(key, move |_| async move {
             if turn.is_some() {
-                crate::capabilities::admit_root_turn(&auth, &session).await;
+                crate::capabilities::admit_root_turn(&auth, &session, turn.as_deref()).await;
             }
-            package(&auth, &session)
+            package_for_turn(&auth, &session, turn.as_deref())
                 .await
                 .map_err(|error| adam::BoxError::from(error.to_string()))
         })
@@ -141,8 +231,12 @@ pub async fn resolve_for_turn(
 
 /// Studio's guidance package for this session, or null when the session is not admitted
 /// or may not read one.
-async fn package(auth: &SessionAuthContext, session: &str) -> anyhow::Result<serde_json::Value> {
-    let Some((client, context)) = admitted_client(auth, session).await? else {
+async fn package_for_turn(
+    auth: &SessionAuthContext,
+    session: &str,
+    turn_id: Option<&str>,
+) -> anyhow::Result<serde_json::Value> {
+    let Some((client, context)) = admitted_client_for_turn(auth, session, turn_id).await? else {
         return Ok(serde_json::Value::Null);
     };
     if !context
@@ -151,6 +245,9 @@ async fn package(auth: &SessionAuthContext, session: &str) -> anyhow::Result<ser
         .any(|cap| cap == "guidance.package")
     {
         return Ok(serde_json::Value::Null);
+    }
+    if let Some(prefetched) = take_prefetched_package(&client) {
+        return Ok(prefetched);
     }
     client.execute("guidance.package", json!({})).await
 }
@@ -268,5 +365,229 @@ mod tests {
                 .insert(field.into(), AuthAttributeValue::One("other".into()));
             assert!(verify_scope(&changed, &context, &expected).is_err());
         }
+    }
+
+    fn test_auth(org: &str, conv: &str, actor: &str) -> SessionAuthContext {
+        let (_, expected) = crate::session_proof::receiver().unwrap();
+        SessionAuthContext {
+            authenticator: "studio-service".into(),
+            principal_type: "service".into(),
+            issuer: Some(expected.issuer().into()),
+            subject: Some(expected.subject().into()),
+            principal_id: expected.gateway_subject(),
+            attributes: [
+                (
+                    "studio_organization_id".into(),
+                    AuthAttributeValue::One(org.into()),
+                ),
+                (
+                    "studio_actor_id".into(),
+                    AuthAttributeValue::One(actor.into()),
+                ),
+                (
+                    "studio_conversation_id".into(),
+                    AuthAttributeValue::One(conv.into()),
+                ),
+            ]
+            .into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn admitted_client_for_turn_isolates_cached_turn1_client_from_turn2() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+        let studio = MockServer::start().await;
+        let _env =
+            crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        crate::client::clear_turn_context_cache();
+        clear_prefetched_packages();
+
+        let org = uuid::Uuid::new_v4().to_string();
+        let conv = uuid::Uuid::new_v4().to_string();
+        let actor = uuid::Uuid::new_v4().to_string();
+        let session = format!("session-{}", uuid::Uuid::new_v4());
+        let auth = test_auth(&org, &conv, &actor);
+
+        let context_hits = Arc::new(AtomicUsize::new(0));
+        struct ContextResponder {
+            hits: Arc<AtomicUsize>,
+            org: String,
+            conv: String,
+            actor: String,
+        }
+        impl Respond for ContextResponder {
+            fn respond(&self, request: &Request) -> ResponseTemplate {
+                let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                assert_eq!(body["capability"], "context");
+                let n = self.hits.fetch_add(1, Ordering::AcqRel) + 1;
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "organizationId": self.org,
+                    "actorId": self.actor,
+                    "initiatingActorId": self.actor,
+                    "conversationId": self.conv,
+                    "audience": [],
+                    "policyRevision": n as i64,
+                    "capabilities": ["guidance.package"]
+                }))
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/internal/agent/conversations/{conv}/operations"
+            )))
+            .respond_with(ContextResponder {
+                hits: context_hits.clone(),
+                org: org.clone(),
+                conv: conv.clone(),
+                actor: actor.clone(),
+            })
+            .mount(&studio)
+            .await;
+
+        // Register a client bound to turn-1 in guidance::cache().
+        let client_t1 =
+            StudioClient::from_session(&auth, &session).unwrap().with_turn(Some("turn-1".into()));
+        register_client(&session, client_t1);
+
+        let (_, ctx1) = admitted_client_for_turn(&auth, &session, Some("turn-1"))
+            .await
+            .unwrap()
+            .expect("admitted for turn-1");
+        assert_eq!(ctx1.policy_revision, 1);
+        assert_eq!(context_hits.load(Ordering::Acquire), 1);
+
+        // Turn 2 must NOT reuse turn-1's cached ExecutionContext even though guidance::cache()
+        // still holds the turn-1 StudioClient.
+        let (_, ctx2) = admitted_client_for_turn(&auth, &session, Some("turn-2"))
+            .await
+            .unwrap()
+            .expect("admitted for turn-2");
+        assert_eq!(ctx2.policy_revision, 2);
+        assert_eq!(context_hits.load(Ordering::Acquire), 2);
+
+        // A second call within turn-2 reuses turn-2's memoized context.
+        let (_, ctx2_again) = admitted_client_for_turn(&auth, &session, Some("turn-2"))
+            .await
+            .unwrap()
+            .expect("admitted for turn-2 again");
+        assert_eq!(ctx2_again.policy_revision, 2);
+        assert_eq!(context_hits.load(Ordering::Acquire), 2);
+    }
+
+    #[tokio::test]
+    async fn guidance_prefetch_handoff_is_single_use_and_falls_back_on_error() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+        let studio = MockServer::start().await;
+        let _env =
+            crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        crate::client::clear_turn_context_cache();
+        clear_prefetched_packages();
+
+        let org = uuid::Uuid::new_v4().to_string();
+        let conv = uuid::Uuid::new_v4().to_string();
+        let actor = uuid::Uuid::new_v4().to_string();
+        let session = format!("session-{}", uuid::Uuid::new_v4());
+        let auth = test_auth(&org, &conv, &actor);
+
+        let package_hits = Arc::new(AtomicUsize::new(0));
+        let fail_on_hit = Arc::new(AtomicUsize::new(usize::MAX));
+        struct GuidanceResponder {
+            package_hits: Arc<AtomicUsize>,
+            fail_on_hit: Arc<AtomicUsize>,
+            org: String,
+            conv: String,
+            actor: String,
+        }
+        impl Respond for GuidanceResponder {
+            fn respond(&self, request: &Request) -> ResponseTemplate {
+                let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                match body["capability"].as_str() {
+                    Some("context") => ResponseTemplate::new(200).set_body_json(json!({
+                        "organizationId": self.org,
+                        "actorId": self.actor,
+                        "initiatingActorId": self.actor,
+                        "conversationId": self.conv,
+                        "audience": [],
+                        "policyRevision": 1,
+                        "capabilities": ["guidance.package"]
+                    })),
+                    Some("guidance.package") => {
+                        let n = self.package_hits.fetch_add(1, Ordering::AcqRel);
+                        if n == self.fail_on_hit.load(Ordering::Acquire) {
+                            ResponseTemplate::new(500)
+                                .set_body_json(json!({"error": "temporary guidance error"}))
+                        } else {
+                            ResponseTemplate::new(200).set_body_json(json!({
+                                "instructionsOnly": true,
+                                "items": []
+                            }))
+                        }
+                    }
+                    other => panic!("unexpected capability: {other:?}"),
+                }
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/internal/agent/conversations/{conv}/operations"
+            )))
+            .respond_with(GuidanceResponder {
+                package_hits: package_hits.clone(),
+                fail_on_hit: fail_on_hit.clone(),
+                org: org.clone(),
+                conv: conv.clone(),
+                actor: actor.clone(),
+            })
+            .mount(&studio)
+            .await;
+
+        let client_t1 =
+            StudioClient::from_session(&auth, &session).unwrap().with_turn(Some("turn-1".into()));
+        let ctx_t1 = client_t1.context_for_turn().await.unwrap();
+        register_client(&session, client_t1.clone());
+
+        // Prefetch succeeds and populates the single-use cache (hit #1).
+        prefetch_for_turn(&client_t1, &ctx_t1).await;
+        assert_eq!(package_hits.load(Ordering::Acquire), 1);
+
+        // First package_for_turn consumes the prefetched entry (still 1 HTTP hit).
+        let pkg = package_for_turn(&auth, &session, Some("turn-1"))
+            .await
+            .unwrap();
+        assert_eq!(pkg["instructionsOnly"], true);
+        assert_eq!(package_hits.load(Ordering::Acquire), 1);
+
+        // Second package_for_turn misses (single-use) and fetches fresh (hit #2).
+        let pkg2 = package_for_turn(&auth, &session, Some("turn-1"))
+            .await
+            .unwrap();
+        assert_eq!(pkg2["instructionsOnly"], true);
+        assert_eq!(package_hits.load(Ordering::Acquire), 2);
+
+        // Error fallback: 500 during prefetch does not fail or cache error; package_for_turn retries and succeeds.
+        fail_on_hit.store(2, Ordering::Release);
+        let client_t2 =
+            StudioClient::from_session(&auth, &session).unwrap().with_turn(Some("turn-2".into()));
+        let ctx_t2 = client_t2.context_for_turn().await.unwrap();
+        prefetch_for_turn(&client_t2, &ctx_t2).await;
+        assert_eq!(package_hits.load(Ordering::Acquire), 3);
+
+        let pkg_retry = package_for_turn(&auth, &session, Some("turn-2"))
+            .await
+            .unwrap();
+        assert_eq!(pkg_retry["instructionsOnly"], true);
+        assert_eq!(package_hits.load(Ordering::Acquire), 4);
     }
 }

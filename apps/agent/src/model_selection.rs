@@ -147,7 +147,14 @@ async fn resolve(
         Some(client) => client,
         // A resumed step need not replay turn admission. Revalidate the authored
         // root through Studio instead of depending on a process-local cache.
-        None => crate::capabilities::admit_root_client(auth, &ctx.session.id).await?,
+        None => {
+            crate::capabilities::admit_root_client(
+                auth,
+                &ctx.session.id,
+                ctx.turn.as_ref().map(|t| t.id.as_str()),
+            )
+            .await?
+        }
     };
     let role = role(crate::minion::thread_minion());
     let response: Response = serde_json::from_value(
