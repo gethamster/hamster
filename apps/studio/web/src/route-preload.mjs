@@ -6,7 +6,7 @@ import { isSystemHash } from "./system-route.mjs";
 import { threadRoute } from "./threads.mjs";
 
 const RELEASES_HASH = /^#(?:releases(?:\?|$)|settings\/(?:releases$|projects\/[^/]+\/releases$))/;
-const SETTINGS_HASH = /^#settings(?:\/(?:[\w-]+|projects\/[^/]+\/(?:source|delivery|build|dependencies|variables|telemetry|access)(?:\?.*)?))?$/;
+const SETTINGS_HASH = /^#settings(?:\/(?:[\w-]+|projects\/[^/]+\/(?:source|delivery|knowledge|build|dependencies|variables|telemetry|access)(?:\?.*)?))?$/;
 const DESIGN_INDEX_HASH = /^#dev\/components(?:\?|$)/;
 
 /**

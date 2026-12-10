@@ -91,6 +91,16 @@ fn base_reference(reference: &str) -> bool {
         || reference.strip_prefix("sha256:").is_some_and(hex)
 }
 
+/// `owner/name` from a clone address, without its scheme, host or any credentials.
+fn repository_name(remote: &str) -> Option<String> {
+    let trimmed = remote.trim_end_matches('/');
+    let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+    let mut parts = trimmed.rsplit(['/', ':']);
+    let name = parts.next().filter(|part| !part.is_empty())?;
+    let owner = parts.next().filter(|part| !part.is_empty() && !part.contains('@'))?;
+    Some(format!("{owner}/{name}"))
+}
+
 fn hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -139,8 +149,18 @@ async fn overview(
         .check(user.user_id, org, project, "read")
         .await?;
     project_source_read(&state, user.user_id, org, project).await?;
-    let records: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('repositoryId',repository_id,'workspace',workspace,'ecosystem',ecosystem,'platform',platform,'fingerprint',fingerprint,'buildId',build_id,'status',status,'updatedAt',updated_at) FROM project_dependency_preparations WHERE project_id=$1 ORDER BY repository_id,workspace,ecosystem,platform")
+    let records: Vec<(Value, Option<String>)> = sqlx::query_as("SELECT jsonb_build_object('repositoryId',repository_id,'workspace',workspace,'ecosystem',ecosystem,'platform',platform,'fingerprint',fingerprint,'buildId',build_id,'status',status,'updatedAt',updated_at),request->'source'->>'remote' FROM project_dependency_preparations WHERE project_id=$1 ORDER BY repository_id,workspace,ecosystem,platform")
         .bind(project).fetch_all(&state.pool).await?;
+    // The page groups caches by repository, so each record names its repository as `owner/name`.
+    let records: Vec<Value> = records
+        .into_iter()
+        .map(|(mut record, remote)| {
+            if let Some(name) = remote.as_deref().and_then(repository_name) {
+                record["repository"] = json!(name);
+            }
+            record
+        })
+        .collect();
     let may_retry = state
         .authz
         .check(user.user_id, org, project, "approve")
@@ -908,4 +928,18 @@ pub(crate) async fn exercise_permissions(
         .execute(&state.pool)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod repository_name_tests {
+    use super::repository_name;
+
+    #[test]
+    fn names_a_repository_without_its_host_or_credentials() {
+        assert_eq!(repository_name("https://github.com/acme/api.git").as_deref(), Some("acme/api"));
+        assert_eq!(repository_name("https://token@git.example.com/acme/web/").as_deref(), Some("acme/web"));
+        assert_eq!(repository_name("git@github.com:acme/tools.git").as_deref(), Some("acme/tools"));
+        assert_eq!(repository_name("https://user:secret@host/repo").as_deref(), None);
+        assert_eq!(repository_name("repo"), None);
+    }
 }

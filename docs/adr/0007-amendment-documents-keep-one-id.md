@@ -30,7 +30,7 @@ proposed `Document` with an edge to the document it revises.
 
 ## Knowledge dreaming
 
-Knowledge dreaming is Chief’s background review of shared project guidance. Decision `60b1a5cd` gives it standing project authority for routine repairs. A project administrator who can edit and approve guidance can enable it in Project → Access → Chief and undo a repair from the document’s version history. A project without a grant keeps its existing publication and approval behavior.
+Knowledge dreaming is Chief’s background review of shared project guidance. Decision `60b1a5cd` gives it standing project authority for routine repairs. A project administrator who can edit and approve guidance can enable it and set its comparison budget in Settings → Project → Knowledge, and undo a repair from the document’s version history. A project without a grant keeps its existing publication and approval behavior.
 
 A revision can consolidate several records. Once it takes effect, a historical record links to the surviving document and retains its own versions. An accepted decision may give exact partial replacements in `supabuild.replaces_passages`, using the target document ID, the unique `before` passage and an `after` passage quoted in the decision body. Chief checks the current versions and the project audience before committing. A merge can bring a topic up for comparison. Binding wording requires an accepted decision as its source.
 
