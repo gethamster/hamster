@@ -1361,8 +1361,10 @@ impl App {
         token: UserToken,
         named: Option<u64>,
     ) -> Result<(UserToken, wire::Linked)> {
-        let user = self.user(&token.access_token).await?;
-        let (reach, installations) = self.reach(&token.access_token).await?;
+        let (user, (reach, installations)) = futures::try_join!(
+            self.user(&token.access_token),
+            self.reach(&token.access_token),
+        )?;
         let installations: Vec<Installation> = installations
             .into_iter()
             .filter(|found| named.is_none_or(|named| named == found.id))
@@ -1381,12 +1383,30 @@ impl App {
         ))
     }
 
+    /// Re-read what a linked member's existing user token reaches across all
+    /// installations of this App (for example, after adding a new organization
+    /// or repository on GitHub's installation settings page).
+    pub async fn sync(&self, user_token: &str) -> Result<wire::Linked> {
+        let (user, (reach, installations)) =
+            futures::try_join!(self.user(user_token), self.reach(user_token))?;
+        Ok(wire::Linked {
+            account: GitHubAccount {
+                github_user_id: user.id,
+                login: user.login,
+            },
+            forbidden: false,
+            installations,
+            reach,
+        })
+    }
+
     /// The member's [`Reach`], and the installations of this App in it: those
     /// where GitHub lists, for their own token, a repository they can push to.
     /// `/user/installations` also lists installations they can only read. An
     /// installation GitHub cannot answer for fails the link, since the stored
     /// reach is replaced and must not quietly shrink.
     async fn reach(&self, user_token: &str) -> Result<(Reach, Vec<Installation>)> {
+        const REACH_CONCURRENCY: usize = 8;
         #[derive(Deserialize)]
         struct Listed {
             id: u64,
@@ -1401,40 +1421,57 @@ impl App {
             .pages("/user/installations", "installations", user_token)
             .await?
             .items;
+        use futures::stream::{self, StreamExt};
+        let checked: Vec<Result<Option<(usize, u64, BTreeSet<u64>, Installation)>>> =
+            stream::iter(listed.into_iter().enumerate())
+                .map(|(index, item)| {
+                    let id = item.id;
+                    async move {
+                        let reachable: Vec<Reachable> = match self
+                            .pages(
+                                &format!("/user/installations/{id}/repositories"),
+                                "repositories",
+                                user_token,
+                            )
+                            .await
+                        {
+                            Ok(reachable) => reachable.items,
+                            Err(Error::NotFound) => return Ok(None),
+                            Err(error) => return Err(error),
+                        };
+                        let pushable: BTreeSet<u64> = reachable
+                            .iter()
+                            .filter(|repository| {
+                                repository.permissions.get("push") == Some(&true)
+                                    || repository.permissions.get("admin") == Some(&true)
+                            })
+                            .map(|repository| repository.id)
+                            .collect();
+                        if pushable.is_empty() {
+                            return Ok(None);
+                        }
+                        match self.installation(id).await {
+                            Ok(found) => Ok(Some((index, id, pushable, found))),
+                            Err(Error::NotFound) => Ok(None),
+                            Err(error) => Err(error),
+                        }
+                    }
+                })
+                .buffer_unordered(REACH_CONCURRENCY)
+                .collect()
+                .await;
+        let mut ordered = Vec::new();
+        for item in checked {
+            if let Some(found) = item? {
+                ordered.push(found);
+            }
+        }
+        ordered.sort_by_key(|(index, _, _, _)| *index);
         let mut reach = Reach::new();
         let mut installations = Vec::new();
-        for id in listed.iter().map(|listed| listed.id) {
-            let reachable: Vec<Reachable> = match self
-                .pages(
-                    &format!("/user/installations/{id}/repositories"),
-                    "repositories",
-                    user_token,
-                )
-                .await
-            {
-                Ok(reachable) => reachable.items,
-                Err(Error::NotFound) => continue,
-                Err(error) => return Err(error),
-            };
-            let pushable: BTreeSet<u64> = reachable
-                .iter()
-                .filter(|repository| {
-                    repository.permissions.get("push") == Some(&true)
-                        || repository.permissions.get("admin") == Some(&true)
-                })
-                .map(|repository| repository.id)
-                .collect();
-            if pushable.is_empty() {
-                continue;
-            }
-            match self.installation(id).await {
-                Ok(found) => {
-                    installations.push(found);
-                    reach.insert(id, pushable);
-                }
-                Err(Error::NotFound) => {}
-                Err(error) => return Err(error),
-            }
+        for (_, id, pushable, found) in ordered {
+            installations.push(found);
+            reach.insert(id, pushable);
         }
         Ok((reach, installations))
     }

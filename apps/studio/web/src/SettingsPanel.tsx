@@ -172,12 +172,16 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const { session } = useAuth();
   const queryClient = useQueryClient();
   const prefetchNav = useHoverPrefetch();
-  const [selected, setPage] = useState<SettingsPage>("appearance");
+  const [selected, setPage] = useState<SettingsPage>(() => initialPage ? canonicalSettingsPage(initialPage) : "appearance");
+  const [appliedOpen, setAppliedOpen] = useState<{ open: boolean; initialPage?: SettingsPage }>({ open, initialPage });
+  if (open !== appliedOpen.open || initialPage !== appliedOpen.initialPage) {
+    setAppliedOpen({ open, initialPage });
+    if (open && initialPage) setPage(canonicalSettingsPage(initialPage));
+  }
   const [settingsProjectId, setSettingsProjectId] = useState(initialProjectId ?? projectId);
   useEffect(() => { setSettingsProjectId(initialProjectId ?? projectId); }, [orgId, projectId, initialProjectId]);
   const mode = useAppearanceMode();
   const content = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (open && initialPage) setPage(canonicalSettingsPage(initialPage)); }, [open, initialPage]);
   // Settings always sits on its own history entry, so Back closes it and the page beneath keeps its hash.
   const backOnClose = useRef(false);
   useEffect(() => {
@@ -226,7 +230,11 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const navPage = legacyInference ? "personal-inference" : page === "dependencies" ? "delivery" : page;
   const onProjectPage = isProjectPage(page);
   const destination = onProjectPage ? `projects/${encodeURIComponent(activeProjectId)}/${page}` : page;
-  useEffect(() => { if (open) replaceHash(`#settings/${destination}`); }, [open, destination]);
+  useEffect(() => {
+    if (!open) return;
+    const target = `#settings/${destination}`;
+    if (location.hash.split("?")[0] !== target) replaceHash(target);
+  }, [open, destination]);
   // Delivery opens on its first tab this member can use.
   const landing = (id: SettingsPage) => id === "delivery" ? deliveryTabs[0]?.value ?? id : id;
   const openPage = (id: SettingsPage) => { if (unknownProject) setSettingsProjectId(activeProjectId); setPage(landing(id)); };

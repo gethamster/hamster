@@ -181,7 +181,10 @@ fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
         "(in Studio, on a proposal's card",
         "In Slack or another chat where no card renders",
     ] {
-        assert!(!chief.contains(removed), "stale rule still present: {removed}");
+        assert!(
+            !chief.contains(removed),
+            "stale rule still present: {removed}"
+        );
     }
 }
 

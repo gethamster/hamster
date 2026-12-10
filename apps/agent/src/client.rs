@@ -1494,7 +1494,8 @@ mod turn_context_cache_tests {
     #[tokio::test]
     async fn turn_context_memoizes_within_turn_and_isolates_turn_actor_and_grant() {
         let studio = MockServer::start().await;
-        let _env = crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        let _env =
+            crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
         clear_turn_context_cache();
 
         let hits = Arc::new(AtomicUsize::new(0));
@@ -1553,7 +1554,8 @@ mod turn_context_cache_tests {
     #[tokio::test]
     async fn turn_none_or_empty_bypasses_turn_context_cache() {
         let studio = MockServer::start().await;
-        let _env = crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        let _env =
+            crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
         clear_turn_context_cache();
 
         let hits = Arc::new(AtomicUsize::new(0));
@@ -1587,7 +1589,8 @@ mod turn_context_cache_tests {
     #[tokio::test]
     async fn turn_context_error_is_not_cached_and_recovers_on_retry() {
         let studio = MockServer::start().await;
-        let _env = crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        let _env =
+            crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
         clear_turn_context_cache();
 
         let hits = Arc::new(AtomicUsize::new(0));
@@ -1609,8 +1612,8 @@ mod turn_context_cache_tests {
             .mount(&studio)
             .await;
 
-        let client =
-            StudioClient::for_tests_at(&format!("{}/", studio.uri())).with_turn(Some("turn-err".into()));
+        let client = StudioClient::for_tests_at(&format!("{}/", studio.uri()))
+            .with_turn(Some("turn-err".into()));
         assert!(client.context_for_turn().await.is_err());
         assert_eq!(hits.load(Ordering::Acquire), 1);
 
@@ -1627,7 +1630,8 @@ mod turn_context_cache_tests {
     #[tokio::test]
     async fn turn_context_coalesces_concurrent_callers_and_is_cancellation_safe() {
         let studio = MockServer::start().await;
-        let _env = crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        let _env =
+            crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
         clear_turn_context_cache();
 
         let hits = Arc::new(AtomicUsize::new(0));
@@ -1665,11 +1669,8 @@ mod turn_context_cache_tests {
 
         // Cancellation safety: cancelling the first caller while in-flight lets the next caller complete.
         let client_cancel = StudioClient::for_tests_at(&base).with_turn(Some("turn-cancel".into()));
-        let cancelled = tokio::time::timeout(
-            Duration::from_millis(15),
-            client_cancel.context_for_turn(),
-        )
-        .await;
+        let cancelled =
+            tokio::time::timeout(Duration::from_millis(15), client_cancel.context_for_turn()).await;
         assert!(cancelled.is_err(), "first caller should time out and drop");
 
         let recovered = client_cancel.context_for_turn().await.unwrap();
@@ -1679,7 +1680,8 @@ mod turn_context_cache_tests {
     #[tokio::test]
     async fn evict_turn_context_drops_only_matching_session_and_turn() {
         let studio = MockServer::start().await;
-        let _env = crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        let _env =
+            crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
         clear_turn_context_cache();
 
         let hits = Arc::new(AtomicUsize::new(0));

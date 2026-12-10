@@ -202,7 +202,7 @@ export function ChiefGitHubCard({
     authorize(
       connectGitHubInstallations(orgId).then(r => r.connectUrl ?? r.installUrl ?? fallbackInstallUrl ?? r.redirectUrl),
       "chief-github:connect",
-      result => { void refresh(result?.type === "done" ? { fresh: true } : undefined); },
+      () => { void refresh({ fresh: true }); },
     );
   };
   const linkAccount = () => authorize(linkGitHubAccount().then(r => r.redirectUrl), "chief-github:account");
@@ -414,6 +414,7 @@ export function ChiefGitHubCard({
     {!named && newRepositoryAccounts.length > 1 && newRepositoryAccounts.map(item => <a key={item.id} href={newRepositoryUrl(item.newRepositoryUrl!)} target="_blank" rel="noopener noreferrer"
       onClick={() => { pendingNewRepo.current = true; }}
       className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">New on {item.account}<ExternalLink className="size-3" aria-hidden /></a>)}
+    {!(needsInstallation && !approvals.length) && <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy || refreshing} onClick={() => void refresh({ fresh: true })}>{refreshing ? "Refreshing…" : "Refresh"}</Button>}
     {!(needsInstallation && !approvals.length) && <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground hover:no-underline" disabled={busy} onClick={reconnectAction}>Reconnect</Button>}
   </>;
 
