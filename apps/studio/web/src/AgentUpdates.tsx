@@ -100,51 +100,44 @@ export function AgentUpdates({
   const last = updatesLast(state);
   const needsSetup = !state.declined && !(state.destinations?.length);
   const setupGuidance = needsSetup ? (
-    <div className="grid gap-3 pt-1 text-sm" data-testid="updates-setup-guide">
-      <p className="m-0 leading-relaxed text-muted-foreground">
-        Updates deliver teammates’ messages, questions, decisions waiting, and work progress to you — through your agent’s receiver (MCP events or a webhook) or Slack direct messages.
+    <div className="grid gap-3 text-sm" data-testid="updates-setup-guide">
+      <p className="leading-relaxed text-muted-foreground">
+        Updates deliver teammates’ messages, questions, decisions waiting, and work progress — through your agent’s receiver (MCP events or a webhook) or Slack direct messages.
       </p>
-      {!hasConnectedAgent && (
-        <p className="m-0 text-xs leading-relaxed text-muted-foreground">
-          1. Connect your agent above first. Right after sign-in, your agent asks where updates should reach you.
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        {hasConnectedAgent
+          ? 'Paste this into your agent to choose a destination and run a test:'
+          : 'Connect your agent above — it asks where updates should reach you right after sign-in, or paste this into your agent anytime:'}
+      </p>
+      <div className="flex items-start justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2.5">
+        <p className="min-w-0 flex-1 select-all font-mono text-xs leading-relaxed text-foreground break-words" data-testid="updates-prompt-text">
+          {UPDATES_PROMPT}
         </p>
-      )}
-      <div className="grid gap-1.5">
-        <p className="m-0 text-xs text-muted-foreground">
-          {hasConnectedAgent
-            ? 'Paste this into your agent to choose a destination and run a test:'
-            : '2. Or paste this into your agent anytime to choose a destination and run a test:'}
-        </p>
-        <div className="flex items-start justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2.5">
-          <p className="m-0 min-w-0 flex-1 select-all font-mono text-xs leading-relaxed text-foreground break-words" data-testid="updates-prompt-text">
-            {UPDATES_PROMPT}
-          </p>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="shrink-0 text-muted-foreground hover:text-foreground"
-            aria-label={copied ? 'Updates prompt copied' : 'Copy updates prompt'}
-            title={copied ? 'Copied' : 'Copy prompt'}
-            onClick={() => void copyPrompt()}
-          >
-            {copied ? (
-              <Check size={15} aria-hidden="true" className="text-emerald-600 dark:text-emerald-400" />
-            ) : (
-              <Copy size={15} aria-hidden="true" />
-            )}
-          </Button>
-        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="shrink-0 text-muted-foreground hover:text-foreground"
+          aria-label={copied ? 'Updates prompt copied' : 'Copy updates prompt'}
+          title={copied ? 'Copied' : 'Copy prompt'}
+          onClick={() => void copyPrompt()}
+        >
+          {copied ? (
+            <Check size={15} aria-hidden="true" className="text-emerald-600 dark:text-emerald-400" />
+          ) : (
+            <Copy size={15} aria-hidden="true" />
+          )}
+        </Button>
       </div>
     </div>
-  ) : undefined;
+  ) : null;
 
   return <div ref={sectionRef} id="agent-updates">
     <DividedList card>
       <DetailRow icon={<Bell size={16} />} title={updatesSummary(state)}
-        meta={last || (needsSetup ? 'Choose where teammates’ messages and work updates reach you.' : undefined)}
-        actions={testable(state) && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void test()}>{busy ? 'Sending…' : 'Send test'}</Button>}
-        panel={setupGuidance}>
+        meta={last || undefined}
+        actions={testable(state) && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void test()}>{busy ? 'Sending…' : 'Send test'}</Button>}>
+        {setupGuidance}
         {outcome && <StatusRegion className={outcome.ok ? 'text-muted-foreground' : 'text-destructive'}>{outcome.text}</StatusRegion>}
       </DetailRow>
     </DividedList>
