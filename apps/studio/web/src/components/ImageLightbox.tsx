@@ -60,7 +60,7 @@ function HtmlLightboxFrame({ src, title }: { src: string; title: string }) {
   return <div data-html-modal-frame={stopped ? "stopped" : running ? "running" : "paused"}
     className="min-h-0 flex-1 overflow-auto rounded-lg border bg-background shadow-lg">
     {running && <iframe key={`${src}:${theme}`} ref={frame} src={themed} title={title} sandbox="allow-scripts" referrerPolicy="no-referrer"
-      className="block w-full border-0 bg-background" style={height === null ? { height: "100%" } : { height }}
+      className="block w-full border-0 bg-background" style={height === null ? { height: "100%" } : { height, minHeight: "100%" }}
       onLoad={() => {
         loads.current += 1;
         if (leftItsPage(loads.current)) setStopped(true);
