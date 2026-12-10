@@ -351,3 +351,82 @@ fn a_recorded_trigger_is_one_bounded_line() {
     assert_eq!(long.chars().count(), 160);
     assert!(long.ends_with('…'));
 }
+
+/// Foundry, Dec 2026: on a standalone host where only the Standard runtime declares
+/// sizes (`--step-up-runtimes standard`), replacing a Docker sandbox for a project
+/// whose default size is Large must place the base `thread-minion` template, not
+/// `thread-minion-large` (which sandbox access refuses with `target_denied`).
+#[tokio::test]
+async fn a_docker_replacement_on_a_standalone_host_drops_the_standard_project_size() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("activate", 409)]).await;
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    h.owner.config.step_up_runtimes = vec![Runtime::Standard];
+    h.owner.config.thread_sizes = vec![Size::Standard, Size::Large];
+    placed_at(&mut h, Runtime::Docker, Size::Standard);
+    h.owner
+        .counted_losses
+        .insert(THREAD.to_owned(), (SANDBOX.into(), 3));
+    let mut work = desired("run", "lost");
+    work["delivery"] = json!({
+        "docker": "automatic",
+        "size": "large",
+        "largestSize": "large",
+    });
+    let _ = h.owner.converge(&work).await;
+    let placed = authority(&h);
+    assert_eq!(
+        (placed.runtime, placed.size),
+        (Runtime::Docker, Size::Standard)
+    );
+    assert!(
+        h.placement
+            .created_templates
+            .lock()
+            .unwrap()
+            .contains(&("tm-thread1-4".to_owned(), "thread-minion".to_owned())),
+        "Docker replacement must use the base thread-minion template, got {:?}",
+        h.placement.created_templates.lock().unwrap()
+    );
+}
+
+/// An uncreated record already saved in `owner-state.json` with a size its runtime
+/// does not declare (like Foundry's stuck `tm-8967f5437d33-7` with `runtime: docker,
+/// size: large`) heals its saved size to Standard on wake instead of repeating
+/// `target_denied` until someone hand-edits state.
+#[tokio::test]
+async fn an_uncreated_docker_record_with_a_saved_non_step_up_size_heals_on_wake() {
+    let mut h = Harness::thread(None, vec![lifecycle("activate", 409)]).await;
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    h.owner.config.step_up_runtimes = vec![Runtime::Standard];
+    h.owner.config.thread_sizes = vec![Size::Standard, Size::Large];
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.sandbox_id = None;
+            record.creation_request_id = Some(uuid::Uuid::new_v4().to_string());
+            let authority = record.authority.as_mut().unwrap();
+            authority.runtime = Runtime::Docker;
+            authority.size = Size::Large;
+            record
+        })
+        .unwrap();
+    let _ = h.owner.converge(&desired("run", "lost")).await;
+    let placed = authority(&h);
+    assert_eq!(
+        (placed.runtime, placed.size),
+        (Runtime::Docker, Size::Standard)
+    );
+    assert!(
+        h.owner.store.records[THREAD].sandbox_id.is_some(),
+        "stuck record should now have a created sandbox id"
+    );
+    assert!(
+        h.placement
+            .created_templates
+            .lock()
+            .unwrap()
+            .contains(&(NAME.to_owned(), "thread-minion".to_owned())),
+        "waking a stuck uncreated Docker record must place thread-minion, got {:?}",
+        h.placement.created_templates.lock().unwrap()
+    );
+}
