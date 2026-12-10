@@ -831,7 +831,11 @@ fn inline_card(turn: &[Value]) -> Option<Value> {
             {
                 card.insert("projectId".into(), json!(project_id));
             }
-            if let Some(provider) = output["provider"].as_str().filter(|s| !s.trim().is_empty()) {
+            let provider = output["provider"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(provider) = provider {
                 card.insert("provider".into(), json!(provider));
             }
             for key in [
@@ -840,11 +844,18 @@ fn inline_card(turn: &[Value]) -> Option<Value> {
                 "mustConnectGitHub",
                 "appConfigured",
                 "canConfigure",
-                "ourGitCreationAvailable",
             ] {
                 if let Some(val) = output[key].as_bool() {
                     card.insert(key.into(), json!(val));
                 }
+            }
+            if provider != Some("our_git")
+                && output["sourceReady"] != true
+                && let Some(val) = declared["ourGitCreationAvailable"]
+                    .as_bool()
+                    .or_else(|| output["ourGitCreationAvailable"].as_bool())
+            {
+                card.insert("ourGitCreationAvailable".into(), json!(val));
             }
             if let Some(open_picker) = declared["openPicker"].as_bool() {
                 card.insert("openPicker".into(), json!(open_picker));

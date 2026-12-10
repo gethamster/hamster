@@ -336,7 +336,7 @@ export function inlineCardOf(result:any):InlineCard|null {
   if(kind==="github"||kind==="source"){
     const newRepository=newRepositoryOf(declared?.newRepository);
     const openPicker=optionalBool(declared?.openPicker);
-    return {kind,projectId:nonEmpty(declared?.projectId)??nonEmpty(output?.projectId),provider:nonEmpty(output?.provider),sourceReady:optionalBool(output?.sourceReady),ourGitCreationAvailable:optionalBool(output?.ourGitCreationAvailable),...(openPicker!==undefined?{openPicker}:{}),...(newRepository?{newRepository}:{})};
+    return {kind,projectId:nonEmpty(declared?.projectId)??nonEmpty(output?.projectId),provider:nonEmpty(output?.provider),sourceReady:optionalBool(output?.sourceReady),ourGitCreationAvailable:optionalBool(declared?.ourGitCreationAvailable)??optionalBool(output?.ourGitCreationAvailable),...(openPicker!==undefined?{openPicker}:{}),...(newRepository?{newRepository}:{})};
   }
   const title=nonEmpty(declared?.title);
   const status=cardStatusOf(declared?.status);
