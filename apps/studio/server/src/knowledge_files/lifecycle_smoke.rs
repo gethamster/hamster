@@ -693,6 +693,25 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
         serde_json::from_slice(&to_bytes(granted.into_body(), 1024 * 1024).await?)?;
     assert!(status.is_success(), "{receipt}");
     assert_eq!(receipt["enabled"], true);
+    let mut other_review = w.state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('studio.knowledge-maintenance',0))")
+        .execute(&mut *other_review)
+        .await?;
+    maintenance::tick(&w.state).await?;
+    assert_eq!(w.head().await?, base);
+    let deferred: bool = sqlx::query_scalar(
+        "SELECT next_review BETWEEN now() AND now()+interval '2 minutes' FROM knowledge_maintenance_projects WHERE project_id=$1"
+    ).bind(w.project).fetch_one(&w.state.pool).await?;
+    assert!(
+        deferred,
+        "a competing maintenance job only postpones this project briefly"
+    );
+    other_review.rollback().await?;
+    sqlx::query("UPDATE knowledge_maintenance_projects SET next_review=now() WHERE project_id=$1")
+        .bind(w.project)
+        .execute(&w.state.pool)
+        .await?;
+    let prior_graph = system_graph(&w.state, w.project).await?;
     let (x, y) = tokio::join!(maintenance::tick(&w.state), maintenance::tick(&w.state));
     x?;
     y?;
@@ -736,6 +755,16 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
     assert_eq!(metrics["modelCalls"], 0);
     assert_eq!(metrics["repairs"][0]["id"], json!(review));
     let repaired = w.head().await?;
+    let current_graph = graph::cached_graph(w.project, repaired, w.storage.identity())
+        .expect("maintenance prepares the committed revision in its own process");
+    assert!(Arc::ptr_eq(
+        &prior_graph.nodes[&hidden],
+        &current_graph.nodes[&hidden]
+    ));
+    assert!(!Arc::ptr_eq(
+        &prior_graph.nodes[&b],
+        &current_graph.nodes[&b]
+    ));
     assert_eq!(metrics["repairs"][0]["resultRevision"], json!(repaired));
     let document = app
         .clone()

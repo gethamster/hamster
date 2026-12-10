@@ -1250,4 +1250,4 @@ that turn and wait for the person's answer before introducing code setup or loca
 | `unavailable` / `internal` | {productName} couldn't complete the call | Retry with the same path, key and body. |
 
 
-An accepted decision can replace specific passages in an earlier accepted record. Include each target in `supabuild.replaces_passages` as `{document, before, after}`. Give its stable document ID, quote the unique old passage verbatim and include the replacement verbatim in the new decision body. Project knowledge maintenance applies the authorized change after acceptance and preserves the other clauses.
+An accepted decision can replace specific passages in an earlier accepted record. Include each target in `supabuild.replaces_passages` as `{document, before, after}`. Give its stable document ID, quote the unique old passage verbatim and include the replacement verbatim in the new decision body. When enabled, knowledge dreaming applies the authorized change after acceptance and preserves the other clauses.

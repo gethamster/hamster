@@ -41,13 +41,13 @@ try {
   });
   await page.route(`${api}/maintenance/repair/undo`, route => { repair.undone = true; return reply(route, { revision: prior }); });
   const root = server.resolvedUrls.local[0];
-  const switcher = page.getByRole('switch', { name: 'Maintain shared knowledge' });
+  const switcher = page.getByRole('switch', { name: 'Knowledge dreaming' });
   const openAccess = suffix => page.goto(`${root}tests/source-branches.html?projectId=${project.id}#settings/projects/${project.id}/${suffix}`);
   await openAccess('access');
   await switcher.waitFor();
   assert.equal(await switcher.isChecked(), false);
   await switcher.click();
-  await page.getByRole('switch', { name: 'Maintain shared knowledge', checked: true }).waitFor();
+  await page.getByRole('switch', { name: 'Knowledge dreaming', checked: true }).waitFor();
   assert.ok(status.enabled);
   assert.equal(await page.getByRole('button', { name: 'Knowledge', exact: true }).count(), 0);
   assert.equal(await page.getByRole('combobox', { name: 'Comparisons per review' }).count(), 0);
@@ -65,7 +65,7 @@ try {
   await switcher.waitFor();
   assert.ok(await switcher.isChecked());
   await switcher.click();
-  await page.getByRole('switch', { name: 'Maintain shared knowledge', checked: false }).waitFor();
+  await page.getByRole('switch', { name: 'Knowledge dreaming', checked: false }).waitFor();
   assert.equal(status.enabled, false);
   const permissionCount = permissions;
   const doc = { id: file, revision, title: 'Lesson selection', type: 'decision', standing: 'accepted', path: 'decisions/selection.md', content: 'Every qualifying lesson is served.' };
@@ -83,6 +83,8 @@ try {
   assert.equal(repairReads, 0, 'opening an ordinary document made no repair requests');
   await versions.click();
   await page.getByText(repair.reason).waitFor();
+  await page.getByText('Knowledge dreaming', { exact: true }).waitFor();
+  await page.getByText('Owner', { exact: true }).waitFor();
   if (process.env.KNOWLEDGE_REPAIR_SCREENSHOT) await page.screenshot({ path: `${process.env.KNOWLEDGE_REPAIR_SCREENSHOT}-version.png`, animations: 'disabled' });
   await page.getByRole('button', { name: 'Undo repair' }).click();
   await page.getByText('Repair undone').waitFor();
