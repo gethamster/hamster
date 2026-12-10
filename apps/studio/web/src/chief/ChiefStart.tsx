@@ -11,13 +11,14 @@ const SUGGESTIONS = [
   "Start a thread for an idea",
 ];
 
-export function ChiefStart({ composer, notice, waiting, onSuggestion, onShowWaiting }: {
+export function ChiefStart({ composer, notice, waiting, onSuggestion, onShowWaiting, onReopenSetup }: {
   composer: ReactNode;
   /** Shown instead of the heading, composer and starting points when Chief cannot answer. */
   notice?: ReactNode;
   waiting: number;
   onSuggestion: (text: string) => void;
   onShowWaiting: () => void;
+  onReopenSetup?: () => void;
 }) {
   return <div className="flex flex-col items-center gap-5 pb-16">
     {notice || <>
@@ -30,6 +31,9 @@ export function ChiefStart({ composer, notice, waiting, onSuggestion, onShowWait
     </>}
     {waiting > 0 && <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={onShowWaiting}>
       {waiting === 1 ? "1 question from Chief needs your answer" : `${waiting} questions from Chief need your answer`}<ArrowRight />
+    </Button>}
+    {onReopenSetup && <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={onReopenSetup}>
+      Finish setup<ArrowRight />
     </Button>}
   </div>;
 }

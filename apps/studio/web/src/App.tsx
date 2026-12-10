@@ -860,7 +860,10 @@ function WorkspaceApp() {
         <Suspense fallback={null}>
         <PostInviteConnectModal
           open={connectModalOpen}
-          onOpenChange={setConnectModalOpen}
+          onOpenChange={open => {
+            setConnectModalOpen(open);
+            if (!open) void firstRun.refetch();
+          }}
           orgId={orgId}
           orgName={currentOrgName}
           connectGuideUrl={connectData.connectGuideUrl}
