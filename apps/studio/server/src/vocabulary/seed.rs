@@ -47,7 +47,7 @@ pub const SEED: [(&str, &str); 5] = [
 /// Projects without seed terms get them; a few per call, so the loop stays short.
 pub async fn seed_pending(state: &AppState) -> AppResult<()> {
     let projects: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT p.org_id,p.id FROM projects p LEFT JOIN vocabulary_settings s ON s.project_id=p.id WHERE s.project_id IS NULL OR NOT (s.bootstrap ? 'seeded') ORDER BY p.id LIMIT 5",
+        "SELECT p.org_id,p.id FROM projects p LEFT JOIN vocabulary_settings s ON s.project_id=p.id WHERE p.archived_at IS NULL AND (s.project_id IS NULL OR NOT (s.bootstrap ? 'seeded')) ORDER BY p.id LIMIT 5",
     )
     .fetch_all(&state.pool)
     .await?;

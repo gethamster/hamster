@@ -1,9 +1,11 @@
 //! Signed webhook delivery to endpoints outside Studio, following Standard Webhooks
 //! (`webhook-id`, `webhook-timestamp`, `webhook-signature`), with the SSRF guards MCP Events
 //! requires: HTTPS only, every resolved address public, the vetted address pinned for the
-//! connection, redirects refused. One request carries one event of at most 256 KiB; a failed
-//! delivery is retried with the same message ID, `410` means the receiver is gone and `413`
-//! that it refuses this event. MCP Events subscriptions use it today; other Studio-configured
+//! connection, redirects refused. One request carries one event of at most 256 KiB; a
+//! retryable failure is retried with the same message ID, while permanent client errors
+//! (4xx other than `408` and `429`), unfollowed redirects, and non-public addresses are not
+//! retried; `410` means the receiver is gone and `413` that it refuses this event. MCP Events
+//! subscriptions use it today; other Studio-configured
 //! webhooks reuse it, and a Claude routine gets the event as its `text`. `cargo dev`
 //! explicitly allows loopback callbacks on a loopback-bound server with a local origin;
 //! signatures and delivery checks remain.
@@ -126,6 +128,20 @@ impl Failure {
             Failure::Status(500..=599) => "The webhook answered with a server error status.",
             Failure::Status(_) => "The webhook did not answer with a success status.",
             Failure::Response => "The webhook's answer could not be read.",
+        }
+    }
+
+    /// Whether retrying with the same payload and endpoint could reasonably succeed.
+    /// Non-public addresses, unfollowed redirects, and permanent 4xx statuses are not retried.
+    pub fn is_retryable(self) -> bool {
+        match self {
+            Failure::Address => false,
+            Failure::Status(code) => matches!(code, 408 | 429 | 500..=599),
+            Failure::Connect
+            | Failure::Timeout
+            | Failure::Tls
+            | Failure::Response
+            | Failure::Refused => true,
         }
     }
 }
@@ -508,7 +524,9 @@ impl Sender {
         Ok(client.build()?)
     }
 
-    /// Up to three retries with the same message ID; 410 and 413 end the delivery at once.
+    /// Up to three retries with the same message ID for retryable failures; 410, 413, permanent
+    /// client errors (4xx other than 408/429), unfollowed redirects, and non-public addresses end
+    /// delivery at once.
     pub async fn deliver(
         &self,
         url: &str,
@@ -616,6 +634,9 @@ impl Sender {
                         tracing::warn!(id, attempt, %error, "webhook delivery failed");
                     }
                     last = error.failure;
+                    if !error.failure.is_retryable() {
+                        break;
+                    }
                 }
             }
         }
