@@ -802,6 +802,17 @@ pub fn ensure_current(root: &Path, workspace: &Path, ids: &[String]) -> anyhow::
     Ok(())
 }
 
+fn verdict_binary(command: &[String]) -> bool {
+    command.first().is_some_and(|program| {
+        program == "/sandbox/.system-agent/bin/oss-verdict"
+            || program.rsplit('/').next() == Some("oss-verdict")
+    })
+}
+
+fn verdict_enabled(status: &Value) -> bool {
+    matches!(status["verdictMode"].as_str(), Some("report" | "enforce"))
+}
+
 fn verdict_command(command: &[String]) -> bool {
     command
         .first()
@@ -849,14 +860,17 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
     let mut input = input;
     valid(&input)?;
     let mut verdict_pin = None;
-    if verdict_command(&input.command) {
+    if verdict_binary(&input.command) {
         let status = client.execute("team.get", json!({})).await?;
-        if status["verdictMode"] == "off" {
+        if !verdict_enabled(&status) {
             return Ok(
                 json!({"skipped":true,"passed":false,"note":"Verdict is off for this project."}),
             );
         }
-        if status["verdictMode"] == "enforce" && input.command.get(1).is_some_and(|s| s == "run") {
+        if verdict_command(&input.command)
+            && status["verdictMode"] == "enforce"
+            && input.command.get(1).is_some_and(|s| s == "run")
+        {
             verdict_pin = status["scopeBinding"]["scope"]["contentSha256"]
                 .as_str()
                 .map(str::to_owned);
@@ -991,6 +1005,26 @@ mod tests {
         assert!(verdict_command(&command("run")));
         assert!(!verdict_command(&command("show")));
         assert!(!verdict_command(&["cargo".into(), "test".into()]));
+    }
+
+    #[test]
+    fn verdict_binary_and_mode_default_off() {
+        assert!(verdict_binary(&[
+            "/sandbox/.system-agent/bin/oss-verdict".into(),
+            "run".into()
+        ]));
+        assert!(verdict_binary(&[
+            "/sandbox/.system-agent/bin/oss-verdict".into(),
+            "show".into()
+        ]));
+        assert!(verdict_binary(&["oss-verdict".into(), "freeze".into()]));
+        assert!(!verdict_binary(&["cargo".into(), "test".into()]));
+        assert!(!verdict_enabled(&json!({})));
+        assert!(!verdict_enabled(&json!({"verdictMode": null})));
+        assert!(!verdict_enabled(&json!({"verdictMode": "off"})));
+        assert!(!verdict_enabled(&json!({"verdictMode": "invalid"})));
+        assert!(verdict_enabled(&json!({"verdictMode": "report"})));
+        assert!(verdict_enabled(&json!({"verdictMode": "enforce"})));
     }
 
     #[tokio::test]
