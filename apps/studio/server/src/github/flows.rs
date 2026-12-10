@@ -784,6 +784,34 @@ pub(super) async fn finish_link(
     Ok(account)
 }
 
+/// Re-sync a linked member's installations and reach from GitHub using their
+/// stored user token (for example on return from GitHub's installation settings
+/// page, where GitHub does not redirect back to Studio). Updates the member's
+/// stored `reach`, and for an organization admin records any newly reached
+/// installations into `github_installations`.
+pub(super) async fn sync_member_installations(
+    state: &AppState,
+    app: &GitHubApp,
+    org: Uuid,
+    member: Uuid,
+    record_org_installations: bool,
+) -> AppResult<bool> {
+    let Some(linked) = app.authority.sync(member).await? else {
+        return Ok(false);
+    };
+    record_link(&state.pool, member, &linked).await?;
+    super::cache::invalidate_member(member);
+    if record_org_installations {
+        for found in &linked.installations {
+            if let Ok(id) = i64::try_from(found.id) {
+                record_installation(state, member, org, id, &found.account).await?;
+            }
+        }
+        super::cache::invalidate_org(org);
+    }
+    Ok(true)
+}
+
 /// The member's account and what GitHub listed them reaching; a relink
 /// replaces both. Answers the account linked before, if any: its id and login.
 async fn record_link(

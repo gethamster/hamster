@@ -8,6 +8,50 @@ const marker = 'studio.authorizationPopup';
 const channel = 'studio-authorization';
 export const githubReturnHashKey = 'studio.githubReturnHash';
 
+/** Renders a lightweight loading page inside a newly opened `about:blank` popup so the user sees
+ * progress instead of a blank white window while Studio prepares the redirect and GitHub completes. */
+function writePopupLoadingState(popup, view) {
+  const doc = popup?.document;
+  if (!doc) return;
+  const dark = Boolean(
+    view?.document?.documentElement?.classList?.contains('dark')
+    || view?.matchMedia?.('(prefers-color-scheme: dark)')?.matches,
+  );
+  if (typeof doc.open === 'function' && typeof doc.write === 'function' && typeof doc.close === 'function') {
+    doc.open();
+    doc.write(`<!doctype html>
+<html lang="en"${dark ? ' data-theme="dark"' : ''}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connecting…</title>
+<style>
+  :root{color-scheme:light dark;--bg:#ffffff;--fg:#111827;--muted:#6b7280;--track:rgba(17,24,39,.12);--spin:#111827}
+  html[data-theme="dark"]{--bg:#0b0c0e;--fg:#f3f4f6;--muted:#9ca3af;--track:rgba(243,244,246,.16);--spin:#f3f4f6}
+  @media (prefers-color-scheme:dark){:root{--bg:#0b0c0e;--fg:#f3f4f6;--muted:#9ca3af;--track:rgba(243,244,246,.16);--spin:#f3f4f6}}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  main{display:grid;justify-items:center;gap:12px;padding:24px;text-align:center}
+  .spinner{width:24px;height:24px;border-radius:50%;border:2px solid var(--track);border-top-color:var(--spin);animation:spin .75s linear infinite}
+  h1{margin:0;font-size:15px;font-weight:500}
+  p{margin:0;font-size:13px;color:var(--muted)}
+  @keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<main role="status" aria-live="polite">
+  <div class="spinner" aria-hidden="true"></div>
+  <h1>Connecting…</h1>
+  <p>Preparing sign-in and returning to Hamster.</p>
+</main>
+</body>
+</html>`);
+    doc.close();
+  } else {
+    doc.title = 'Connecting…';
+  }
+}
+
 /** Opens the authorization popup. Call it synchronously in the click: a window opened after an await is blocked.
  * @param {Window} [view]
  * @returns {Window | null} null when the browser blocked it. */
@@ -22,7 +66,7 @@ export function openAuthorizationWindow(view = window) {
   finally { view.sessionStorage.removeItem(marker); }
   if (popup) {
     popup.opener = null;
-    try { if (popup.document) popup.document.title = 'Connecting…'; } catch { /* ignore cross-origin or synthetic popups */ }
+    try { writePopupLoadingState(popup, view); } catch { /* ignore cross-origin or synthetic popups */ }
   }
   return popup;
 }

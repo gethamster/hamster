@@ -112,3 +112,19 @@ test('a popup closed while the url is still resolving attaches no focus listener
   assert.equal(await pending, null);
   assert.equal(page.focusListeners.size, 0);
 });
+
+test('a newly opened popup renders a loading state instead of a blank page', async () => {
+  const page = opener();
+  let html = '';
+  const origOpen = page.open;
+  page.open = (...args) => {
+    const popup = origOpen(...args);
+    popup.document = { open() {}, write(chunk) { html += chunk; }, close() {} };
+    return popup;
+  };
+  await authorizeInPopup('https://provider.test/auth', () => {}, page);
+  assert.match(html, /Connecting…/);
+  assert.match(html, /role="status"/);
+  finishAuthorizationPopup(page.popup);
+  await delivered();
+});

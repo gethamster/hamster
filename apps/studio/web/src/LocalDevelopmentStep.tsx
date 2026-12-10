@@ -10,6 +10,6 @@ export function LocalDevelopmentStep({ orgId, connectGuideUrl, ourGitAvailable }
     <ConnectAgentPanel orgId={orgId} connectGuideUrl={connectGuideUrl} variant="settings" />
     {ourGitAvailable && <p className="m-0 text-xs text-muted-foreground">Signs Git in to your instance’s repositories.</p>}
     <p className="m-0 text-xs text-muted-foreground">Use MCP events or a webhook for updates from teammates and on your work.</p>
-    <Button variant="link" size="sm" className="justify-self-start px-0" nativeButton={false} role="link" render={<a href="#settings/agents" />}>Set up updates<ArrowRight aria-hidden="true" /></Button>
+    <Button variant="link" size="sm" className="justify-self-start px-0" nativeButton={false} role="link" render={<a href="#settings/agents?section=updates" />}>Set up updates<ArrowRight aria-hidden="true" /></Button>
   </div>;
 }
