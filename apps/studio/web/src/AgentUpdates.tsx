@@ -35,6 +35,7 @@ export function AgentUpdates({
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
   const sectionRef = useRef<HTMLDivElement>(null);
+  const scrollToUpdates = useRef(targetsUpdatesSection());
   const generation = useRef(0);
   const shown = useRef(false);
   const shownOrg = useRef(orgId);
@@ -64,7 +65,8 @@ export function AgentUpdates({
   }, [orgId, change]);
 
   useEffect(() => {
-    if (!state || !targetsUpdatesSection()) return;
+    if (!state || (!scrollToUpdates.current && !targetsUpdatesSection())) return;
+    scrollToUpdates.current = false;
     sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }, [state]);
 

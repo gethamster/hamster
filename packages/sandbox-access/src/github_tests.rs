@@ -1861,3 +1861,34 @@ async fn sync_refreshes_member_installations_and_reach_from_stored_token() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
     assert_eq!(refused["error"]["code"], wire::Refusal::MemberNotLinked.code());
 }
+
+#[tokio::test]
+async fn sync_does_not_resurrect_a_member_unlinked_while_github_answers() {
+    let broker = broker().await;
+    broker.link_as("tenant-a", "writer", MEMBER).await;
+    // Slow GitHub so sync reads the token and waits on GitHub while unlink completes.
+    broker.github.slow(std::time::Duration::from_millis(120));
+    let sync_path = wire::path(wire::route::MEMBER_SYNC, &[("member", &MEMBER.to_string())]);
+    let unlink_path = wire::path(wire::route::MEMBER, &[("member", &MEMBER.to_string())]);
+
+    let ((sync_status, sync_body), (unlink_status, _)) = tokio::join!(
+        broker.studio("tenant-a", Method::POST, &sync_path, Value::Null),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            broker
+                .studio("tenant-a", Method::DELETE, &unlink_path, Value::Null)
+                .await
+        }
+    );
+
+    assert_eq!(unlink_status, StatusCode::NO_CONTENT);
+    assert_eq!(sync_status, StatusCode::NOT_FOUND, "{sync_body}");
+    assert_eq!(
+        sync_body["error"]["code"],
+        wire::Refusal::MemberNotLinked.code()
+    );
+    assert!(
+        !broker.record("tenant-a").links.contains_key(&MEMBER),
+        "sync must not resurrect a member who unlinked while GitHub answered"
+    );
+}

@@ -622,9 +622,19 @@ pub async fn sync(
     if now.map(|own| own.app_id) != studio.own.then(|| studio.github.identity().app_id) {
         return Err(refused(Refusal::CodeRefused));
     }
-    app.store
-        .update_github_tenant_locked(tenant, |record| record.links.insert(member, link))
+    let updated = app
+        .store
+        .update_github_tenant_locked(tenant, |record| {
+            if !record.links.contains_key(&member) {
+                return false;
+            }
+            record.links.insert(member, link);
+            true
+        })
         .map_err(store_error)?;
+    if !updated {
+        return Err(refused(Refusal::MemberNotLinked));
+    }
     tracing::info!(
         %tenant,
         reached = linked.reach.len(),
