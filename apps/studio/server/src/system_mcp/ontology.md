@@ -1068,8 +1068,8 @@ approve it.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| update | `github/installations` | none | Returns `installUrl`, `redirectUrl` and `expiresInMinutes` (10), and, when the App allows it, `userCode`, `verificationUri` and `codeExpiresInMinutes`. The code and verification URI are returned only once in this live start response, not persisted for redisplay. The connect link and the code are each one use; a new call replaces the code, so call only when returned guidance authorizes starting or restarting. |
-| update | `github/account` | none | Starts linking the calling member's own GitHub account; it never connects an installation. Returns `redirectUrl` and `expiresInMinutes` (10), and, for an admin of this instance when the App allows it, `userCode`, `verificationUri` and `codeExpiresInMinutes`. The code and verification URI are returned only once in this live start response, not persisted for redisplay. `redirectUrl` and the code are each one use; a new call replaces the code, so call only when returned guidance authorizes starting or restarting. |
+| update | `github/installations[?via=card]` | none | Returns `installUrl`, `redirectUrl` and `expiresInMinutes` (10), and, when the App allows it, `userCode`, `verificationUri` and `codeExpiresInMinutes`. The code and verification URI are returned only once in this live start response, not persisted for redisplay. The connect link and the code are each one use; a new call replaces the code, so call only when returned guidance authorizes starting or restarting. Only the card's Connect button sends `via=card`; leave it out. |
+| update | `github/account[?via=card]` | none | Starts linking the calling member's own GitHub account; it never connects an installation. Returns `redirectUrl` and `expiresInMinutes` (10), and, for an admin of this instance when the App allows it, `userCode`, `verificationUri` and `codeExpiresInMinutes`. The code and verification URI are returned only once in this live start response, not persisted for redisplay. `redirectUrl` and the code are each one use; a new call replaces the code, so call only when returned guidance authorizes starting or restarting. Only the card's Connect button sends `via=card`; leave it out. |
 
 ## providers
 
@@ -1097,7 +1097,7 @@ attempt.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| update | `providers/subscription` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl`, `userCode` (a code the person enters on the provider's page, or null) and `codeEntry` (true when the person pastes a code back). |
+| update | `providers/subscription[?via=card]` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl`, `userCode` (a code the person enters on the provider's page, or null) and `codeEntry` (true when the person pastes a code back). Only the card's Connect button sends `via=card`; leave it out. |
 | read | `providers/subscription/<attemptId>` | none | `pending`, `connected`, `error` or `cancelled`. |
 | update | `providers/subscription/code?attempt=<attemptId>` | the pasted code | Only when `codeEntry` is true. Gives that code to the sign-in. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
 
