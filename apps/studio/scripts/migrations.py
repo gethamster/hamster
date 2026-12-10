@@ -214,9 +214,11 @@ HOW_TO_FIX = ("use additive DDL only (CREATE TABLE or INDEX, ADD COLUMN nullable
 def rollback_problems(added, history):
     """Problems for added migrations {name: sql} that an older Studio cannot run over.
 
-    The rules are the release build's (studio_rollback), so a migration that passes here
-    also passes publication. `history` is the base's migration statements in order, which
-    a widened check is compared against.
+    The rules are the release build's (studio_rollback), but the history differs: the release
+    build compares against the previously published Studio, this guard against the merge base.
+    A widened check on a constraint that is not yet published can pass here and still be refused
+    at publication. `history` is the base's migration statements in order, which a widened
+    check is compared against.
     """
     problems = []
     for name, sql in sorted(added.items()):
