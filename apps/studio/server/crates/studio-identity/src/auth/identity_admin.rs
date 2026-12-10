@@ -343,7 +343,7 @@ async fn invite(
         match invite_by_email_as(&s, u.user_id, org, email, name).await? {
             Invitation::Created(invited) => Ok(Json(invited)),
             Invitation::NeedsLocalPasswords => Err(AppError::Invalid(
-                super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into(),
+                super::identity::password_invitations_disabled_message(z.config.hosted).into(),
             )),
             Invitation::NeedsPrivateLink if !manages_identity(&s, &u, &z).await? => Err(
                 AppError::Invalid(NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN.into()),
