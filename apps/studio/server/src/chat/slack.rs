@@ -588,23 +588,40 @@ pub(crate) fn private_conversation(conversation: &str) -> bool {
     conversation.starts_with('D')
 }
 
-/// The members of a private channel or group DM, app included, or `None` when anyone in the
-/// workspace can read it (a public channel) or it has more than `max` members. A private
-/// channel shared with another organization lists that organization's members too. Needs `channels:read`, `groups:read` and `mpim:read`.
-pub(crate) async fn private_members(
-    token: &str,
-    conversation: &str,
-    max: usize,
-) -> AppResult<Option<Vec<String>>> {
+/// Channel sharing and privacy classification from a single live `conversations.info` call.
+/// Never cached across turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChannelInfo {
+    /// Whether the channel is shared outside this workspace (Slack Connect or org-shared).
+    pub(crate) external: bool,
+    /// Whether only the channel's explicit members can read it (private channel or group DM,
+    /// without a pending external-sharing invitation).
+    pub(crate) closed_audience: bool,
+}
+
+/// Fetches live sharing and closed-audience flags for `conversation` in one `conversations.info`
+/// call.
+pub(crate) async fn channel_info(token: &str, conversation: &str) -> AppResult<ChannelInfo> {
     let info = api::call(
         token,
         "conversations.info",
         json!({ "channel": conversation }),
     )
     .await?;
-    if !closed_audience(&info["channel"]) {
-        return Ok(None);
-    }
+    let channel = &info["channel"];
+    Ok(ChannelInfo {
+        external: is_shared_channel(channel),
+        closed_audience: closed_audience(channel),
+    })
+}
+
+/// Lists the member user IDs of a channel already verified to be a closed private audience in
+/// the current turn, returning `None` if it has more than `max` members.
+pub(crate) async fn conversation_members_only(
+    token: &str,
+    conversation: &str,
+    max: usize,
+) -> AppResult<Option<Vec<String>>> {
     let mut members = Vec::new();
     let mut cursor = String::new();
     loop {
@@ -631,6 +648,21 @@ pub(crate) async fn private_members(
             return Ok(Some(members));
         }
     }
+}
+
+/// The members of a private channel or group DM, app included, or `None` when anyone in the
+/// workspace can read it (a public channel) or it has more than `max` members. A private
+/// channel shared with another organization lists that organization's members too. Needs `channels:read`, `groups:read` and `mpim:read`.
+pub(crate) async fn private_members(
+    token: &str,
+    conversation: &str,
+    max: usize,
+) -> AppResult<Option<Vec<String>>> {
+    let info = channel_info(token, conversation).await?;
+    if !info.closed_audience {
+        return Ok(None);
+    }
+    conversation_members_only(token, conversation, max).await
 }
 
 /// Private channels the app is already in, served from a 5-minute TTL single-flight cache keyed
@@ -710,19 +742,20 @@ fn closed_audience(channel: &Value) -> bool {
     (flag("is_private") || flag("is_mpim")) && !flag("is_pending_ext_shared")
 }
 
+/// Whether a Slack channel object is shared outside this workspace (Slack Connect or org-shared).
+fn is_shared_channel(channel: &Value) -> bool {
+    let flag = |name: &str| channel[name] == json!(true);
+    flag("is_shared")
+        || flag("is_ext_shared")
+        || flag("is_org_shared")
+        || flag("is_pending_ext_shared")
+}
+
 /// Whether `conversation` is shared with another workspace or organization (Slack Connect), by
 /// one `conversations.info` call. `None` when Slack could not say.
 pub(crate) async fn shared_with_others(token: &str, conversation: &str) -> Option<bool> {
-    match api::call(token, "conversations.info", json!({ "channel": conversation })).await {
-        Ok(info) => {
-            let flag = |name: &str| info["channel"][name] == json!(true);
-            Some(
-                flag("is_shared")
-                    || flag("is_ext_shared")
-                    || flag("is_org_shared")
-                    || flag("is_pending_ext_shared"),
-            )
-        }
+    match channel_info(token, conversation).await {
+        Ok(info) => Some(info.external),
         Err(error) => {
             tracing::info!(%error, "conversation sharing unknown");
             None

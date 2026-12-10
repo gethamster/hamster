@@ -971,7 +971,9 @@ pub(crate) async fn record(
         insert(&state.pool, install, &user, &item).await?;
     }
     // A live summary follows what this event opened or settled.
-    touch_summary(&state.pool, install, &user, false).await
+    touch_summary(&state.pool, install, &user, false).await?;
+    worker::wake_prompts();
+    Ok(())
 }
 
 /// The request id of a member's one summary row (kind `overflow`).
@@ -3745,8 +3747,14 @@ fn context_text(id: &str, read: &Value, earlier: &[Value]) -> String {
 /// worker follows it again, so its answer is posted in that thread.
 async fn resume_ask(state: &AppState, prompt: &Prompt) -> AppResult<()> {
     if prompt.detail["inThread"] == true && prompt.kind == "discovery_input" {
-        sqlx::query("UPDATE chat_asks SET state='working',next_check_at=now(),updated_at=now() WHERE install_id=$1 AND invocation_id=$2 AND state='waiting'")
-            .bind(prompt.install).bind(prompt.target).execute(&state.pool).await?;
+        let resumed = sqlx::query("UPDATE chat_asks SET state='working',next_check_at=now(),updated_at=now() WHERE install_id=$1 AND invocation_id=$2 AND state='waiting'")
+            .bind(prompt.install)
+            .bind(prompt.target)
+            .execute(&state.pool)
+            .await?;
+        if resumed.rows_affected() > 0 {
+            worker::wake_answers();
+        }
     }
     Ok(())
 }
@@ -4039,7 +4047,7 @@ pub(crate) async fn fail_click(
     clear_click_pending(&state.pool, prompt.id, None).await?;
     if prompt.kind == "overflow" {
         touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
-        worker::wake();
+        worker::wake_prompts();
     } else if has_editable_card(&prompt.detail) {
         let card_ts = card_message_ts(&prompt.detail, &click.message_ts);
         restore_prompt_card(state, &install, &prompt, &click.conversation, card_ts).await;
@@ -4163,7 +4171,7 @@ pub(crate) async fn click(
         }
         let added = show_here(state, &grant, &prompt).await?;
         touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
-        worker::wake();
+        worker::wake_prompts();
         if added == 0 {
             worker::tell(install, &message, "Everything that waits is already here.").await?;
         }
@@ -4234,7 +4242,7 @@ pub(crate) async fn click(
             if sentence != RECORDED {
                 worker::tell(install, &message, &sentence).await?;
             }
-            worker::wake();
+            worker::wake_prompts();
             Ok(true)
         }
         Err(error) => {
@@ -4732,7 +4740,7 @@ pub(crate) async fn click_set(
             )
             .await?;
             resume_ask(state, anchor).await?;
-            worker::wake();
+            worker::wake_prompts();
             Ok(true)
         }
         Err(AppError::Conflict(_)) => {
