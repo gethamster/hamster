@@ -91,8 +91,8 @@ struct PrefetchedPackage {
     created: Instant,
 }
 
-fn prefetched_cache()
--> &'static Mutex<BTreeMap<crate::client::TurnContextKey, PrefetchedPackage>> {
+fn prefetched_cache() -> &'static Mutex<BTreeMap<crate::client::TurnContextKey, PrefetchedPackage>>
+{
     static CACHE: OnceLock<Mutex<BTreeMap<crate::client::TurnContextKey, PrefetchedPackage>>> =
         OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
@@ -451,8 +451,9 @@ mod tests {
             .await;
 
         // Register a client bound to turn-1 in guidance::cache().
-        let client_t1 =
-            StudioClient::from_session(&auth, &session).unwrap().with_turn(Some("turn-1".into()));
+        let client_t1 = StudioClient::from_session(&auth, &session)
+            .unwrap()
+            .with_turn(Some("turn-1".into()));
         register_client(&session, client_t1);
 
         let (_, ctx1) = admitted_client_for_turn(&auth, &session, Some("turn-1"))
@@ -553,8 +554,9 @@ mod tests {
             .mount(&studio)
             .await;
 
-        let client_t1 =
-            StudioClient::from_session(&auth, &session).unwrap().with_turn(Some("turn-1".into()));
+        let client_t1 = StudioClient::from_session(&auth, &session)
+            .unwrap()
+            .with_turn(Some("turn-1".into()));
         let ctx_t1 = client_t1.context_for_turn().await.unwrap();
         register_client(&session, client_t1.clone());
 
@@ -578,8 +580,9 @@ mod tests {
 
         // Error fallback: 500 during prefetch does not fail or cache error; package_for_turn retries and succeeds.
         fail_on_hit.store(2, Ordering::Release);
-        let client_t2 =
-            StudioClient::from_session(&auth, &session).unwrap().with_turn(Some("turn-2".into()));
+        let client_t2 = StudioClient::from_session(&auth, &session)
+            .unwrap()
+            .with_turn(Some("turn-2".into()));
         let ctx_t2 = client_t2.context_for_turn().await.unwrap();
         prefetch_for_turn(&client_t2, &ctx_t2).await;
         assert_eq!(package_hits.load(Ordering::Acquire), 3);
