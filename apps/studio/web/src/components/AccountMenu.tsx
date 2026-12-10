@@ -26,7 +26,7 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
     if (!await signOut(logout)) setPending(false);
   }
 
-  return <div className="mt-auto shrink-0 self-start pt-4">
+  return <div className="shrink-0 self-start">
     <DropdownMenu open={open} onOpenChange={next => { if (!pending) setOpen(next); }}>
       {/* The 40px trigger keeps a 2px ring of hit area around the 36px avatar. */}
       <DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="size-10 rounded-full p-0.5" />}

@@ -14,7 +14,7 @@ export function canonicalSettingsPage(page: SettingsPage | "knowledge"): Setting
 export function settingsPageFromHash(hash = window.location.hash): SettingsPage | "" | null {
   const project = /^#settings\/projects\/([^/]+)\/(source|delivery|knowledge|build|dependencies|variables|telemetry|access)(?:\?.*)?$/.exec(hash);
   if (project) return settingsProjectFromHash(hash) ? canonicalSettingsPage(project[2] as SettingsPage | "knowledge") : null;
-  const match = /^#settings(?:\/([\w-]+))?$/.exec(hash);
+  const match = /^#settings(?:\/([\w-]+))?(?:\?.*)?$/.exec(hash);
   return match ? (match[1] ? canonicalSettingsPage(match[1] as SettingsPage) : "") : null;
 }
 
