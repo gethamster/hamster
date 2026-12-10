@@ -216,10 +216,13 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const deliveryTabs = deliverySections.filter(section => allowed(section.value));
   const projPages = projectPages.filter(p => p.id === "delivery" ? deliveryTabs.length > 0 : allowed(p.id));
   const instPages = instancePages.filter(p => ["web-search", "updates", "secrets", "networks", "build-providers", "instance-source"].includes(p.id) ? session.canManageInstance : true);
-  const visible = [...[...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id), ...deliveryTabs.map(section => section.value)];
-  const selectedProjectPage = isProjectPage(selected);
-  const legacyInference = selected === "providers" || selected === "models";
-  const page: SettingsPage = (visible.includes(selected) || legacyInference) && (!selectedProjectPage || !unknownProject) ? selected : "appearance";
+  // The nav's Delivery item stands for its tabs; the pages themselves are the tabs this member can use.
+  const visible = [...[...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id).filter(id => id !== "delivery"), ...deliveryTabs.map(section => section.value)];
+  // A Delivery link for a member who reads only Dependencies opens Dependencies.
+  const wanted: SettingsPage = selected === "delivery" && !allowed("delivery") ? deliveryTabs[0]?.value ?? selected : selected;
+  const selectedProjectPage = isProjectPage(wanted);
+  const legacyInference = wanted === "providers" || wanted === "models";
+  const page: SettingsPage = (visible.includes(wanted) || legacyInference) && (!selectedProjectPage || !unknownProject) ? wanted : "appearance";
   const navPage = legacyInference ? "personal-inference" : page === "dependencies" ? "delivery" : page;
   const onProjectPage = isProjectPage(page);
   const destination = onProjectPage ? `projects/${encodeURIComponent(activeProjectId)}/${page}` : page;

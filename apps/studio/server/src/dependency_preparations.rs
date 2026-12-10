@@ -91,16 +91,24 @@ fn base_reference(reference: &str) -> bool {
         || reference.strip_prefix("sha256:").is_some_and(hex)
 }
 
-/// `owner/name` from a clone address, without its scheme, host or any credentials.
+/// `owner/name` (or `name` alone) from the path of a clone address: never its scheme, host,
+/// port or credentials.
 fn repository_name(remote: &str) -> Option<String> {
-    let trimmed = remote.trim_end_matches('/');
-    let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
-    let mut parts = trimmed.rsplit(['/', ':']);
-    let name = parts.next().filter(|part| !part.is_empty())?;
-    let owner = parts
-        .next()
-        .filter(|part| !part.is_empty() && !part.contains('@'))?;
-    Some(format!("{owner}/{name}"))
+    let path = match remote.split_once("://") {
+        // `scheme://[user@]host[:port]/path`
+        Some((_, rest)) => rest.split_once('/').map_or("", |(_, path)| path),
+        // `user@host:path`, as SSH writes it
+        None => remote.split_once(':').map_or(remote, |(_, path)| path),
+    };
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let mut parts = path.rsplit('/').filter(|part| !part.is_empty());
+    let name = parts.next()?;
+    Some(
+        parts
+            .next()
+            .map_or_else(|| name.to_owned(), |owner| format!("{owner}/{name}")),
+    )
 }
 
 fn hex(value: &str) -> bool {
@@ -938,19 +946,22 @@ mod repository_name_tests {
 
     #[test]
     fn names_a_repository_without_its_host_or_credentials() {
-        assert_eq!(
-            repository_name("https://github.com/acme/api.git").as_deref(),
-            Some("acme/api")
-        );
-        assert_eq!(
-            repository_name("ssh://git@git.example.com/acme/web/").as_deref(),
-            Some("acme/web")
-        );
-        assert_eq!(
-            repository_name("git@github.com:acme/tools.git").as_deref(),
-            Some("acme/tools")
-        );
-        assert_eq!(repository_name("https://deploy@host/repo").as_deref(), None);
-        assert_eq!(repository_name("repo"), None);
+        let cases = [
+            ("https://github.com/acme/api.git", Some("acme/api")),
+            (
+                "https://foundry.example.com/git/acme/system.git",
+                Some("acme/system"),
+            ),
+            ("ssh://git@git.example.com/acme/web/", Some("acme/web")),
+            ("git@github.com:acme/tools.git", Some("acme/tools")),
+            ("https://git.example.com/repo", Some("repo")),
+            ("http://127.0.0.1:8080/repo", Some("repo")),
+            ("http://127.0.0.1:8080/acme/repo.git", Some("acme/repo")),
+            ("https://deploy@host/repo", Some("repo")),
+            ("https://git.example.com/", None),
+        ];
+        for (remote, name) in cases {
+            assert_eq!(repository_name(remote).as_deref(), name, "{remote}");
+        }
     }
 }

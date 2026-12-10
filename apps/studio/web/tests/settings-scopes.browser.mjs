@@ -503,6 +503,13 @@ try {
   assert.equal(await page.getByRole('navigation', { name: 'Delivery sections' }).count(), 0, 'A member who reads only Dependencies sees no Delivery tabs');
   assert.equal(await project.getByRole('button', { name: 'Delivery', exact: true }).getAttribute('aria-current'), 'page');
   assert.ok(reads.includes('/api/v1/organizations/org-1/projects/project-2/dependency-preparations'));
+  // A Delivery link opens Dependencies for a member who cannot manage Delivery, never its settings.
+  const deliveryReadsBefore = reads.length;
+  await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html#settings/projects/project-2/delivery`);
+  await page.reload();
+  await page.waitForURL(/#settings\/projects\/project-2\/dependencies$/);
+  await page.getByRole('region', { name: 'Dependencies', exact: true }).waitFor();
+  assert.equal(reads.slice(deliveryReadsBefore).some(path => path.endsWith('/delivery-settings')), false, 'No Delivery settings read for a read-only member');
   // Dependencies: a retry reports its outcome as a toast, a failed poll keeps the listing, a refusal replaces it.
   const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const failedPreparationRead = code => page.waitForResponse(response => response.url().endsWith('/dependency-preparations') && response.status() === code);
