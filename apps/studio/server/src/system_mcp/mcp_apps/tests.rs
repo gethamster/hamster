@@ -1750,6 +1750,13 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert!(!card["content"].to_string().contains("https://"), "{card}");
     assert_eq!(attempts().await, 1);
+    let pasted = call(
+        &owner,
+        "update",
+        json!({"path":format!("providers/subscription/code?attempt={}", Uuid::new_v4()),"body":"pasted"}),
+    )
+    .await?;
+    assert!(pasted["structuredContent"].get("started").is_none(), "{pasted}");
     let refused = call(
         &owner,
         "update",
