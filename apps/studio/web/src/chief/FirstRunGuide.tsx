@@ -26,7 +26,7 @@ export function FirstRunGuide({ userId, orgId, projectId, status, connectGuideUr
   const [step, setStep] = useState<'source' | null>(() => status.sourceConnected ? null : 'source');
   useEffect(() => { remember(localStorage, `${scope}:seen`); }, [scope]);
   const activeStep = status.sourceConnected && step === 'source' ? null : step;
-  return <Card className="mb-6 gap-0 py-0" data-testid="first-run-guide">
+  return <Card className="mt-1 mb-6 gap-0 py-0" data-testid="first-run-guide">
     <Collapsible open={expanded} onOpenChange={setExpanded}>
       <CardHeader className="flex flex-wrap items-center justify-between gap-2 py-4">
         <div className="flex items-center gap-2">
@@ -39,7 +39,7 @@ export function FirstRunGuide({ userId, orgId, projectId, status, connectGuideUr
       </CardHeader>
       <CollapsibleContent>
         <CardContent className="grid gap-4 pb-5">
-          {!status.sourceConnected && <Collapsible open={activeStep === 'source'} onOpenChange={open => { if (open) setStep('source'); }}>
+          {!status.sourceConnected && <Collapsible open={activeStep === 'source'} onOpenChange={open => setStep(open ? 'source' : null)}>
             <CollapsibleTrigger render={<SetupDisclosure />}><FolderGit2 aria-hidden="true" />Connect your code</CollapsibleTrigger>
             <CollapsibleContent className="pt-2">
               <ChiefGitHubCard orgId={orgId} projectId={projectId} openPicker ourGitCreationAvailable={status.ourGitCreationAvailable} onSaved={() => { onSourceSaved(); setStep(null); }} />

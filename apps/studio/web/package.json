@@ -74,6 +74,7 @@
     "test:slack-settings": "node tests/slack-settings.browser.mjs",
     "test:account-security": "node tests/account-security.browser.mjs",
     "test:agent-connections": "node tests/agent-connections.browser.mjs",
+    "test:updates-landing": "node tests/updates-landing.browser.mjs",
     "test:slack-direct-messages": "node tests/slack-direct-messages.browser.mjs",
     "test:thread-table": "node tests/thread-table.browser.mjs",
     "test:virtual-lists": "node tests/virtual-lists.browser.mjs",

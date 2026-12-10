@@ -412,6 +412,15 @@ impl Authority {
         }
     }
 
+    /// Re-sync a linked member's installations and reach from GitHub using their
+    /// stored user token, when the key holder supports it.
+    pub(crate) async fn sync(&self, member: Uuid) -> AppResult<Option<wire::Linked>> {
+        match self {
+            Self::Key(_) => Ok(None),
+            Self::Access(client) => client.sync(member).await,
+        }
+    }
+
     /// Forget a member's GitHub account where the key is held. In key mode this
     /// Studio's own records are all there is.
     pub(crate) async fn unlink(&self, member: Uuid) -> AppResult<()> {

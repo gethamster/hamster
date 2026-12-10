@@ -127,9 +127,9 @@
       "consumers": {}
     },
     "sandbox-access-github": {
-      "summary": "Studio asks sandbox access for App details, links, device sign-in, tokens, checks and PRs (/v1/github/...). Level 2 adds optional levels on POST /v1/github/checks?levels=1 (omitted when empty). Level 3 adds POST /v1/github/pulls using the member's stored user token, with refusal codes github_member_credential_unusable, github_pull_request_exists and github_pull_request_refused.",
+      "summary": "Studio asks sandbox access for App details, links, device sign-in, tokens, checks and PRs (/v1/github/...). L2: optional levels on /checks?levels=1. L3: POST /v1/github/pulls. L4: POST /v1/github/links/{member}/sync refreshes a member's installations and reach from their stored user token.",
       "provider": "sandbox-access",
-      "serves": {"min": 1, "max": 3},
+      "serves": {"min": 1, "max": 4},
       "consumers": {
         "studio": {"speaks": 3}
       }

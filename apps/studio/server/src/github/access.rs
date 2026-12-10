@@ -141,6 +141,30 @@ impl Client {
             .await
     }
 
+    /// Refresh a linked member's installations and reach from GitHub via
+    /// `POST /v1/github/links/{member}/sync` (interface level 4).
+    /// Returns `Ok(None)` when talking to an older sandbox access (empty-body 404)
+    /// or when the member has no usable stored user token yet.
+    pub(crate) async fn sync(&self, member: Uuid) -> AppResult<Option<wire::Linked>> {
+        let path = wire::path(wire::route::MEMBER_SYNC, &[("member", &member.to_string())]);
+        match self.access.github::<_, wire::Linked>(Method::POST, &path, NONE).await {
+            Ok(linked) => Ok(Some(linked)),
+            Err(Error::Http {
+                status: 404,
+                code: None,
+                empty_body: true,
+                ..
+            }) => Ok(None),
+            Err(Error::Http {
+                code: Some(code), ..
+            }) if matches!(
+                Refusal::from_code(&code),
+                Some(Refusal::MemberNotLinked | Refusal::MemberCredentialUnusable)
+            ) => Ok(None),
+            Err(error) => Err(failed(&path, error)),
+        }
+    }
+
     pub(crate) async fn device(&self, member: Uuid) -> AppResult<wire::DeviceStarted> {
         let request = wire::DeviceRequest { member };
         self.send(Method::POST, wire::route::DEVICE, Some(&request))

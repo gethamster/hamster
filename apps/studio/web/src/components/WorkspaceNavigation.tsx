@@ -220,7 +220,7 @@ export function WorkspaceNavigation({
     if (!connectPrompt) return null;
     if (compact) {
       return (
-        <div className="mt-auto mb-2 flex justify-center">
+        <div className="flex justify-center">
           <Button
             type="button"
             variant="ghost"
@@ -236,7 +236,7 @@ export function WorkspaceNavigation({
       );
     }
     return (
-      <div className="mt-auto mb-2 grid gap-1 rounded-lg border border-border bg-surface-panel/70 px-2.5 py-2 text-xs">
+      <div className="grid gap-1 rounded-lg border border-border bg-surface-panel/70 px-2.5 py-2 text-xs">
         <button
           type="button"
           className="inline-flex items-center gap-1.5 text-left font-medium text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
@@ -300,8 +300,10 @@ export function WorkspaceNavigation({
             </div>
             {projectPicker()}
             {navigationContent()}
-            {connectAffordance(false)}
-            {accountMenu}
+            <div className="mt-auto flex shrink-0 flex-col gap-2 pt-4">
+              {connectAffordance(false)}
+              {accountMenu}
+            </div>
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>
@@ -317,8 +319,10 @@ export function WorkspaceNavigation({
         )}
         {projectPicker(!showContent)}
         {navigationContent(!showContent)}
-        {connectAffordance(!showContent)}
-        {accountMenu}
+        <div className={`mt-auto flex shrink-0 flex-col gap-2 pt-4${!showContent ? " items-center" : ""}`}>
+          {connectAffordance(!showContent)}
+          {accountMenu}
+        </div>
       </div>
       <ResizeHandle
         active={dragging}
