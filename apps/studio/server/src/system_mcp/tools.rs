@@ -330,6 +330,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
     let consumers = || json!({"type":"array","uniqueItems":true,"items":{"type":"string","enum":["delivery","build","publication","deployment"]}});
     let revision = || json!({"type":"integer","minimum":1});
     let object = |properties: Value, required: &[&str]| json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+    let via = || json!({"type":"string","enum":["card"]});
     // A telemetry read: the page's time window and its filters, each one bounded string.
     let filters = |sets: &[&[&str]]| {
         let properties: serde_json::Map<String, Value> = crate::telemetry::WINDOW
@@ -920,15 +921,15 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             crate::system_mcp::setup::GITHUB_CONNECT,
-            object(json!({}), &[]),
+            object(json!({"via": via()}), &[]),
         ),
         (
             crate::system_mcp::setup::GITHUB_LINK,
-            object(json!({}), &[]),
+            object(json!({"via": via()}), &[]),
         ),
         (
             crate::system_mcp::setup::SUBSCRIPTION_START,
-            object(json!({"body": text()}), &["body"]),
+            object(json!({"body": text(), "via": via()}), &["body"]),
         ),
         (
             crate::system_mcp::setup::SUBSCRIPTION_STATUS,
@@ -936,10 +937,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             crate::system_mcp::setup::SUBSCRIPTION_CODE,
-            object(
-                json!({"attemptId": uuid(), "code": text()}),
-                &["attemptId", "code"],
-            ),
+            object(json!({"attemptId": uuid(), "code": text()}), &["code"]),
         ),
         (
             crate::system_mcp::setup::PROJECT_CREATE,

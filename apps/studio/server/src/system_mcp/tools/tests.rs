@@ -1835,6 +1835,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"attemptId":I,"code":"paste"}),
         ),
         (
+            Verb::Update,
+            "providers/subscription/code".into(),
+            Some("paste"),
+            "providers.subscription.code",
+            json!({"code":"paste"}),
+        ),
+        (
             Verb::Create,
             "source/project".into(),
             Some("Home"),
