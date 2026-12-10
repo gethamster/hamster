@@ -175,15 +175,19 @@ and sends it on. Do not wait for it.
 
 ```json
 {"kind": "comment", "body": "Tabs now keep their place when you switch back. Next I'm making the release page work the same way."}
-{"kind": "lesson", "title": "Release tabs reload unless the router keeps their state", "body": "The symptom, then the fix, what was verified and what is only suspected."}
+{"kind": "lesson", "title": "Release tabs reload unless the router keeps their state", "appliesTo": ["studio-web"], "triggers": {"paths": ["apps/studio/web/src/routes"], "errors": ["tab state reset"], "commands": ["pnpm test"]}, "body": "## Symptom\nWhat failed and where.\n\n## Fix\nWhat made it work.\n\n## Verified\nWhat was checked."}
 {"kind": "proposal", "title": "Keep tab state in the URL", "body": "The choice, the options considered, why this one, and the consequences.", "costly": false}
 ```
 
 - `comment`: a progress comment, after each step of the work. System posts one at most
   every 10 minutes; a later one waits its turn, and one still waiting when you finish gives
   way to the completion.
-- `lesson`: write it when something cost you time. System looks for the same lesson first
-  and revises that one instead.
+- `lesson`: write one only when it passes the 4-part team bar: (1) **team-wide and
+  reproducible** on a clean checkout or sandbox (never transient network blips, broken-main
+  noise, or personal paths), (2) **still true after your branch merges** (never a bug your
+  own change just fixed — put that in the summary), (3) **concrete trigger** (`triggers`
+  with `paths`, `errors`, or `commands`, plus `appliesTo`), and (4) **not already covered**
+  (System revises an existing match instead).
 - `proposal`: a real design choice. Write only the Markdown body, no front matter: System
   publishes it on the thread as proposed and tells the person who asked for the work. Then
   carry on with your recommended option. When the choice is costly to undo (a migration, a

@@ -13,6 +13,7 @@ mod drafts;
 pub(crate) mod graph;
 pub(crate) mod grep;
 pub(crate) mod guidance;
+pub(crate) mod lesson_index;
 mod lesson_topics;
 pub(crate) mod lesson_uses;
 #[cfg(test)]
@@ -620,6 +621,7 @@ fn empty_read(operation: &str) -> AppResult<Value> {
     Ok(match operation {
         "knowledge.search" => json!({"revision":null,"results":[]}),
         "knowledge.list" => json!({"revision":null,"documents":[]}),
+        "knowledge.lesson_index" => lesson_index::empty(),
         "knowledge.read" => json!({"revision":null,"files":[]}),
         "knowledge.accepted" => json!({"decisions":[]}),
         "vocabulary.glossary" | "vocabulary.terms" => json!({"revision":null,"terms":[]}),
@@ -1098,13 +1100,13 @@ async fn execute_authorized(
             Ok(json!({"decisions":decisions}))
         }
         // Before the first publication there is no revision: an empty corpus, not an error.
-        "knowledge.search" | "knowledge.list" | "knowledge.context"
+        "knowledge.search" | "knowledge.list" | "knowledge.context" | "knowledge.lesson_index"
             if args["revision"].is_null() && head(state, grant.project_id).await?.is_none() =>
         {
             authorize(state, grant, "read").await?;
             empty_read(operation)
         }
-        "knowledge.search" | "knowledge.list" | "knowledge.neighbors" => {
+        "knowledge.search" | "knowledge.list" | "knowledge.neighbors" | "knowledge.lesson_index" => {
             retrieval::execute(state, grant, operation, args, storage).await
         }
         "knowledge.get" => {

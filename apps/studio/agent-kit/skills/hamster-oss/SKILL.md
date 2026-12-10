@@ -219,16 +219,18 @@ is older than local joins: check live claim notes as
 
 ## 2. Discover
 
-1. **Start from the thread's guidance.** On a joined thread, `read threads/<threadId>/guidance`
-   first and work from it: it is what a delivery sandbox on the same thread follows. Its
-   `decisions` and `method` bind the work. Its `lessons` are what earlier work learned that
-   matches the thread, with their text: they need no accept and do not bind like decisions,
-   but know each one and apply it where it fits, and name the ones you applied on the
-   change's "Lessons applied" line ([thread writing](references/thread-writing.md#the-change-its-title-and-description)).
+1. **Start from the thread's guidance and cache the lesson trigger index.** On a joined
+   thread, `read threads/<threadId>/guidance` first and work from it: it is what a delivery
+   sandbox on the same thread follows. Its `decisions` and `method` bind the work. Its
+   `lessons` are the highest-confidence matches at start; also call `read knowledge/lesson-index`
+   once when starting or when the knowledge revision changes so the session hooks cache the
+   compact trigger index locally and inject matching lessons automatically on failing commands
+   and newly edited code areas. Name every lesson you applied on the change's "Lessons applied"
+   line ([thread writing](references/thread-writing.md#the-change-its-title-and-description)).
    `basis` and `revision` say how it was chosen and at which revision. Read it again when
    you resume a session.
-   When a command, build or test fails with an error you do not recognise, search the
-   lessons for its words before you debug it (`search knowledge?q=<the error's key
+   When a command, build or test fails with an error you do not recognise and no hook lesson
+   fired, search the lessons for its words before you debug it (`search knowledge?q=<the error's key
    words>&type=lesson`): earlier work often hit the same error, and its lesson says the fix.
 2. `search knowledge/context` with the feature request as body. It returns the
    accepted decisions and method the feature must follow, the lessons to know with their
@@ -310,8 +312,12 @@ Follow up in the same conversation to carry on; do not open a second ask for the
   progress in short thread comments as you go, and publish only genuinely reusable
   lessons (plus an optional Result note at close-out)
   ([notes](references/notes.md#no-plans)).
-- **Lessons.** Add each one to the work file's Lessons as `unsaved` when it happens.
-  Before creating a lesson, decision, method, scope or other document, search across types for the same question, audience and scope. Revise the best existing record and preserve distinct exceptions. When you already know the passage to correct, go straight to its edit. Publish it as [notes](references/notes.md#lesson) shows, linked to related
+- **Lessons.** Add a candidate to the work file's Lessons as `unsaved` only if it passes
+  the 4-part team bar ([thread writing](references/thread-writing.md#lessons)): team-wide
+  and reproducible on a clean checkout, still true after your change merges, names a concrete
+  trigger (`paths`, `errors`, or `commands`), and is not already covered. Put laptop or
+  personal machine quirks in private memory (`create memory`) or drop them — never publish
+  them as shared lessons. Before creating a lesson, decision, method, scope or other document, search across types for the same question, audience and scope. Revise the best existing record and preserve distinct exceptions. When you already know the passage to correct, go straight to its edit. Publish it as [notes](references/notes.md#lesson) shows, linked to related
   decisions and code. Then mark it saved.
 - **Fixing a published document.** A typo, a number the body already says or the title,
   when the meaning stays the same, is a wording fix: send it as an amendment

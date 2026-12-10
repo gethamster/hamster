@@ -371,7 +371,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 153] = [
+pub(super) static ROUTES: [Route; 154] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -1029,6 +1029,15 @@ pub(super) static ROUTES: [Route; 153] = [
         ..base(
             &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("links")],
             "knowledge.neighbors",
+        )
+    },
+    // Compact revision-keyed trigger index of effective lessons (`knowledge_files/lesson_index.rs`).
+    // Before `knowledge/<documentId>` and `knowledge/<document path>` so the literal path wins.
+    Route {
+        query: &[REVISION],
+        ..base(
+            &[Seg::Lit("knowledge"), Seg::Lit("lesson-index")],
+            "knowledge.lesson_index",
         )
     },
     Route {

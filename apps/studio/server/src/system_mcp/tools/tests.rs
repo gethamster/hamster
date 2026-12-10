@@ -340,6 +340,7 @@ fn effect(operation: &str) -> Effect {
         | "chief.waiting"
         | "chief.list"
         | "knowledge.list"
+        | "knowledge.lesson_index"
         | "knowledge.search"
         | "knowledge.get"
         | "knowledge.neighbors"
@@ -2037,6 +2038,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some(r#"{"rationale":"r","edits":[{"old":"a","new":"b"}]}"#),
             "knowledge.amend",
             json!({"operationId":"amend-1","id":D,"revision":D,"amendment":r#"{"rationale":"r","edits":[{"old":"a","new":"b"}]}"#}),
+        ),
+        (
+            Verb::Read,
+            "knowledge/lesson-index".into(),
+            None,
+            "knowledge.lesson_index",
+            json!({}),
         ),
         (
             Verb::Create,

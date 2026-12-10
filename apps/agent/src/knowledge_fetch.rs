@@ -77,6 +77,9 @@ fn unanswered(what: &str) -> Failure {
 
 /// Entry for `system-agent knowledge ...`; returns the process exit code.
 pub fn main(arguments: &[String]) -> i32 {
+    if arguments.first().map(String::as_str) == Some("match-hook") {
+        return crate::lesson_match::main(&arguments[1..]);
+    }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -7,8 +7,12 @@ use super::selection::{self, lesson_effective};
 use super::*;
 use std::collections::BTreeSet;
 
-/// Share of title words two lessons have in common (Jaccard) at which they say the same.
+/// Share of title words two lessons have in common (Jaccard) at which they say the same
+/// within the same topic.
 const SIMILAR_TITLES: f64 = 0.6;
+/// Higher title-word overlap at which two lessons repeat each other even across different
+/// topic keys (catches pairs like the duplicate RustFS and schema-snapshot lessons).
+const CROSS_TOPIC_SIMILAR_TITLES: f64 = 0.72;
 
 fn title_words(graph: &Graph, id: Uuid) -> BTreeSet<String> {
     graph.nodes[&id]
@@ -31,8 +35,8 @@ fn keys(graph: &Graph, id: Uuid) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// Whether two lessons say the same: their titles share most words, and they apply to the
-/// same work (a shared `applies_to` key, or neither has one).
+/// Whether two lessons say the same: their titles share most words for the same topic, or
+/// share very high title overlap even when authored under different topic keys.
 pub(super) fn similar(graph: &Graph, a: Uuid, b: Uuid) -> bool {
     let (wa, wb) = (title_words(graph, a), title_words(graph, b));
     if wa.is_empty() || wb.is_empty() {
@@ -42,7 +46,47 @@ pub(super) fn similar(graph: &Graph, a: Uuid, b: Uuid) -> bool {
     let jaccard = shared / wa.union(&wb).count() as f64;
     let (ka, kb) = (keys(graph, a), keys(graph, b));
     let same_work = (ka.is_empty() && kb.is_empty()) || !ka.is_disjoint(&kb);
-    jaccard >= SIMILAR_TITLES && same_work
+    (jaccard >= SIMILAR_TITLES && same_work)
+        || (jaccard >= CROSS_TOPIC_SIMILAR_TITLES && shared >= 4.0)
+}
+
+/// Deterministic publish-time generality lint for newly created lessons (decision 7fa5b838).
+/// Rejects personal workstation paths and already-fixed bug titles with an actionable message;
+/// never calls a model and never blocks unrelated document publishes.
+pub(super) fn publish_lint(file: &File) -> AppResult<()> {
+    let Ok(concept) = okf::parse(&file.content) else {
+        return Ok(());
+    };
+    let text = format!("{}\n{}", concept.title, concept.body);
+    let lower = text.to_ascii_lowercase();
+    for (needle, label) in [
+        ("/users/", "a personal home path (`/Users/...`)"),
+        ("/home/", "a personal home path (`/home/...`)"),
+        ("/opt/homebrew/", "a local Homebrew path (`/opt/homebrew/...`)"),
+        ("c:\\users\\", "a personal Windows path (`C:\\Users\\...`)"),
+        ("my laptop", "a personal laptop reference (`my laptop`)"),
+        ("my mac", "a personal machine reference (`my mac`)"),
+        ("my machine", "a personal machine reference (`my machine`)"),
+    ] {
+        if lower.contains(needle) {
+            return Err(AppError::Invalid(format!(
+                "This lesson contains {label}. Remove machine-specific paths so it applies on any checkout, or save personal setup notes with create memory instead."
+            )));
+        }
+    }
+    let title_lower = concept.title.trim().to_ascii_lowercase();
+    if title_lower.ends_with(": fixed")
+        || title_lower.ends_with("— fixed")
+        || title_lower.ends_with("- fixed")
+        || title_lower.ends_with("(fixed)")
+        || title_lower.contains(": fixed,")
+    {
+        return Err(AppError::Invalid(
+            "This lesson title describes a bug that is already fixed. Put bug-fix details on the change description instead of publishing a lesson."
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The effective lesson already published that a new lesson repeats, if any. A lesson that
@@ -82,6 +126,9 @@ fn guard(before: &BTreeSet<Uuid>, files: &[File]) -> AppResult<()> {
         .collect();
     if added.is_empty() {
         return Ok(());
+    }
+    for file in &added {
+        publish_lint(file)?;
     }
     let graph = Graph::build(
         Uuid::nil(),
@@ -162,21 +209,47 @@ mod tests {
             )
             .is_ok()
         );
-        // The same words for other work, or other words, are another lesson.
+        // A near-identical title for another topic is still refused as a cross-topic duplicate.
         let elsewhere = lesson(
             "cargo dev fails from a worktree — use pool checkout",
             "releases",
             "",
         );
         assert!(
-            guard(
-                &existing,
-                &[kept.clone(), file(new, "lessons/x.md", elsewhere)]
-            )
-            .is_ok()
+            matches!(
+                guard(
+                    &existing,
+                    &[kept.clone(), file(new, "lessons/x.md", elsewhere)]
+                ),
+                Err(AppError::Conflict(_))
+            ),
+            "cross-topic near-duplicate must be refused"
         );
         let other = lesson("Squawk refuses a lock — split the index", "cargo dev", "");
         assert!(guard(&existing, &[kept, file(new, "lessons/y.md", other)]).is_ok());
+    }
+
+    #[test]
+    fn publish_lint_rejects_personal_paths_and_already_fixed_titles() {
+        let laptop = lesson(
+            "z3 linker fails on macOS",
+            "openshell",
+            "",
+        )
+        .replace("Body", "Point LDFLAGS at /opt/homebrew/opt/z3/lib on /Users/alice/dev.");
+        assert!(matches!(
+            guard(&BTreeSet::new(), &[file(Uuid::new_v4(), "lessons/laptop.md", laptop)]),
+            Err(AppError::Invalid(m)) if m.contains("create memory")
+        ));
+        let fixed = lesson(
+            "Studio aborted on first comment: fixed",
+            "studio",
+            "",
+        );
+        assert!(matches!(
+            guard(&BTreeSet::new(), &[file(Uuid::new_v4(), "lessons/fixed.md", fixed)]),
+            Err(AppError::Invalid(m)) if m.contains("already fixed")
+        ));
     }
 
     #[test]
