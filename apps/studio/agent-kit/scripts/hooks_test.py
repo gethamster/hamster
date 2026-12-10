@@ -2655,6 +2655,83 @@ class LessonTriggersTest(unittest.TestCase):
             self.assertIsNone(
                 lesson_triggers.match_edit(root, [str(root / "apps/agent/src/delivery_run.rs")])
             )
+            self.assertEqual(len(state["recoveredEvents"]), 1)
+            self.assertEqual(
+                state["recoveredEvents"][0]["lessonId"],
+                "9ca2cbbe-0000-4000-8000-000000000001",
+            )
+
+    def test_capy_payloads_and_stale_guidance_refresh_nudge(self):
+        import lesson_triggers  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Guidance read when cache is missing nudges to read knowledge/lesson-index.
+            guidance_read = {
+                "tool": "mcp__foundry__read",
+                "input": {"path": "threads/5b4c9a43-bc41-4e81-986c-91ece12f865b/guidance"},
+                "summary": json.dumps({
+                    "threadId": "5b4c9a43-bc41-4e81-986c-91ece12f865b",
+                    "guidance": {"revision": "rev-1", "lessonIndexRevision": "rev-2"},
+                }),
+            }
+            nudge = lesson_triggers.stale_index_nudge(root, guidance_read)
+            self.assertIsNotNone(nudge)
+            self.assertIn("read knowledge/lesson-index", nudge)
+
+            # Caching lesson-index via Capy read payload at rev-2 silences the nudge.
+            capy_index = {
+                "tool": "mcp__foundry__read",
+                "input": {"path": "knowledge/lesson-index"},
+                "summary": json.dumps({
+                    "revision": "rev-2",
+                    "count": 1,
+                    "lessons": [{
+                        "id": "9ca2cbbe-0000-4000-8000-000000000001",
+                        "shortId": "9ca2cbbe",
+                        "path": "lessons/sqlite-lock.md",
+                        "title": "SQLite writer queue returns database is locked",
+                        "paths": ["apps/studio/server"],
+                        "errors": ["database is locked"],
+                        "commands": [],
+                        "fix": "Serialize SQLite writes through the single writer queue.",
+                    }],
+                }),
+            }
+            self.assertTrue(lesson_triggers.cache_index_from_tool(root, capy_index))
+            self.assertIsNone(lesson_triggers.stale_index_nudge(root, guidance_read))
+
+            # Capy failing bash payload matches error and passing bash records recovery.
+            capy_fail = {
+                "tool": "bash",
+                "input": {"command": "cargo test -p studio"},
+                "isError": True,
+                "exitCode": 101,
+                "summary": "stderr: database is locked",
+            }
+            hit = lesson_triggers.match_command(root, capy_fail)
+            self.assertIsNotNone(hit)
+            self.assertIn("9ca2cbbe", hit)
+            capy_ok = {
+                "tool": "bash",
+                "input": {"command": "cargo test -p studio"},
+                "isError": False,
+                "exitCode": 0,
+                "summary": "ok",
+            }
+            self.assertIsNone(lesson_triggers.match_command(root, capy_ok))
+            state = json.loads((root / ".hamster-oss/lessons-injected.json").read_text())
+            self.assertEqual(state["recoveries"], 1)
+            self.assertEqual(len(state["recoveredEvents"]), 1)
+
+            # Commit nudge mentions create threads/<id>/lesson-uses when a thread is given.
+            commit_msg = lesson_triggers.match_commit(
+                root, thread="5b4c9a43-bc41-4e81-986c-91ece12f865b"
+            )
+            self.assertIn(
+                "create threads/5b4c9a43-bc41-4e81-986c-91ece12f865b/lesson-uses",
+                commit_msg or "",
+            )
 
 
 def kit_module():

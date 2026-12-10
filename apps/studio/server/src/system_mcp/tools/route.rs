@@ -371,7 +371,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 154] = [
+pub(super) static ROUTES: [Route; 155] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -698,6 +698,16 @@ pub(super) static ROUTES: [Route; 154] = [
         &[Seg::Lit("threads"), THREAD, Seg::Lit("guidance")],
         "threads.guidance",
     ),
+    // Records lessons injected by local session hooks and post-trigger recoveries on this thread.
+    // Safe to repeat: calling again with the same session snapshot updates counts idempotently.
+    Route {
+        verb: Verb::Create,
+        body: Body::Required("body"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("lesson-uses")],
+            "threads.lesson_uses",
+        )
+    },
     Route {
         project: Some(("questions", Empty::List)),
         ..base(

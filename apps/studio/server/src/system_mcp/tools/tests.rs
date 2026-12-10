@@ -418,7 +418,7 @@ fn effect(operation: &str) -> Effect {
         // Hides a question whose session ended; it starts and changes no agent work.
         "chief.dismiss" => Effect::Records,
         // Lists the member on a thread they can read and records their local session.
-        "threads.join" | "threads.finish" => Effect::Records,
+        "threads.join" | "threads.finish" | "threads.lesson_uses" => Effect::Records,
         // Close, Reopen and follows-from: records on the thread; they start and stop no agent work.
         "threads.close" | "threads.reopen" | "threads.follow" => Effect::Records,
         // Adds a media item, shows it on another target, or removes it from one.
@@ -1485,6 +1485,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "threads.guidance",
             json!({"threadId":T}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{T}/lesson-uses"),
+            Some(r#"{"events":[],"recovered":[]}"#),
+            "threads.lesson_uses",
+            json!({"threadId":T,"body":r#"{"events":[],"recovered":[]}"#}),
         ),
         (
             Verb::Read,

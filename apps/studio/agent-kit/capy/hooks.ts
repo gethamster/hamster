@@ -8,6 +8,19 @@ const POST_TRIGGER =
   /git\s+(?:commit|push)\b|\.(?:png|jpe?g|webp|gif|mp4|webm|mov)\b|threads\/|thread[:=]|knowledge\/|discovery/i;
 const MEDIA_EXT = /\.(?:png|jpe?g|webp|gif|mp4|webm|mov)$/i;
 const MCP_WRITE_TOOL = /(?:^|__|[./:])(?:create|update|message)$/;
+const MCP_READ_TOOL = /(?:^|__|[./:])read$/;
+
+function hasInjectedLessons(repoDir: string): boolean {
+  for (const folder of [".hamster-oss", ".supabuild"]) {
+    try {
+      statSync(join(repoDir, folder, "lessons-injected.json"));
+      return true;
+    } catch {
+      // no lessons injected yet
+    }
+  }
+  return false;
+}
 
 function idleMarkerDue(repoDir: string): boolean {
   const raw = process.env.HAMSTER_OSS_IDLE_MINUTES || process.env.SUPABUILD_IDLE_MINUTES || "30";
@@ -102,6 +115,9 @@ export default definePlugin({
           if (typeof out?.block === "string" && out.block) {
             return { block: out.block };
           }
+          if (typeof out?.context === "string" && out.context) {
+            return { context: out.context };
+          }
         },
       },
     ],
@@ -118,12 +134,25 @@ export default definePlugin({
           let shouldRun = false;
           if (tool === "bash") {
             const command = typeof input.command === "string" ? input.command : "";
-            shouldRun = POST_TRIGGER.test(command) || idleMarkerDue(ctx.repoDir);
+            const failed =
+              event.isError === true ||
+              (typeof event.exitCode === "number" && event.exitCode !== 0);
+            shouldRun =
+              POST_TRIGGER.test(command) ||
+              failed ||
+              hasInjectedLessons(ctx.repoDir) ||
+              idleMarkerDue(ctx.repoDir);
           } else if (tool === "write") {
             const filePath = typeof input.filePath === "string" ? input.filePath : "";
             shouldRun = MEDIA_EXT.test(filePath) || idleMarkerDue(ctx.repoDir);
           } else if (MCP_WRITE_TOOL.test(tool)) {
             shouldRun = true;
+          } else if (MCP_READ_TOOL.test(tool)) {
+            const path = typeof input.path === "string" ? input.path : "";
+            shouldRun =
+              path.includes("lesson-index") ||
+              path.includes("/guidance") ||
+              idleMarkerDue(ctx.repoDir);
           } else {
             shouldRun = idleMarkerDue(ctx.repoDir);
           }

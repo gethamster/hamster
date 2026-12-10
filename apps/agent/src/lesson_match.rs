@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-const DEFAULT_INDEX: &str = "/sandbox/knowledge/lesson-index.json";
-const DEFAULT_STATE: &str = "/sandbox/.coding/lessons-injected.json";
+pub(crate) const DEFAULT_INDEX: &str = "/sandbox/knowledge/lesson-index.json";
+pub(crate) const DEFAULT_STATE: &str = "/sandbox/.coding/lessons-injected.json";
 const MAX_PER_TRIGGER: usize = 2;
 const MAX_CHARS_PER_LESSON: usize = 800;
 const MAX_SESSION_LESSONS: usize = 8;
@@ -57,21 +57,40 @@ struct SessionState {
     pending_commands: BTreeMap<String, PendingRecovery>,
     #[serde(default)]
     recoveries: usize,
+    /// Per-lesson recovery records reported back to Studio via `team.knowledge.used`.
+    #[serde(default)]
+    recovered_events: Vec<RecoveredEvent>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TriggerEvent {
     lesson_id: String,
     via: String,
     signal: String,
     chars: usize,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveredEvent {
+    lesson_id: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    title: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PendingRecovery {
     lesson_ids: Vec<String>,
+    #[serde(default)]
+    lessons: Vec<RecoveredEvent>,
     runs_left: u8,
 }
 
@@ -220,6 +239,90 @@ fn tokens(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Direct in-process area trigger match for the built-in native coding session (`Harness::Native`).
+pub(crate) fn match_file_edit(
+    raw_path: &str,
+    index_path: &Path,
+    state_path: &Path,
+) -> Option<String> {
+    if !index_path.is_file() {
+        return None;
+    }
+    let payload = json!({"tool_input": {"file_path": raw_path}});
+    let out = handle_hook("pre", &payload, index_path, state_path)?;
+    out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Direct in-process failing-command matcher and recovery tracker for the built-in native coding
+/// session (`Harness::Native`).
+pub(crate) fn match_shell_result(
+    command: &str,
+    exit_code: i64,
+    output_text: &str,
+    index_path: &Path,
+    state_path: &Path,
+) -> Option<String> {
+    if !index_path.is_file() && !state_path.is_file() {
+        return None;
+    }
+    let payload = json!({
+        "tool_input": {"command": command},
+        "exit_code": exit_code,
+        "tool_response": output_text,
+    });
+    let out = handle_hook("post", &payload, index_path, state_path)?;
+    out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Reads new triggered serves and post-trigger recoveries recorded after `event_from` /
+/// `recovered_from` for `team.knowledge.used` reporting.
+pub(crate) fn read_triggers(
+    state_path: &Path,
+    event_from: u64,
+    recovered_from: u64,
+) -> (Vec<Value>, u64, u64) {
+    if !state_path.is_file() {
+        return (Vec::new(), event_from, recovered_from);
+    }
+    let state = load_state(state_path);
+    let mut out = Vec::new();
+    let event_start = (event_from as usize).min(state.events.len());
+    for ev in &state.events[event_start..] {
+        if ev.lesson_id.parse::<uuid::Uuid>().is_ok()
+            && matches!(ev.via.as_str(), "trigger:error" | "trigger:path")
+        {
+            out.push(json!({
+                "lessonId": ev.lesson_id,
+                "kind": "served",
+                "via": ev.via,
+                "path": ev.path,
+                "title": ev.title,
+            }));
+        }
+    }
+    let rec_start = (recovered_from as usize).min(state.recovered_events.len());
+    for rec in &state.recovered_events[rec_start..] {
+        if rec.lesson_id.parse::<uuid::Uuid>().is_ok() {
+            out.push(json!({
+                "lessonId": rec.lesson_id,
+                "kind": "recovered",
+                "via": "delivery",
+                "path": rec.path,
+                "title": rec.title,
+            }));
+        }
+    }
+    (
+        out,
+        state.events.len() as u64,
+        state.recovered_events.len() as u64,
+    )
+}
+
 fn handle_hook(
     phase: &str,
     payload: &Value,
@@ -299,8 +402,19 @@ fn handle_hook(
     let mut state = load_state(state_path);
 
     if !output_failed(payload, &response_text) {
-        if state.pending_commands.remove(&key).is_some() {
+        if let Some(pending) = state.pending_commands.remove(&key) {
             state.recoveries += 1;
+            if pending.lessons.is_empty() {
+                for id in pending.lesson_ids {
+                    state.recovered_events.push(RecoveredEvent {
+                        lesson_id: id,
+                        path: String::new(),
+                        title: String::new(),
+                    });
+                }
+            } else {
+                state.recovered_events.extend(pending.lessons);
+            }
             save_state(state_path, &state);
         }
         return None;
@@ -356,14 +470,24 @@ fn handle_hook(
         })
         .collect();
     candidates.sort_by(|a, b| b.0.cmp(&a.0));
-    let before = state.injected_ids.len();
+    let before_events = state.events.len();
     let rendered = select_and_record(&mut state, "trigger:error", candidates);
-    if state.injected_ids.len() > before {
-        let added = state.injected_ids[before..].to_vec();
+    if state.events.len() > before_events {
+        let added_events = &state.events[before_events..];
+        let added_ids: Vec<String> = added_events.iter().map(|e| e.lesson_id.clone()).collect();
+        let added_lessons: Vec<RecoveredEvent> = added_events
+            .iter()
+            .map(|e| RecoveredEvent {
+                lesson_id: e.lesson_id.clone(),
+                path: e.path.clone(),
+                title: e.title.clone(),
+            })
+            .collect();
         state.pending_commands.insert(
             key,
             PendingRecovery {
-                lesson_ids: added,
+                lesson_ids: added_ids,
+                lessons: added_lessons,
                 runs_left: 2,
             },
         );
@@ -411,6 +535,8 @@ fn select_and_record(
             via: via.to_owned(),
             signal,
             chars,
+            path: entry.path.clone(),
+            title: entry.title.clone(),
         });
         blocks.push(block);
     }
@@ -481,6 +607,19 @@ mod tests {
         assert!(handle_hook("post", &pass_payload, &index, &state).is_none());
         let saved = load_state(&state);
         assert_eq!(saved.recoveries, 1);
+        assert_eq!(saved.recovered_events.len(), 1);
+        assert_eq!(
+            saved.recovered_events[0].lesson_id,
+            "9ca2cbbe-0000-4000-8000-000000000001"
+        );
+        let (triggers, ev_next, rec_next) = read_triggers(&state, 0, 0);
+        assert_eq!(triggers.len(), 2);
+        assert_eq!(triggers[0]["kind"], "served");
+        assert_eq!(triggers[0]["via"], "trigger:error");
+        assert_eq!(triggers[1]["kind"], "recovered");
+        assert_eq!(triggers[1]["via"], "delivery");
+        let (more, _, _) = read_triggers(&state, ev_next, rec_next);
+        assert!(more.is_empty());
     }
 
     #[test]

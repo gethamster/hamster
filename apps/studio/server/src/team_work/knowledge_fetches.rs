@@ -46,11 +46,27 @@ struct Use {
     target: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TriggerUse {
+    lesson_id: Uuid,
+    kind: String,
+    via: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    title: String,
+}
+
 /// Not `deny_unknown_fields`: Studio adds the verified `_minionBinding` to every thread call.
 #[derive(Deserialize)]
 struct Used {
     generation: i64,
+    #[serde(default)]
     uses: Vec<Use>,
+    /// Optional triggered lesson serves and post-trigger recoveries (studio-agent-api level 36).
+    #[serde(default)]
+    triggers: Vec<TriggerUse>,
 }
 
 /// The revision a thread's delivery is bound to, if it has one.
@@ -141,6 +157,11 @@ pub(crate) async fn used(state: &AppState, binding: &Binding, args: &Value) -> A
             "Send at most {BATCH} uses in one call."
         )));
     }
+    if input.triggers.len() > BATCH {
+        return Err(AppError::Invalid(format!(
+            "Send at most {BATCH} lesson trigger events in one call."
+        )));
+    }
     if let Some(unknown) = input
         .uses
         .iter()
@@ -151,6 +172,19 @@ pub(crate) async fn used(state: &AppState, binding: &Binding, args: &Value) -> A
             unknown.kind
         )));
     }
+    let trigger_records: Vec<crate::knowledge_files::lesson_uses::TriggerRecord> = input
+        .triggers
+        .iter()
+        .map(|t| {
+            crate::knowledge_files::lesson_uses::TriggerRecord::parse_delivery(
+                t.lesson_id,
+                &t.kind,
+                &t.via,
+                &t.path,
+                &t.title,
+            )
+        })
+        .collect::<AppResult<Vec<_>>>()?;
     let revision = bound_revision(state, binding.thread).await?;
     let fetches: Vec<Fetch> = input
         .uses
@@ -163,7 +197,15 @@ pub(crate) async fn used(state: &AppState, binding: &Binding, args: &Value) -> A
         })
         .collect();
     log(state, binding, revision, &fetches).await?;
-    Ok(json!({"logged": fetches.len()}))
+    let triggers_logged = crate::knowledge_files::lesson_uses::record_triggers(
+        state,
+        binding.thread,
+        None,
+        &trigger_records,
+        false,
+    )
+    .await?;
+    Ok(json!({"logged": fetches.len(), "triggersLogged": triggers_logged}))
 }
 
 /// Deletes rows older than [`RETENTION_DAYS`]; returns how many.

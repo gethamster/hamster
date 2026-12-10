@@ -225,7 +225,10 @@ is older than local joins: check live claim notes as
    `lessons` are the highest-confidence matches at start; also call `read knowledge/lesson-index`
    once when starting or when the knowledge revision changes so the session hooks cache the
    compact trigger index locally and inject matching lessons automatically on failing commands
-   and newly edited code areas. Name every lesson you applied on the change's "Lessons applied"
+   and newly edited code areas. Before raising a change, if hooks injected lessons during the
+   session (`.hamster-oss/lessons-injected.json` exists), record them once with
+   `create threads/<threadId>/lesson-uses` passing that file's JSON as the body, and name every
+   lesson you applied on the change's "Lessons applied"
    line ([thread writing](references/thread-writing.md#the-change-its-title-and-description)).
    `basis` and `revision` say how it was chosen and at which revision. Read it again when
    you resume a session.

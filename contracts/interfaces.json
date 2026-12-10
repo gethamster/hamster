@@ -158,9 +158,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio native ops & model auth. L30: ES384 proofs; L31: team.pickup; L32: web.search/fetch; L33: endpointCapable transport; L34: web.search.report; L35: projects.search/read & optional projectId on research.list/team.delegate.",
+      "summary": "Studio native ops & model auth. L30: ES384 proofs; L31: team.pickup; L32: web.search/fetch; L33: endpointCapable transport; L34: web.search.report; L35: projects.search/read & optional projectId on research.list/team.delegate; L36: optional triggers on team.knowledge.used.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 35},
+      "serves": {"min": 30, "max": 36},
       "consumers": {
         "agent": {"speaks": 35}
       }

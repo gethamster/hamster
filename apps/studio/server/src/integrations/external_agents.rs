@@ -620,6 +620,24 @@ async fn execute_observed(
                 "use": "decisions and method bind the work. lessons are what earlier work learned that matches this thread, best match first: they apply without an accept; know each one and apply it where it fits. The strongest come with their text; a lesson with full false comes with one line: read it when it fits. Name each lesson you applied on the change's \"Lessons applied:\" line by the first 8 characters of its fileId. vocabulary names the words to use.",
             }))
         }
+        // Records lessons injected by local session hooks and post-trigger recoveries on a thread.
+        "threads.lesson_uses" => {
+            let thread = target(state, grant, args, "threadId").await?;
+            let body = args["body"].as_str().unwrap_or_default();
+            let records = crate::knowledge_files::lesson_uses::TriggerRecord::parse_local_body(body)?;
+            let recorded = crate::knowledge_files::lesson_uses::record_triggers(
+                state,
+                thread,
+                Some(grant.actor_id),
+                &records,
+                true,
+            )
+            .await?;
+            Ok(json!({
+                "threadId": thread,
+                "recorded": recorded,
+            }))
+        }
         // A member joins a thread they can read from a local session (`workspace/join.rs`).
         "threads.join" => {
             let thread = target(state, grant, args, "threadId").await?;

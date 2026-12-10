@@ -219,6 +219,44 @@ fn fingerprint(a: &Node, b: &Node) -> String {
     )
 }
 
+/// Orders review seeds for one dreaming window: keeps the first rotating sweep slot,
+/// then lessons touched by recent work, then noisy-trigger lessons (fired on >= 5 threads with
+/// zero opens, citations, or recoveries), then the remaining rotating sweep seeds.
+fn order_seeds<'a>(
+    graph: &'a super::graph::Graph,
+    seeds: &[&'a std::sync::Arc<Node>],
+    work: &[(Uuid, Uuid)],
+    noisy: &[Uuid],
+) -> Vec<(&'a std::sync::Arc<Node>, bool)> {
+    let mut ordered = Vec::new();
+    // Keep a sweep slot even on a busy project. It reaches old, unlinked and unused records.
+    if let Some(seed) = seeds.first() {
+        ordered.push((*seed, true));
+    }
+    for (id, _) in work {
+        if let Some(node) = graph.nodes.get(id)
+            && eligible(node)
+            && !ordered.iter().any(|(n, _)| n.id == *id)
+        {
+            ordered.push((node, false));
+        }
+    }
+    for id in noisy {
+        if let Some(node) = graph.nodes.get(id)
+            && eligible(node)
+            && !ordered.iter().any(|(n, _)| n.id == *id)
+        {
+            ordered.push((node, false));
+        }
+    }
+    for seed in seeds.iter().skip(1) {
+        if !ordered.iter().any(|(n, _)| n.id == seed.id) {
+            ordered.push((*seed, true));
+        }
+    }
+    ordered
+}
+
 pub(super) async fn tick(state: &AppState) -> AppResult<()> {
     if quiet::busy(&state.pool).await? {
         tracing::debug!("Knowledge dreaming yielded to active database clients");
@@ -280,22 +318,8 @@ pub(super) async fn tick(state: &AppState) -> AppResult<()> {
         .take(SEEDS)
         .collect();
     let work = recent_work(&mut tx, project, grant.get("last_review")).await?;
-    let mut ordered = Vec::new();
-    // Keep a sweep slot even on a busy project. It reaches old, unlinked and unused records.
-    if let Some(seed) = seeds.first() {
-        ordered.push((*seed, true));
-    }
-    for (id, _) in &work {
-        if let Some(node) = graph.nodes.get(id)
-            && eligible(node)
-            && !ordered.iter().any(|(n, _)| n.id == *id)
-        {
-            ordered.push((node, false));
-        }
-    }
-    for seed in seeds.iter().skip(1) {
-        ordered.push((*seed, true));
-    }
+    let noisy = super::lesson_uses::noisy_trigger_lessons(&mut tx, project).await?;
+    let ordered = order_seeds(&graph, &seeds, &work, &noisy);
     let budget: i64 = grant.get("comparisons");
     let mut compared = 0;
     let mut model_calls = 0_i64;
@@ -586,4 +610,50 @@ pub(super) async fn undo(
         .await?;
     tx.commit().await?;
     Ok(json!({"revision":revision}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::knowledge_files::graph::Graph;
+
+    fn lesson_file(id: Uuid, name: &str) -> (Uuid, String, String) {
+        (
+            id,
+            format!("lessons/{name}.md"),
+            format!(
+                "---\nokf: \"0.1\"\ntype: lesson\ntitle: {name}\nsupabuild:\n  status: accepted\n  applies_to:\n    - studio\n---\n\nFix the issue.\n"
+            ),
+        )
+    }
+
+    #[test]
+    fn order_seeds_prioritizes_noisy_triggers_after_recent_work_and_preserves_sweep_slot() {
+        let sweep1 = Uuid::from_u128(1);
+        let sweep2 = Uuid::from_u128(2);
+        let recent = Uuid::from_u128(3);
+        let noisy = Uuid::from_u128(4);
+        let graph = Graph::build(
+            Uuid::nil(),
+            vec![
+                lesson_file(sweep1, "sweep1"),
+                lesson_file(sweep2, "sweep2"),
+                lesson_file(recent, "recent"),
+                lesson_file(noisy, "noisy"),
+            ],
+        );
+        let seeds = vec![&graph.nodes[&sweep1], &graph.nodes[&sweep2]];
+        let work = vec![(recent, Uuid::from_u128(99))];
+        let ordered = order_seeds(&graph, &seeds, &work, &[noisy, recent]);
+        let ids: Vec<(Uuid, bool)> = ordered.into_iter().map(|(n, s)| (n.id, s)).collect();
+        assert_eq!(
+            ids,
+            vec![
+                (sweep1, true),
+                (recent, false),
+                (noisy, false),
+                (sweep2, true),
+            ]
+        );
+    }
 }

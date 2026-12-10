@@ -1588,7 +1588,7 @@ def _lesson_triggers():
 
 
 def _needs_lesson_post(payload):
-    """True when PostToolUse may cache `lesson-index` or match a shell command."""
+    """True when PostToolUse may cache `lesson-index`, check guidance freshness, or match a command."""
     call = payload.get("toolCall")
     if isinstance(call, dict):
         name = str(call.get("name") or "")
@@ -1596,11 +1596,12 @@ def _needs_lesson_post(payload):
         if name == "call_mcp_tool":
             name = str(given.get("ToolName") or "")
             given = given.get("Arguments") if isinstance(given.get("Arguments"), dict) else {}
+    elif "tool" in payload and "tool_name" not in payload:  # Capy
+        given = payload.get("input") if isinstance(payload.get("input"), dict) else {}
     else:
-        name = str(payload.get("tool_name") or "")
         given = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     path = given.get("path")
-    if isinstance(path, str) and "lesson-index" in path:
+    if isinstance(path, str) and ("lesson-index" in path or "/guidance" in path):
         return True
     return bool(given.get("command") or given.get("cmd") or given.get("CommandLine"))
 
@@ -1621,7 +1622,10 @@ def post_context(client, root, home, now, payload, project_hook=False):
     on, _, _ = switched_on(root, home, project_hook)
     if (triggers is not None and on
             and not (project_hook and client in installed_clients(home))):
-        lesson_hit = triggers.match_command(root, payload)
+        lesson_hit = (
+            triggers.stale_index_nudge(root, payload)
+            or triggers.match_command(root, payload)
+        )
     work, thread = thread_work(client, root, home, project_hook)
     if event[0] == "posted" and work is not None:
         relay = relay_nudge(root, event[1], event[3], event[2])
@@ -1657,7 +1661,7 @@ def post_context(client, root, home, now, payload, project_hook=False):
     if event[0] == "commit":
         line, state = commit_nudge(root, work, thread, now, state)
         design, state = design_nudge(root, work, thread, state)
-        commit_lessons = triggers.match_commit(root) if triggers is not None else None
+        commit_lessons = triggers.match_commit(root, thread=thread) if triggers is not None else None
         line = "\n\n".join(part for part in (line, design, commit_lessons) if part) or None
     if not line and event[1]:
         line, state = media_nudge(root, work, thread, now, state, event[1],
@@ -2236,6 +2240,8 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
                 if args.client == "antigravity":
                     stage_pending_nudge(root, payload, hit, now)
                     return {}
+                if args.client == "capy":
+                    return {"context": hit}
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                                "additionalContext": hit}}
         return None
