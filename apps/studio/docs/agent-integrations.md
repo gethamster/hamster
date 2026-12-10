@@ -137,6 +137,7 @@ Tool copy (titles, descriptions, the routing paragraph and the server instructio
 | Record our goal: self-serve onboarding this quarter | `capture` with `kind` `intent`, then in words (it draws no card) | `create discovery` with the record as body |
 | Have Studio build CSV export | `create discovery` | `create discovery` |
 | Show me Ana's message | `show_message` with its `message_id`, then the message in words (it draws no card) | `read messages/<messageId>` |
+| Connect GitHub | `show_source` with `service` `github`, whose Connect starts the sign-in | `update github/installations`, then the link in words |
 | then: ok, thanks | `update messages/<messageId>?key=<key>` with no body | `update messages/<messageId>?key=<key>` with no body |
 | Tell the checkout thread to reuse the retry helper | `message threads/<threadId>` | `message threads/<threadId>` |
 | Remember that I prefer short summaries | `create memory` | `create memory` |
