@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MoreHorizontal, Pencil, Plug } from 'lucide-react';
 import { useAuth } from './auth/AuthBoundary';
+import { settingsQueryKey } from './workspace-query-keys.mjs';
 import { Button } from './components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { CopyValue } from './components/CopyValue';
@@ -26,7 +28,6 @@ import {
   createAgentAccess, loadAgentConnections, loadAgentWebhook, reconnectAgentAccess, renameAgentConnection, revokeAgentAccess, saveNotificationProfile, setAgentConnectionProjects,
   type AgentAccess, type AgentConnection, type AgentWebhook as AgentWebhookData, type AgentConnectionsData, type AgentProvider, type UpdatesState,
 } from './agent-connections';
-import { singleFlight } from './single-flight.mjs';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 import { runAction } from './run-action';
@@ -54,8 +55,10 @@ function isLocalAddress(address: string) {
 
 export function AgentConnections({ orgId }: { orgId: string }) {
   const { session } = useAuth();
-  const [data, setData] = useState<AgentConnectionsData | null>(null);
-  const [slack, setSlack] = useState<SlackDirectMessagesState | null>(null);
+  const userId = session.user.id;
+  const queryClient = useQueryClient();
+  const connectionsKey = useMemo(() => settingsQueryKey('', '', userId, 'agent-connections'), [userId]);
+  const slackKey = useMemo(() => settingsQueryKey(orgId, '', userId, 'slack-dm'), [orgId, userId]);
   const [provider, setProvider] = useState<AgentProvider>('other');
   const [showManualUrl, setShowManualUrl] = useState(false);
   const [showTokenForm, setShowTokenForm] = useState(false);
@@ -74,13 +77,12 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   // A rejected form submission stays beside the operation that submitted it.
   const [formError, setFormError] = useState('');
   const [profileUncertain, setProfileUncertain] = useState<{ scope: { orgId: string }; target: string; message: string } | null>(null);
-  const listLoaded = useRef(false);
   const errorId = useId();
   const connectId = useId();
   const formFeedback = formError && <p id={errorId} role="alert" className="text-sm text-destructive">{formError}</p>;
   const [label, setLabel] = useState('');
   const [renaming, setRenaming] = useState<{ id: string; label: string } | null>(null);
-  const mounted = useRef(false);
+  const mounted = useRef(true);
   const currentScope = useRef({ orgId });
   if (currentScope.current.orgId !== orgId) currentScope.current = { orgId };
   const scope = currentScope.current;
@@ -91,7 +93,55 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   // Saved webhooks, loaded when the pointer or focus reaches a Webhook button, so a click opens at once.
   const webhooks = useRef(new Map<string, Promise<AgentWebhookData | null>>());
   const mutating = useRef(false);
-  const loadGeneration = useRef(0);
+
+  function listFailed(failure: unknown, started: boolean) {
+    if (!mounted.current) return;
+    const shown = queryClient.getQueryData(connectionsKey) !== undefined;
+    const outcome = failedReadOutcome(failure, { shown, started });
+    if (outcome === 'refused') {
+      queryClient.removeQueries({ queryKey: connectionsKey, exact: true });
+      setRefusal(userMessage(failure));
+      setLoadError('');
+    } else if (outcome === 'in-place') {
+      setLoadError(userMessage(failure));
+    } else if (outcome === 'toast') {
+      reloadWarning('agent connections', 'agents:reload', failure);
+    }
+  }
+
+  const connectionsQuery = useQuery<AgentConnectionsData>({
+    queryKey: connectionsKey,
+    staleTime: 30_000,
+    retry: false,
+    refetchInterval: busy ? false : 10_000,
+    refetchIntervalInBackground: false,
+    queryFn: async ({ signal }) => {
+      try {
+        const next = await loadAgentConnections(signal);
+        if (mounted.current && !signal.aborted) {
+          setLoadError('');
+          setRefusal('');
+        }
+        return next;
+      } catch (failure) {
+        if (mounted.current && !signal.aborted) {
+          listFailed(failure, false);
+        }
+        throw failure;
+      }
+    },
+  });
+  const slackQuery = useQuery<SlackDirectMessagesState | null>({
+    queryKey: slackKey,
+    staleTime: 30_000,
+    retry: false,
+    refetchInterval: busy ? false : 10_000,
+    refetchIntervalInBackground: false,
+    queryFn: ({ signal }) => loadSlackDirectMessages(orgId, signal).catch(() => null),
+  });
+
+  const data = connectionsQuery.data ?? null;
+  const slack = slackQuery.data ?? null;
   const projects = session.projects.filter(project => project.orgId === orgId && !project.archived);
   const project = projectId === null ? projects[0] : projects.find(item => item.id === projectId);
   const selected = providers.find(item => item.value === provider)!;
@@ -100,22 +150,17 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   useEffect(() => {
     mounted.current = true;
     sendOnboardingEvent('agent_connections_opened', { orgId });
-    const controller = new AbortController();
-    const load = singleFlight(async () => {
-      try {
-        await refresh(controller.signal);
-      } catch (failure) {
-        if (!controller.signal.aborted) listFailed(failure, false);
-      }
-    });
-    void load();
-    const timer = window.setInterval(() => { if (!document.hidden && !mutating.current) void load(); }, 10000);
-    return () => { mounted.current = false; controller.abort(); window.clearInterval(timer); };
+    return () => { mounted.current = false; };
   }, []);
+
+  useEffect(() => {
+    setLoadError('');
+    setRefusal('');
+  }, [connectionsKey]);
 
   async function act(operation: () => Promise<void>, toastId?: string, onUncertain?: (message: string) => void) {
     if (mutating.current) return;
-    mutating.current = true; ++loadGeneration.current;
+    mutating.current = true;
     setBusy(true); setFormError(''); setProfileUncertain(null);
     try { await runAction(operation, {
       toastId,
@@ -124,18 +169,6 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       onUncertain: onUncertain ? message => { if (mounted.current && currentScope.current === scope) onUncertain(message); } : undefined,
     }); }
     finally { mutating.current = false; if (mounted.current) setBusy(false); }
-  }
-  async function refresh(signal?: AbortSignal) {
-    const generation = ++loadGeneration.current;
-    try {
-      const [next, nextSlack] = await Promise.all([
-        loadAgentConnections(signal),
-        loadSlackDirectMessages(orgId, signal).catch(() => null),
-      ]);
-      if (mounted.current && !signal?.aborted && generation === loadGeneration.current) { listLoaded.current = true; setData(next); setSlack(nextSlack); setLoadError(''); setRefusal(''); }
-    } catch (failure) {
-      if (generation === loadGeneration.current) throw failure;
-    }
   }
   async function saveAccess(operation: () => Promise<AgentAccess>) {
     setAccess(null);
@@ -148,18 +181,12 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   // already shows what the server confirmed, so a failure only warns that the rest may be out of date.
   async function reload(refreshUpdates = true) {
     if (refreshUpdates) updatesChanged();
-    try { await refresh(); } catch (failure) { listFailed(failure, true); }
-  }
-  function listFailed(failure: unknown, started: boolean) {
-    if (!mounted.current) return;
-    const outcome = failedReadOutcome(failure, { shown: listLoaded.current, started });
-    if (outcome === 'refused') { listLoaded.current = false; setData(null); setRefusal(userMessage(failure)); }
-    else if (outcome === 'in-place') setLoadError(userMessage(failure));
-    else if (outcome === 'toast') reloadWarning('agent connections', 'agents:reload', failure);
+    void slackQuery.refetch();
+    try { await connectionsQuery.refetch({ throwOnError: true }); } catch (failure) { listFailed(failure, true); }
   }
   /** Shows one connection as the server just confirmed it, before the reload. */
   function show(changed: AgentConnection) {
-    setData(current => current && { ...current, connections: current.connections.map(item => item.id === changed.id ? changed : item) });
+    queryClient.setQueryData<AgentConnectionsData>(connectionsKey, current => current && { ...current, connections: current.connections.map(item => item.id === changed.id ? changed : item) });
   }
 
   function closeSetup() {

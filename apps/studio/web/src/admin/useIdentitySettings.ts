@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, request } from '@/api';
+import { useAuth } from '@/auth/AuthBoundary';
+import { settingsQueryKey } from '@/workspace-query-keys.mjs';
 import { toast } from '@/components/ui/sonner';
 import { runAction } from '../run-action';
 import { useRefreshOnReturn } from '@/hooks/useRefreshOnReturn';
@@ -17,31 +20,79 @@ export type IdentityData = {
 /** Unhandled form refusals and failed reads use `error`; `onError` can consume field refusals.
  * Button actions supply `toastId`, as `Mutate` does. */
 export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boolean>) {
-  const [data, setData] = useState<IdentityData | null>(null);
-  const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
-  const [reauthenticate, setReauthenticate] = useState(false), [refused, setRefused] = useState(false);
+  const { session } = useAuth();
+  const userId = session.user.id;
+  const queryClient = useQueryClient();
+  const queryKey = useMemo(() => settingsQueryKey(orgId, '', userId, 'identity'), [orgId, userId]);
+  const [loadError, setLoadError] = useState('');
+  const [refusal, setRefusal] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [reauthenticate, setReauthenticate] = useState(false);
   const operating = useRef(false), alive = useRef(true);
   const base = `/api/v1/identity/${encodeURIComponent(orgId)}`;
-  const refresh = useCallback(async () => {
-    const value = await request<IdentityData>(base);
-    if (alive.current) { setData(value); setError(''); }
-  }, [base]);
+
   const readFailed = useCallback((e: unknown, shown: boolean, started: boolean) => {
     if (!alive.current) return;
     const outcome = failedReadOutcome(e, { shown, started });
     if (outcome === 'silent') return;
     if (outcome === 'toast') reloadWarning('identity settings', ADMIN_RELOAD_TOAST, e);
-    else { setData(null); setError(userMessage(e, 'Identity settings could not be loaded. Refresh the page.')); setRefused(outcome === 'refused'); }
-  }, []);
+    else if (outcome === 'refused') {
+      queryClient.removeQueries({ queryKey, exact: true });
+      setRefusal(userMessage(e, 'Identity settings could not be loaded. Refresh the page.'));
+      setLoadError('');
+    } else {
+      setLoadError(userMessage(e, 'Identity settings could not be loaded. Refresh the page.'));
+    }
+  }, [queryClient, queryKey]);
+
+  const identityQuery = useQuery<IdentityData>({
+    queryKey,
+    staleTime: 30_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    queryFn: async ({ signal }) => {
+      try {
+        const value = await request<IdentityData>(base, { signal });
+        if (alive.current && !signal.aborted) {
+          setLoadError('');
+          setRefusal('');
+        }
+        return value;
+      } catch (failure) {
+        if (alive.current && !signal.aborted) {
+          readFailed(failure, queryClient.getQueryData(queryKey) !== undefined, false);
+        }
+        throw failure;
+      }
+    },
+  });
+
+  const refresh = useCallback(async () => {
+    const value = await queryClient.fetchQuery<IdentityData>({
+      queryKey,
+      queryFn: ({ signal }) => request<IdentityData>(base, { signal }),
+      staleTime: 0,
+      retry: false,
+    });
+    if (alive.current) {
+      setLoadError('');
+      setRefusal('');
+    }
+    return value;
+  }, [base, queryClient, queryKey]);
+
   useEffect(() => {
     alive.current = true;
-    setData(null); setError(''); setNotice(''); setRefused(false);
-    void refresh().catch(e => readFailed(e, false, false));
+    setLoadError(''); setRefusal(''); setNotice('');
     return () => { alive.current = false; };
-  }, [refresh, readFailed]);
+  }, [queryKey]);
+
   useRefreshOnReturn(() => {
-    if (data) void refresh().catch(e => readFailed(e, true, false));
+    if (queryClient.getQueryData(queryKey)) void refresh().catch(e => readFailed(e, true, false));
   });
+
   /** `work` may return its success sentence; it is toasted only once every reload after the change has loaded. */
   async function act(work: () => Promise<string | void>, { toastId, onError, onFormError }: {
     toastId?: string;
@@ -49,10 +100,10 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
     onFormError?: (message: string) => void;
   } = {}) {
     if (operating.current) return;
-    operating.current = true; setBusy(true); setError(''); setNotice('');
+    operating.current = true; setBusy(true); setLoadError(''); setNotice('');
     try {
       let saved: string | void = '';
-      if (await runAction(async () => { saved = await work(); }, { toastId, onFormError: message => { if (alive.current) (onFormError ?? setError)(message); }, describe: e => {
+      if (await runAction(async () => { saved = await work(); }, { toastId, onFormError: message => { if (alive.current) (onFormError ?? setLoadError)(message); }, describe: e => {
         if (onError?.(e)) return null;
         if (e instanceof ApiError && e.code === 'reauthentication_required') { if (alive.current) setReauthenticate(true); return null; }
         return userMessage(e, 'The change could not be completed. Refresh the page.');
@@ -61,6 +112,9 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
       if (await onChanged?.() !== false && loaded && saved) toast.success(saved, { id: 'identity:saved' });
     } finally { operating.current = false; if (alive.current) setBusy(false); }
   }
-  const retry = () => { setError(''); void refresh().catch(e => readFailed(e, false, true)); };
+  const retry = () => { setLoadError(''); void refresh().catch(e => readFailed(e, false, true)); };
+  const data = identityQuery.data ?? null;
+  const error = refusal || loadError;
+  const refused = !!refusal;
   return { base, data, error, refused, notice, busy, reauthenticate, act, retry, setNotice, alive };
 }

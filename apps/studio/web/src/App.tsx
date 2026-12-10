@@ -42,7 +42,7 @@ import { ThreadScopeContext, UncertainLinesContext, useUncertainLines, type Unce
 import { useAuth } from "./auth/AuthBoundary";
 import { releasesRoute } from "./managed-releases";
 import { loadChanges, navigateReleases, releaseLocation } from "./release-changes";
-import { releasesChangesKey, signalsQueryKey, threadDetailKey } from "./workspace-query-keys.mjs";
+import { releasesChangesKey, settingsQueryKey, signalsQueryKey, threadDetailKey } from "./workspace-query-keys.mjs";
 import { applyOptimisticThreadClosure } from "./optimistic-ui.mjs";
 import { isSignalsHash, signalsHash, signalsRoute } from "./signals.mjs";
 import { isKnowledgeHash, knowledgeRoute } from "./knowledge.mjs";
@@ -226,14 +226,24 @@ function WorkspaceApp() {
   const refreshConnectStatus = useMemo(() => async (signal?: AbortSignal) => {
     if (!orgId) return;
     const [connectionsResult, slackResult] = await Promise.all([
-      loadAgentConnections(signal).catch(() => null),
-      loadSlackDirectMessages(orgId, signal).catch(() => null),
+      queryClient.fetchQuery({
+        queryKey: settingsQueryKey('', '', session.user.id, 'agent-connections'),
+        queryFn: ({ signal: querySignal }) => loadAgentConnections(querySignal ?? signal),
+        staleTime: 30_000,
+        retry: false,
+      }).catch(() => null),
+      queryClient.fetchQuery({
+        queryKey: settingsQueryKey(orgId, '', session.user.id, 'slack-dm'),
+        queryFn: ({ signal: querySignal }) => loadSlackDirectMessages(orgId, querySignal ?? signal),
+        staleTime: 30_000,
+        retry: false,
+      }).catch(() => null),
     ]);
     if (signal?.aborted) return;
     if (connectionsResult) setConnectData(connectionsResult);
     setConnectSlack(slackResult);
     return { connectionsResult, slackResult };
-  }, [orgId]);
+  }, [orgId, queryClient, session.user.id]);
   useEffect(() => {
     if (!orgId) { setConnectData(null); setConnectSlack(null); return; }
     const controller = new AbortController();
