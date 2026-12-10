@@ -76,6 +76,11 @@ async function openScenario({
       requests.push({ method: request.method(), path: pathname, body });
       return route.fulfill({ json: { redirectUrl: origin + providerRedirect } });
     }
+    if (pathname === '/auth/password') {
+      const body = request.postDataJSON();
+      requests.push({ method: request.method(), path: pathname, body });
+      return route.fulfill({ status: 400, json: { error: 'The email or password is incorrect.' } });
+    }
     if (pathname === '/auth/password/policy') {
       return route.fulfill({
         json: { minLength: 12, hasUppercase: true, hasLowercase: true, hasNumber: true, hasSymbol: false },
@@ -257,7 +262,8 @@ try {
     console.log('PASS (d) #invite=, #join=, and #reset= links are not hijacked by auto-redirect');
   }
 
-  // (e) Hybrid hosted tenant shows SSO primary on top + Email/Password/Passkey below divider
+  // (e) Hybrid hosted tenant leads with local Email/Password/Passkey above divider, Continue with Hamster below,
+  //     and shows a non-enumerating Hamster SSO hint on any failed password login
   {
     const { context, page, requests } = await openScenario({
       path: '/',
@@ -272,29 +278,49 @@ try {
         .map(element => element.textContent?.trim() || element.getAttribute('name'))
         .filter(Boolean),
     );
-    const hamsterIndex = order.indexOf('Continue with Hamster');
     const emailIndex = order.indexOf('email');
     const passwordIndex = order.indexOf('password');
     const signInIndex = order.indexOf('Sign in');
     const passkeyIndex = order.indexOf('Sign in with a passkey');
+    const hamsterIndex = order.indexOf('Continue with Hamster');
 
     assert.ok(hamsterIndex !== -1 && emailIndex !== -1 && passwordIndex !== -1 && signInIndex !== -1 && passkeyIndex !== -1, `unexpected controls: ${order.join(', ')}`);
-    assert.ok(hamsterIndex < emailIndex, `expected Hamster SSO above Email: ${order.join(', ')}`);
-    assert.ok(emailIndex < passwordIndex && passwordIndex < signInIndex && signInIndex < passkeyIndex);
+    assert.ok(emailIndex < passwordIndex && passwordIndex < signInIndex && signInIndex < passkeyIndex && passkeyIndex < hamsterIndex, `expected local-first order: ${order.join(', ')}`);
+
+    const passkeyBox = await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).boundingBox();
+    const dividerBox = await page.locator('section').getByText('or', { exact: true }).boundingBox();
+    const hamsterBox = await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).boundingBox();
+    assert.ok(passkeyBox && dividerBox && hamsterBox, 'expected passkey, divider, and Hamster boxes');
+    assert.ok(passkeyBox.y + passkeyBox.height <= dividerBox.y + 1, 'expected passkey button above the "or" divider');
+    assert.ok(dividerBox.y + dividerBox.height <= hamsterBox.y + 1, 'expected "Continue with Hamster" below the "or" divider');
 
     const filled = element => element.className.split(' ').includes('bg-primary');
-    assert.equal(await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).evaluate(filled), true);
-    assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).evaluate(filled), false);
+    assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).evaluate(filled), true);
     assert.equal(await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).evaluate(filled), false);
+    assert.equal(await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).evaluate(filled), false);
+    assert.equal(await page.getByLabel('Email', { exact: true }).evaluate(element => element === document.activeElement), true);
 
     if (screenshotDir) {
-      await page.screenshot({ path: path.join(screenshotDir, 'hybrid-hosted-sso-first.png') });
+      await page.screenshot({ path: path.join(screenshotDir, 'hybrid-hosted-local-first.png') });
+    }
+
+    // Failed password login shows generic invalid credentials message plus non-enumerating Hamster SSO hint.
+    await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+    await page.getByLabel('Password', { exact: true }).fill('wrong-password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    const alert = page.getByRole('alert');
+    await alert.filter({ hasText: 'The email or password is incorrect.' }).waitFor();
+    await alert.filter({ hasText: 'Have a Hamster platform account? Use Continue with Hamster below.' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).count(), 1);
+
+    if (screenshotDir) {
+      await page.screenshot({ path: path.join(screenshotDir, 'hybrid-hosted-failed-password-hint.png') });
     }
     await context.close();
-    console.log('PASS (e) Hybrid hosted tenant shows SSO primary on top + Email/Password/Passkey below divider');
+    console.log('PASS (e) Hybrid hosted tenant leads with local sign-in above divider, Continue with Hamster below, and shows non-enumerating SSO hint on failed password login');
   }
 
-  // (f) Self-hosted tenant stays unchanged
+  // (f) Self-hosted tenant stays unchanged (and shows no hosted SSO hint on failed password login)
   {
     const { context, page, requests } = await openScenario({
       path: '/',
@@ -316,6 +342,13 @@ try {
     const filled = element => element.className.split(' ').includes('bg-primary');
     assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).evaluate(filled), true);
     assert.equal(await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).evaluate(filled), false);
+
+    await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+    await page.getByLabel('Password', { exact: true }).fill('wrong-password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    const alert = page.getByRole('alert');
+    await alert.filter({ hasText: 'The email or password is incorrect.' }).waitFor();
+    assert.equal(await alert.filter({ hasText: 'Have a Hamster platform account?' }).count(), 0);
     await context.close();
     console.log('PASS (f) Self-hosted tenant remains unchanged');
   }

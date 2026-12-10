@@ -376,14 +376,15 @@ try {
     const { context, page, requests } = await fixture(false, true);
     const hamster = page.getByRole('button', { name: 'Continue with Hamster', exact: true });
     const order = await page.evaluate(() => [...document.querySelectorAll('section button, section input')].map(element => element.textContent?.trim() || element.getAttribute('name')).filter(Boolean));
-    assert.ok(order.indexOf('Continue with Hamster') < order.indexOf('email'));
-    assert.ok(order.indexOf('email') < order.indexOf('Sign in'));
+    assert.deepEqual(order.slice(0, 2), ['email', 'password']);
+    assert.ok(order.indexOf('Sign in') < order.indexOf('Continue with Hamster'));
     await page.getByRole('heading', { name: 'Sign in to Example workspace', exact: true }).waitFor();
     assert.equal(await hamster.count(), 1);
-    // Hybrid hosted puts Hamster SSO primary on top and keeps local sign-in below the divider.
+    // Direct instance sign-in is primary; Hamster stays secondary below the divider.
     const filled = element => element.className.split(' ').includes('bg-primary');
-    assert.equal(await hamster.evaluate(filled), true);
-    assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).evaluate(filled), false);
+    assert.equal(await hamster.evaluate(filled), false);
+    assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).evaluate(filled), true);
+    assert.equal(await page.getByLabel('Email', { exact: true }).evaluate(element => element === document.activeElement), true);
     if (process.env.STUDIO_SIGNIN_SCREENSHOT_DIR) {
       await page.screenshot({ path: `${process.env.STUDIO_SIGNIN_SCREENSHOT_DIR}/signin-hosted.png` });
       await page.setViewportSize({ width: 390, height: 844 });
@@ -393,7 +394,9 @@ try {
     await page.getByLabel('Email', { exact: true }).fill('person@example.test');
     await page.getByLabel('Password', { exact: true }).fill('wrong-password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await page.getByRole('alert').filter({ hasText: 'The email or password is incorrect.' }).waitFor();
+    const alert = page.getByRole('alert');
+    await alert.filter({ hasText: 'The email or password is incorrect.' }).waitFor();
+    await alert.filter({ hasText: 'Have a Hamster platform account? Use Continue with Hamster below.' }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).count(), 1);
     assert.equal(requests.some(request => request.path === '/auth/passkeys/begin'), false);
     await context.close();
