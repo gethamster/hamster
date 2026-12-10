@@ -37,14 +37,10 @@ impl Owner {
     }
 
     /// The size a move to Docker keeps: the source's, where Docker sandboxes step up
-    /// too; otherwise the Standard base, which on a standalone host is the whole
-    /// operator VM profile.
+    /// too and the host still declares it; otherwise the Standard base, which on a
+    /// standalone host is the whole operator VM profile.
     pub(in crate::sandbox_owner) fn docker_size(&self, source: &Authority) -> Size {
-        if self.config.step_up_runtimes.contains(&Runtime::Docker) {
-            source.size
-        } else {
-            Size::Standard
-        }
+        self.placed_size(Runtime::Docker, source.size)
     }
 
     /// A capability signal is a request, never permission to change policy or identity.
