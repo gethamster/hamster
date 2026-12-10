@@ -46,6 +46,7 @@
     "test:markdown-spacing": "node tests/markdown-spacing.browser.mjs",
     "test:releases-workspace": "node tests/releases-workspace.browser.mjs",
     "test:provider-signin": "node tests/provider-signin.browser.mjs",
+    "test:hosted-signin": "node tests/hosted-signin.browser.mjs",
     "test:thread-list": "node tests/thread-list.browser.mjs",
     "test:send-for-review-dialog": "node tests/send-for-review-dialog.browser.mjs",
     "test:thread-list-paging": "node tests/thread-list-paging.browser.mjs",

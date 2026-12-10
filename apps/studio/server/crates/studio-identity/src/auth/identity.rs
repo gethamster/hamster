@@ -107,6 +107,20 @@ pub const PRIVATE_PASSWORD_INVITATIONS_DISABLED: &str = concat!(
     " cannot create a new account. Invite the email address of an existing account, or enable local authentication."
 );
 
+pub const HOSTED_PASSWORD_INVITATIONS_DISABLED: &str = concat!(
+    "Local password sign-in is disabled on this hosted instance, so ",
+    studio_core::product_name!(),
+    " cannot create a new account here. Invite teammates from tryhamster.dev, or invite the email address of an existing account."
+);
+
+pub fn password_invitations_disabled_message(hosted: bool) -> &'static str {
+    if hosted {
+        HOSTED_PASSWORD_INVITATIONS_DISABLED
+    } else {
+        PRIVATE_PASSWORD_INVITATIONS_DISABLED
+    }
+}
+
 fn local_authentication_allowed(policy: &Value) -> bool {
     policy["allowLocalAuthentication"]
         .as_bool()
@@ -423,7 +437,7 @@ fn identity_failure(kind: IdentityRequestKind, status: u16, bytes: &[u8]) -> App
         (Kind::ExternalCreation, 400 | 409) if names_existing_account(bytes) => {
             AppError::Conflict("Sign in to your existing account to connect this provider.".into())
         }
-        (Kind::PasswordLogin, 400 | 403 | 404) => {
+        (Kind::PasswordLogin, 400 | 403 | 404 | 409 | 412) => {
             AppError::Invalid("The email or password is incorrect.".into())
         }
         (Kind::PasswordLogin, _) => AppError::Unavailable(SIGN_IN_TRY_AGAIN.into()),
@@ -4298,5 +4312,41 @@ mod active_role_cache_tests {
             Ok(())
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod password_login_and_invite_copy_tests {
+    use super::*;
+
+    #[test]
+    fn password_login_412_no_password_set_maps_to_generic_invalid_credentials() {
+        let body = br#"{"code":9,"message":"User has not set a password (COMMAND-3nJ4t)","details":[{"id":"COMMAND-3nJ4t"}]}"#;
+        for status in [400, 403, 404, 409, 412] {
+            let err = identity_failure(IdentityRequestKind::PasswordLogin, status, body);
+            match err {
+                AppError::Invalid(message) => {
+                    assert_eq!(message, "The email or password is incorrect.");
+                    assert!(!message.to_lowercase().contains("hamster"));
+                    assert!(!message.to_lowercase().contains("oidc"));
+                }
+                other => panic!("expected AppError::Invalid for status {status}, got {other:?}"),
+            }
+        }
+        assert!(matches!(
+            identity_failure(IdentityRequestKind::PasswordLogin, 503, b""),
+            AppError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn hosted_invite_copy_directs_to_tryhamster_without_local_auth_toggle() {
+        let hosted = password_invitations_disabled_message(true);
+        assert!(hosted.contains("tryhamster.dev"));
+        assert!(hosted.contains("existing account"));
+        assert!(!hosted.contains("enable local authentication"));
+
+        let local = password_invitations_disabled_message(false);
+        assert_eq!(local, PRIVATE_PASSWORD_INVITATIONS_DISABLED);
     }
 }
