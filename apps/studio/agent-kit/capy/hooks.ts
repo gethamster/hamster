@@ -6,6 +6,8 @@ import { definePlugin } from "@capy/plugin-sdk";
 const HOOKS_PY = "{{HOOKS_PY}}";
 const POST_TRIGGER =
   /git\s+(?:commit|push)\b|\.(?:png|jpe?g|webp|gif|mp4|webm|mov)\b|threads\/|thread[:=]|knowledge\/|discovery/i;
+const MEDIA_EXT = /\.(?:png|jpe?g|webp|gif|mp4|webm|mov)$/i;
+const MCP_WRITE_TOOL = /(?:^|__|[./:])(?:create|update|message)$/;
 
 function idleMarkerDue(repoDir: string): boolean {
   const raw = process.env.HAMSTER_OSS_IDLE_MINUTES || process.env.SUPABUILD_IDLE_MINUTES || "30";
@@ -106,15 +108,26 @@ export default definePlugin({
     afterTool: [
       {
         id: "hamster-oss-post-tool",
-        description: "Nudge for thread progress comments and media after commits, pushes, or idle periods",
-        match: ["bash"],
+        description: "Nudge for thread progress comments and media after commits, pushes, writes, MCP calls, or idle periods",
         timeoutSeconds: 15,
         async run(event, ctx) {
-          const command =
-            event.tool === "bash" && typeof event.input?.command === "string"
-              ? event.input.command
-              : "";
-          if (!POST_TRIGGER.test(command) && !idleMarkerDue(ctx.repoDir)) {
+          const tool = typeof event.tool === "string" ? event.tool : "";
+          const input = (event.input && typeof event.input === "object"
+            ? event.input
+            : {}) as Record<string, unknown>;
+          let shouldRun = false;
+          if (tool === "bash") {
+            const command = typeof input.command === "string" ? input.command : "";
+            shouldRun = POST_TRIGGER.test(command) || idleMarkerDue(ctx.repoDir);
+          } else if (tool === "write") {
+            const filePath = typeof input.filePath === "string" ? input.filePath : "";
+            shouldRun = MEDIA_EXT.test(filePath) || idleMarkerDue(ctx.repoDir);
+          } else if (MCP_WRITE_TOOL.test(tool)) {
+            shouldRun = true;
+          } else {
+            shouldRun = idleMarkerDue(ctx.repoDir);
+          }
+          if (!shouldRun) {
             return;
           }
           const out = await runHook(ctx, "post", {

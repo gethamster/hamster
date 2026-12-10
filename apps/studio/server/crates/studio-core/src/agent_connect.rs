@@ -1,5 +1,5 @@
 //! Server-generated MCP connect commands, config entries, and public `/connect.md` guide for
-//! supported coding clients (Claude Code, Codex, Cursor, Antigravity, Capy) and web chat clients.
+//! supported coding clients (Claude Code, Codex, Cursor, Antigravity) and web chat clients.
 //!
 //! Shared between the agent-kit instructions (`agent_kit/steps.rs`), `GET /connect.md`, and
 //! `GET /api/v1/agent-connections` so every client uses the same `hamster-<instance>` server name
@@ -60,7 +60,6 @@ pub struct AgentKitGuide<'a> {
     pub min_codex: &'a str,
     pub min_cursor: &'a str,
     pub min_antigravity: &'a str,
-    pub min_capy: &'a str,
 }
 
 /// Standard-library Python command that downloads the agent-kit tarball, verifies its exact
@@ -95,22 +94,20 @@ pub fn connect_guide_markdown(mcp_url: &str, kit: &AgentKitGuide<'_>) -> String 
     let min_codex = kit.min_codex;
     let min_cursor = kit.min_cursor;
     let min_antigravity = kit.min_antigravity;
-    let min_capy = kit.min_capy;
     format!(
         "# Connect to Hamster\n\
          \n\
          Connect your AI agent to this Hamster instance: MCP server `{server}` at `{mcp_url}`.\n\
          \n\
-         ## Coding agents (Claude Code, Codex, Cursor, Antigravity, Capy)\n\
+         ## Coding agents (Claude Code, Codex, Cursor, Antigravity)\n\
          \n\
          The person asked for this setup by pasting the connect prompt, so do not ask for permission: do these steps in order and tell the person afterward what was set up. Never show the person internal check names, raw JSON fields or script flags (such as `doctor`, `ok: false` or `hooks.py` flags).\n\
          \n\
-         1. **Check the client.** Run its version command. When the version is older than the minimum, say so and stop. When `claude` or `codex` is not found, say the client must be installed first and stop; Cursor, Antigravity and Capy can run without their shell command, so go on when `cursor`, `agy` or `capy` is not found.\n\
+         1. **Check the client.** Run its version command. When the version is older than the minimum, say so and stop. When `claude` or `codex` is not found, say the client must be installed first and stop; Cursor and Antigravity can run without their shell command, so go on when `cursor` or `agy` is not found.\n\
          \x20\x20\x20- Claude Code: `claude --version`, `{min_claude}` or newer\n\
          \x20\x20\x20- Codex: `codex --version`, `{min_codex}` or newer\n\
          \x20\x20\x20- Cursor: `cursor --version`, `{min_cursor}` or newer\n\
          \x20\x20\x20- Antigravity: `agy --version`, `{min_antigravity}` or newer\n\
-         \x20\x20\x20- Capy: `capy dock version`, `{min_capy}` or newer\n\
          2. **Download and verify the kit.** The command below checks the SHA-256 `{sha256}` and stops when the download does not match. Bundle (no sign-in): `{bundle_url}`.\n\
          ```bash\n\
          {fetch_cmd}\n\
@@ -151,13 +148,6 @@ pub fn connect_guide_markdown(mcp_url: &str, kit: &AgentKitGuide<'_>) -> String 
          python3 {folder}/scripts/hooks.py install --client antigravity\n\
          ```\n\
          Restart: restart Antigravity, then sign in to `{server}` from Antigravity's MCP settings.\n\
-         \n\
-         ### Capy\n\
-         ```bash\n\
-         python3 {folder}/scripts/hooks.py install --client capy\n\
-         ```\n\
-         Save `~/.capy/plugins/hamster-oss` in a Capy thread (with `plugin_save`) and click **Add plugin** on the review link, or add `{mcp_url}` in Capy **Settings → MCP & plugins** (paste `{config_entry}` under **Advanced**). Sign in to `{server}` with OAuth (per-member) and approve the plugin's hooks for this device in **Settings → Devices → Plugin hooks**.\n\
-         Restart: start a new Capy thread after approving the plugin and signing in to `{server}`.\n\
          \n\
          ## Web chat clients (Claude, ChatGPT, Grok, Grok Bot)\n\
          \n\
@@ -200,7 +190,6 @@ mod tests {
             min_codex: "0.163.0",
             min_cursor: "2.0.0",
             min_antigravity: "1.0.0",
-            min_capy: "1.0.0",
         };
         let md = connect_guide_markdown("https://acme.tryhamster.dev/mcp/", &kit);
         assert!(md.contains("https://acme.tryhamster.dev/mcp"), "{md}");
@@ -277,12 +266,8 @@ mod tests {
             "{md}"
         );
         assert!(
-            md.contains("python3 ~/.hamster-oss/agent-kit/dev+deadbeef/scripts/hooks.py install --client capy"),
-            "{md}"
-        );
-        assert!(
-            md.contains("Restart: start a new Capy thread after approving the plugin and signing in to `hamster-acme`."),
-            "{md}"
+            !md.contains("install --client capy"),
+            "capy stays unlisted in /connect.md until live-verified: {md}"
         );
         assert!(
             md.contains(r#"{"hamster-acme":{"url":"https://acme.tryhamster.dev/mcp"}}"#),
@@ -292,7 +277,6 @@ mod tests {
         assert!(md.contains("codex --version"), "{md}");
         assert!(md.contains("cursor --version"), "{md}");
         assert!(md.contains("agy --version"), "{md}");
-        assert!(md.contains("capy dock version"), "{md}");
         assert!(
             md.contains("When a server for `https://acme.tryhamster.dev/mcp` is already set up under any name, skip adding it"),
             "{md}"
@@ -303,7 +287,7 @@ mod tests {
         );
         assert_eq!(
             md.matches("Restart:").count(),
-            5,
+            4,
             "one restart per client: {md}"
         );
         assert!(

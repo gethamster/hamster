@@ -1653,6 +1653,8 @@ class KitTest(Base):
         self.assertIn(str(hooks.kit_home(self.home) / "current" / "scripts" / "hooks.py"), hooks_ts)
         for event_name in ("sessionStart", "userPrompt", "beforeTool", "afterTool", "stop"):
             self.assertIn(f"{event_name}:", hooks_ts)
+        self.assertNotIn('match: ["bash"]', hooks_ts)
+        self.assertIn("MCP_WRITE_TOOL", hooks_ts)
 
         # Idempotent re-install / update
         again = self.kit_command(kit_dir, "install", "--client", "capy")
@@ -1675,6 +1677,20 @@ class KitTest(Base):
         self.assertFalse(plugin.exists())
         self.assertEqual(git_credential.configured("https://foundry.tryhamster.dev"), [])
         self.assertIsNone(hooks.find_instance("capy", self.repo, self.home, URL))
+
+    def test_capy_uninstall_removes_symlinked_plugin_dir(self):
+        _, kit_dir = self.build()
+        target = self.home / "external-capy-plugin"
+        target.mkdir(parents=True)
+        (target / "keep.txt").write_text("do not delete target\n")
+        plugin = self.home / ".capy" / "plugins" / "hamster-oss"
+        plugin.parent.mkdir(parents=True, exist_ok=True)
+        plugin.symlink_to(target)
+        removed = self.kit_command(kit_dir, "uninstall", "--client", "capy")
+        self.assertTrue(removed["uninstalled"], removed)
+        self.assertFalse(plugin.is_symlink())
+        self.assertFalse(plugin.exists())
+        self.assertTrue((target / "keep.txt").is_file())
 
     def test_an_update_keeps_the_version_before_and_removes_older_ones(self):
         base = hooks.kit_home(self.home)

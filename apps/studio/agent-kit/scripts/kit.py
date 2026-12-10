@@ -246,10 +246,10 @@ def _capy_install(active, home):
 
 def _capy_uninstall(home):
     plugin = _capy_plugin(home)
-    if plugin.is_dir():
-        shutil.rmtree(plugin)
-    elif plugin.is_symlink() or plugin.is_file():
+    if plugin.is_symlink() or plugin.is_file():
         plugin.unlink()
+    elif plugin.is_dir():
+        shutil.rmtree(plugin)
     return {"plugin": "removed", "path": str(plugin)}
 
 

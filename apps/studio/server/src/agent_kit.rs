@@ -320,7 +320,6 @@ fn connect_guide_response(kit: &Kit) -> Response {
         min_codex: min["codex"].as_str().unwrap_or("0.163.0"),
         min_cursor: min["cursor"].as_str().unwrap_or("2.0.0"),
         min_antigravity: min["antigravity"].as_str().unwrap_or("1.0.0"),
-        min_capy: min["capy"].as_str().unwrap_or("1.0.0"),
     };
     let body =
         studio_core::agent_connect::connect_guide_markdown(&kit.instance.mcp_url, &guide_kit);

@@ -462,7 +462,7 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
     assert!(body.contains(&expected_kit.version), "{body}");
     assert!(body.contains(&expected_kit.bundle_url()), "{body}");
     assert!(body.contains(&expected_kit.sha256), "{body}");
-    for client_flag in ["claude", "codex", "cursor", "antigravity", "capy"] {
+    for client_flag in ["claude", "codex", "cursor", "antigravity"] {
         assert!(
             body.contains(&format!(
                 "python3 ~/.hamster-oss/agent-kit/{}/scripts/hooks.py install --client {client_flag}",
@@ -471,6 +471,10 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
             "missing install command for {client_flag}: {body}"
         );
     }
+    assert!(
+        !body.contains("install --client capy"),
+        "capy stays unlisted in /connect.md until live-verified: {body}"
+    );
     assert!(body.contains("Claude, ChatGPT, Grok, Grok Bot"), "{body}");
     assert!(body.contains("agent-kit?client=grok-bot"), "{body}");
     assert!(
