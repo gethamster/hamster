@@ -392,48 +392,81 @@ pub(super) async fn prepare(
         .bind(authority.project_id)
         .fetch_all(&state.pool)
         .await?;
-    let mut open_questions = Vec::new();
+    let mut matched_questions = Vec::new();
+    let mut candidate_threads = BTreeSet::new();
     for row in questions {
-        let thread: Uuid = row.get("thread_id");
-        if state
-            .authz
-            .check(authority.actor_id, authority.org_id, thread, "read")
-            .await
-            .is_err()
-        {
-            continue;
-        }
         let question: String = row.get("question");
         let title: String = row.get("title");
         if overlap(&request_terms, &format!("{question} {title}")) > 0 {
-            let shown: String = question.chars().take(QUESTION).collect();
-            open_questions.push(
-                json!({"id":row.get::<Uuid,_>("id"),"threadId":thread,"thread":title,
-                "truncated":shown.len() < question.len(),"question":shown}),
-            );
+            let thread: Uuid = row.get("thread_id");
+            candidate_threads.insert(thread);
+            matched_questions.push((row.get::<Uuid, _>("id"), thread, title, question));
         }
     }
     let work = sqlx::query(&format!("SELECT t.id,t.title,t.brief,w.state,w.scope_binding FROM team_work w JOIN workspace_threads t ON t.id=w.thread_id WHERE w.project_id=$1 AND w.state NOT IN {} ORDER BY w.updated_at DESC LIMIT 100", crate::team_work::ENDED))
         .bind(authority.project_id)
         .fetch_all(&state.pool)
         .await?;
-    let mut related: Vec<(usize, Value)> = Vec::new();
+    let mut matched_work = Vec::new();
     for row in work {
-        let thread: Uuid = row.get("id");
-        if state
-            .authz
-            .check(authority.actor_id, authority.org_id, thread, "read")
-            .await
-            .is_err()
-        {
-            continue;
-        }
         let title: String = row.get("title");
         let brief: String = row.get("brief");
         let score = overlap(&request_terms, &format!("{title} {brief}"));
         if score >= 2 {
-            related.push((score, json!({"threadId":thread,"title":title,"state":row.get::<String,_>("state"),"scopeBinding":row.get::<Option<Value>,_>("scope_binding")})));
+            let thread: Uuid = row.get("id");
+            candidate_threads.insert(thread);
+            matched_work.push((
+                score,
+                thread,
+                title,
+                row.get::<String, _>("state"),
+                row.get::<Option<Value>, _>("scope_binding"),
+            ));
         }
+    }
+    let visible: BTreeSet<Uuid> = if candidate_threads.is_empty() {
+        BTreeSet::new()
+    } else {
+        state
+            .authz
+            .filter_visible(
+                authority.actor_id,
+                authority.org_id,
+                candidate_threads.into_iter().collect(),
+                "read",
+            )
+            .await?
+            .into_iter()
+            .collect()
+    };
+    let mut open_questions = Vec::new();
+    for (id, thread, title, question) in matched_questions {
+        if !visible.contains(&thread) {
+            continue;
+        }
+        let shown: String = question.chars().take(QUESTION).collect();
+        open_questions.push(json!({
+            "id": id,
+            "threadId": thread,
+            "thread": title,
+            "truncated": shown.len() < question.len(),
+            "question": shown,
+        }));
+    }
+    let mut related: Vec<(usize, Value)> = Vec::new();
+    for (score, thread, title, work_state, scope_binding) in matched_work {
+        if !visible.contains(&thread) {
+            continue;
+        }
+        related.push((
+            score,
+            json!({
+                "threadId": thread,
+                "title": title,
+                "state": work_state,
+                "scopeBinding": scope_binding,
+            }),
+        ));
     }
     related.sort_by_key(|r| std::cmp::Reverse(r.0));
     let related: Vec<Value> = related.into_iter().take(WORK).map(|r| r.1).collect();
@@ -667,5 +700,243 @@ mod tests {
         // A proposed or historical document never does.
         assert!(!seeds_by_relevance("feature", "proposed"));
         assert!(!seeds_by_relevance("feature", "historical"));
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_wave1c_context_and_overlap_two_viewer_private_thread_isolation()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("wave1c_context_overlap", |pool| async move {
+            let _identity = crate::identity_fixture::Fixture::start().await?;
+            let state = crate::workspace::join_smoke::state(pool.clone()).await?;
+            let (alice, bob, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Alice'),($2,'Bob')")
+                .bind(alice)
+                .bind(bob)
+                .execute(&mut *tx)
+                .await?;
+            let org = state.authz.bootstrap_org_in_tx(&mut tx, alice).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(org)
+                .bind(bob)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
+                .bind(Uuid::new_v4())
+                .bind(org)
+                .bind(bob)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Core','core')")
+                .bind(project)
+                .bind(org)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(alice)
+                .execute(&mut *tx)
+                .await?;
+
+            let alice_grant_id = Uuid::new_v4();
+            let bob_grant_id = Uuid::new_v4();
+            for (gid, uid) in [(alice_grant_id, alice), (bob_grant_id, bob)] {
+                sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'test','Test',$5,now()+interval '1 day')")
+                    .bind(gid)
+                    .bind(uid)
+                    .bind(org)
+                    .bind(project)
+                    .bind(gid.to_string())
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            let grant_id = alice_grant_id;
+
+            // Create one public thread and one private thread owned by Alice, both matching keywords.
+            let public_thread = Uuid::new_v4();
+            let private_thread = Uuid::new_v4();
+            for (tid, private, title) in [
+                (public_thread, false, "Billing invoice webhook retry queue"),
+                (private_thread, true, "Billing invoice secret private audit"),
+            ] {
+                let conv_id = Uuid::new_v4();
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+                    .bind(conv_id)
+                    .bind(org)
+                    .bind(project)
+                    .bind(alice)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,$5,'system-agent')")
+                    .bind(conv_id)
+                    .bind(org)
+                    .bind(project)
+                    .bind(alice)
+                    .bind(format!("wave1c-ctx-conv-{tid}"))
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',$4,$5)")
+                    .bind(tid)
+                    .bind(org)
+                    .bind(project)
+                    .bind(private)
+                    .bind(alice)
+                    .execute(&mut *tx)
+                    .await?;
+                state.authz.grant_owner_in_tx(&mut tx, org, tid, alice).await?;
+                sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,$2)")
+                    .bind(tid)
+                    .bind(title)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner')")
+                    .bind(tid)
+                    .bind(alice)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,'sha','running',now())")
+                    .bind(tid)
+                    .bind(org)
+                    .bind(project)
+                    .bind(conv_id)
+                    .bind(alice)
+                    .bind(grant_id)
+                    .bind(format!("start-{tid}"))
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer) VALUES($1,$2,$3,$4,$5,true)")
+                    .bind(Uuid::new_v4())
+                    .bind(tid)
+                    .bind(format!("q-{tid}"))
+                    .bind(format!("Should {title} use idempotency keys?"))
+                    .bind(alice)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+
+            // Seed one published knowledge revision in memory so context::prepare runs.
+            let storage = Storage::in_memory("wave1c-context");
+            let doc_id = Uuid::new_v4();
+            let rev_id = Uuid::new_v4();
+            let doc_body = "---\ntype: document\ntitle: Billing overview\n---\nBilling invoice notes.\n";
+            let doc_ref = storage.seed_in_memory("docs/billing.md", doc_body.as_bytes().to_vec());
+            let manifest = json!({
+                "schema_version": 1,
+                "project_id": project,
+                "revision": rev_id,
+                "parent_revision": null,
+                "files": [{"id": doc_id, "path": "docs/billing.md", "object": doc_ref}]
+            });
+            let manifest_ref = storage.seed_in_memory("manifest.json", serde_json::to_vec(&manifest)?);
+            sqlx::query("INSERT INTO knowledge_file_publications(project_id,revision,actor_id,operation_id,request_sha256,manifest_ref,created_at) VALUES($1,$2,$3,'seed-1','sha',$4,now())")
+                .bind(project)
+                .bind(rev_id)
+                .bind(alice)
+                .bind(json!(manifest_ref))
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO knowledge_file_heads(project_id,revision) VALUES($1,$2)")
+                .bind(project)
+                .bind(rev_id)
+                .execute(&pool)
+                .await?;
+
+            let alice_grant = crate::agent_access::Grant {
+                id: alice_grant_id,
+                actor_id: alice,
+                org_id: org,
+                project_id: project,
+                client_id: "test".into(),
+            };
+            let bob_grant = crate::agent_access::Grant {
+                id: bob_grant_id,
+                actor_id: bob,
+                org_id: org,
+                project_id: project,
+                client_id: "test".into(),
+            };
+            let alice_auth = Authority::from(&alice_grant);
+            let bob_auth = Authority::from(&bob_grant);
+            let req = json!({"request": "Billing invoice webhook retry audit"});
+
+            // Alice sees both threads; Bob sees ONLY the public thread!
+            let alice_pkg = prepare(&state, &alice_auth, &req, &storage).await?;
+            let alice_q_threads: Vec<&str> = alice_pkg["openQuestions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|q| q["threadId"].as_str())
+                .collect();
+            let alice_w_threads: Vec<&str> = alice_pkg["relatedWork"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|w| w["threadId"].as_str())
+                .collect();
+            assert!(alice_q_threads.contains(&public_thread.to_string().as_str()));
+            assert!(alice_q_threads.contains(&private_thread.to_string().as_str()));
+            assert!(alice_w_threads.contains(&public_thread.to_string().as_str()));
+            assert!(alice_w_threads.contains(&private_thread.to_string().as_str()));
+
+            let bob_pkg = prepare(&state, &bob_auth, &req, &storage).await?;
+            let bob_q_threads: Vec<&str> = bob_pkg["openQuestions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|q| q["threadId"].as_str())
+                .collect();
+            let bob_w_threads: Vec<&str> = bob_pkg["relatedWork"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|w| w["threadId"].as_str())
+                .collect();
+            assert!(bob_q_threads.contains(&public_thread.to_string().as_str()));
+            assert!(!bob_q_threads.contains(&private_thread.to_string().as_str()));
+            assert!(bob_w_threads.contains(&public_thread.to_string().as_str()));
+            assert!(!bob_w_threads.contains(&private_thread.to_string().as_str()));
+
+            // Batched overlap::check never leaks Alice's private thread to Bob.
+            let bob_overlap = crate::workspace::overlap::check(
+                &state,
+                bob,
+                org,
+                project,
+                "Billing invoice secret private audit",
+                None,
+            )
+            .await
+            .json();
+            assert!(
+                !bob_overlap.to_string().contains(&private_thread.to_string()),
+                "private thread leaked in overlap: {bob_overlap}"
+            );
+
+            // knowledge.context validates request before launching context::prepare / overlap.
+            let empty_err = super::super::execute_with_storage(
+                &state,
+                &alice_grant,
+                "knowledge.context",
+                &json!({"request": "   "}),
+                &storage,
+            )
+            .await;
+            assert!(matches!(empty_err, Err(AppError::Invalid(_))), "{empty_err:?}");
+            let huge = "a".repeat(8001);
+            let huge_err = super::super::execute_with_storage(
+                &state,
+                &alice_grant,
+                "knowledge.context",
+                &json!({"request": huge}),
+                &storage,
+            )
+            .await;
+            assert!(matches!(huge_err, Err(AppError::Invalid(_))), "{huge_err:?}");
+            Ok(())
+        })
+        .await
     }
 }

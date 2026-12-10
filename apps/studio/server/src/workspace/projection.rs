@@ -789,7 +789,6 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
             crate::team_work::add_source_changes(state, actor, org, project, id, &mut team_work)
                 .await;
         }
-        crate::team_work::add_spend(state, id, &mut team_work).await;
         Ok::<_, AppError>(team_work)
     });
     let project_extras_fut = Box::pin(async {

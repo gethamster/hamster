@@ -14,6 +14,8 @@ import {
   chiefConversationsKey,
   chiefConversationSnapshotKey,
   chiefEndedQuestionsKey,
+  knowledgeSearchKey,
+  intelligencePresentationKey,
 } from "./workspace-query-keys.mjs";
 
 test("queryScope always encodes [orgId, projectId, userId] in order", () => {
@@ -38,6 +40,8 @@ test("all query keys strictly isolate by orgId, projectId, and userId", () => {
     (o, p, u) => chiefConversationsKey(o, p, u),
     (o, p, u) => chiefConversationSnapshotKey(o, p, u, "conv-1"),
     (o, p, u) => chiefEndedQuestionsKey(o, p, u, "conv-1"),
+    (o, p, u) => knowledgeSearchKey(o, p, u, "deploy"),
+    (o, p, u) => intelligencePresentationKey(o, p, u, "conv-1"),
   ];
 
   for (const makeKey of factories) {
@@ -88,4 +92,23 @@ test("settingsQueryKey for models isolates by userId and connectionId and shares
   for (const key of [settingsA, agentsA, catalogConn1]) {
     assert.deepEqual(key.slice(0, prefixA.length), prefixA, "all models keys must share the user-scoped models prefix");
   }
+});
+
+test("knowledgeSearchKey and intelligencePresentationKey isolate by query and conversationId", () => {
+  assert.deepEqual(
+    knowledgeSearchKey("org-1", "proj-1", "user-1", ""),
+    ["knowledge", "search", "org-1", "proj-1", "user-1", ""],
+  );
+  assert.notDeepEqual(
+    knowledgeSearchKey("org-1", "proj-1", "user-1", "alpha"),
+    knowledgeSearchKey("org-1", "proj-1", "user-1", "beta"),
+  );
+  assert.deepEqual(
+    intelligencePresentationKey("org-1", "proj-1", "user-1", "conv-1"),
+    ["intelligence", "presentation", "org-1", "proj-1", "user-1", "conv-1"],
+  );
+  assert.notDeepEqual(
+    intelligencePresentationKey("org-1", "proj-1", "user-1", "conv-1"),
+    intelligencePresentationKey("org-1", "proj-1", "user-1", "conv-2"),
+  );
 });

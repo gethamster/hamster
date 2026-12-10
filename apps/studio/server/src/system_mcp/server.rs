@@ -587,6 +587,90 @@ impl SystemMcp {
 
     /// One path tool call in the grant's project: its route, then its Studio operation, as a
     /// tool result.
+    async fn read_ontology(&self, access: &Access) -> Result<Value, ErrorData> {
+        // The ontology names no document types; the team's own come from what it has
+        // published, read under the same grant. A failed read leaves the contract
+        // intact and says the types couldn't be read.
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let list_args = serde_json::json!({"limit": tools::TYPE_SAMPLE});
+        let (listed, help, pending, expires_at, web_only_and_declined, source) = tokio::join!(
+            external_agents::perform(
+                &self.state,
+                guard,
+                &access.grant,
+                "knowledge.list",
+                &list_args,
+            ),
+            crate::system_mcp::events::settings::help(&self.state, &access.grant),
+            crate::team_messages::pending(&self.state.pool, &access.grant),
+            agent_access::expires_at(&self.state, access.grant.id),
+            async {
+                if is_web_only_client(&self.state, &access.grant).await {
+                    None
+                } else {
+                    Some(agent_access::agent_kit_declined(&self.state, access.grant.id).await)
+                }
+            },
+            source::readiness(&self.state, &access.grant),
+        );
+        if let Err(error) = &listed {
+            tracing::warn!(?error, "System MCP read / could not list knowledge types");
+        }
+        let mut result = tools::ontology(listed.as_ref().ok(), self.managed());
+        let help = match help {
+            Ok(help) => help,
+            Err(error) => {
+                tracing::warn!(?error, "System MCP read / could not read event help");
+                return Err(unavailable());
+            }
+        };
+        tools::with_message_delivery(&mut result, &help);
+        match pending {
+            Ok(pending) => tools::with_messages(&mut result, &pending),
+            Err(error) => {
+                tracing::warn!(?error, "System MCP read / could not count waiting messages");
+                return Err(unavailable());
+            }
+        }
+        match expires_at {
+            Ok(Some(expires_at)) => {
+                tools::with_connection(&mut result, expires_at, chrono::Utc::now())
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(?error, "System MCP read / could not read sign-in expiry")
+            }
+        }
+        if let Some(declined) = web_only_and_declined {
+            match declined {
+                Ok(false) => {
+                    let kit = crate::agent_kit::kit(&self.state);
+                    tools::with_agent_kit(&mut result, &kit.version, &kit.instance.mcp_url);
+                }
+                Ok(true) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        ?error,
+                        "System MCP read / could not read agent-kit declination"
+                    )
+                }
+            }
+        }
+        tools::with_suggestion(&mut result, &help["suggestion"]);
+        // Setup is written after the message-delivery offer: an agent that follows
+        // setup to its end never came back to an offer written below it. Access is
+        // written before setup, from the same `read source`.
+        if let Err(error) = &source {
+            tracing::warn!(?error, "System MCP read / could not read source readiness")
+        }
+        self.with_access(&mut result, &access.grant, source.as_ref().ok())
+            .await;
+        if let Ok(source) = &source {
+            tools::with_source(&mut result, source);
+        }
+        Ok(result)
+    }
+
     async fn path_in(
         &self,
         verb: tools::Verb,
@@ -609,83 +693,7 @@ impl SystemMcp {
             Err(refused) => refused,
             Ok(tools::Resolved::Whole) => tools::ontology_text(tools::whole(self.managed())),
             Ok(tools::Resolved::Section(text)) => tools::ontology_text(text),
-            Ok(tools::Resolved::Ontology) => {
-                // The ontology names no document types; the team's own come from what it has
-                // published, read under the same grant. A failed read leaves the contract
-                // intact and says the types couldn't be read.
-                let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
-                let listed = external_agents::perform(
-                    &self.state,
-                    guard,
-                    &access.grant,
-                    "knowledge.list",
-                    &serde_json::json!({"limit": tools::TYPE_SAMPLE}),
-                )
-                .await;
-                if let Err(error) = &listed {
-                    tracing::warn!(?error, "System MCP read / could not list knowledge types");
-                }
-                let mut result = tools::ontology(listed.as_ref().ok(), self.managed());
-                let help =
-                    match crate::system_mcp::events::settings::help(&self.state, &access.grant)
-                        .await
-                    {
-                        Ok(help) => help,
-                        Err(error) => {
-                            tracing::warn!(?error, "System MCP read / could not read event help");
-                            return Err(unavailable());
-                        }
-                    };
-                tools::with_message_delivery(&mut result, &help);
-                match crate::team_messages::pending(&self.state.pool, &access.grant).await {
-                    Ok(pending) => tools::with_messages(&mut result, &pending),
-                    Err(error) => {
-                        tracing::warn!(
-                            ?error,
-                            "System MCP read / could not count waiting messages"
-                        );
-                        return Err(unavailable());
-                    }
-                }
-                match agent_access::expires_at(&self.state, access.grant.id).await {
-                    Ok(Some(expires_at)) => {
-                        tools::with_connection(&mut result, expires_at, chrono::Utc::now())
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        tracing::warn!(?error, "System MCP read / could not read sign-in expiry")
-                    }
-                }
-                if !is_web_only_client(&self.state, &access.grant).await {
-                    match agent_access::agent_kit_declined(&self.state, access.grant.id).await {
-                        Ok(false) => {
-                            let kit = crate::agent_kit::kit(&self.state);
-                            tools::with_agent_kit(&mut result, &kit.version, &kit.instance.mcp_url);
-                        }
-                        Ok(true) => {}
-                        Err(error) => {
-                            tracing::warn!(
-                                ?error,
-                                "System MCP read / could not read agent-kit declination"
-                            )
-                        }
-                    }
-                }
-                tools::with_suggestion(&mut result, &help["suggestion"]);
-                // Setup is written after the message-delivery offer: an agent that follows
-                // setup to its end never came back to an offer written below it. Access is
-                // written before setup, from the same `read source`.
-                let source = source::readiness(&self.state, &access.grant).await;
-                if let Err(error) = &source {
-                    tracing::warn!(?error, "System MCP read / could not read source readiness")
-                }
-                self.with_access(&mut result, &access.grant, source.as_ref().ok())
-                    .await;
-                if let Ok(source) = &source {
-                    tools::with_source(&mut result, source);
-                }
-                result
-            }
+            Ok(tools::Resolved::Ontology) => self.read_ontology(access).await?,
             Ok(tools::Resolved::Call(call)) if call.operation() == crate::agent_kit::READ => {
                 tools::outcome(&call, crate::agent_kit::read(&self.state, &call.arguments))
             }
@@ -2366,5 +2374,90 @@ mod tests {
         assert!(is_web_only_host(None, "openai"));
         assert!(is_web_only_host(None, "grok"));
         assert!(!is_web_only_host(None, "other"));
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_wave1c_concurrent_read_root_preserves_sections_and_order()
+    -> anyhow::Result<()> {
+        use uuid::Uuid;
+        studio_db::test_util::isolated("wave1c_mcp_read_root", |pool| async move {
+            let _identity = crate::identity_fixture::Fixture::start().await?;
+            let state = crate::workspace::join_smoke::state(pool.clone()).await?;
+            let (alice, bob, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Alice'),($2,'Bob')")
+                .bind(alice)
+                .bind(bob)
+                .execute(&mut *tx)
+                .await?;
+            let org = state.authz.bootstrap_org_in_tx(&mut tx, alice).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(org)
+                .bind(bob)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
+                .bind(Uuid::new_v4())
+                .bind(org)
+                .bind(bob)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Core','core')")
+                .bind(project)
+                .bind(org)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(alice)
+                .execute(&mut *tx)
+                .await?;
+            let grant_id = Uuid::new_v4();
+            let raw_token = "wave1c_test_token_43_chars_long_00000000000";
+            assert_eq!(raw_token.len(), 43);
+            let token_hash = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(raw_token.as_bytes()));
+            sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'dcr_codex','Codex',$5,now()+interval '2 days')")
+                .bind(grant_id)
+                .bind(alice)
+                .bind(org)
+                .bind(project)
+                .bind(&token_hash)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+
+            let bob_grant = crate::agent_access::Grant {
+                id: Uuid::new_v4(),
+                actor_id: bob,
+                org_id: org,
+                project_id: project,
+                client_id: "dcr_codex".into(),
+            };
+            crate::team_messages::execute(
+                &state,
+                &bob_grant,
+                "messages.send",
+                &serde_json::json!({"operationId":"root-msg-1","memberId":alice,"body":"Ping for root read"}),
+            )
+            .await?;
+
+            let (alice_grant, guard) = agent_access::authenticate_token(&state, raw_token).await?;
+            let access = Access {
+                grant: alice_grant,
+                guard: std::sync::Arc::new(tokio::sync::Mutex::new(Some(guard))),
+            };
+            let mcp = SystemMcp { state };
+            let root = mcp.read_ontology(&access).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            let sc = &root["structuredContent"];
+            assert_eq!(sc["pendingMessages"], serde_json::json!(1), "{root}");
+            assert!(sc.get("messageDelivery").is_some(), "{root}");
+            assert!(sc.get("connection").is_some(), "{root}");
+            assert!(sc.get("agentKit").is_some(), "{root}");
+            assert!(sc.get("source").is_some(), "{root}");
+            Ok(())
+        })
+        .await
     }
 }

@@ -22,9 +22,13 @@ use uuid::Uuid;
 
 const CACHE_TTL: Duration = Duration::from_secs(5);
 const GITHUB_LIST_CACHE_TTL: Duration = Duration::from_secs(30);
+const GITHUB_REPO_PR_LIST_CACHE_TTL: Duration = Duration::from_secs(20);
+const GITHUB_PR_DETAILS_CACHE_TTL: Duration = Duration::from_secs(15);
 const MAX_LIST_ENTRIES: usize = 256;
 const MAX_DETAIL_ENTRIES: usize = 512;
 const MAX_GITHUB_LIST_ENTRIES: usize = 256;
+const MAX_GITHUB_REPO_PR_LIST_ENTRIES: usize = 256;
+const MAX_GITHUB_PR_DETAILS_ENTRIES: usize = 512;
 
 static GLOBAL_EPOCH: AtomicU64 = AtomicU64::new(1);
 static PROJECT_EPOCHS: OnceLock<Mutex<HashMap<Uuid, u64>>> = OnceLock::new();
@@ -477,6 +481,352 @@ where
             }
             let _ = tx.send(Some((changes.clone(), errors.clone())));
             Ok((changes, errors))
+        }
+    }
+}
+
+/// Cache key for a single GitHub repository's raw pull-request list (`GET /pulls?...`).
+///
+/// Safety invariants:
+/// - Installation-scoped raw PR payloads; callers check per-viewer repository reach before
+///   reading or returning changes.
+/// - Validated against `project_epoch(project)` and a short 20 s TTL; never caches errors.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct GithubRepoPrListKey {
+    pub(super) project: Uuid,
+    pub(super) installation_id: i64,
+    pub(super) repository_id: i64,
+    pub(super) base_branch: String,
+}
+
+#[derive(Clone)]
+struct CachedGithubRepoPrListEntry {
+    expires_at: Instant,
+    epoch: u64,
+    rows: Vec<serde_json::Value>,
+}
+
+type GithubRepoPrListStore = Mutex<(
+    HashMap<GithubRepoPrListKey, CachedGithubRepoPrListEntry>,
+    VecDeque<GithubRepoPrListKey>,
+)>;
+type GithubRepoPrListFlightKey = (GithubRepoPrListKey, u64);
+type GithubRepoPrListFlightMap = Mutex<
+    HashMap<GithubRepoPrListFlightKey, watch::Receiver<Option<Vec<serde_json::Value>>>>,
+>;
+
+static GITHUB_REPO_PR_LIST_CACHE: OnceLock<GithubRepoPrListStore> = OnceLock::new();
+static GITHUB_REPO_PR_LIST_FLIGHTS: OnceLock<GithubRepoPrListFlightMap> = OnceLock::new();
+
+fn get_github_repo_pr_list(
+    key: &GithubRepoPrListKey,
+    epoch: u64,
+) -> Option<Vec<serde_json::Value>> {
+    let store = GITHUB_REPO_PR_LIST_CACHE.get_or_init(Default::default);
+    let guard = store.lock().ok()?;
+    let entry = guard.0.get(key)?;
+    (entry.epoch == epoch && entry.expires_at > Instant::now()).then(|| entry.rows.clone())
+}
+
+fn put_github_repo_pr_list(
+    key: GithubRepoPrListKey,
+    epoch: u64,
+    ttl: Duration,
+    rows: Vec<serde_json::Value>,
+) {
+    let store = GITHUB_REPO_PR_LIST_CACHE.get_or_init(Default::default);
+    let Ok(mut guard) = store.lock() else {
+        return;
+    };
+    if !guard.0.contains_key(&key) {
+        while guard.0.len() >= MAX_GITHUB_REPO_PR_LIST_ENTRIES {
+            let Some(oldest) = guard.1.pop_front() else {
+                break;
+            };
+            guard.0.remove(&oldest);
+        }
+        guard.1.push_back(key.clone());
+    }
+    guard.0.insert(
+        key,
+        CachedGithubRepoPrListEntry {
+            expires_at: Instant::now() + ttl,
+            epoch,
+            rows,
+        },
+    );
+}
+
+struct GithubRepoPrListFlightGuard {
+    key: GithubRepoPrListFlightKey,
+}
+
+impl Drop for GithubRepoPrListFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = GITHUB_REPO_PR_LIST_FLIGHTS
+            .get_or_init(Default::default)
+            .lock()
+        {
+            map.remove(&self.key);
+        }
+    }
+}
+
+enum GithubRepoPrListFlightRole {
+    Hit(Vec<serde_json::Value>),
+    Follower(watch::Receiver<Option<Vec<serde_json::Value>>>),
+    Leader(
+        watch::Sender<Option<Vec<serde_json::Value>>>,
+        Box<GithubRepoPrListFlightGuard>,
+    ),
+}
+
+pub(super) async fn get_or_fetch_github_repo_pr_list<F, Fut>(
+    key: GithubRepoPrListKey,
+    epoch: u64,
+    fetch: F,
+) -> AppResult<Vec<serde_json::Value>>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = AppResult<Vec<serde_json::Value>>>,
+{
+    get_or_fetch_github_repo_pr_list_with_ttl(key, epoch, GITHUB_REPO_PR_LIST_CACHE_TTL, fetch)
+        .await
+}
+
+pub(super) async fn get_or_fetch_github_repo_pr_list_with_ttl<F, Fut>(
+    key: GithubRepoPrListKey,
+    epoch: u64,
+    ttl: Duration,
+    fetch: F,
+) -> AppResult<Vec<serde_json::Value>>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = AppResult<Vec<serde_json::Value>>>,
+{
+    if let Some(rows) = get_github_repo_pr_list(&key, epoch) {
+        return Ok(rows);
+    }
+
+    let flight_key = (key.clone(), epoch);
+    let role = {
+        let flights = GITHUB_REPO_PR_LIST_FLIGHTS.get_or_init(Default::default);
+        let mut guard = flights.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rows) = get_github_repo_pr_list(&key, epoch) {
+            GithubRepoPrListFlightRole::Hit(rows)
+        } else if let Some(rx) = guard.get(&flight_key) {
+            GithubRepoPrListFlightRole::Follower(rx.clone())
+        } else {
+            let (tx, rx) = watch::channel(None);
+            guard.insert(flight_key.clone(), rx);
+            GithubRepoPrListFlightRole::Leader(
+                tx,
+                Box::new(GithubRepoPrListFlightGuard { key: flight_key }),
+            )
+        }
+    };
+
+    match role {
+        GithubRepoPrListFlightRole::Hit(rows) => Ok(rows),
+        GithubRepoPrListFlightRole::Follower(mut rx) => {
+            if let Ok(value) = rx.wait_for(|v| v.is_some()).await
+                && let Some(rows) = value.as_ref()
+            {
+                return Ok(rows.clone());
+            }
+            if let Some(rows) = get_github_repo_pr_list(&key, epoch) {
+                return Ok(rows);
+            }
+            let rows = fetch().await?;
+            if project_epoch(key.project) == epoch {
+                put_github_repo_pr_list(key, epoch, ttl, rows.clone());
+            }
+            Ok(rows)
+        }
+        GithubRepoPrListFlightRole::Leader(tx, _guard) => {
+            let rows = fetch().await?;
+            if project_epoch(key.project) == epoch {
+                put_github_repo_pr_list(key, epoch, ttl, rows.clone());
+            }
+            let _ = tx.send(Some(rows.clone()));
+            Ok(rows)
+        }
+    }
+}
+
+/// Cache key for per-PR files and checks attached during thread detail reads.
+///
+/// Safety invariants:
+/// - Keyed on `(project, installation_id, repository_id, number, head_sha, base_sha, base_branch)`
+///   after a live `GET /pulls/{number}`, so any head/base/branch change busts immediately.
+/// - Validated against `project_epoch(project)` and a short 15 s TTL.
+/// - Never caches errors or degraded check-verification failures (`degraded == true`).
+/// - Only used by `thread_repository_changes`; `github::detail` and `approve_claimed` stay live.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct GithubPrDetailsKey {
+    pub(super) project: Uuid,
+    pub(super) installation_id: i64,
+    pub(super) repository_id: i64,
+    pub(super) number: u64,
+    pub(super) head_sha: String,
+    pub(super) base_sha: Option<String>,
+    pub(super) base_branch: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct GithubPrDetails {
+    pub(super) files: Vec<serde_json::Value>,
+    pub(super) checks: Vec<serde_json::Value>,
+    pub(super) blockers: Vec<String>,
+    pub(super) blocks_approval: bool,
+}
+
+#[derive(Clone)]
+struct CachedGithubPrDetailsEntry {
+    expires_at: Instant,
+    epoch: u64,
+    details: GithubPrDetails,
+}
+
+type GithubPrDetailsStore = Mutex<(
+    HashMap<GithubPrDetailsKey, CachedGithubPrDetailsEntry>,
+    VecDeque<GithubPrDetailsKey>,
+)>;
+type GithubPrDetailsFlightKey = (GithubPrDetailsKey, u64);
+type GithubPrDetailsFlightMap =
+    Mutex<HashMap<GithubPrDetailsFlightKey, watch::Receiver<Option<GithubPrDetails>>>>;
+
+static GITHUB_PR_DETAILS_CACHE: OnceLock<GithubPrDetailsStore> = OnceLock::new();
+static GITHUB_PR_DETAILS_FLIGHTS: OnceLock<GithubPrDetailsFlightMap> = OnceLock::new();
+
+fn get_github_pr_details(key: &GithubPrDetailsKey, epoch: u64) -> Option<GithubPrDetails> {
+    let store = GITHUB_PR_DETAILS_CACHE.get_or_init(Default::default);
+    let guard = store.lock().ok()?;
+    let entry = guard.0.get(key)?;
+    (entry.epoch == epoch && entry.expires_at > Instant::now()).then(|| entry.details.clone())
+}
+
+fn put_github_pr_details(
+    key: GithubPrDetailsKey,
+    epoch: u64,
+    ttl: Duration,
+    details: GithubPrDetails,
+) {
+    let store = GITHUB_PR_DETAILS_CACHE.get_or_init(Default::default);
+    let Ok(mut guard) = store.lock() else {
+        return;
+    };
+    if !guard.0.contains_key(&key) {
+        while guard.0.len() >= MAX_GITHUB_PR_DETAILS_ENTRIES {
+            let Some(oldest) = guard.1.pop_front() else {
+                break;
+            };
+            guard.0.remove(&oldest);
+        }
+        guard.1.push_back(key.clone());
+    }
+    guard.0.insert(
+        key,
+        CachedGithubPrDetailsEntry {
+            expires_at: Instant::now() + ttl,
+            epoch,
+            details,
+        },
+    );
+}
+
+struct GithubPrDetailsFlightGuard {
+    key: GithubPrDetailsFlightKey,
+}
+
+impl Drop for GithubPrDetailsFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = GITHUB_PR_DETAILS_FLIGHTS
+            .get_or_init(Default::default)
+            .lock()
+        {
+            map.remove(&self.key);
+        }
+    }
+}
+
+enum GithubPrDetailsFlightRole {
+    Hit(GithubPrDetails),
+    Follower(watch::Receiver<Option<GithubPrDetails>>),
+    Leader(
+        watch::Sender<Option<GithubPrDetails>>,
+        Box<GithubPrDetailsFlightGuard>,
+    ),
+}
+
+pub(super) async fn get_or_fetch_github_pr_details<F, Fut>(
+    key: GithubPrDetailsKey,
+    epoch: u64,
+    fetch: F,
+) -> AppResult<GithubPrDetails>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = AppResult<(GithubPrDetails, bool)>>,
+{
+    get_or_fetch_github_pr_details_with_ttl(key, epoch, GITHUB_PR_DETAILS_CACHE_TTL, fetch).await
+}
+
+pub(super) async fn get_or_fetch_github_pr_details_with_ttl<F, Fut>(
+    key: GithubPrDetailsKey,
+    epoch: u64,
+    ttl: Duration,
+    fetch: F,
+) -> AppResult<GithubPrDetails>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = AppResult<(GithubPrDetails, bool)>>,
+{
+    if let Some(details) = get_github_pr_details(&key, epoch) {
+        return Ok(details);
+    }
+
+    let flight_key = (key.clone(), epoch);
+    let role = {
+        let flights = GITHUB_PR_DETAILS_FLIGHTS.get_or_init(Default::default);
+        let mut guard = flights.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(details) = get_github_pr_details(&key, epoch) {
+            GithubPrDetailsFlightRole::Hit(details)
+        } else if let Some(rx) = guard.get(&flight_key) {
+            GithubPrDetailsFlightRole::Follower(rx.clone())
+        } else {
+            let (tx, rx) = watch::channel(None);
+            guard.insert(flight_key.clone(), rx);
+            GithubPrDetailsFlightRole::Leader(
+                tx,
+                Box::new(GithubPrDetailsFlightGuard { key: flight_key }),
+            )
+        }
+    };
+
+    match role {
+        GithubPrDetailsFlightRole::Hit(details) => Ok(details),
+        GithubPrDetailsFlightRole::Follower(mut rx) => {
+            if let Ok(value) = rx.wait_for(|v| v.is_some()).await
+                && let Some(details) = value.as_ref()
+            {
+                return Ok(details.clone());
+            }
+            if let Some(details) = get_github_pr_details(&key, epoch) {
+                return Ok(details);
+            }
+            let (details, degraded) = fetch().await?;
+            if !degraded && project_epoch(key.project) == epoch {
+                put_github_pr_details(key, epoch, ttl, details.clone());
+            }
+            Ok(details)
+        }
+        GithubPrDetailsFlightRole::Leader(tx, _guard) => {
+            let (details, degraded) = fetch().await?;
+            if !degraded && project_epoch(key.project) == epoch {
+                put_github_pr_details(key, epoch, ttl, details.clone());
+            }
+            let _ = tx.send(Some(details.clone()));
+            Ok(details)
         }
     }
 }
@@ -1200,6 +1550,439 @@ mod tests {
             assert!(
                 project_epoch(project) > epoch_after_pr,
                 "push webhook must invalidate project cache"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn github_repo_pr_list_cache_single_flight_ttl_invalidation_and_no_error_caching() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        let project = Uuid::new_v4();
+        let epoch = project_epoch(project);
+        let key = GithubRepoPrListKey {
+            project,
+            installation_id: 77,
+            repository_id: 9001,
+            base_branch: "main".into(),
+        };
+
+        // 1. Single-flight coalescing: two concurrent misses execute `fetch` only once.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let (k1, k2) = (key.clone(), key.clone());
+        let (c1, c2) = (Arc::clone(&calls), Arc::clone(&calls));
+        let (b1, b2) = (Arc::clone(&barrier), Arc::clone(&barrier));
+        let t1 = tokio::spawn(async move {
+            get_or_fetch_github_repo_pr_list_with_ttl(k1, epoch, Duration::from_millis(80), || {
+                let calls = c1;
+                let barrier = b1;
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    let _ = barrier;
+                    Ok(vec![json!({"number": 11, "title": "PR 11"})])
+                }
+            })
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let t2 = tokio::spawn(async move {
+            get_or_fetch_github_repo_pr_list_with_ttl(k2, epoch, Duration::from_millis(80), || {
+                let calls = c2;
+                let _ = b2;
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![json!({"number": 99, "title": "Should not run"})])
+                }
+            })
+            .await
+        });
+        let r1 = t1.await.unwrap().unwrap();
+        let r2 = t2.await.unwrap().unwrap();
+        assert_eq!(r1, r2);
+        assert_eq!(r1[0]["number"], 11);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "single-flight must coalesce");
+
+        // 2. Warm TTL hit makes 0 extra fetches.
+        let warm = get_or_fetch_github_repo_pr_list_with_ttl(
+            key.clone(),
+            epoch,
+            Duration::from_millis(80),
+            || {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![])
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(warm[0]["number"], 11);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 3. Different base_branch misses cache.
+        let other_branch = GithubRepoPrListKey {
+            base_branch: "release".into(),
+            ..key.clone()
+        };
+        let other = get_or_fetch_github_repo_pr_list_with_ttl(
+            other_branch,
+            epoch,
+            Duration::from_secs(20),
+            || {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![json!({"number": 22})])
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(other[0]["number"], 22);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // 4. TTL expiry forces a fresh fetch.
+        tokio::time::sleep(Duration::from_millis(95)).await;
+        let after_ttl = get_or_fetch_github_repo_pr_list_with_ttl(
+            key.clone(),
+            epoch,
+            Duration::from_secs(20),
+            || {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![json!({"number": 12})])
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(after_ttl[0]["number"], 12);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        // 5. `invalidate_project` bumps epoch and immediately busts the cache.
+        invalidate_project(project);
+        let new_epoch = project_epoch(project);
+        assert!(new_epoch > epoch);
+        let after_inv = get_or_fetch_github_repo_pr_list_with_ttl(
+            key.clone(),
+            new_epoch,
+            Duration::from_secs(20),
+            || {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![json!({"number": 13})])
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(after_inv[0]["number"], 13);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+
+        // 6. Errors are never cached.
+        let err_key = GithubRepoPrListKey {
+            repository_id: 9002,
+            ..key
+        };
+        let err = get_or_fetch_github_repo_pr_list_with_ttl(
+            err_key.clone(),
+            new_epoch,
+            Duration::from_secs(20),
+            || async { Err(crate::error::AppError::Unavailable("transient".into())) },
+        )
+        .await;
+        assert!(err.is_err());
+        let recovered = get_or_fetch_github_repo_pr_list_with_ttl(
+            err_key,
+            new_epoch,
+            Duration::from_secs(20),
+            || async { Ok(vec![json!({"number": 14})]) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(recovered[0]["number"], 14);
+    }
+
+    #[tokio::test]
+    async fn github_pr_details_cache_single_flight_ttl_key_bust_and_never_caches_degraded() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        let project = Uuid::new_v4();
+        let epoch = project_epoch(project);
+        let base_key = GithubPrDetailsKey {
+            project,
+            installation_id: 77,
+            repository_id: 9001,
+            number: 42,
+            head_sha: "a".repeat(40),
+            base_sha: Some("b".repeat(40)),
+            base_branch: "main".into(),
+        };
+        let sample = |file: &str, ok: bool| GithubPrDetails {
+            files: vec![json!({"path": file})],
+            checks: vec![json!({"name": "ci", "state": if ok { "passed" } else { "pending" }})],
+            blockers: if ok {
+                Vec::new()
+            } else {
+                vec!["GitHub checks could not be verified.".into()]
+            },
+            blocks_approval: !ok,
+        };
+
+        // 1. Degraded check failure (`degraded == true`) MUST NOT be cached.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let degraded_res = get_or_fetch_github_pr_details_with_ttl(
+            base_key.clone(),
+            epoch,
+            Duration::from_secs(15),
+            || {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok((sample("a.rs", false), true))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert!(degraded_res.blocks_approval);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Next call retries because degraded result was not cached, then caches healthy result.
+        let healthy = get_or_fetch_github_pr_details_with_ttl(
+            base_key.clone(),
+            epoch,
+            Duration::from_millis(80),
+            || {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok((sample("a.rs", true), false))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!healthy.blocks_approval);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // 2. Warm TTL hit makes 0 extra fetches.
+        let warm = get_or_fetch_github_pr_details_with_ttl(
+            base_key.clone(),
+            epoch,
+            Duration::from_millis(80),
+            || {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok((sample("stale.rs", true), false))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(warm.files[0]["path"], "a.rs");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // 3. Single-flight coalescing on a fresh key.
+        let sf_key = GithubPrDetailsKey {
+            number: 43,
+            ..base_key.clone()
+        };
+        let sf_calls = Arc::new(AtomicUsize::new(0));
+        let (sk1, sk2) = (sf_key.clone(), sf_key.clone());
+        let (sc1, sc2) = (Arc::clone(&sf_calls), Arc::clone(&sf_calls));
+        let t1 = tokio::spawn(async move {
+            get_or_fetch_github_pr_details_with_ttl(sk1, epoch, Duration::from_secs(15), || {
+                let sf_calls = sc1;
+                async move {
+                    sf_calls.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    Ok((sample("sf.rs", true), false))
+                }
+            })
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let t2 = tokio::spawn(async move {
+            get_or_fetch_github_pr_details_with_ttl(sk2, epoch, Duration::from_secs(15), || {
+                let sf_calls = sc2;
+                async move {
+                    sf_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok((sample("wrong.rs", true), false))
+                }
+            })
+            .await
+        });
+        assert_eq!(t1.await.unwrap().unwrap().files[0]["path"], "sf.rs");
+        assert_eq!(t2.await.unwrap().unwrap().files[0]["path"], "sf.rs");
+        assert_eq!(sf_calls.load(Ordering::SeqCst), 1);
+
+        // 4. Changing head_sha, base_sha, or base_branch busts the cache immediately.
+        for (variant, label) in [
+            (
+                GithubPrDetailsKey {
+                    head_sha: "c".repeat(40),
+                    ..base_key.clone()
+                },
+                "head_sha",
+            ),
+            (
+                GithubPrDetailsKey {
+                    base_sha: Some("d".repeat(40)),
+                    ..base_key.clone()
+                },
+                "base_sha",
+            ),
+            (
+                GithubPrDetailsKey {
+                    base_branch: "release".into(),
+                    ..base_key.clone()
+                },
+                "base_branch",
+            ),
+        ] {
+            let before = calls.load(Ordering::SeqCst);
+            let got = get_or_fetch_github_pr_details_with_ttl(
+                variant,
+                epoch,
+                Duration::from_secs(15),
+                || {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Ok((sample(label, true), false))
+                    }
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(got.files[0]["path"], label);
+            assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+        }
+
+        // 5. `invalidate_project` busts the cache immediately.
+        invalidate_project(project);
+        let new_epoch = project_epoch(project);
+        let before = calls.load(Ordering::SeqCst);
+        let after_inv = get_or_fetch_github_pr_details_with_ttl(
+            base_key.clone(),
+            new_epoch,
+            Duration::from_secs(15),
+            || {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok((sample("post-inv.rs", true), false))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(after_inv.files[0]["path"], "post-inv.rs");
+        assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+    async fn postgres_reachable_github_repositories_preserves_order_and_isolates_private_repos()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("reachable_gh_repos_isolation", |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let viewer_a: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+
+            let viewer_b = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,email,name) VALUES($1,'viewer-b-gh@test.local','Viewer B')")
+                .bind(viewer_b)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+                .bind(org)
+                .bind(viewer_b)
+                .execute(&pool)
+                .await?;
+
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Private Isolation','private-isolation')")
+                .bind(project)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(viewer_a)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,55,'acme','Organization',$2)")
+                .bind(org)
+                .bind(viewer_a)
+                .execute(&pool)
+                .await?;
+            for (repo_id, full_name) in [
+                (1001i64, "acme/alpha"),
+                (1002i64, "acme/beta-private"),
+                (1003i64, "acme/gamma"),
+            ] {
+                sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,55,$3,$4,'main',$5)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(repo_id)
+                    .bind(full_name)
+                    .bind(viewer_a)
+                    .execute(&pool)
+                    .await?;
+            }
+
+            // Viewer A reaches all 3 repos; Viewer B reaches only alpha and gamma (not beta-private).
+            set_reach(viewer_a, 1001, crate::github::repositories::Reach::Read);
+            set_reach(viewer_a, 1002, crate::github::repositories::Reach::Read);
+            set_reach(viewer_a, 1003, crate::github::repositories::Reach::Read);
+            set_reach(viewer_b, 1001, crate::github::repositories::Reach::Read);
+            set_reach(viewer_b, 1002, crate::github::repositories::Reach::None);
+            set_reach(viewer_b, 1003, crate::github::repositories::Reach::Read);
+
+            let member_perms = Permissions {
+                read: true,
+                write: false,
+                merge: false,
+                github: false,
+                archived: false,
+            };
+            let repos_a = super::super::reachable_github_repositories(
+                &state,
+                viewer_a,
+                org,
+                project,
+                member_perms,
+            )
+            .await?;
+            let ids_a: Vec<i64> = repos_a.iter().map(|r| r.binder.repository_id).collect();
+            assert_eq!(ids_a, vec![1001, 1002, 1003]);
+
+            let repos_b = super::super::reachable_github_repositories(
+                &state,
+                viewer_b,
+                org,
+                project,
+                member_perms,
+            )
+            .await?;
+            let ids_b: Vec<i64> = repos_b.iter().map(|r| r.binder.repository_id).collect();
+            assert_eq!(
+                ids_b,
+                vec![1001, 1003],
+                "Viewer B must not see private repo 1002 and order must stay deterministic"
             );
             Ok(())
         })

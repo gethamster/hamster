@@ -370,8 +370,8 @@ fn object_root(schema: JsonValue) -> JsonValue {
 /// Admits a root session and registers its Studio transport for this turn's
 /// callbacks, independent of tool definitions. A failure is logged: unadmitted
 /// sessions fail closed in guidance resolution, tool handlers and Studio.
-pub async fn admit_root_turn(auth: &SessionAuthContext, session: &str) {
-    if let Err(error) = admit_root_client(auth, session).await {
+pub async fn admit_root_turn(auth: &SessionAuthContext, session: &str, turn_id: Option<&str>) {
+    if let Err(error) = admit_root_client(auth, session, turn_id).await {
         tracing::warn!(session_id = %session, error = %error, "root admission failed for this turn");
     }
 }
@@ -380,10 +380,11 @@ pub async fn admit_root_turn(auth: &SessionAuthContext, session: &str) {
 pub(crate) async fn admit_root_client(
     auth: &SessionAuthContext,
     session: &str,
+    turn_id: Option<&str>,
 ) -> anyhow::Result<StudioClient> {
     crate::external_native::admit_root(auth, session).await?;
-    let client = StudioClient::from_session(auth, session)?;
-    client.context().await?;
+    let client = StudioClient::from_session(auth, session)?.with_turn(turn_id.map(str::to_owned));
+    client.context_for_turn().await?;
     crate::guidance::register_client(session, client.clone());
     Ok(client)
 }
@@ -418,7 +419,7 @@ pub async fn native_tools(
     session: &str,
     groups: Capabilities,
 ) -> anyhow::Result<DynamicToolResult> {
-    let permitted = permitted_capabilities(auth, session).await?;
+    let permitted = permitted_capabilities(auth, session, None).await?;
     native_tool_definitions(auth, groups, permitted)
 }
 
@@ -453,10 +454,11 @@ pub async fn native_tools_for(
     };
     let key = serde_json::json!({"lookup": "system.permitted-capabilities", "turn": turn});
     let (owned, session) = (auth.clone(), ctx.session.id.clone());
+    let turn_id = ctx.turn.as_ref().map(|turn| turn.id.clone());
     let permitted = ctx
         .memo
         .get_or_init(key, move |_| async move {
-            let permitted = permitted_capabilities(&owned, &session)
+            let permitted = permitted_capabilities(&owned, &session, turn_id.as_deref())
                 .await
                 .map_err(|error| adam::BoxError::from(error.to_string()))?;
             Ok(serde_json::json!(permitted))
@@ -474,13 +476,14 @@ pub async fn native_tools_for(
 async fn permitted_capabilities(
     auth: &SessionAuthContext,
     session: &str,
+    turn_id: Option<&str>,
 ) -> anyhow::Result<Option<Vec<String>>> {
     if !crate::minion::thread_minion() {
         return Ok(None);
     }
     crate::external_native::admit_root(auth, session).await?;
-    let client = StudioClient::from_session(auth, session)?;
-    let context = client.context().await?;
+    let client = StudioClient::from_session(auth, session)?.with_turn(turn_id.map(str::to_owned));
+    let context = client.context_for_turn().await?;
     crate::guidance::register_client(session, client.clone());
     Ok(Some(context.capabilities))
 }
