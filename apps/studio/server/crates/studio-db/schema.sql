@@ -7648,6 +7648,12 @@ CREATE INDEX chat_ambient_messages_open ON public.chat_ambient_messages USING bt
 CREATE INDEX chat_asks_due ON public.chat_asks USING btree (next_check_at) WHERE (state = ANY (ARRAY['working'::text, 'waiting'::text]));
 
 --
+-- Name: chat_asks_open_invocation; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_asks_open_invocation ON public.chat_asks USING btree (invocation_id) WHERE (state = ANY (ARRAY['working'::text, 'waiting'::text]));
+
+--
 -- Name: chat_decision_providers_org; Type: INDEX; Schema: public; Owner: -
 --
 
