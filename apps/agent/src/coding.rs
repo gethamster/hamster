@@ -616,6 +616,11 @@ impl Supervisor {
                     },
                 ]);
                 command.arg("exec");
+                if lesson_hooks_available() {
+                    // Codex runs only hooks it has persisted trust for, and the coding home is
+                    // new each session; the lesson hooks are System's own, written below.
+                    command.arg("--dangerously-bypass-hook-trust");
+                }
                 if resume {
                     command.args([
                         "resume",
@@ -1387,8 +1392,12 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
 /// Installs lightweight local lesson-trigger hooks for Claude Code and Codex inside a delivery
 /// sandbox when `/sandbox/knowledge/lesson-index.json` is present. Purely additive and silent
 /// on failure so older Studios or missing indexes never block a coding session.
+fn lesson_hooks_available() -> bool {
+    Path::new("/sandbox/knowledge/lesson-index.json").exists()
+}
+
 fn install_lesson_hooks(harness: Harness, home: &Path, codex_home: &Path) {
-    if !Path::new("/sandbox/knowledge/lesson-index.json").exists() {
+    if !lesson_hooks_available() {
         return;
     }
     let pre_cmd = "/usr/local/bin/system-agent knowledge match-hook --phase pre";
@@ -1410,6 +1419,11 @@ fn install_lesson_hooks(harness: Harness, home: &Path, codex_home: &Path) {
                             "hooks": [{"type": "command", "command": pre_cmd, "timeout": 5}]
                         }],
                         "PostToolUse": [{
+                            "matcher": "^Bash$",
+                            "hooks": [{"type": "command", "command": post_cmd, "timeout": 5}]
+                        }],
+                        // Claude Code reports a failing command here, not to PostToolUse.
+                        "PostToolUseFailure": [{
                             "matcher": "^Bash$",
                             "hooks": [{"type": "command", "command": post_cmd, "timeout": 5}]
                         }]

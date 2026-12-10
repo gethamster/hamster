@@ -17,6 +17,9 @@ from pathlib import Path
 
 INDEX_FILE = "lesson-index.json"
 STATE_FILE = "lessons-injected.json"
+# Present while a command that triggered a lesson awaits its retry; the shell pre-filter in
+# the PostToolUse hooks checks it so a passing retry still reaches `match_command`.
+PENDING_MARKER = "lessons-pending"
 MAX_PER_TRIGGER = 2
 MAX_CHARS_PER_LESSON = 800
 MAX_SESSION_LESSONS = 8
@@ -64,6 +67,20 @@ def _write_json(path, data):
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(json.dumps(data), encoding="utf-8")
         os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _save_state(root, state):
+    """Saves session state and keeps the pending-recovery marker in step with it."""
+    folder = _work_dir(root)
+    _write_json(folder / STATE_FILE, state)
+    marker = folder / PENDING_MARKER
+    try:
+        if state["pendingCommands"]:
+            marker.touch()
+        elif marker.exists():
+            marker.unlink()
     except OSError:
         pass
 
@@ -242,7 +259,7 @@ def match_edit(root, edited_paths):
             candidates.append((len(best), entry, f"code area `{best}`"))
     candidates.sort(key=lambda item: item[0], reverse=True)
     text = _select_and_record(state, "trigger:path", candidates)
-    _write_json(_work_dir(root) / STATE_FILE, state)
+    _save_state(root, state)
     return text
 
 
@@ -251,6 +268,14 @@ def _command_key(command):
 
 
 def _output_failed(payload, response_text):
+    event = payload.get("hook_event_name")
+    if event == "PostToolUseFailure":
+        return True
+    resp = payload.get("tool_response")
+    if event == "PostToolUse" and isinstance(resp, dict) and "stdout" in resp:
+        # Claude Code sends a failing command to PostToolUseFailure, so this one passed even
+        # when its output says "0 failed" or "error:".
+        return False
     for key in ("exit_code", "exitCode"):
         val = payload.get(key)
         if isinstance(val, int) and val != 0:
@@ -276,11 +301,12 @@ def match_command(root, payload):
     if isinstance(call, dict):
         given = call.get("args") if isinstance(call.get("args"), dict) else {}
         reply = payload.get("tool_response")
-        if reply is None and payload.get("error"):
-            reply = payload["error"]
     else:
         given = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
         reply = payload.get("tool_response")
+    if reply is None and isinstance(payload.get("error"), str):
+        # Claude Code's PostToolUseFailure carries the output as `error`.
+        reply = payload["error"]
     command = given.get("command") or given.get("cmd") or given.get("CommandLine") or ""
     if isinstance(command, list):
         command = " ".join(str(p) for p in command)
@@ -299,7 +325,7 @@ def match_command(root, payload):
         if key in state["pendingCommands"]:
             state["pendingCommands"].pop(key, None)
             state["recoveries"] += 1
-            _write_json(state_path, state)
+            _save_state(root, state)
         return None
     lessons = _load_index(root)
     if not lessons:
@@ -313,7 +339,7 @@ def match_command(root, payload):
             state["pendingCommands"][key]["runsLeft"] = left - 1
     if (len(state["injectedIds"]) >= MAX_SESSION_LESSONS
             or state["totalChars"] >= MAX_SESSION_CHARS):
-        _write_json(_work_dir(root) / STATE_FILE, state)
+        _save_state(root, state)
         return None
     lower_out = response_text.lower()
     lower_cmd = command.lower()
@@ -347,7 +373,7 @@ def match_command(root, payload):
             "lessonIds": state["injectedIds"][before:],
             "runsLeft": 2,
         }
-    _write_json(_work_dir(root) / STATE_FILE, state)
+    _save_state(root, state)
     return text
 
 

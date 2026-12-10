@@ -2260,7 +2260,9 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
             return {}
         if args.client == "capy":
             return {"context": context}
-        return {"hookSpecificOutput": {"hookEventName": "PostToolUse",
+        event = ("PostToolUseFailure" if payload.get("hook_event_name") == "PostToolUseFailure"
+                 else "PostToolUse")
+        return {"hookSpecificOutput": {"hookEventName": event,
                                        "additionalContext": context}}
     if (payload.get("stop_hook_active") or payload.get("continuationActive")
             or payload.get("loop_count")
