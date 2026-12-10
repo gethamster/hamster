@@ -16,13 +16,13 @@ function remember(storage: Storage, key: string) {
   try { storage.setItem(key, 'yes'); } catch { /* Guidance still works without storage. */ }
 }
 
-export function FirstRunGuide({ userId, orgId, projectId, status, connectGuideUrl, onSourceSaved, onBrowserOnly, onHide, busy }: {
+export function FirstRunGuide({ userId, orgId, projectId, status, connectGuideUrl, defaultExpanded = false, onSourceSaved, onBrowserOnly, onHide, busy }: {
   userId: string; orgId: string; projectId: string; status: FirstRunStatus;
-  connectGuideUrl?: string | null; onSourceSaved: () => void;
+  connectGuideUrl?: string | null; defaultExpanded?: boolean; onSourceSaved: () => void;
   onBrowserOnly: () => void; onHide: () => void; busy: boolean;
 }) {
   const scope = `studio:first-run:${userId}:${orgId}`;
-  const [expanded, setExpanded] = useState(() => !stored(localStorage, `${scope}:seen`));
+  const [expanded, setExpanded] = useState(() => defaultExpanded || !stored(localStorage, `${scope}:seen`));
   const [step, setStep] = useState<'source' | null>(() => status.sourceConnected ? null : 'source');
   useEffect(() => { remember(localStorage, `${scope}:seen`); }, [scope]);
   const activeStep = status.sourceConnected && step === 'source' ? null : step;
