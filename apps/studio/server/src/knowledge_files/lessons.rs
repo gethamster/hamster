@@ -65,7 +65,10 @@ pub(super) fn publish_lint(file: &File) -> AppResult<()> {
     }
     let lower = text.to_ascii_lowercase();
     for (needle, label) in [
-        ("/opt/homebrew/", "a local Homebrew path (`/opt/homebrew/...`)"),
+        (
+            "/opt/homebrew/",
+            "a local Homebrew path (`/opt/homebrew/...`)",
+        ),
         ("my laptop", "a personal laptop reference (`my laptop`)"),
         ("my mac", "a personal machine reference (`my mac`)"),
         ("my machine", "a personal machine reference (`my machine`)"),
@@ -94,9 +97,29 @@ pub(super) fn publish_lint(file: &File) -> AppResult<()> {
 /// Linux home folders that belong to a CI runner, container or sandbox image rather than a
 /// person, so a lesson about them applies to the whole team.
 const SHARED_HOMES: &[&str] = &[
-    "runner", "app", "sandbox", "node", "user", "vscode", "codespace", "coder", "ubuntu",
-    "debian", "ci", "build", "builder", "circleci", "gitlab-runner", "jenkins", "linuxbrew",
-    "dev", "agent", "appuser", "nonroot", "rust", "worker",
+    "runner",
+    "app",
+    "sandbox",
+    "node",
+    "user",
+    "vscode",
+    "codespace",
+    "coder",
+    "ubuntu",
+    "debian",
+    "ci",
+    "build",
+    "builder",
+    "circleci",
+    "gitlab-runner",
+    "jenkins",
+    "linuxbrew",
+    "dev",
+    "agent",
+    "appuser",
+    "nonroot",
+    "rust",
+    "worker",
 ];
 
 /// The kind of personal home path `text` names, if any: a macOS `/Users/<name>/`, a Windows
@@ -282,7 +305,11 @@ mod tests {
         ] {
             let ok = lesson("Shared cache path differs on CI", "ci", "").replace("Body", body);
             assert!(
-                guard(&BTreeSet::new(), &[file(Uuid::new_v4(), "lessons/ci.md", ok)]).is_ok(),
+                guard(
+                    &BTreeSet::new(),
+                    &[file(Uuid::new_v4(), "lessons/ci.md", ok)]
+                )
+                .is_ok(),
                 "{body}"
             );
         }
@@ -296,21 +323,15 @@ mod tests {
 
     #[test]
     fn publish_lint_rejects_personal_paths_and_already_fixed_titles() {
-        let laptop = lesson(
-            "z3 linker fails on macOS",
-            "openshell",
-            "",
-        )
-        .replace("Body", "Point LDFLAGS at /opt/homebrew/opt/z3/lib on /Users/alice/dev.");
+        let laptop = lesson("z3 linker fails on macOS", "openshell", "").replace(
+            "Body",
+            "Point LDFLAGS at /opt/homebrew/opt/z3/lib on /Users/alice/dev.",
+        );
         assert!(matches!(
             guard(&BTreeSet::new(), &[file(Uuid::new_v4(), "lessons/laptop.md", laptop)]),
             Err(AppError::Invalid(m)) if m.contains("create memory")
         ));
-        let fixed = lesson(
-            "Studio aborted on first comment: fixed",
-            "studio",
-            "",
-        );
+        let fixed = lesson("Studio aborted on first comment: fixed", "studio", "");
         assert!(matches!(
             guard(&BTreeSet::new(), &[file(Uuid::new_v4(), "lessons/fixed.md", fixed)]),
             Err(AppError::Invalid(m)) if m.contains("already fixed")

@@ -145,7 +145,9 @@ fn normalize_repo_path(raw: &str) -> String {
     if let Some(rest) = p.strip_prefix("/sandbox/app/") {
         return rest.trim_start_matches('/').to_owned();
     }
-    p.trim_start_matches("./").trim_start_matches('/').to_owned()
+    p.trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_owned()
 }
 
 fn area_of(rel_path: &str) -> String {
@@ -166,7 +168,10 @@ fn command_key(cmd: &str) -> String {
 
 /// The first file a Codex `apply_patch` call edits (`*** Update File: <path>`).
 fn patched_file(input: &Value) -> Option<String> {
-    let patch = input.get("command").or_else(|| input.get("input"))?.as_str()?;
+    let patch = input
+        .get("command")
+        .or_else(|| input.get("input"))?
+        .as_str()?;
     patch.lines().find_map(|line| {
         ["*** Update File: ", "*** Add File: "]
             .iter()
@@ -529,7 +534,10 @@ mod tests {
             "error": "Exit code 101\nError: database is locked"
         });
         let out = handle_hook("post", &failure, &index, &state).expect("failure event injects");
-        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PostToolUseFailure");
+        assert_eq!(
+            out["hookSpecificOutput"]["hookEventName"],
+            "PostToolUseFailure"
+        );
         // Its passing retry arrives on PostToolUse; "0 failed" in the output is not a failure.
         let pass = json!({
             "hook_event_name": "PostToolUse",
@@ -543,7 +551,8 @@ mod tests {
             "tool_name": "apply_patch",
             "tool_input": {"command": "*** Begin Patch\n*** Update File: apps/agent/src/coding.rs\n@@\n+// x\n*** End Patch"}
         });
-        let hit = handle_hook("pre", &patch, &index, &tmp.path().join("s2.json")).expect("patch area");
+        let hit =
+            handle_hook("pre", &patch, &index, &tmp.path().join("s2.json")).expect("patch area");
         assert!(hit.to_string().contains("af1fd001"));
     }
 
