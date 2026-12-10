@@ -258,11 +258,12 @@ export const CARD_WORDS = {
   replies: "Replies",
   recipients: "Sent to",
   notRecorded: "Couldn’t record that: ",
-  /** The source card's connect row, worded as Studio's Get started row; a connected row names the service alone. */
+  /** The source card's connect row; a connected row names the service alone. */
   connect: name => `Connect ${name}`,
   connectAction: "Connect",
   connecting: "Opening…",
   connected: "Connected",
+  signInNotStarted: "The sign-in didn’t start: ",
   githubLine: "Install and authorize the Hamster GitHub App to share repositories.",
   githubAccountLine: "Connect your own GitHub account to list the repositories you can push to.",
   subscriptionLine: name => `Sign in with your ${name} subscription so Hamster can build with it.`,
@@ -1015,11 +1016,11 @@ export function sourceCard(data) {
 
 /** What `show_source` connects, by its `service`: the row's name, and the update that starts the sign-in. */
 const CONNECT_SERVICES = {
-  github: { name: "GitHub", path: "github/installations" },
-  "github-account": { name: "your GitHub account", connectedName: "Your GitHub account", path: "github/account" },
-  claude: { name: "Claude", path: "providers/subscription", body: "claude" },
-  codex: { name: "Codex", path: "providers/subscription", body: "codex" },
-  cursor: { name: "Cursor", path: "providers/subscription", body: "cursor" },
+  github: { name: "GitHub", connectedName: "GitHub", line: CARD_WORDS.githubLine, path: "github/installations" },
+  "github-account": { name: "your GitHub account", connectedName: "Your GitHub account", line: CARD_WORDS.githubAccountLine, path: "github/account" },
+  claude: { name: "Claude", connectedName: "Claude", line: CARD_WORDS.subscriptionLine("Claude"), path: "providers/subscription", body: "claude" },
+  codex: { name: "Codex", connectedName: "Codex", line: CARD_WORDS.subscriptionLine("Codex"), path: "providers/subscription", body: "codex" },
+  cursor: { name: "Cursor", connectedName: "Cursor", line: CARD_WORDS.subscriptionLine("Cursor"), path: "providers/subscription", body: "cursor" },
 };
 
 /** The source card's connect row for the service `show_source` was asked about, or null for an unknown one. */
@@ -1027,31 +1028,32 @@ export function connectRow(source) {
   const connect = object(source.connect);
   const service = CONNECT_SERVICES[text(connect.service)];
   if (!service) return null;
-  const id = text(connect.service);
   const connected = connect.connected === true;
   return {
-    service: id,
+    service: text(connect.service),
     connected,
-    title: connected ? service.connectedName ?? service.name : CARD_WORDS.connect(service.name),
-    description: connected ? "" : id === "github" ? CARD_WORDS.githubLine : id === "github-account" ? CARD_WORDS.githubAccountLine : CARD_WORDS.subscriptionLine(service.name),
+    title: connected ? service.connectedName : CARD_WORDS.connect(service.name),
+    description: connected ? "" : service.line,
   };
 }
 
-/** The update a connect row's Connect button sends. */
+/** The update a connect row's Connect button sends, marked as the card's (`via=card`): on a pinned host it is the one
+ * call that starts a sign-in. */
 export function connectCall(service) {
   const { path, body } = CONNECT_SERVICES[service];
-  return body ? { path, body } : { path };
+  return { path: `${path}?via=card`, ...(body && { body }) };
 }
 
-/** A started sign-in: the link Connect opens, from the result's widget-only `_meta` on a pinned host and from the
- * result itself elsewhere, and what the person does after it. A refusal, or a result with no safe link, says why instead. */
+/** A started sign-in: the page Connect opens, from the result's widget-only `_meta` on a pinned host and from the
+ * result itself elsewhere, and what the person does after it. GitHub's device code opens its verification page, which
+ * needs no Studio session. A refusal, or a result with no safe link, says why instead. */
 export function connectOutcome(result) {
-  if (result.isError) return { done: false, url: "", next: "", message: `${CARD_WORDS.notRecorded}${refusal(result, "source").message}`, retry: true, refresh: false };
+  if (result.isError) return { done: false, url: "", next: "", message: `${CARD_WORDS.signInNotStarted}${refusal(result, "source").message}`, retry: true, refresh: false };
   const data = object(result.structuredContent);
   const links = { ...data, ...object(object(result._meta)["supabuild/signIn"]) };
-  const url = safeHttpUrl(links.redirectUrl || links.authorizationUrl);
+  const url = safeHttpUrl(links.verificationUri || links.redirectUrl || links.authorizationUrl);
   if (!url) return { done: false, url: "", next: "", message: CARD_WORDS.unreachable, retry: true, refresh: false };
-  const next = data.codeEntry === true ? CARD_WORDS.pasteCode : text(data.userCode) ? CARD_WORDS.enterCode(text(data.userCode)) : "";
+  const next = data.codeEntry === true ? CARD_WORDS.pasteCode : text(links.userCode) ? CARD_WORDS.enterCode(text(links.userCode)) : "";
   return { done: true, url, next, attemptId: text(data.attemptId), codeEntry: data.codeEntry === true, message: "", retry: false, refresh: false };
 }
 

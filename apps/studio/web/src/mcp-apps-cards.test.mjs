@@ -1071,8 +1071,8 @@ test("source card draws the one connect row show_source was asked about, connect
   assert.equal(claude.connect.title, "Connect Claude");
   assert.equal(cardModel("source", { structuredContent: { ...source, connect: { service: "gitlab", connected: false } } }).connect, undefined);
   assert.equal(cardModel("source", { structuredContent: source }).connect, undefined);
-  assert.deepEqual(connectCall("github"), { path: "github/installations" });
-  assert.deepEqual(connectCall("codex"), { path: "providers/subscription", body: "codex" });
+  assert.deepEqual(connectCall("github"), { path: "github/installations?via=card" });
+  assert.deepEqual(connectCall("codex"), { path: "providers/subscription?via=card", body: "codex" });
 });
 
 test("Connect opens the sign-in from the result's widget-only meta and tells the model a subscription's attempt", () => {
@@ -1088,9 +1088,14 @@ test("Connect opens the sign-in from the result's widget-only meta and tells the
   assert.equal(github.url, "https://studio.test/github/authorize?state=s");
   assert.equal(github.next, "");
   assert.doesNotMatch(connectContext({ service: "github", connected: false, title: "Connect GitHub", description: "" }, github), /attempt/);
+  const device = connectOutcome({ structuredContent: {}, _meta: { "supabuild/signIn": { redirectUrl: "https://studio.test/github/authorize?state=s", userCode: "ABCD-1234", verificationUri: "https://github.com/login/device" } } });
+  assert.equal(device.url, "https://github.com/login/device", "a device code needs no Studio session");
+  assert.equal(device.next, CARD_WORDS.enterCode("ABCD-1234"));
   assert.equal(connectOutcome({ structuredContent: {}, _meta: { "supabuild/signIn": { redirectUrl: "javascript:alert(1)" } } }).done, false);
   assert.equal(connectOutcome({ structuredContent: { redirectUrl: "https://studio.test/github/link?state=u" } }).url, "https://studio.test/github/link?state=u", "an unpinned host's result keeps its link");
-  assert.equal(connectOutcome({ isError: true, structuredContent: { error: { code: "forbidden", message: "Only an admin can connect GitHub." } } }).done, false);
+  const refused = connectOutcome({ isError: true, structuredContent: { error: { code: "forbidden", message: "Only an admin can connect GitHub." } } });
+  assert.equal(refused.done, false);
+  assert.match(refused.message, /^The sign-in didn’t start: /);
 });
 
 test("source card shapes connected repositories, disconnected fallback, safe URL, and drops secrets", () => {

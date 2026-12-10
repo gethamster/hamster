@@ -223,7 +223,7 @@ export const CARD_WORDS: {
   messageFrom: (name: string) => string; messageReplyFrom: (name: string) => string; messageSent: string;
   messageStates: Record<"pending" | "replied" | "acknowledged", string>; recipientStates: Record<"pending" | "replied" | "acknowledged", string>;
   gotIt: string; gettingIt: string; replyInChat: string; replies: string; recipients: string; notRecorded: string;
-  connect: (name: string) => string; connectAction: string; connecting: string; connected: string;
+  connect: (name: string) => string; connectAction: string; connecting: string; connected: string; signInNotStarted: string;
   githubLine: string; githubAccountLine: string; subscriptionLine: (name: string) => string;
   pasteCode: string; enterCode: (code: string) => string;
   standsBehind: Record<"proposed" | "accept" | "reject" | "retire", string>;
