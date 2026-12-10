@@ -1297,12 +1297,26 @@ impl SystemMcp {
                 }
             }
         }
-        let outcome = self.perform(&call, access, context, card.wait()).await?;
-        if let Some(refused) = self.thread_elsewhere(&call, access, &outcome).await {
-            return Ok(refused);
-        }
-        let outcome = self.with_listed_media(&call, access, outcome).await;
-        let result = match tools::settle(&call, outcome) {
+        // `read source` is served beside the operations `perform` runs, as the path tool serves it.
+        let settled = if card == mcp_apps::Card::ShowSource {
+            let outcome = self.project_repositories(&call, access).await?;
+            source::settled(
+                &call,
+                outcome,
+                &self.state.pool,
+                (access.grant.org_id, access.grant.actor_id),
+                || source::is_admin(&self.state, &access.grant),
+            )
+            .await
+        } else {
+            let outcome = self.perform(&call, access, context, card.wait()).await?;
+            if let Some(refused) = self.thread_elsewhere(&call, access, &outcome).await {
+                return Ok(refused);
+            }
+            let outcome = self.with_listed_media(&call, access, outcome).await;
+            tools::settle(&call, outcome)
+        };
+        let result = match settled {
             Ok(content) => {
                 // A proposal's card, and a decision list's proposal rows, say whether the person
                 // decides here: this host decides on cards and the member holds approve.

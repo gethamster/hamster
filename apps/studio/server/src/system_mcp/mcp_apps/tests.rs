@@ -1709,6 +1709,15 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         json!({"revision":null,"total":0,"decisions":[],"studioUrl":page,"untrusted":["decisions"],"canDecide":true,"decisionGuidance":guidance})
     );
 
+    // `read source` is served beside `perform`'s operations; the card reaches it the same way.
+    let source = call(&owner, "show_source", json!({"service":"github"})).await?;
+    ok("show_source", &source);
+    assert_eq!(
+        source["structuredContent"]["connect"],
+        json!({"service":"github","connected":false}),
+        "{source}"
+    );
+
     // Published knowledge: one decision among better-matching goals.
     let decision = Uuid::new_v4();
     let okf = |kind: &str, title: &str, body: &str| {
