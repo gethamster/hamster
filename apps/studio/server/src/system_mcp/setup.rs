@@ -162,7 +162,7 @@ fn project_receipt(
             "This connection covers the project. Put projects/{slug}/ before a path to act in it."
         ));
     } else {
-        let url = format!("{}/#settings/agents", state.config.origin());
+        let url = super::links::SettingsPage::PersonalAgents.url(state.config.origin());
         receipt["addProjectUrl"] = json!(url);
         receipt["note"] = json!(format!(
             "This connection does not cover this project. Only the person can add it to this connection, in {PRODUCT_NAME} with their own sign-in. Send them {url}, then read projects."
@@ -353,7 +353,8 @@ async fn notify_in_organization(
     let configured_secret = state.config.harness_service_secret.as_deref();
     // One POST per receiver URL; a Studio webhook's rows (one per event) share it.
     let mut receivers: Vec<Receiver> = Vec::new();
-    for (id, grant_id, studio, url, secret_legacy, secret_sealed, auth_legacy, auth_sealed) in rows {
+    for (id, grant_id, studio, url, secret_legacy, secret_sealed, auth_legacy, auth_sealed) in rows
+    {
         match receivers.last_mut() {
             Some(last) if last.0 == url => last.1.push(id),
             _ => {

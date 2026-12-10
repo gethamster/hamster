@@ -1386,7 +1386,7 @@ pub(super) static ROUTES: [Route; 153] = [
             crate::system_mcp::setup::SUBSCRIPTION_CODE,
         )
     },
-    // Settings > Models: the model each job runs on (`models.rs`). Setting or clearing the same
+    // Settings → Personal → Inference / Instance → Inference (Models tab): the model each job runs on (`models.rs`). Setting or clearing the same
     // choice again changes nothing more, so these need no key.
     base(&[Seg::Lit("models")], crate::system_mcp::models::SETTINGS),
     base(

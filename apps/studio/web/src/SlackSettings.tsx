@@ -104,7 +104,7 @@ function sameProjectOverrides(
 }
 
 /**
- * Settings → Integrations → Slack: the organization's own internal Slack app (scopes/slack-direct-path-v1.md).
+ * Settings → Organization → Agents → Slack: the organization's own internal Slack app (scopes/slack-direct-path-v1.md).
  * Usual setup: paste one Slack configuration token, then allow the app in Slack; Hamster makes the app.
  * By hand: create it from the manifest and paste its bot token and signing secret.
  */

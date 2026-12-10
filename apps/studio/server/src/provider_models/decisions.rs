@@ -109,7 +109,7 @@ fn unavailable() -> AppError {
     )
 }
 
-/// What Settings > Models offers for Decisions: the platform choice, the instance connections
+/// What Settings → Instance → Inference (Models tab) offers for Decisions: the platform choice, the instance connections
 /// that can serve a decision model, and the models.
 pub(super) fn offer(connections: &[Value]) -> AppResult<Value> {
     let mut list = vec![json!({

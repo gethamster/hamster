@@ -20,7 +20,7 @@ select the execution profile independently of user and connector identity.
 OpenRouter (`openrouter`) and Tuara (`tuara`) use separate native Chat
 Completions providers and preserve the exact model ID. OpenRouter defaults to
 `openai/gpt-oss-120b`; Tuara retains `google/gemini-4-argon`. In OpenShell,
-connect them through **Settings → Providers**. Choose a recipe from the Provider
+connect them through **Settings → Personal → Inference** (or **Settings → Instance → Inference**). Choose a recipe from the Provider
 Library, then **Just me** or **Entire instance**. The gateway owns the credentials;
 the sandbox receives only provider references. The same connection flow covers
 Claude, Codex and Cursor subscriptions, API keys, and cloud credentials. See the

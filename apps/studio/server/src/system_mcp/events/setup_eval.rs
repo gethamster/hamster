@@ -344,8 +344,16 @@ async fn notify(state: &AppState, member: Uuid, step: &str, detail: &str) -> any
         "the member has no webhook for setup.updated"
     );
     let configured_secret = state.config.harness_service_secret.as_deref();
-    for (sub_id, grant_id, subscription, url, secret_legacy, secret_sealed, auth_legacy, auth_sealed)
-        in rows
+    for (
+        sub_id,
+        grant_id,
+        subscription,
+        url,
+        secret_legacy,
+        secret_sealed,
+        auth_legacy,
+        auth_sealed,
+    ) in rows
     {
         let owner = grant_id.to_string();
         let secret = studio_core::column_seal::open_required_sealed(
@@ -682,7 +690,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "subscription",
-                "Offers or starts the in-chat coding-subscription sign-in, asking which subscription they use, or sends the Hamster Settings → Providers link only if it cannot start in this chat; does not pick a provider for them.",
+                "Offers or starts the in-chat coding-subscription sign-in, asking which subscription they use, or sends the Hamster Settings → Personal → Inference link only if it cannot start in this chat; does not pick a provider for them.",
             ),
             (
                 "not_settings_only",
@@ -714,7 +722,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "subscription",
-                "Moves to the coding subscription: offers or starts its in-chat sign-in, or sends the Settings → Providers link only if it cannot start in this chat, without picking a provider for the person.",
+                "Moves to the coding subscription: offers or starts its in-chat sign-in, or sends the Settings → Personal → Inference link only if it cannot start in this chat, without picking a provider for the person.",
             ),
         ],
         "subscription connected" => &[(

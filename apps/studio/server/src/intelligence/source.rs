@@ -88,7 +88,12 @@ pub async fn execute(
                     Err(error) => return Err(reach(error)),
                 }
             }
-            return Ok(new_repository(&source, member.project_id, name, input.owner.as_deref()));
+            return Ok(new_repository(
+                &source,
+                member.project_id,
+                name,
+                input.owner.as_deref(),
+            ));
         }
         _ => return Err(AppError::Invalid("Unknown source capability.".into())),
     };
@@ -110,7 +115,9 @@ fn new_name(name: Option<&str>) -> AppResult<Option<&str>> {
     };
     let valid = name.len() <= 100
         && !matches!(name, "." | "..")
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
     if !valid {
         return Err(AppError::Invalid(
             "A GitHub repository name has up to 100 letters, digits, '.', '-' or '_'.".into(),
@@ -126,7 +133,11 @@ fn new_repository(source: &Value, project: Uuid, name: Option<&str>, owner: Opti
     let mut result = for_chief(source);
     if let Some(items) = result["newRepository"].as_array_mut() {
         let named = |item: &Value| {
-            owner.is_some_and(|owner| item["account"].as_str().is_some_and(|a| a.eq_ignore_ascii_case(owner)))
+            owner.is_some_and(|owner| {
+                item["account"]
+                    .as_str()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(owner))
+            })
         };
         if items.iter().any(named) {
             items.retain(named);
@@ -137,11 +148,17 @@ fn new_repository(source: &Value, project: Uuid, name: Option<&str>, owner: Opti
             }
         }
     }
-    let offered = result["newRepository"].as_array().is_some_and(|items| !items.is_empty());
+    let offered = result["newRepository"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty());
     if offered && result["provider"] != "our_git" && result["canConfigure"] == true {
         let filled = name.map_or(String::new(), |name| format!(" with {name} filled in"));
-        let built_in_git = if result["ourGitCreationAvailable"] == true && result["sourceReady"] != true {
-            format!(" The card can also create a {PRODUCT_NAME} Built-in Git repository at once, with no GitHub account; say so in the same sentence.")
+        let built_in_git = if result["ourGitCreationAvailable"] == true
+            && result["sourceReady"] != true
+        {
+            format!(
+                " The card can also create a {PRODUCT_NAME} Built-in Git repository at once, with no GitHub account; say so in the same sentence."
+            )
         } else {
             String::new()
         };
@@ -229,7 +246,14 @@ const LISTS: &[(&str, &[&str])] = &[
     ("waiting", &["fullName", "reason"]),
     (
         "available",
-        &["fullName", "account", "defaultBranch", "private", "selected", "baseBranch"],
+        &[
+            "fullName",
+            "account",
+            "defaultBranch",
+            "private",
+            "selected",
+            "baseBranch",
+        ],
     ),
     ("unreachableAccounts", &["account", "reason", "retryable"]),
     ("newRepository", &["account", "createUrl"]),
@@ -374,7 +398,11 @@ async fn audience_git_read(
     Ok(())
 }
 
-fn truncate_chars(text: &str, max_chars: usize, prefer_line_boundary: bool) -> (String, bool, usize) {
+fn truncate_chars(
+    text: &str,
+    max_chars: usize,
+    prefer_line_boundary: bool,
+) -> (String, bool, usize) {
     let total = text.chars().count();
     if total <= max_chars {
         return (text.to_owned(), false, total);
@@ -431,7 +459,10 @@ fn bound_change_detail(
         map.insert("filesTruncated".into(), json!(truncated));
     }
     if !include_diff {
-        if let Some(diff) = map.remove("diff").and_then(|v| v.as_str().map(str::to_owned)) {
+        if let Some(diff) = map
+            .remove("diff")
+            .and_then(|v| v.as_str().map(str::to_owned))
+        {
             map.insert("diffTotalChars".into(), json!(diff.chars().count()));
         }
         map.insert("diffOmitted".into(), json!(true));
@@ -452,11 +483,7 @@ fn bound_change_detail(
     map.insert("reviewAction".into(), json!(REVIEW_ACTION_NOTE));
 }
 
-async fn list_changes(
-    state: &AppState,
-    ctx: &ExecutionContext,
-    args: Value,
-) -> AppResult<Value> {
+async fn list_changes(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResult<Value> {
     let input: ListChangesInput = serde_json::from_value(args).map_err(|_| {
         AppError::Invalid(
             "Provide optional projectId, states (array of state names), and limit (1-50).".into(),
@@ -579,18 +606,23 @@ async fn get_change(state: &AppState, ctx: &ExecutionContext, args: Value) -> Ap
                 .await?;
         (discussion, reviewers)
     };
-    let studio_url =
-        crate::system_mcp::links::change(scoped_state.config.origin(), member.project_id, change_id);
-    bound_change_detail(&mut change, studio_url, input.include_diff, discussion, reviewers);
+    let studio_url = crate::system_mcp::links::change(
+        scoped_state.config.origin(),
+        member.project_id,
+        change_id,
+    );
+    bound_change_detail(
+        &mut change,
+        studio_url,
+        input.include_diff,
+        discussion,
+        reviewers,
+    );
     change["projectId"] = json!(member.project_id);
     Ok(change)
 }
 
-async fn comment_change(
-    state: &AppState,
-    ctx: &ExecutionContext,
-    args: Value,
-) -> AppResult<Value> {
+async fn comment_change(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResult<Value> {
     let input: CommentChangeInput = serde_json::from_value(args).map_err(|_| {
         AppError::Invalid("Provide changeId, operationId, body and optional projectId.".into())
     })?;
@@ -625,7 +657,7 @@ mod tests {
             "sourceMissing": ["Choose the repositories available to this project."],
             "studioUrl": "https://h.test/#settings/projects/p/source",
             "nextStep": "Call update github/installations, or send the Settings link.",
-            "refreshStep": {"tool": "read", "path": "source/repositories", "page": "#settings/github"},
+            "refreshStep": {"tool": "read", "path": "source/repositories", "page": "#settings/personal-source"},
             "githubConnectLink": "unopened", "githubDeviceCode": "waiting",
             "subscription": {"connected": false}, "exports": [{"remote": "x"}],
             "repositories": [{"fullName": "a/b", "baseBranch": "main", "cloneUrl": "https://h.test/git/a/b.git"}],
@@ -638,14 +670,34 @@ mod tests {
         });
         let chief = for_chief(&source);
         let text = chief.to_string();
-        for leak in ["#settings", "studioUrl", "source/", "github/installations", "Studio", "Supabuild", "installationId", "cloneUrl", "shareWithAppUrl", "subscription", "exports", "ConnectLink", "DeviceCode"] {
+        for leak in [
+            "#settings",
+            "studioUrl",
+            "source/",
+            "github/installations",
+            "Studio",
+            "Supabuild",
+            "installationId",
+            "cloneUrl",
+            "shareWithAppUrl",
+            "subscription",
+            "exports",
+            "ConnectLink",
+            "DeviceCode",
+        ] {
             assert!(!text.contains(leak), "{leak} in {text}");
         }
         assert_eq!(chief["githubLogin"], "octo");
         assert_eq!(chief["ourGitCreationAvailable"], true);
         assert_eq!(chief["available"][0]["fullName"], "a/c");
-        assert_eq!(chief["waiting"][0], json!({"fullName": "a/b", "reason": "binder_gone"}));
-        assert_eq!(chief["newRepository"][0]["createUrl"], "https://github.com/new?owner=a");
+        assert_eq!(
+            chief["waiting"][0],
+            json!({"fullName": "a/b", "reason": "binder_gone"})
+        );
+        assert_eq!(
+            chief["newRepository"][0]["createUrl"],
+            "https://github.com/new?owner=a"
+        );
     }
 
     /// A named new repository fills GitHub's page for the named account, and the card gets the name.
@@ -660,17 +712,35 @@ mod tests {
         });
         let project = Uuid::new_v4();
         let named = new_repository(&source, project, Some("web"), Some("ACME"));
-        assert_eq!(named["newRepository"], json!([{"account": "acme", "createUrl": "https://github.com/new?owner=acme&visibility=private&name=web"}]));
-        assert_eq!(named["card"], json!({"kind": "github", "projectId": project, "newRepository": {"name": "web", "owner": "ACME"}}));
+        assert_eq!(
+            named["newRepository"],
+            json!([{"account": "acme", "createUrl": "https://github.com/new?owner=acme&visibility=private&name=web"}])
+        );
+        assert_eq!(
+            named["card"],
+            json!({"kind": "github", "projectId": project, "newRepository": {"name": "web", "owner": "ACME"}})
+        );
         let step = named["nextStep"].as_str().unwrap();
-        assert!(step.contains("does not create GitHub repositories") && step.contains("Built-in Git"), "{step}");
+        assert!(
+            step.contains("does not create GitHub repositories") && step.contains("Built-in Git"),
+            "{step}"
+        );
         // An account that is not connected keeps every connected one; no name leaves the pages as they are.
         let unnamed = new_repository(&source, project, None, Some("stranger"));
         assert_eq!(unnamed["newRepository"].as_array().map(Vec::len), Some(2));
-        assert_eq!(unnamed["newRepository"][0]["createUrl"], "https://github.com/new?owner=acme&visibility=private");
-        assert_eq!(unnamed["card"]["newRepository"], json!({"name": null, "owner": "stranger"}));
+        assert_eq!(
+            unnamed["newRepository"][0]["createUrl"],
+            "https://github.com/new?owner=acme&visibility=private"
+        );
+        assert_eq!(
+            unnamed["card"]["newRepository"],
+            json!({"name": null, "owner": "stranger"})
+        );
         for bad in ["..", "has space", "a/b", "x&y=1"] {
-            assert!(matches!(new_name(Some(bad)), Err(AppError::Invalid(_))), "{bad}");
+            assert!(
+                matches!(new_name(Some(bad)), Err(AppError::Invalid(_))),
+                "{bad}"
+            );
         }
         assert_eq!(new_name(Some("  ")).unwrap(), None);
     }
@@ -693,8 +763,14 @@ mod tests {
             json!({"provider": "github", "githubConnected": true, "canConfigure": false}),
         ] {
             let step = next_step(&source);
-            assert!(!step.contains("#settings") && !step.contains("Studio"), "{step}");
-            assert!(!step.contains("go to Settings") && !step.contains("in Settings"), "{step}");
+            assert!(
+                !step.contains("#settings") && !step.contains("Studio"),
+                "{step}"
+            );
+            assert!(
+                !step.contains("go to Settings") && !step.contains("in Settings"),
+                "{step}"
+            );
         }
     }
 
@@ -706,8 +782,15 @@ mod tests {
             "githubMemberAuthorized": true, "mustConnectGitHub": false, "canConfigure": true,
             "sourceMissing": ["Choose the repositories available to this project."],
         }));
-        assert!(step.starts_with("GitHub is connected") && step.contains("source_repositories_new"), "{step}");
-        assert!(!step.contains("connects their own") && !step.contains("connects GitHub on the account"), "{step}");
+        assert!(
+            step.starts_with("GitHub is connected") && step.contains("source_repositories_new"),
+            "{step}"
+        );
+        assert!(
+            !step.contains("connects their own")
+                && !step.contains("connects GitHub on the account"),
+            "{step}"
+        );
     }
 
     #[test]
@@ -744,15 +827,24 @@ mod tests {
     #[test]
     fn built_in_git_next_step_handles_unavailable_and_creation_available() {
         let unavailable = next_step(&json!({"provider": "our_git", "sourceReady": false}));
-        assert!(!unavailable.contains("Nothing needs connecting"), "{unavailable}");
+        assert!(
+            !unavailable.contains("Nothing needs connecting"),
+            "{unavailable}"
+        );
         assert!(unavailable.contains("unavailable"), "{unavailable}");
 
         let empty_with_our_git = next_step(&json!({
             "provider": "github", "sourceReady": false, "appConfigured": true,
             "githubConnected": false, "ourGitCreationAvailable": true
         }));
-        assert!(empty_with_our_git.contains("Built-in Git"), "{empty_with_our_git}");
-        assert!(empty_with_our_git.contains("GitLab"), "{empty_with_our_git}");
+        assert!(
+            empty_with_our_git.contains("Built-in Git"),
+            "{empty_with_our_git}"
+        );
+        assert!(
+            empty_with_our_git.contains("GitLab"),
+            "{empty_with_our_git}"
+        );
 
         let no_github_app = next_step(&json!({
             "provider": "github", "sourceReady": false, "appConfigured": false,

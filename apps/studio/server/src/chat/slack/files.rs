@@ -15,7 +15,11 @@ use serde_json::Value;
 /// The private note when this app cannot read a file from Slack.
 pub(crate) const NOTE_UNREADABLE: &str = "This reply has no words. Add the image on the thread in Studio. This app cannot read a file from Slack.";
 /// The private note when the manifest is current but Slack still refuses the scope.
-pub(crate) const NOTE_SCOPE: &str = "This reply has no words. Add the image on the thread in Studio. An admin updates the Slack app under Settings → Integrations and allows it again.";
+pub(crate) const NOTE_SCOPE: &str = concat!(
+    "This reply has no words. Add the image on the thread in ",
+    studio_core::product_name!(),
+    ". An admin updates the Slack app under Settings → Organization → Agents and allows it again."
+);
 /// The private note when a reply that this app can read still has nothing to post.
 pub(crate) const NOTE_EMPTY: &str = "This reply has no words. Send words, an image, or a file.";
 

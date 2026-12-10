@@ -32,7 +32,7 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Res
     let admin = instance_admin(&state, &user).await?;
     Ok(response(settings_for(&state, user.user_id, admin).await?))
 }
-/// What Settings > Models shows `user`: their providers, each job's default model and
+/// What Settings → Personal → Inference (Models tab) shows `user`: their providers, each job's default model and
 /// whether they may change the instance's defaults. The System MCP's `read models` too.
 pub(crate) async fn settings_for(
     state: &AppState,
@@ -352,7 +352,7 @@ async fn models(
         catalog_for(&state, user.user_id, input.connection_id).await?,
     ))
 }
-/// The models a provider connection `user` can see offers, as Settings > Models lists them.
+/// The models a provider connection `user` can see offers, as Settings → Personal → Inference (Models tab) lists them.
 pub(crate) async fn catalog_for(
     state: &AppState,
     user: Uuid,

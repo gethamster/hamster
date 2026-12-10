@@ -123,7 +123,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         );
     }
 
-    // A subscription connected in Settings → Providers counts, without the legacy row.
+    // A subscription connected in Settings → Personal → Inference counts, without the legacy row.
     // This database test runs alone in the repository's existing test runner.
     unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "attention-contract") };
     let connection = "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'attention-contract','claude-code','subscription','claude-code','personal',$2,$2,'Claude',$3,'claude-subscription','active',true)";
