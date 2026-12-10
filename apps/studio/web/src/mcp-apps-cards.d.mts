@@ -136,7 +136,16 @@ export type SourceCard = {
   repositories: SourceRepository[];
   actionLabel: string;
   studioUrl: string;
+  connect?: ConnectRow;
 };
+/** The source card's connect row for the service `show_source` was asked about; a connected row has no Connect. */
+export type ConnectRow = { service: string; connected: boolean; title: string; description: string };
+export function connectRow(source: Record<string, unknown>): ConnectRow | null;
+export function connectCall(service: string): { path: string; body?: string };
+/** A started sign-in: the link Connect opens and what the person does next (`next`), or why it couldn't start. */
+export type ConnectOutcome = ActionOutcome & { url: string; next: string; attemptId?: string; codeEntry?: boolean };
+export function connectOutcome(result: ToolResultLike): ConnectOutcome;
+export function connectContext(row: ConnectRow, outcome: ConnectOutcome): string;
 /** `title` is set only for a card whose tool starts a Chief ask (capture), whose outcome a cancelled call can't tell. */
 export type CancelledCard = { kind: "cancelled"; message: string; studioUrl: string; title?: string };
 export type Card = { kind: "loading" } | ErrorCard | CancelledCard | DecisionsCard | DecisionCard | CaptureCard | MessageCard | ThreadCard | ThreadsCard | GuidanceCard | SourceCard;
@@ -214,6 +223,9 @@ export const CARD_WORDS: {
   messageFrom: (name: string) => string; messageReplyFrom: (name: string) => string; messageSent: string;
   messageStates: Record<"pending" | "replied" | "acknowledged", string>; recipientStates: Record<"pending" | "replied" | "acknowledged", string>;
   gotIt: string; gettingIt: string; replyInChat: string; replies: string; recipients: string; notRecorded: string;
+  connect: (name: string) => string; connectAction: string; connecting: string; connected: string; signInNotStarted: string;
+  githubLine: string; githubAccountLine: string; subscriptionLine: (name: string) => string;
+  pasteCode: string; enterCode: (code: string) => string;
   standsBehind: Record<"proposed" | "accept" | "reject" | "retire", string>;
   personName: (verb: string, actor: string, date: string) => string;
   note: string;

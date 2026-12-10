@@ -8,6 +8,7 @@ import {
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeRows, changeStep, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadNote, threadMeta,
   captureStudioUrl, settleChangeOutcome, mediaFromMeta, memberVideoUrl, pictureSource, previewToLoad,
+  connectCall, connectContext, connectOutcome,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -1058,6 +1059,43 @@ test("only a host that lists its display modes without fullscreen grows a list i
   for (const host of [chatgpt, { ...chatgpt, displayMode: "fullscreen" }, { availableDisplayModes: ["fullscreen"] }, { ...grokBot, availableDisplayModes: ["inline", "fullscreen"] }, {}, null, { displayMode: "inline" }, { availableDisplayModes: [] }]) {
     assert.equal(expandsInPlace(host), false, JSON.stringify(host));
   }
+});
+
+test("source card draws the one connect row show_source was asked about, connected or with Connect", () => {
+  const source = { provider: "github", connected: false, repositories: [], studioUrl: "https://studio.test/#settings/projects/p/source" };
+  const github = cardModel("source", { structuredContent: { ...source, connect: { service: "github", connected: false } } });
+  assert.deepEqual(github.connect, { service: "github", connected: false, title: "Connect GitHub", description: CARD_WORDS.githubLine });
+  const account = cardModel("source", { structuredContent: { ...source, connect: { service: "github-account", connected: true } } });
+  assert.deepEqual(account.connect, { service: "github-account", connected: true, title: "Your GitHub account", description: "" });
+  const claude = cardModel("source", { structuredContent: { ...source, connect: { service: "claude", connected: false } } });
+  assert.equal(claude.connect.title, "Connect Claude");
+  assert.equal(cardModel("source", { structuredContent: { ...source, connect: { service: "gitlab", connected: false } } }).connect, undefined);
+  assert.equal(cardModel("source", { structuredContent: source }).connect, undefined);
+  assert.deepEqual(connectCall("github"), { path: "github/installations?via=card" });
+  assert.deepEqual(connectCall("codex"), { path: "providers/subscription?via=card", body: "codex" });
+});
+
+test("Connect opens the sign-in from the result's widget-only meta and tells the model a subscription's attempt", () => {
+  const started = connectOutcome({
+    structuredContent: { attemptId: "a-1", codeEntry: true, signInGuidance: "Show it with show_source" },
+    _meta: { "supabuild/signIn": { authorizationUrl: "https://claude.ai/oauth/authorize?code=true" } },
+  });
+  assert.equal(started.done, true);
+  assert.equal(started.url, "https://claude.ai/oauth/authorize?code=true");
+  assert.equal(started.next, CARD_WORDS.pasteCode);
+  assert.match(connectContext({ service: "claude", connected: false, title: "Connect Claude", description: "" }, started), /update providers\/subscription\/code\?attempt=a-1/);
+  const github = connectOutcome({ structuredContent: { expiresInMinutes: 15 }, _meta: { "supabuild/signIn": { redirectUrl: "https://studio.test/github/authorize?state=s", installUrl: "https://github.com/apps/x/installations/new" } } });
+  assert.equal(github.url, "https://studio.test/github/authorize?state=s", "with no installation yet, the browser link's callback continues to the install page");
+  assert.equal(github.next, "");
+  assert.doesNotMatch(connectContext({ service: "github", connected: false, title: "Connect GitHub", description: "" }, github), /attempt/);
+  const device = connectOutcome({ structuredContent: {}, _meta: { "supabuild/signIn": { redirectUrl: "https://studio.test/github/authorize?state=s", userCode: "ABCD-1234", verificationUri: "https://github.com/login/device" } } });
+  assert.equal(device.url, "https://github.com/login/device", "a device code needs no Studio session");
+  assert.equal(device.next, CARD_WORDS.enterCode("ABCD-1234"));
+  assert.equal(connectOutcome({ structuredContent: {}, _meta: { "supabuild/signIn": { redirectUrl: "javascript:alert(1)" } } }).done, false);
+  assert.equal(connectOutcome({ structuredContent: { redirectUrl: "https://studio.test/github/link?state=u" } }).url, "https://studio.test/github/link?state=u", "an unpinned host's result keeps its link");
+  const refused = connectOutcome({ isError: true, structuredContent: { error: { code: "forbidden", message: "Only an admin can connect GitHub." } } });
+  assert.equal(refused.done, false);
+  assert.match(refused.message, /^The sign-in didn’t start: /);
 });
 
 test("source card shapes connected repositories, disconnected fallback, safe URL, and drops secrets", () => {

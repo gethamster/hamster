@@ -348,6 +348,9 @@ const ENVIRONMENT: Query = Query::Text("environment", "environment");
 const Q: Query = Query::Text("q", "q");
 const CURSOR: Query = Query::Text("cursor", "cursor");
 const SERVICE: Query = Query::Text("service", "service");
+/// `via=card`: the query the MCP Apps card's Connect button sends (`mcp_apps::from_card`). A
+/// caller that sends it by hand starts a sign-in and gets no link back.
+const VIA: Query = Query::Text("via", "via");
 const HEAD: Query = Query::Text("head", "headSha");
 const VERSION: Query = Query::Int("version", "expectedVersion");
 const LIMIT: Query = Query::Int("limit", "limit");
@@ -1348,6 +1351,7 @@ pub(super) static ROUTES: [Route; 154] = [
     // Install stays on GitHub. This starts the connect flow, which calls Studio back.
     Route {
         verb: Verb::Update,
+        query: &[VIA],
         ..base(
             &[Seg::Lit("github"), Seg::Lit("installations")],
             crate::system_mcp::setup::GITHUB_CONNECT,
@@ -1356,6 +1360,7 @@ pub(super) static ROUTES: [Route; 154] = [
     // Any member links their own GitHub account, by device code or the browser link.
     Route {
         verb: Verb::Update,
+        query: &[VIA],
         ..base(
             &[Seg::Lit("github"), Seg::Lit("account")],
             crate::system_mcp::setup::GITHUB_LINK,
@@ -1364,6 +1369,7 @@ pub(super) static ROUTES: [Route; 154] = [
     Route {
         verb: Verb::Update,
         body: Body::Required("body"),
+        query: &[VIA],
         ..base(
             &[Seg::Lit("providers"), Seg::Lit("subscription")],
             crate::system_mcp::setup::SUBSCRIPTION_START,
@@ -1385,7 +1391,6 @@ pub(super) static ROUTES: [Route; 154] = [
         verb: Verb::Update,
         body: Body::Required("code"),
         query: &[Query::Text("attempt", "attemptId")],
-        requires: Some("attempt"),
         ..base(
             &[
                 Seg::Lit("providers"),

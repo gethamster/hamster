@@ -13,6 +13,7 @@ export const VOCABULARY = [
   { buttons: ["Accept", "Reject"], meaning: "Decide a proposal here" },
   { buttons: ["Accepting…", "Rejecting…"], busy: true, meaning: "The decision is on its way" },
   { buttons: ["Open in Hamster"], meaning: "The card's Hamster page" },
+  { buttons: ["Connect"], meaning: "Start a sign-in outside the chat" },
   { buttons: ["Review in Hamster"], outline: true, meaning: "Decided in Hamster, not here" },
   { buttons: ["Show more", "Show all", "Show less"], outline: true, meaning: "More rows, or every row: fullscreen, else in place" },
 ];
@@ -73,6 +74,15 @@ export const SURFACES = [
       { id: "acknowledged", label: "Got it", result: "message-acknowledged.shaped" },
       { id: "sent", label: "Sent by you", result: "message-sent.shaped" },
       { id: "not-found", label: "Not found", result: "refusal-not-found.shaped" },
+    ],
+  },
+  {
+    id: "source", name: "Source", tool: "show_source",
+    states: [
+      { id: "connect-github", label: "Connect GitHub", result: "source-connect-github.shaped", input: { service: "github" } },
+      { id: "connecting", label: "Opening the sign-in", result: "source-connect-github.shaped", input: { service: "github" }, act: { click: "Connect" }, calls: { update: "hold" } },
+      { id: "connect-subscription", label: "Connect Claude", result: "source-connect-claude.shaped", input: { service: "claude" } },
+      { id: "connected", label: "Connected", result: "source-connected.shaped", input: { service: "github" } },
     ],
   },
   {

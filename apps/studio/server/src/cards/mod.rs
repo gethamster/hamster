@@ -27,6 +27,7 @@ pub const FORBIDDEN_META_KEYS: &[&str] = &[
     mcp_apps::CARD_META,
     mcp_apps::MEDIA_META,
     mcp_apps::approvals::APPROVAL_META,
+    mcp_apps::SIGN_IN_META,
 ];
 
 /// Every card kind known across MCP Card View, Studio Web Chief, and Slack.
