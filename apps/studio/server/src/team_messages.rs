@@ -478,11 +478,34 @@ pub(crate) struct PendingMessages {
     pub oldest_sent_at: Option<DateTime<Utc>>,
 }
 
+/// Projects of `org` that `actor` can read, evaluated once per query instead of per message row.
+async fn readable_projects(
+    conn: &mut PgConnection,
+    org: Uuid,
+    actor: Uuid,
+) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM authz_permitted_resources($1, $2, ARRAY(SELECT id FROM projects WHERE org_id = $1), 'read') AS allowed(id)",
+    )
+    .bind(org)
+    .bind(actor)
+    .fetch_all(&mut *conn)
+    .await?)
+}
+
 /// Count and date come from the same pending-message snapshot.
 pub(crate) async fn pending(pool: &sqlx::PgPool, grant: &Grant) -> AppResult<PendingMessages> {
-    let row = sqlx::query(&format!("SELECT count(*) AS count,min(t.created_at) AS oldest_sent_at FROM team_message_recipients r JOIN team_messages t ON t.id=r.message_id WHERE r.recipient_id=$1 AND r.state='pending' AND t.org_id=$2 AND {}", readable("$1")))
-        .bind(grant.actor_id).bind(grant.org_id)
-        .fetch_one(pool).await?;
+    let row = sqlx::query(
+        "WITH allowed AS (SELECT id FROM authz_permitted_resources($2, $1, ARRAY(SELECT id FROM projects WHERE org_id = $2), 'read') AS allowed(id)) \
+         SELECT count(*) AS count, min(t.created_at) AS oldest_sent_at \
+         FROM team_message_recipients r JOIN team_messages t ON t.id = r.message_id \
+         WHERE r.recipient_id = $1 AND r.state = 'pending' AND t.org_id = $2 \
+           AND t.project_id IN (SELECT id FROM allowed)",
+    )
+    .bind(grant.actor_id)
+    .bind(grant.org_id)
+    .fetch_one(pool)
+    .await?;
     Ok(PendingMessages {
         count: row.get("count"),
         oldest_sent_at: row.get("oldest_sent_at"),
@@ -870,6 +893,10 @@ async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<
             "state={state} is not a message state. Use pending, replied or acknowledged."
         )));
     }
+    let allowed_projects = readable_projects(conn, grant.org_id, grant.actor_id).await?;
+    if allowed_projects.is_empty() {
+        return Ok(json!({"messages": [], "nextOffset": null}));
+    }
     let limit = input.limit.unwrap_or(20);
     let q = input.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
     let offset = if q.is_some() {
@@ -885,24 +912,25 @@ async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<
         "EXISTS(SELECT 1 FROM team_message_recipients x WHERE x.message_id=t.id AND x.recipient_id=$2 AND ($3::text IS NULL OR x.state=$3))"
     };
     let ids: Vec<Uuid> = sqlx::query_scalar(&format!(
-        "SELECT t.id FROM team_messages t WHERE t.org_id=$1 AND {mine} AND {} \
-         ORDER BY t.created_at DESC,t.id DESC LIMIT $4 OFFSET $5",
-        readable("$2")
+        "SELECT t.id FROM team_messages t WHERE t.org_id=$1 AND {mine} AND t.project_id=ANY($6) \
+         ORDER BY t.created_at DESC,t.id DESC LIMIT $4 OFFSET $5"
     ))
     .bind(grant.org_id)
     .bind(grant.actor_id)
     .bind(input.state.as_deref())
     .bind(scan)
     .bind(offset)
+    .bind(&allowed_projects)
     .fetch_all(&mut *conn)
     .await?;
     let more = q.is_none() && ids.len() as i64 > limit;
-    let mut messages = Vec::new();
-    for id in ids
+    let page_ids: Vec<Uuid> = ids
         .into_iter()
         .take(if q.is_some() { 100 } else { limit as usize })
-    {
-        let message = summary(conn, grant, id).await?;
+        .collect();
+    let batch = summaries_batch(conn, grant, &page_ids, &allowed_projects).await?;
+    let mut messages = Vec::new();
+    for message in batch {
         if q.is_some_and(|q| !body_matches_query(message["body"].as_str().unwrap_or_default(), q)) {
             continue;
         }
@@ -915,63 +943,113 @@ async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<
     Ok(json!({"messages": messages, "nextOffset": next}))
 }
 
-/// One message as the member reads it: who sent it to whom, its words, and each answer.
-async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<Value> {
-    let row = sqlx::query(&format!("SELECT t.id,t.sender_id,s.name AS sender,t.body,t.body_sealed,t.key_version,t.reply_to,t.created_at,p.id AS project_id,p.name AS project,p.slug AS project_slug,t.thread_id,w.title AS thread_title,t.media_ids FROM team_messages t JOIN users s ON s.id=t.sender_id JOIN projects p ON p.id=t.project_id LEFT JOIN workspace_threads w ON w.id=t.thread_id WHERE t.id=$1 AND t.org_id=$2 AND {}", readable("$3")))
-        .bind(id).bind(grant.org_id).bind(grant.actor_id)
-        .fetch_optional(&mut *conn).await?.ok_or(AppError::NotFound)?;
-    let recipients = sqlx::query("SELECT r.recipient_id,u.name,r.state,r.responded_at,r.acknowledged_connection FROM team_message_recipients r JOIN users u ON u.id=r.recipient_id WHERE r.message_id=$1 ORDER BY u.name,u.id")
-        .bind(id).fetch_all(&mut *conn).await?;
-    let sender: Uuid = row.get("sender_id");
-    let yours = recipients
-        .iter()
-        .find(|r| r.get::<Uuid, _>("recipient_id") == grant.actor_id);
-    if sender != grant.actor_id && yours.is_none() {
-        return Err(AppError::NotFound);
+/// Messages as the member reads them, in the exact order of `ids`, skipping any the member
+/// cannot read (missing, outside `allowed_projects`, or neither sender nor recipient).
+async fn summaries_batch(
+    conn: &mut PgConnection,
+    grant: &Grant,
+    ids: &[Uuid],
+    allowed_projects: &[Uuid],
+) -> AppResult<Vec<Value>> {
+    if ids.is_empty() || allowed_projects.is_empty() {
+        return Ok(Vec::new());
     }
-    let to: Vec<Value> = recipients
-        .iter()
-        .map(|r| {
-            recipient_json(
-                r.get("recipient_id"),
-                &r.get::<String, _>("name"),
-                &r.get::<String, _>("state"),
-                r.get("responded_at"),
-                r.get("acknowledged_connection"),
-            )
-        })
+    let rows = sqlx::query(
+        "SELECT t.id,t.sender_id,s.name AS sender,t.body,t.body_sealed,t.key_version,t.reply_to,t.created_at,\
+                p.id AS project_id,p.name AS project,p.slug AS project_slug,t.thread_id,w.title AS thread_title,t.media_ids \
+         FROM team_messages t \
+         JOIN users s ON s.id=t.sender_id \
+         JOIN projects p ON p.id=t.project_id \
+         LEFT JOIN workspace_threads w ON w.id=t.thread_id \
+         WHERE t.id=ANY($1) AND t.org_id=$2 AND t.project_id=ANY($3)",
+    )
+    .bind(ids)
+    .bind(grant.org_id)
+    .bind(allowed_projects)
+    .fetch_all(&mut *conn)
+    .await?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let found_ids: Vec<Uuid> = rows.iter().map(|row| row.get::<Uuid, _>("id")).collect();
+    let recipient_rows = sqlx::query(
+        "SELECT r.message_id,r.recipient_id,u.name,r.state,r.responded_at,r.acknowledged_connection \
+         FROM team_message_recipients r JOIN users u ON u.id=r.recipient_id \
+         WHERE r.message_id=ANY($1) ORDER BY r.message_id,u.name,u.id",
+    )
+    .bind(&found_ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut by_id: std::collections::HashMap<Uuid, sqlx::postgres::PgRow> = rows
+        .into_iter()
+        .map(|row| (row.get::<Uuid, _>("id"), row))
         .collect();
-    let mut message = json!({
-        "messageId": id,
-        "from": {"memberId": sender, "name": row.get::<String, _>("sender")},
-        "to": to,
-        "body": body(id, &row)?,
-        "replyTo": row.get::<Option<Uuid>, _>("reply_to"),
-        "sentAt": row.get::<DateTime<Utc>, _>("created_at"),
-        // `path` is the prefix `read projects` names the message's project by, built from its
-        // current slug at each read. It reaches that project only from a connection that covers it.
-        "sentIn": {"projectId": row.get::<Uuid, _>("project_id"), "name": row.get::<String, _>("project"),
-                   "path": crate::system_mcp::project_path(&row.get::<String, _>("project_slug"))},
-    });
-    if let Some(thread) = row.get::<Option<Uuid>, _>("thread_id") {
-        // The thread is named, never its contents: reading it still needs the member's own access.
-        message["thread"] = json!({"threadId": thread, "title": row.get::<Option<String>, _>("thread_title"),
-            "note": "This exchange shows on the thread's conversation to everyone who can read the thread."});
+    let mut recipients_by_message: std::collections::HashMap<Uuid, Vec<sqlx::postgres::PgRow>> =
+        std::collections::HashMap::new();
+    for recipient in recipient_rows {
+        recipients_by_message
+            .entry(recipient.get("message_id"))
+            .or_default()
+            .push(recipient);
     }
-    // Each reader's own links are added once the read is done (`with_media`).
-    if let Some(media) = row
-        .get::<Option<Vec<Uuid>>, _>("media_ids")
-        .filter(|m| !m.is_empty())
-    {
-        message["mediaIds"] = json!(media);
-    }
-    if let Some(yours) = yours {
-        message["yourState"] = json!(yours.get::<String, _>("state"));
-        if yours.get::<String, _>("state") == "pending" {
-            message["answerWith"] = json!({"tool": "update", "arguments": {"path": format!("messages/{id}?key=<key>")}, "description": "Pass a reply as body, or no body to mark it as seen. Offer the person both choices in plain words: reply, or mark it as seen. Send what they say back as the reply. When they only acknowledge it (for example ok, thanks or seen), call this with no body."});
+    let mut out = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let Some(row) = by_id.remove(&id) else {
+            continue;
+        };
+        let recipients = recipients_by_message.remove(&id).unwrap_or_default();
+        let sender: Uuid = row.get("sender_id");
+        let yours = recipients
+            .iter()
+            .find(|r| r.get::<Uuid, _>("recipient_id") == grant.actor_id);
+        if sender != grant.actor_id && yours.is_none() {
+            continue;
         }
+        let to: Vec<Value> = recipients
+            .iter()
+            .map(|r| {
+                recipient_json(
+                    r.get("recipient_id"),
+                    &r.get::<String, _>("name"),
+                    &r.get::<String, _>("state"),
+                    r.get("responded_at"),
+                    r.get("acknowledged_connection"),
+                )
+            })
+            .collect();
+        let mut message = json!({
+            "messageId": id,
+            "from": {"memberId": sender, "name": row.get::<String, _>("sender")},
+            "to": to,
+            "body": body(id, &row)?,
+            "replyTo": row.get::<Option<Uuid>, _>("reply_to"),
+            "sentAt": row.get::<DateTime<Utc>, _>("created_at"),
+            // `path` is the prefix `read projects` names the message's project by, built from its
+            // current slug at each read. It reaches that project only from a connection that covers it.
+            "sentIn": {"projectId": row.get::<Uuid, _>("project_id"), "name": row.get::<String, _>("project"),
+                       "path": crate::system_mcp::project_path(&row.get::<String, _>("project_slug"))},
+        });
+        if let Some(thread) = row.get::<Option<Uuid>, _>("thread_id") {
+            // The thread is named, never its contents: reading it still needs the member's own access.
+            message["thread"] = json!({"threadId": thread, "title": row.get::<Option<String>, _>("thread_title"),
+                "note": "This exchange shows on the thread's conversation to everyone who can read the thread."});
+        }
+        // Each reader's own links are added once the read is done (`with_media`).
+        if let Some(media) = row
+            .get::<Option<Vec<Uuid>>, _>("media_ids")
+            .filter(|m| !m.is_empty())
+        {
+            message["mediaIds"] = json!(media);
+        }
+        if let Some(yours) = yours {
+            message["yourState"] = json!(yours.get::<String, _>("state"));
+            if yours.get::<String, _>("state") == "pending" {
+                message["answerWith"] = json!({"tool": "update", "arguments": {"path": format!("messages/{id}?key=<key>")}, "description": "Pass a reply as body, or no body to mark it as seen. Offer the person both choices in plain words: reply, or mark it as seen. Send what they say back as the reply. When they only acknowledge it (for example ok, thanks or seen), call this with no body."});
+            }
+        }
+        out.push(message);
     }
-    Ok(message)
+    Ok(out)
 }
 
 /// One recipient as a message read shows them. `connection` is set only when that
@@ -1012,7 +1090,12 @@ struct Get {
 
 /// One message with the replies to it the member can read.
 async fn get(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<Value> {
-    let mut message = summary(conn, grant, id).await?;
+    let allowed_projects = readable_projects(conn, grant.org_id, grant.actor_id).await?;
+    let mut message = summaries_batch(conn, grant, &[id], &allowed_projects)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or(AppError::NotFound)?;
     let replies: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM team_messages WHERE reply_to=$1 AND org_id=$2 ORDER BY created_at,id LIMIT 100",
     )
@@ -1020,14 +1103,7 @@ async fn get(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<Valu
     .bind(grant.org_id)
     .fetch_all(&mut *conn)
     .await?;
-    let mut readable = Vec::new();
-    for reply in replies {
-        match summary(conn, grant, reply).await {
-            Ok(reply) => readable.push(reply),
-            Err(AppError::NotFound) => {}
-            Err(error) => return Err(error),
-        }
-    }
+    let readable = summaries_batch(conn, grant, &replies, &allowed_projects).await?;
     message["replies"] = json!(readable);
     Ok(message)
 }
@@ -1121,12 +1197,22 @@ pub(crate) async fn changed(
     since: DateTime<Utc>,
     limit: i64,
 ) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
-    let rows: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(&format!("SELECT id,max(at) AS at FROM ( \
-        SELECT t.id,t.created_at AS at FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id WHERE r.recipient_id=$1 AND t.org_id=$2 AND t.created_at>$3 \
-        UNION ALL SELECT t.id,r.responded_at FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id WHERE t.sender_id=$1 AND t.org_id=$2 AND r.state='acknowledged' AND r.responded_at>$3 \
-        ) changed JOIN team_messages t USING (id) WHERE ($4::uuid IS NULL OR id=$4) AND {} GROUP BY id ORDER BY max(at) LIMIT $5", readable("$1")))
-        .bind(grant.actor_id).bind(grant.org_id).bind(since).bind(only).bind(limit)
-        .fetch_all(pool).await?;
+    let rows: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+        "WITH allowed AS (SELECT id FROM authz_permitted_resources($2, $1, ARRAY(SELECT id FROM projects WHERE org_id = $2), 'read') AS allowed(id)) \
+         SELECT id, max(at) AS at FROM ( \
+             SELECT t.id, t.created_at AS at FROM team_messages t JOIN team_message_recipients r ON r.message_id = t.id WHERE r.recipient_id = $1 AND t.org_id = $2 AND t.created_at > $3 \
+             UNION ALL SELECT t.id, r.responded_at FROM team_messages t JOIN team_message_recipients r ON r.message_id = t.id WHERE t.sender_id = $1 AND t.org_id = $2 AND r.state = 'acknowledged' AND r.responded_at > $3 \
+         ) changed JOIN team_messages t USING (id) \
+         WHERE ($4::uuid IS NULL OR id = $4) AND t.project_id IN (SELECT id FROM allowed) \
+         GROUP BY id ORDER BY max(at) LIMIT $5",
+    )
+    .bind(grant.actor_id)
+    .bind(grant.org_id)
+    .bind(since)
+    .bind(only)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
     Ok(rows
         .into_iter()
         .map(|(id, at)| (grant.project_id, id, at))
@@ -1223,5 +1309,152 @@ mod tests {
         ));
         assert!(!body_matches_query("missing", "missing build"));
         assert!(body_matches_query("anything", "a"));
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_wave1c_messages_list_get_pending_changed_and_revoked_project_isolation()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("wave1c_team_messages", |pool| async move {
+            let _identity = crate::identity_fixture::Fixture::start().await?;
+            let state = crate::workspace::join_smoke::state(pool.clone()).await?;
+            let (alice, bob) = (Uuid::new_v4(), Uuid::new_v4());
+            let (project_a, project_b) = (Uuid::new_v4(), Uuid::new_v4());
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Alice'),($2,'Bob')")
+                .bind(alice)
+                .bind(bob)
+                .execute(&mut *tx)
+                .await?;
+            let org = state.authz.bootstrap_org_in_tx(&mut tx, alice).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(org)
+                .bind(bob)
+                .execute(&mut *tx)
+                .await?;
+            let contributor_role: Uuid = sqlx::query_scalar(
+                "SELECT id FROM authz_roles WHERE org_id=$1 AND name='Contributor'",
+            )
+            .bind(org)
+            .fetch_one(&mut *tx)
+            .await?;
+            for (proj, name, slug) in [(project_a, "Alpha", "alpha"), (project_b, "Beta", "beta")] {
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+                    .bind(proj)
+                    .bind(org)
+                    .bind(name)
+                    .bind(slug)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)",
+                )
+                .bind(proj)
+                .bind(org)
+                .bind(alice)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(org)
+                .bind(proj)
+                .bind(bob)
+                .bind(contributor_role)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+
+            let mk_grant = |actor_id, project_id| crate::agent_access::Grant {
+                id: Uuid::new_v4(),
+                actor_id,
+                org_id: org,
+                project_id,
+                client_id: "test".into(),
+            };
+            let alice_a = mk_grant(alice, project_a);
+            let alice_b = mk_grant(alice, project_b);
+            let bob_a = mk_grant(bob, project_a);
+
+            let before = chrono::Utc::now() - chrono::Duration::seconds(5);
+            let sent_a = super::execute(
+                &state,
+                &alice_a,
+                "messages.send",
+                &json!({"operationId":"op-a1","memberId":bob,"body":"Alpha release checklist ready"}),
+            )
+            .await?;
+            let id_a: Uuid = serde_json::from_value(sent_a["messageId"].clone())?;
+            let sent_b = super::execute(
+                &state,
+                &alice_b,
+                "messages.send",
+                &json!({"operationId":"op-b1","memberId":bob,"body":"Beta secret roadmap"}),
+            )
+            .await?;
+            let id_b: Uuid = serde_json::from_value(sent_b["messageId"].clone())?;
+            let reply_a = super::execute(
+                &state,
+                &bob_a,
+                "messages.respond",
+                &json!({"operationId":"op-reply-a1","messageId":id_a,"body":"Got it on alpha"}),
+            )
+            .await?;
+            let reply_a_id: Uuid = serde_json::from_value(reply_a["messageId"].clone())?;
+
+            // Bob lists inbox across both projects, tests limit/nextOffset, q filter, get, pending, changed.
+            let page1 = super::execute(&state, &bob_a, "messages.list", &json!({"limit": 1})).await?;
+            assert_eq!(page1["messages"].as_array().unwrap().len(), 1);
+            assert_eq!(page1["nextOffset"], json!(1));
+            let filtered = super::execute(&state, &bob_a, "messages.list", &json!({"q": "secret"})).await?;
+            assert_eq!(filtered["messages"].as_array().unwrap().len(), 1);
+            assert_eq!(filtered["messages"][0]["messageId"], json!(id_b));
+
+            let got_a = super::execute(&state, &alice_a, "messages.get", &json!({"messageId": id_a})).await?;
+            assert_eq!(got_a["replies"].as_array().unwrap().len(), 1);
+            assert_eq!(got_a["replies"][0]["messageId"], json!(reply_a_id));
+
+            let pending_before = super::pending(&pool, &bob_a).await?;
+            assert_eq!(pending_before.count, 1, "only project_b message is still pending");
+            assert!(pending_before.oldest_sent_at.is_some());
+            let changed_before = super::changed(&pool, &bob_a, None, before, 20).await?;
+            assert!(changed_before.iter().any(|(_, id, _)| *id == id_b));
+
+            // Revoke Bob's access to project_b!
+            sqlx::query(
+                "DELETE FROM authz_grants WHERE org_id=$1 AND resource_id=$2 AND subject_id=$3",
+            )
+            .bind(org)
+            .bind(project_b)
+            .bind(bob)
+            .execute(&pool)
+            .await?;
+
+            // Bob must no longer see project_b in list, get, pending, or changed!
+            let list_after = super::execute(&state, &bob_a, "messages.list", &json!({})).await?;
+            let list_ids: Vec<&str> = list_after["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|m| m["messageId"].as_str())
+                .collect();
+            assert!(list_ids.contains(&id_a.to_string().as_str()));
+            assert!(!list_ids.contains(&id_b.to_string().as_str()));
+
+            let get_revoked = super::execute(&state, &bob_a, "messages.get", &json!({"messageId": id_b})).await;
+            assert!(matches!(get_revoked, Err(crate::error::AppError::NotFound)), "{get_revoked:?}");
+
+            let pending_after = super::pending(&pool, &bob_a).await?;
+            assert_eq!(pending_after.count, 0);
+            assert!(pending_after.oldest_sent_at.is_none());
+
+            let changed_after = super::changed(&pool, &bob_a, None, before, 20).await?;
+            assert!(!changed_after.iter().any(|(_, id, _)| *id == id_b));
+            assert!(changed_after.iter().any(|(_, id, _)| *id == id_a));
+            Ok(())
+        })
+        .await
     }
 }

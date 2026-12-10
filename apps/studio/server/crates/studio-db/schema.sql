@@ -7942,6 +7942,12 @@ CREATE INDEX knowledge_file_acceptances_file ON public.knowledge_file_acceptance
 CREATE INDEX knowledge_file_acceptances_file_action_accepted ON public.knowledge_file_acceptances USING btree (file_id, action, accepted_at DESC);
 
 --
+-- Name: knowledge_file_publications_project_created; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX knowledge_file_publications_project_created ON public.knowledge_file_publications USING btree (project_id, created_at DESC);
+
+--
 -- Name: knowledge_maintenance_due; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8344,6 +8350,18 @@ CREATE INDEX team_delivery_unlinked_continuation ON public.team_deliveries USING
 CREATE INDEX team_message_recipients_inbox ON public.team_message_recipients USING btree (recipient_id, message_id);
 
 --
+-- Name: team_message_recipients_recipient_state_message; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_message_recipients_recipient_state_message ON public.team_message_recipients USING btree (recipient_id, state, message_id);
+
+--
+-- Name: team_messages_org_created_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_messages_org_created_id ON public.team_messages USING btree (org_id, created_at DESC, id DESC);
+
+--
 -- Name: team_messages_reply_to; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8362,6 +8380,12 @@ CREATE INDEX team_messages_sender_recent ON public.team_messages USING btree (pr
 CREATE INDEX team_messages_thread ON public.team_messages USING btree (thread_id, created_at) WHERE (thread_id IS NOT NULL);
 
 --
+-- Name: team_questions_respondent_waiting; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_questions_respondent_waiting ON public.team_questions USING btree (respondent_id, thread_id) WHERE ((answer IS NULL) AND wait_for_answer);
+
+--
 -- Name: team_questions_unanswered_thread; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8372,6 +8396,12 @@ CREATE INDEX team_questions_unanswered_thread ON public.team_questions USING btr
 --
 
 CREATE INDEX team_work_org_project_scope ON public.team_work USING btree (org_id, project_id, (((scope_binding -> 'scope'::text) ->> 'id'::text))) WHERE (((scope_binding -> 'scope'::text) ->> 'id'::text) IS NOT NULL);
+
+--
+-- Name: team_work_project_updated; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_work_project_updated ON public.team_work USING btree (project_id, updated_at DESC);
 
 --
 -- Name: team_work_running_updated; Type: INDEX; Schema: public; Owner: -

@@ -275,6 +275,152 @@ async fn read_pending_questions(state: &AppState, thread: Uuid) -> AppResult<Val
     )
 }
 
+/// Batched pending delivery questions for all `threads` readable by `grant`, in one scope check,
+/// one `filter_visible` batch, and one `team_questions` query.
+pub(crate) async fn pending_questions_batch(
+    state: &AppState,
+    grant: &Grant,
+    threads: &[Uuid],
+) -> AppResult<std::collections::BTreeMap<Uuid, Vec<Value>>> {
+    if threads.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let live = agent_access::active_grant(state, grant.id, grant.project_id).await?;
+    if live.actor_id != grant.actor_id
+        || live.project_id != grant.project_id
+        || live.org_id != grant.org_id
+    {
+        return Err(AppError::Forbidden);
+    }
+    let scoped: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM resources WHERE id=ANY($1) AND org_id=$2 AND project_id=$3 AND kind='thread'",
+    )
+    .bind(threads)
+    .bind(grant.org_id)
+    .bind(grant.project_id)
+    .fetch_all(&state.pool)
+    .await?;
+    if scoped.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let mut allowed = Vec::with_capacity(scoped.len());
+    for chunk in scoped.chunks(500) {
+        let mut visible = state
+            .authz
+            .filter_visible(grant.actor_id, grant.org_id, chunk.to_vec(), "read")
+            .await?;
+        allowed.append(&mut visible);
+    }
+    read_pending_questions_batch(state, &allowed).await
+}
+
+/// Batched pending delivery questions for all `threads` readable by `context`'s actor and full
+/// conversation audience, matching `pending_questions_native` authorization semantics.
+pub(crate) async fn pending_questions_native_batch(
+    state: &AppState,
+    context: &ExecutionContext,
+    threads: &[Uuid],
+) -> AppResult<std::collections::BTreeMap<Uuid, Vec<Value>>> {
+    if threads.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let mut tx = state.pool.begin().await?;
+    let revision: i64 = sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
+        .bind(context.organization_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if revision != context.policy_revision {
+        return Err(AppError::Conflict(
+            crate::intelligence::knowledge::ACCESS_RULES_CHANGED.into(),
+        ));
+    }
+    if context.audience.is_empty() || context.audience.len() > 500 {
+        return Err(AppError::Forbidden);
+    }
+    let scoped: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM resources WHERE id=ANY($1) AND org_id=$2 AND project_id=$3 AND kind='thread'",
+    )
+    .bind(threads)
+    .bind(context.organization_id)
+    .bind(context.project_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    if scoped.is_empty() {
+        tx.commit().await?;
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let mut actor_visible = Vec::with_capacity(scoped.len());
+    for chunk in scoped.chunks(500) {
+        let mut visible = state
+            .authz
+            .filter_visible_in_tx(
+                &mut tx,
+                context.actor_id,
+                context.organization_id,
+                chunk.to_vec(),
+                "read",
+            )
+            .await?;
+        actor_visible.append(&mut visible);
+    }
+    if actor_visible.is_empty() {
+        tx.commit().await?;
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let audience: Vec<Uuid> = context
+        .audience
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let needed = audience.len() as i64;
+    let mut allowed = Vec::with_capacity(actor_visible.len());
+    for chunk in actor_visible.chunks(500) {
+        let mut shared: Vec<Uuid> = sqlx::query_scalar(
+            "WITH allowed AS (SELECT actor.id AS actor_id,r.id AS resource_id FROM unnest($3::uuid[]) AS actor(id) CROSS JOIN LATERAL authz_permitted_resources($1,actor.id,$2::uuid[],'read') AS r(id)) SELECT resource_id FROM allowed GROUP BY resource_id HAVING count(DISTINCT actor_id)=$4",
+        )
+        .bind(context.organization_id)
+        .bind(chunk)
+        .bind(&audience)
+        .bind(needed)
+        .fetch_all(&mut *tx)
+        .await?;
+        allowed.append(&mut shared);
+    }
+    tx.commit().await?;
+    read_pending_questions_batch(state, &allowed).await
+}
+
+async fn read_pending_questions_batch(
+    state: &AppState,
+    threads: &[Uuid],
+) -> AppResult<std::collections::BTreeMap<Uuid, Vec<Value>>> {
+    if threads.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let rows = sqlx::query(
+        "SELECT q.thread_id,q.id,q.question,q.respondent_id,q.wait_for_answer \
+         FROM team_questions q JOIN team_work w ON w.thread_id=q.thread_id \
+         WHERE q.thread_id=ANY($1) AND q.answer IS NULL AND w.state<>'stopped' \
+         ORDER BY q.thread_id,q.id",
+    )
+    .bind(threads)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut out: std::collections::BTreeMap<Uuid, Vec<Value>> = std::collections::BTreeMap::new();
+    for r in rows {
+        let thread_id: Uuid = r.get("thread_id");
+        out.entry(thread_id).or_default().push(json!({
+            "id": r.get::<Uuid, _>("id"),
+            "question": r.get::<String, _>("question"),
+            "respondentId": r.get::<Uuid, _>("respondent_id"),
+            "waitForAnswer": r.get::<bool, _>("wait_for_answer"),
+        }));
+    }
+    Ok(out)
+}
+
 /// What a thread's detail already decided about its viewer and the thread's execution, so its
 /// status reuses that instead of reading the same evidence and questions again.
 pub(crate) struct ExecutionView<'a> {
