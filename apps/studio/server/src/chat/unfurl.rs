@@ -470,7 +470,13 @@ pub(crate) async fn handle(
     let audience = match channel_kind {
         UnfurlChannel::DirectIm => UnfurlAudience::DirectIm,
         UnfurlChannel::ClosedPrivate => {
-            match super::audience::private_linked_actors(state, install, &event.channel).await {
+            match super::audience::private_linked_actors_verified_closed(
+                state,
+                install,
+                &event.channel,
+            )
+            .await
+            {
                 Ok(Some(actors)) => UnfurlAudience::ClosedPrivate(actors),
                 Ok(None) => {
                     tracing::info!(
@@ -729,7 +735,7 @@ pub(crate) async fn mark_dirty(pool: &sqlx::PgPool, kind: &str, entity_id: Uuid)
     .execute(pool)
     .await;
     match updated {
-        Ok(res) if res.rows_affected() > 0 => super::worker::wake(),
+        Ok(res) if res.rows_affected() > 0 => super::worker::wake_unfurls(),
         Ok(_) => {}
         Err(error) => {
             tracing::debug!(%error, kind, %entity_id, "could not mark unfurls dirty");
