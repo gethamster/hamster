@@ -766,6 +766,33 @@ impl Provider {
         }
     }
 
+    /// Live sharing and closed-audience flags for `conversation` from one `conversations.info`
+    /// call. Never cached across turns.
+    async fn channel_info(
+        self,
+        install: &Install,
+        conversation: &str,
+    ) -> AppResult<slack::ChannelInfo> {
+        match self {
+            Provider::Slack => slack::channel_info(&install.token, conversation).await,
+        }
+    }
+
+    /// The members of a conversation already verified in this turn to have a closed private
+    /// audience, at most `max` of them, or `None` when it has more than `max` members.
+    async fn closed_private_members(
+        self,
+        install: &Install,
+        conversation: &str,
+        max: usize,
+    ) -> AppResult<Option<Vec<String>>> {
+        match self {
+            Provider::Slack => {
+                slack::conversation_members_only(&install.token, conversation, max).await
+            }
+        }
+    }
+
     /// The members of `conversation` when only they can read it, at most `max` of them, or
     /// `None` when others can read it too or it is larger.
     async fn private_members(

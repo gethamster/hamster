@@ -13,9 +13,15 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sqlx::Row;
-use std::{sync::LazyLock, time::Duration};
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use studio_core::PRODUCT_NAME;
-use tokio::sync::Notify;
+use tokio::{
+    sync::{Notify, Semaphore},
+    task::JoinSet,
+};
 use uuid::Uuid;
 
 use crate::integrations::conversations::MESSAGE_MAX;
@@ -34,63 +40,172 @@ const ASK_LIMIT_HOURS: i32 = 24;
 /// How often finished rows are deleted.
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 
-/// Wakes the main chat worker loop immediately when new work is queued.
-static WORKER_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
-/// Wakes the interactive action fast-lane immediately when a button click is accepted.
-static ACTION_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+/// Maximum concurrent interactive fast-lane actions (clicks, Flexpane details, unfurls).
+const FAST_ACTION_CONCURRENCY: usize = 4;
 
-pub(super) fn wake() {
-    WORKER_WAKE.notify_one();
-}
+/// Wakes the interactive action fast-lane immediately when a click or fast event is accepted.
+static ACTION_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+/// Wakes the message / Chief ingress lane immediately when a regular chat event is queued.
+static MESSAGE_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+/// Wakes the Chief answer delivery lane immediately when an ask is queued or updated.
+static ANSWER_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+/// Wakes the prompts lane immediately when prompt cards or summaries change.
+static PROMPTS_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+/// Wakes the unfurl refresh lane immediately when an unfurl is marked dirty.
+static UNFURL_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
 
 pub(super) fn wake_actions() {
     ACTION_WAKE.notify_one();
-    WORKER_WAKE.notify_one();
+}
+
+pub(super) fn wake_messages() {
+    MESSAGE_WAKE.notify_one();
+}
+
+pub(super) fn wake_answers() {
+    ANSWER_WAKE.notify_one();
+}
+
+pub(super) fn wake_prompts() {
+    PROMPTS_WAKE.notify_one();
+}
+
+pub(super) fn wake_unfurls() {
+    UNFURL_WAKE.notify_one();
+}
+
+/// Aborts all owned worker lane tasks when dropped (for example when `chat_worker.abort()` cancels
+/// the supervisor task returned by [`start`]).
+struct AbortOnDrop(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for handle in &self.0 {
+            handle.abort();
+        }
+    }
 }
 
 pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
-    let actions = state.clone();
+    tokio::spawn(async move {
+        let _lanes = AbortOnDrop(vec![
+            spawn_action_lane(state.clone()),
+            spawn_message_lane(state.clone()),
+            spawn_answer_lane(state.clone()),
+            spawn_prompts_lane(state.clone()),
+            spawn_ambient_lane(state.clone()),
+            spawn_unfurl_prune_lane(state),
+        ]);
+        std::future::pending::<()>().await;
+    })
+}
+
+/// Lane 1: Interactive fast lane (button clicks, Flexpane details, link unfurls) with up to
+/// [`FAST_ACTION_CONCURRENCY`] concurrent tasks and 1s fallback poll.
+fn spawn_action_lane(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let sem = Arc::new(Semaphore::new(FAST_ACTION_CONCURRENCY));
+        let mut inflight: JoinSet<()> = JoinSet::new();
+        loop {
+            while let Some(res) = inflight.try_join_next() {
+                if let Err(error) = res {
+                    tracing::error!(%error, "chat action processing stopped");
+                }
+            }
+            let Ok(permit) = sem.clone().acquire_owned().await else {
+                break;
+            };
+            match claim_action(&state.pool).await {
+                Ok(Some(row)) => {
+                    let step = state.clone();
+                    inflight.spawn(async move {
+                        let _permit = permit;
+                        if let Err(error) = process_event(&step, row).await {
+                            tracing::warn!(%error, "chat action processing pending");
+                        }
+                    });
+                }
+                Ok(None) => {
+                    drop(permit);
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(1), ACTION_WAKE.notified()).await;
+                }
+                Err(error) => {
+                    drop(permit);
+                    tracing::warn!(%error, "chat action claim pending");
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(1), ACTION_WAKE.notified()).await;
+                }
+            }
+        }
+    })
+}
+
+/// Lane 2: Regular message / Chief ingress lane (sequential, panic-isolated, 1s fallback).
+fn spawn_message_lane(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            let step = actions.clone();
-            let busy = match tokio::spawn(async move { next_action(&step).await }).await {
+            let step = state.clone();
+            let busy = match tokio::spawn(async move { next_event(&step).await }).await {
                 Ok(Ok(found)) => found,
                 Ok(Err(error)) => {
-                    tracing::warn!(%error, "chat action processing pending");
+                    tracing::warn!(%error, "chat event processing pending");
                     false
                 }
                 Err(error) => {
-                    tracing::error!(%error, "chat action processing stopped");
+                    tracing::error!(%error, "chat event processing stopped");
                     false
                 }
             };
             if !busy {
-                let _ = tokio::time::timeout(Duration::from_secs(1), ACTION_WAKE.notified()).await;
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(1), MESSAGE_WAKE.notified()).await;
             }
         }
-    });
+    })
+}
+
+/// Lane 3: Chief answer delivery lane (dedicated to `next_answer`, panic-isolated, 1s fallback).
+fn spawn_answer_lane(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut pruned = tokio::time::Instant::now() - PRUNE_EVERY;
+        loop {
+            let step = state.clone();
+            let busy = match tokio::spawn(async move { next_answer(&step).await }).await {
+                Ok(Ok(found)) => found,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "chat answer check pending");
+                    false
+                }
+                Err(error) => {
+                    tracing::error!(%error, "chat answer check stopped");
+                    false
+                }
+            };
+            if !busy {
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(1), ANSWER_WAKE.notified()).await;
+            }
+        }
+    })
+}
+
+/// Lane 4: Prompts lane (`post_next`, `show_next`, `summary_next`, `settle_messages_next`,
+/// panic-isolated, 1s fallback).
+fn spawn_prompts_lane(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
         loop {
             let mut busy = false;
-            // Each step runs as its own task, so a panic in one event loses that step, not the worker.
-            let step = state.clone();
-            match tokio::spawn(async move { next_event(&step).await }).await {
-                Ok(Ok(found)) => busy |= found,
-                Ok(Err(error)) => tracing::warn!(%error, "chat event processing pending"),
-                Err(error) => tracing::error!(%error, "chat event processing stopped"),
-            }
-            let step = state.clone();
-            match tokio::spawn(async move { next_answer(&step).await }).await {
-                Ok(Ok(found)) => busy |= found,
-                Ok(Err(error)) => tracing::warn!(%error, "chat answer check pending"),
-                Err(error) => tracing::error!(%error, "chat answer check stopped"),
-            }
             let step = state.clone();
             match tokio::spawn(async move { super::prompts::post_next(&step).await }).await {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat prompt post pending"),
                 Err(error) => tracing::error!(%error, "chat prompt post stopped"),
+            }
+            let step = state.clone();
+            match tokio::spawn(async move { super::prompts::show_next(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat prompt outcome pending"),
+                Err(error) => tracing::error!(%error, "chat prompt outcome stopped"),
             }
             let step = state.clone();
             match tokio::spawn(async move { super::prompts::summary_next(&step).await }).await {
@@ -106,37 +221,90 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 Ok(Err(error)) => tracing::warn!(%error, "chat message check pending"),
                 Err(error) => tracing::error!(%error, "chat message check stopped"),
             }
-            let step = state.clone();
-            match tokio::spawn(async move { super::prompts::show_next(&step).await }).await {
-                Ok(Ok(found)) => busy |= found,
-                Ok(Err(error)) => tracing::warn!(%error, "chat prompt outcome pending"),
-                Err(error) => tracing::error!(%error, "chat prompt outcome stopped"),
-            }
-            let step = state.clone();
-            match tokio::spawn(async move { super::ambient::step(&step).await }).await {
-                Ok(Ok(found)) => busy |= found,
-                Ok(Err(error)) => tracing::warn!(%error, "ambient decision pending"),
-                Err(error) => tracing::error!(%error, "ambient decision stopped"),
-            }
-            let step = state.clone();
-            match tokio::spawn(async move { super::unfurl::refresh_next(&step).await }).await {
-                Ok(Ok(found)) => busy |= found,
-                Ok(Err(error)) => tracing::warn!(%error, "chat unfurl refresh pending"),
-                Err(error) => tracing::error!(%error, "chat unfurl refresh stopped"),
-            }
-            // Delivery phases are posted from the event bridge (`post_bridge_event`), not by
-            // polling the thread. The Discovery answer above is still this worker's.
-            if pruned.elapsed() >= PRUNE_EVERY {
-                pruned = tokio::time::Instant::now();
-                if let Err(error) = prune(&state).await {
-                    tracing::warn!(%error, "chat rows not pruned");
-                }
-            }
             if !busy {
-                let _ = tokio::time::timeout(Duration::from_secs(1), WORKER_WAKE.notified()).await;
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(1), PROMPTS_WAKE.notified()).await;
             }
         }
     })
+}
+
+/// Lane 5: Ambient lane (`ambient::step`, panic-isolated, 2s timer).
+fn spawn_ambient_lane(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let step = state.clone();
+            let busy = match tokio::spawn(async move { super::ambient::step(&step).await }).await {
+                Ok(Ok(found)) => found,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "ambient decision pending");
+                    false
+                }
+                Err(error) => {
+                    tracing::error!(%error, "ambient decision stopped");
+                    false
+                }
+            };
+            if !busy {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    })
+}
+
+/// Lane 6: Unfurl refresh + hourly prune lane (panic-isolated, 5s fallback).
+fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut pruned = tokio::time::Instant::now() - PRUNE_EVERY;
+        loop {
+            let step = state.clone();
+            let busy = match tokio::spawn(async move { super::unfurl::refresh_next(&step).await })
+                .await
+            {
+                Ok(Ok(found)) => found,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "chat unfurl refresh pending");
+                    false
+                }
+                Err(error) => {
+                    tracing::error!(%error, "chat unfurl refresh stopped");
+                    false
+                }
+            };
+            if pruned.elapsed() >= PRUNE_EVERY {
+                pruned = tokio::time::Instant::now();
+                let step = state.clone();
+                match tokio::spawn(async move { prune(&step).await }).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => tracing::warn!(%error, "chat rows not pruned"),
+                    Err(error) => tracing::error!(%error, "chat prune stopped"),
+                }
+            }
+            if !busy {
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(5), UNFURL_WAKE.notified()).await;
+            }
+        }
+    })
+}
+
+/// Wakes the Chief answer delivery lane immediately when transcript storage records a terminal or
+/// input-required event for an open `chat_asks` row. Best-effort: never fails the caller.
+pub(crate) async fn notify_invocation_updated(pool: &sqlx::PgPool, invocation_id: Uuid) {
+    match sqlx::query(
+        "UPDATE chat_asks SET next_check_at = now() \
+         WHERE invocation_id = $1 AND state IN ('working', 'waiting') AND next_check_at > now()",
+    )
+    .bind(invocation_id)
+    .execute(pool)
+    .await
+    {
+        Ok(res) if res.rows_affected() > 0 => wake_answers(),
+        Ok(_) => {}
+        Err(error) => {
+            tracing::debug!(%error, %invocation_id, "chat ask answer wakeup not recorded");
+        }
+    }
 }
 
 /// Deletes finished events (they hold message text), used or expired link offers, and app
@@ -164,31 +332,70 @@ async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
     .await?)
 }
 
-/// Envelope kinds prioritized ahead of regular messages and claimed by the interactive action
-/// fast-lane worker so Slack clicks run well inside Slack's 3-second `trigger_id` window.
+/// Envelope kinds claimed by the interactive action fast-lane worker so Slack clicks run well
+/// inside Slack's 3-second `trigger_id` window.
 const FAST_ACTION_KINDS: &[&str] = &[
     super::prompts::Click::KIND,
+    super::prompts::SetClick::KIND,
     super::unfurl::FlexpaneDecisionClick::KIND,
+    SourceSelectClick::KIND,
 ];
 
-/// Takes the next due event, counting the claim as an attempt. Interactive button clicks are
-/// prioritized ahead of regular messages. An event left 'processing' by a stopped process is
-/// taken again after five minutes.
-async fn claim_event(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::postgres::PgRow>> {
+/// Slack event types claimed by the interactive action fast-lane worker (`entity_details_requested`
+/// has a tight `trigger_id` window; `link_shared` unfurls stay snappy without blocking messages).
+const FAST_EVENT_TYPES: &[&str] = &["entity_details_requested", "link_shared"];
+
+/// Whether an inbound `chat_events` envelope belongs to the interactive fast lane.
+pub(super) fn is_fast_event(envelope: &Value) -> bool {
+    envelope["kind"]
+        .as_str()
+        .is_some_and(|kind| FAST_ACTION_KINDS.contains(&kind))
+        || envelope["event"]["type"]
+            .as_str()
+            .is_some_and(|kind| FAST_EVENT_TYPES.contains(&kind))
+}
+
+/// Takes the next due non-fast-lane event for the message / Chief ingress lane, counting the claim
+/// as an attempt. Strictly disjoint from [`claim_action`]. An event left 'processing' by a stopped
+/// process is taken again after five minutes.
+pub(super) async fn claim_event(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::postgres::PgRow>> {
     Ok(sqlx::query(
-        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE (state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes') ORDER BY (envelope->>'kind' = ANY($1)) DESC, received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
+        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() \
+         WHERE (install_id,event_id)=(\
+             SELECT install_id,event_id FROM chat_events \
+             WHERE NOT (coalesce(envelope->>'kind','') = ANY($1) \
+                        OR coalesce(envelope->'event'->>'type','') = ANY($2)) \
+               AND ((state='queued' AND next_attempt_at<=now()) \
+                    OR (state='processing' AND updated_at<now()-interval '5 minutes')) \
+             ORDER BY received_at ASC \
+             FOR UPDATE SKIP LOCKED LIMIT 1\
+         ) \
+         RETURNING install_id,event_id,envelope,attempts",
     )
     .bind(FAST_ACTION_KINDS)
+    .bind(FAST_EVENT_TYPES)
     .fetch_optional(pool)
     .await?)
 }
 
-/// Takes the next due interactive button click for the fast-lane action worker.
+/// Takes the next due interactive action or fast event for the fast-lane action worker, ordering
+/// `trigger_id`-sensitive actions ahead of `link_shared`. Strictly disjoint from [`claim_event`].
 pub(super) async fn claim_action(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::postgres::PgRow>> {
     Ok(sqlx::query(
-        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE envelope->>'kind' = ANY($1) AND ((state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes')) ORDER BY received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
+        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() \
+         WHERE (install_id,event_id)=(\
+             SELECT install_id,event_id FROM chat_events \
+             WHERE (coalesce(envelope->>'kind','') = ANY($1) \
+                    OR coalesce(envelope->'event'->>'type','') = ANY($2)) \
+               AND ((state='queued' AND next_attempt_at<=now()) \
+                    OR (state='processing' AND updated_at<now()-interval '5 minutes')) \
+             ORDER BY (coalesce(envelope->'event'->>'type','') = 'link_shared') ASC, received_at ASC \
+             FOR UPDATE SKIP LOCKED LIMIT 1\
+         ) \
+         RETURNING install_id,event_id,envelope,attempts",
     )
     .bind(FAST_ACTION_KINDS)
+    .bind(FAST_EVENT_TYPES)
     .fetch_optional(pool)
     .await?)
 }
@@ -496,19 +703,14 @@ async fn next_event(state: &AppState) -> AppResult<bool> {
     process_event(state, row).await
 }
 
-/// Takes one due interactive button click and acts on it without waiting behind polling steps.
-async fn next_action(state: &AppState) -> AppResult<bool> {
-    let Some(row) = claim_action(&state.pool).await? else {
-        return Ok(false);
-    };
-    process_event(state, row).await
-}
-
 async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResult<bool> {
     let (install_id, event_id): (Uuid, String) = (row.get("install_id"), row.get("event_id"));
     let envelope: Value = row.get("envelope");
     let attempts: i64 = row.get("attempts");
-    let is_click = envelope["kind"] == super::prompts::Click::KIND;
+    let is_click = matches!(
+        envelope["kind"].as_str(),
+        Some(super::prompts::Click::KIND | super::prompts::SetClick::KIND)
+    );
     let hard_limit = if is_click {
         MAX_STARTING_ATTEMPTS
     } else {
@@ -860,7 +1062,6 @@ async fn route(
     let Some(active) = active_link(state, install, &message, Some(event_id), first).await? else {
         return Ok(true);
     };
-    let link = active.link;
     if first {
         tell(install, &message, &intro(install.provider)).await?;
     }
@@ -1052,11 +1253,88 @@ async fn route(
             return Ok(false);
         }
     }
+    // Fast-reject checks that never start a new Chief turn, hoisted before the early ephemeral
+    // "is thinking…" indicator so retries and busy/waiting threads never flash or clobber status.
+    if let Some(row) = &ask {
+        if row.get::<String, _>("last_event_id") == event_id {
+            return Ok(true);
+        }
+        let state_str: String = row.get("state");
+        if matches!(state_str.as_str(), "working" | "posting") {
+            say(
+                install,
+                &message,
+                "I am still working on the earlier message in this thread. Send this again after I answer.",
+            )
+            .await?;
+            return Ok(true);
+        }
+        if state_str == "waiting" && renamed_project.is_none() {
+            say(install, &message, &answer_in_studio(state)).await?;
+            return Ok(true);
+        }
+    }
+    // Stage 1 (ephemeral only, no public fallback): show Slack's shimmer status immediately before
+    // project routing and audience checks so the user gets instant feedback. Cleared on any early
+    // exit or error before `chat_asks` is written.
+    let shown_status = install
+        .provider
+        .show_working(install, &message.conversation, &message.thread, "is thinking…")
+        .await
+        .is_ok();
+    match route_chief_turn(
+        state,
+        install,
+        event_id,
+        &message,
+        &active,
+        ask,
+        pinned_project,
+        renamed_project,
+        shown_status,
+    )
+    .await
+    {
+        Ok(true) => Ok(true),
+        Ok(false) => {
+            if shown_status {
+                clear_working_status(install, &message.conversation, &message.thread).await;
+            }
+            Ok(true)
+        }
+        Err(error) => {
+            if shown_status {
+                clear_working_status(install, &message.conversation, &message.thread).await;
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Runs project routing, grant check, audience check, and `chief.start` for one message after
+/// Stage 1's ephemeral status is shown. Returns `Ok(true)` once `chat_asks` is written, or
+/// `Ok(false)` on any early exit before `chat_asks` is written (triggering status cleanup).
+#[allow(clippy::too_many_arguments)]
+async fn route_chief_turn(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    message: &Message,
+    active: &ActiveLink,
+    ask: Option<sqlx::postgres::PgRow>,
+    pinned_project: Option<Uuid>,
+    renamed_project: Option<Uuid>,
+    shown_status: bool,
+) -> AppResult<bool> {
+    let link = active.link;
+    let mut turn_channel = super::audience::TurnChannel::new();
     let project = if let Some(pinned) = renamed_project.or(pinned_project) {
         pinned
     } else {
         let external = !message.direct
-            && super::audience::conversation_is_external(install, &message.conversation).await;
+            && turn_channel
+                .is_external(install, &message.conversation)
+                .await;
         match super::project_routing::resolve_for_message(
             state,
             install,
@@ -1064,7 +1342,7 @@ async fn route(
             active.org_id,
             Some(active.home_project_id),
             external,
-            &message,
+            message,
         )
         .await?
         {
@@ -1072,25 +1350,25 @@ async fn route(
             super::project_routing::RouteOutcome::ChannelAccessDenied => {
                 tell(
                     install,
-                    &message,
+                    message,
                     "You cannot read the project mapped to this channel. Ask an admin of this instance for access.",
                 )
                 .await?;
-                return Ok(true);
+                return Ok(false);
             }
             super::project_routing::RouteOutcome::NoReadableProject => {
                 tell(
                     install,
-                    &message,
+                    message,
                     "You do not have access to any active project in Hamster. Ask an admin of this instance for access.",
                 )
                 .await?;
-                return Ok(true);
+                return Ok(false);
             }
         }
     };
-    let Some(grant) = grant_for_project(state, install, &message, &active, project).await? else {
-        return Ok(true);
+    let Some(grant) = grant_for_project(state, install, message, active, project).await? else {
+        return Ok(false);
     };
     // The provider's event id makes a retried event reuse the same ask.
     let key = format!("chat:{event_id}");
@@ -1105,29 +1383,36 @@ async fn route(
                     "working" | "posting" | "waiting"
                 ) =>
         {
-            audience_moved(
+            audience_moved_with_turn(
                 state,
                 install,
                 &grant,
                 &message.conversation,
                 row.get("invocation_id"),
                 project,
+                &mut turn_channel,
             )
             .await?
         }
         _ => false,
     };
     match ask {
-        // A re-run of the event that started or continued this ask (a retry after a crash or
-        // restart) already did its work.
-        Some(row) if row.get::<String, _>("last_event_id") == event_id => {}
         None => {
             let PreparedChief::Send { text, media_ids } =
-                prepare_chief_message(state, install, &message, &grant, event_id, false).await?
+                prepare_chief_message(state, install, message, &grant, event_id, false).await?
             else {
-                return Ok(true);
+                return Ok(false);
             };
-            narrow(state, install, &grant, &message.conversation, &key, project).await?;
+            narrow_with_turn(
+                state,
+                install,
+                &grant,
+                &message.conversation,
+                &key,
+                project,
+                &mut turn_channel,
+            )
+            .await?;
             let mut args = json!({"idempotencyKey": key, "message": text});
             if !media_ids.is_empty() {
                 args["mediaIds"] = json!(media_ids);
@@ -1141,28 +1426,21 @@ async fn route(
                 .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id)
                 .execute(&state.pool).await?.rows_affected();
             if added == 1 {
+                wake_answers();
                 join(
                     &state.pool,
                     install.id,
-                    &message,
+                    message,
                     grant.actor_id,
                     "originator",
                 )
                 .await?;
-                working(install, &message.conversation, &message.thread, None).await?;
+                if !shown_status {
+                    post_working_fallback(install, &message.conversation, &message.thread).await?;
+                }
+                return Ok(true);
             }
-        }
-        Some(row)
-            if matches!(
-                row.get::<String, _>("state").as_str(),
-                "working" | "posting"
-            ) =>
-        {
-            say(install, &message, "I am still working on the earlier message in this thread. Send this again after I answer.").await?;
-        }
-        // The agent waits for answers in Studio and takes no new message until it has them.
-        Some(row) if row.get::<String, _>("state") == "waiting" && renamed_project.is_none() => {
-            say(install, &message, &answer_in_studio(state)).await?;
+            Ok(false)
         }
         // Another participant spoke last. A Discovery ask belongs to the member who started
         // it, so this turn is a new ask as the speaker, with the shared history compacted to
@@ -1174,11 +1452,20 @@ async fn route(
                 || renamed_project.is_some() =>
         {
             let PreparedChief::Send { text, media_ids } =
-                prepare_chief_message(state, install, &message, &grant, event_id, false).await?
+                prepare_chief_message(state, install, message, &grant, event_id, false).await?
             else {
-                return Ok(true);
+                return Ok(false);
             };
-            narrow(state, install, &grant, &message.conversation, &key, project).await?;
+            narrow_with_turn(
+                state,
+                install,
+                &grant,
+                &message.conversation,
+                &key,
+                project,
+                &mut turn_channel,
+            )
+            .await?;
             let mut args = json!({"idempotencyKey": key, "message": text});
             if !media_ids.is_empty() {
                 args["mediaIds"] = json!(media_ids);
@@ -1188,20 +1475,31 @@ async fn route(
                 .as_str()
                 .and_then(|v| Uuid::parse_str(v).ok())
                 .ok_or_else(|| AppError::Unavailable("Discovery did not return an ask.".into()))?;
-            working(install, &message.conversation, &message.thread, None).await?;
             sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,invocation_id=$5,last_event_id=$6,next_check_at=now(),started_at=now(),updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
                 .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id)
                 .execute(&state.pool).await?;
+            wake_answers();
+            if !shown_status {
+                post_working_fallback(install, &message.conversation, &message.thread).await?;
+            }
+            Ok(true)
         }
         Some(row) => {
             let earlier: Uuid = row.get("invocation_id");
             continue_ask(
-                state, install, &message, &grant, link, earlier, &key, event_id,
+                state,
+                install,
+                message,
+                &grant,
+                link,
+                earlier,
+                &key,
+                event_id,
+                shown_status,
             )
-            .await?;
+            .await
         }
     }
-    Ok(true)
 }
 
 enum PreparedChief {
@@ -1414,6 +1712,7 @@ async fn thread_ask(
 /// Keeps the reads of the ask `key` starts to what the shared `conversation`'s audience may
 /// read (feature faee83e1 section 3.3), before the ask is sent: Chief's reads for it then also
 /// need each of [`super::audience::readers`]. A direct message keeps the speaker's own reach.
+#[cfg(test)]
 pub(crate) async fn narrow(
     state: &AppState,
     install: &Install,
@@ -1422,35 +1721,48 @@ pub(crate) async fn narrow(
     key: &str,
     project: Uuid,
 ) -> AppResult<()> {
+    let mut turn_channel = super::audience::TurnChannel::new();
+    narrow_with_turn(
+        state,
+        install,
+        grant,
+        conversation,
+        key,
+        project,
+        &mut turn_channel,
+    )
+    .await
+}
+
+async fn narrow_with_turn(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    conversation: &str,
+    key: &str,
+    project: Uuid,
+    turn_channel: &mut super::audience::TurnChannel,
+) -> AppResult<()> {
     if install.provider.private_conversation(conversation) {
         return Ok(());
     }
     let creation = crate::integrations::external_agents::ask_creation_operation(project, key)?;
-    let resolved = super::audience::readers_with_fallback(
-        state,
-        install,
-        grant.org_id,
-        project,
-        conversation,
-    )
-    .await?;
-    let external = super::audience::conversation_is_external(install, conversation).await;
+    let resolved = turn_channel
+        .readers_with_fallback(state, install, grant.org_id, project, conversation)
+        .await?;
     sqlx::query("INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(org_id,actor_id,creation_operation) DO UPDATE SET audience=excluded.audience,external=excluded.external,fallback=excluded.fallback,updated_at=now()")
         .bind(grant.org_id)
         .bind(grant.actor_id)
         .bind(&creation)
         .bind(&resolved.readers)
-        .bind(external)
+        .bind(resolved.external)
         .bind(resolved.fallback)
         .execute(&state.pool)
         .await?;
     Ok(())
 }
 
-/// Whether the shared `conversation`'s audience, external-sharing state, or fallback mode is no
-/// longer the one the ask `earlier` keeps its reads to, so its session may hold what the audience
-/// now may not read. An ask with no audience on record (one from before the check) counts as moved.
-/// A direct message never moves.
+#[cfg(test)]
 async fn audience_moved(
     state: &AppState,
     install: &Install,
@@ -1459,6 +1771,32 @@ async fn audience_moved(
     earlier: Uuid,
     project: Uuid,
 ) -> AppResult<bool> {
+    let mut turn_channel = super::audience::TurnChannel::new();
+    audience_moved_with_turn(
+        state,
+        install,
+        grant,
+        conversation,
+        earlier,
+        project,
+        &mut turn_channel,
+    )
+    .await
+}
+
+/// Whether the shared `conversation`'s audience, external-sharing state, or fallback mode is no
+/// longer the one the ask `earlier` keeps its reads to, so its session may hold what the audience
+/// now may not read. An ask with no audience on record (one from before the check) counts as moved.
+/// A direct message never moves.
+async fn audience_moved_with_turn(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    conversation: &str,
+    earlier: Uuid,
+    project: Uuid,
+    turn_channel: &mut super::audience::TurnChannel,
+) -> AppResult<bool> {
     if install.provider.private_conversation(conversation) {
         return Ok(false);
     }
@@ -1466,16 +1804,10 @@ async fn audience_moved(
         .bind(earlier)
         .fetch_optional(&state.pool)
         .await?;
-    let now = super::audience::readers_with_fallback(
-        state,
-        install,
-        grant.org_id,
-        project,
-        conversation,
-    )
-    .await?;
-    let external = super::audience::conversation_is_external(install, conversation).await;
-    Ok(kept.as_ref() != Some(&(now.readers, external, now.fallback)))
+    let now = turn_channel
+        .readers_with_fallback(state, install, grant.org_id, project, conversation)
+        .await?;
+    Ok(kept.as_ref() != Some(&(now.readers, now.external, now.fallback)))
 }
 
 async fn join(
@@ -1498,6 +1830,7 @@ async fn join(
 }
 
 /// Continues the thread's ask `earlier`, which the speaker behind `grant` started.
+/// Returns `Ok(true)` once `chat_asks` is updated, or `Ok(false)` on early exit.
 #[allow(clippy::too_many_arguments)]
 async fn continue_ask(
     state: &AppState,
@@ -1508,11 +1841,12 @@ async fn continue_ask(
     earlier: Uuid,
     key: &str,
     event_id: &str,
-) -> AppResult<()> {
+    shown_status: bool,
+) -> AppResult<bool> {
     let PreparedChief::Send { text, media_ids } =
         prepare_chief_message(state, install, message, grant, event_id, true).await?
     else {
-        return Ok(());
+        return Ok(false);
     };
     let mut args = json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier});
     if !media_ids.is_empty() {
@@ -1522,14 +1856,17 @@ async fn continue_ask(
     // The ask still waits for answers in Studio (the thread stopped following it).
     if let Err(AppError::Conflict(_)) = continued {
         say(install, message, &answer_in_studio(state)).await?;
-        return Ok(());
+        return Ok(false);
     }
     continued?;
-    working(install, &message.conversation, &message.thread, None).await?;
     sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,last_event_id=$5,next_check_at=now(),started_at=now(),updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
         .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(event_id)
         .execute(&state.pool).await?;
-    Ok(())
+    wake_answers();
+    if !shown_status {
+        post_working_fallback(install, &message.conversation, &message.thread).await?;
+    }
+    Ok(true)
 }
 
 fn answer_in_studio(state: &AppState) -> String {
@@ -2076,7 +2413,7 @@ async fn answer_link(state: &AppState, install: Uuid, link: Uuid) -> AppResult<O
 /// Reads one due open ask and posts its answer once it has one. Returns whether there was one.
 async fn next_answer(state: &AppState) -> AppResult<bool> {
     let Some(row) = sqlx::query(
-        "UPDATE chat_asks SET next_check_at=now()+CASE WHEN state='waiting' THEN interval '30 seconds' ELSE interval '5 seconds' END WHERE (install_id,conversation_id,thread_id)=(SELECT install_id,conversation_id,thread_id FROM chat_asks WHERE state IN ('working','waiting') AND next_check_at<=now() ORDER BY next_check_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,conversation_id,thread_id,link_id,invocation_id,state,started_at,updated_at<now()-interval '60 seconds' AS stale_status,started_at<now()-make_interval(hours=>$1) AS expired",
+        "UPDATE chat_asks SET next_check_at=now()+CASE WHEN state='waiting' THEN interval '30 seconds' ELSE interval '2 seconds' END WHERE (install_id,conversation_id,thread_id)=(SELECT install_id,conversation_id,thread_id FROM chat_asks WHERE state IN ('working','waiting') AND next_check_at<=now() ORDER BY next_check_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,conversation_id,thread_id,link_id,invocation_id,state,started_at,updated_at<now()-interval '60 seconds' AS stale_status,started_at<now()-make_interval(hours=>$1) AS expired",
     )
     .bind(ASK_LIMIT_HOURS)
     .fetch_optional(&state.pool)
@@ -2426,32 +2763,34 @@ async fn media_section(
     }
 }
 
-/// Shows that the agent is working on the ask in `thread`. Where the provider cannot show a
-/// status there, says so in a short reply instead.
-async fn working(
+/// Clears the ephemeral working status in `thread` when a turn exits early or fails before
+/// `chat_asks` is written. Best-effort: never masks the caller's outcome.
+async fn clear_working_status(install: &Install, conversation: &str, thread: &str) {
+    if let Err(error) = install
+        .provider
+        .show_working(install, conversation, thread, "")
+        .await
+    {
+        tracing::debug!(%error, "chat working status not cleared");
+    }
+}
+
+/// Public fallback reply posted only after `chief.start` succeeds when Stage 1's ephemeral
+/// `show_working` status could not be shown.
+async fn post_working_fallback(
     install: &Install,
     conversation: &str,
     thread: &str,
-    progress: Option<&Value>,
 ) -> AppResult<()> {
-    let status = progress.map_or_else(|| "is asking your team's agent…".to_owned(), status_line);
-    if let Err(error) = install
+    install
         .provider
-        .show_working(install, conversation, thread, &status)
+        .post(
+            install,
+            conversation,
+            Some(thread),
+            "Asking your team's agent. I will answer in this thread.",
+        )
         .await
-    {
-        tracing::debug!(%error, "chat working status not shown; replying instead");
-        install
-            .provider
-            .post(
-                install,
-                conversation,
-                Some(thread),
-                "Asking your team's agent. I will answer in this thread.",
-            )
-            .await?;
-    }
-    Ok(())
 }
 
 /// The working status from an ask's progress, as Studio shows it, short enough for a status line.
@@ -4396,6 +4735,495 @@ pub(in crate::chat) mod tests {
             super::ask_reply_fallback("Summary.", Some(&unsafe_url), None),
             "Summary."
         );
+    }
+
+    #[tokio::test]
+    async fn abort_on_drop_cancels_all_lanes() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        struct CountDrop(Arc<AtomicUsize>);
+        impl Drop for CountDrop {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(6);
+        let dropped_clone = dropped.clone();
+        let supervisor = tokio::spawn(async move {
+            let mut lanes = Vec::new();
+            for _ in 0..6 {
+                let d = CountDrop(dropped_clone.clone());
+                let tx = tx.clone();
+                lanes.push(tokio::spawn(async move {
+                    let _d = d;
+                    let _ = tx.send(()).await;
+                    std::future::pending::<()>().await;
+                }));
+            }
+            let _guard = super::AbortOnDrop(lanes);
+            std::future::pending::<()>().await;
+        });
+
+        for _ in 0..6 {
+            rx.recv().await.expect("lane started");
+        }
+        supervisor.abort();
+        let err = supervisor.await.expect_err("supervisor cancelled");
+        assert!(err.is_cancelled());
+        // Yield briefly so Tokio drops all 6 aborted lane futures.
+        for _ in 0..50 {
+            if dropped.load(Ordering::SeqCst) == 6 {
+                break;
+            }
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            6,
+            "all 6 lanes must be aborted when supervisor is aborted"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_claim_action_and_claim_event_priority_and_disjointness() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_claim_lanes", |pool| async move {
+            let (_, install_id) = install(&pool).await?;
+            let insert_ev = |event_id: &'static str, envelope: serde_json::Value, secs_ago: i64| {
+                let pool = pool.clone();
+                async move {
+                    sqlx::query(
+                        "INSERT INTO chat_events(install_id,event_id,envelope,received_at) \
+                         VALUES($1,$2,$3,now()-make_interval(secs=>$4))",
+                    )
+                    .bind(install_id)
+                    .bind(event_id)
+                    .bind(envelope)
+                    .bind(secs_ago)
+                    .execute(&pool)
+                    .await
+                }
+            };
+
+            // link_shared is oldest (100s ago), regular message is 90s ago, clicks/details are newer.
+            insert_ev(
+                "ev_link_shared",
+                json!({"event": {"type": "link_shared", "channel": "C1"}}),
+                100,
+            )
+            .await?;
+            insert_ev(
+                "ev_message",
+                json!({"event": {"type": "app_mention", "channel": "C1", "text": "hi"}}),
+                90,
+            )
+            .await?;
+            insert_ev(
+                "ev_click",
+                json!({"kind": super::super::prompts::Click::KIND}),
+                60,
+            )
+            .await?;
+            insert_ev(
+                "ev_set_click",
+                json!({"kind": super::super::prompts::SetClick::KIND}),
+                50,
+            )
+            .await?;
+            insert_ev(
+                "ev_flexpane_click",
+                json!({"kind": super::super::unfurl::FlexpaneDecisionClick::KIND}),
+                40,
+            )
+            .await?;
+            insert_ev(
+                "ev_source_click",
+                json!({"kind": super::SourceSelectClick::KIND}),
+                30,
+            )
+            .await?;
+            insert_ev(
+                "ev_entity_details",
+                json!({"event": {"type": "entity_details_requested"}}),
+                20,
+            )
+            .await?;
+
+            // Message lane claims ONLY the regular message and never touches fast-lane rows.
+            let msg_row = super::claim_event(&pool)
+                .await?
+                .expect("message lane claims app_mention");
+            assert_eq!(msg_row.get::<String, _>("event_id"), "ev_message");
+            assert!(
+                super::claim_event(&pool).await?.is_none(),
+                "message lane must not claim fast-lane actions or fast event types"
+            );
+
+            // Fast lane claims all trigger_id-sensitive items ahead of older link_shared.
+            let mut claimed = Vec::new();
+            while let Some(row) = super::claim_action(&pool).await? {
+                claimed.push(row.get::<String, _>("event_id"));
+            }
+            assert_eq!(
+                claimed,
+                vec![
+                    "ev_click",
+                    "ev_set_click",
+                    "ev_flexpane_click",
+                    "ev_source_click",
+                    "ev_entity_details",
+                    "ev_link_shared",
+                ],
+                "trigger_id-sensitive actions must run ahead of link_shared"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_early_show_working_cleans_up_on_early_exit_and_skips_fast_reject()
+    -> anyhow::Result<()> {
+        use axum::{Json, Router, extract::Path, routing::post};
+        use std::sync::{Arc, Mutex};
+
+        const CHILD: &str = "STUDIO_EARLY_THINKING_TEST_CHILD";
+        let test_name =
+            "chat::worker::tests::postgres_early_show_working_cleans_up_on_early_exit_and_skips_fast_reject";
+        if std::env::var(CHILD).as_deref() != Ok(test_name) {
+            let output = tokio::process::Command::new(std::env::current_exe()?)
+                .args([test_name, "--exact", "--ignored", "--nocapture"])
+                .env(CHILD, test_name)
+                .output()
+                .await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+
+        let statuses: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let public_posts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let statuses_c = statuses.clone();
+        let posts_c = public_posts.clone();
+        let app = Router::new().route(
+            "/{method}",
+            post(move |Path(method): Path<String>, body: String| {
+                let statuses_c = statuses_c.clone();
+                let posts_c = posts_c.clone();
+                async move {
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(&body).unwrap_or_default();
+                    match method.as_str() {
+                        "assistant.threads.setStatus" => {
+                            let status = parsed["status"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .or_else(|| {
+                                    url::form_urlencoded::parse(body.as_bytes())
+                                        .find(|(k, _)| k == "status")
+                                        .map(|(_, v)| v.into_owned())
+                                })
+                                .unwrap_or_default();
+                            statuses_c.lock().expect("lock").push(status);
+                            Json(json!({"ok": true}))
+                        }
+                        "chat.postMessage" => {
+                            let text = parsed["text"].as_str().unwrap_or_default().to_owned();
+                            posts_c.lock().expect("lock").push(text);
+                            Json(json!({"ok": true, "ts": "1.2"}))
+                        }
+                        "chat.postEphemeral" => Json(json!({"ok": true})),
+                        "conversations.info" => Json(json!({
+                            "ok": true,
+                            "channel": {"id": "C_DENIED", "is_private": true}
+                        })),
+                        _ => Json(json!({"ok": true})),
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let slack_url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        }
+
+        let res = studio_db::test_util::isolated("early_thinking", |pool| async move {
+            let state = crate::system_mcp::events::tests::state_for(pool.clone()).await?;
+            let owner = crate::system_mcp::events::tests::member(&state, "Thinking owner").await?;
+            let install_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','UAPP','token-ref',1)")
+                .bind(install_id).bind(owner.org_id).execute(&pool).await?;
+            let link_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U1',$3,$4)")
+                .bind(link_id).bind(install_id).bind(owner.actor_id).bind(owner.id).execute(&pool).await?;
+            // Pre-insert intro so route() does not post intro.
+            sqlx::query("INSERT INTO chat_intros(install_id,external_user_id) VALUES($1,'U1')")
+                .bind(install_id).execute(&pool).await?;
+
+            // Archive the only project so route() hits RouteOutcome::NoReadableProject after
+            // Stage 1 sets "is thinking…", proving early exit clears the ephemeral status.
+            sqlx::query("UPDATE projects SET archived_at = now() WHERE id = $1")
+                .bind(owner.project_id)
+                .execute(&pool)
+                .await?;
+
+            let install = crate::chat::Install {
+                id: install_id,
+                provider: crate::chat::Provider::Slack,
+                app_user_id: "UAPP".into(),
+                token: "xoxb-test".into(),
+                project_id: Some(owner.project_id),
+                app_version: 1,
+            };
+
+            // Case A: ChannelAccessDenied -> Stage 1 sets "is thinking…", early exit clears it with "".
+            let msg = crate::chat::Message {
+                user: "U1".into(),
+                conversation: "C_DENIED".into(),
+                thread: "100.1".into(),
+                in_thread: false,
+                text: "hello".into(),
+                direct: false,
+                mention: true,
+                mentions_other: false,
+                files: Vec::new(),
+            };
+            super::route(&state, &install, "ev_denied", msg).await?;
+            assert_eq!(
+                statuses.lock().expect("lock").as_slice(),
+                &["is thinking…", ""],
+                "early exit must clear ephemeral working status"
+            );
+            assert!(
+                public_posts.lock().expect("lock").is_empty(),
+                "early exit must not post public fallback reply"
+            );
+
+            // Case B: Existing ask in 'working' state -> hoisted fast-reject skips Stage 1 status.
+            statuses.lock().expect("lock").clear();
+            sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state) VALUES($1,'C_BUSY','200.1',$2,$3,'ev_prev','working')")
+                .bind(install_id).bind(link_id).bind(Uuid::new_v4()).execute(&pool).await?;
+            let busy_msg = crate::chat::Message {
+                user: "U1".into(),
+                conversation: "C_BUSY".into(),
+                thread: "200.1".into(),
+                in_thread: true,
+                text: "another question".into(),
+                direct: false,
+                mention: true,
+                mentions_other: false,
+                files: Vec::new(),
+            };
+            super::route(&state, &install, "ev_busy", busy_msg).await?;
+            assert!(
+                statuses.lock().expect("lock").is_empty(),
+                "hoisted fast-reject must not flash thinking status"
+            );
+            assert_eq!(
+                public_posts.lock().expect("lock").len(),
+                1,
+                "busy thread still posts still-working reply"
+            );
+            Ok(())
+        })
+        .await;
+        server.abort();
+        res
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_turn_channel_dedups_within_turn_and_catches_next_turn_membership_change()
+    -> anyhow::Result<()> {
+        use axum::{Json, Router, extract::Path, routing::post};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+
+        const CHILD: &str = "STUDIO_TURN_DEDUP_TEST_CHILD";
+        let test_name =
+            "chat::worker::tests::postgres_turn_channel_dedups_within_turn_and_catches_next_turn_membership_change";
+        if std::env::var(CHILD).as_deref() != Ok(test_name) {
+            let output = tokio::process::Command::new(std::env::current_exe()?)
+                .args([test_name, "--exact", "--ignored", "--nocapture"])
+                .env(CHILD, test_name)
+                .output()
+                .await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+
+        let info_calls = Arc::new(AtomicUsize::new(0));
+        let members_calls = Arc::new(AtomicUsize::new(0));
+        let unlinked_joined = Arc::new(AtomicBool::new(false));
+        let info_c = info_calls.clone();
+        let members_c = members_calls.clone();
+        let joined_c = unlinked_joined.clone();
+        let app = Router::new().route(
+            "/{method}",
+            post(move |Path(method): Path<String>, body: String| {
+                let info_c = info_c.clone();
+                let members_c = members_c.clone();
+                let joined_c = joined_c.clone();
+                async move {
+                    match method.as_str() {
+                        "conversations.info" => {
+                            info_c.fetch_add(1, Ordering::SeqCst);
+                            Json(json!({
+                                "ok": true,
+                                "channel": {
+                                    "id": "C_DEDUP",
+                                    "is_private": true,
+                                    "is_shared": false,
+                                    "is_ext_shared": false,
+                                    "is_org_shared": false,
+                                    "is_pending_ext_shared": false
+                                }
+                            }))
+                        }
+                        "conversations.members" => {
+                            members_c.fetch_add(1, Ordering::SeqCst);
+                            let members = if joined_c.load(Ordering::SeqCst) {
+                                json!(["UAPP", "U1", "U_NEW_HUMAN"])
+                            } else {
+                                json!(["UAPP", "U1"])
+                            };
+                            Json(json!({"ok": true, "members": members}))
+                        }
+                        "users.info" => {
+                            if body.contains("U_NEW_HUMAN") {
+                                Json(json!({"ok": true, "user": {"is_bot": false}}))
+                            } else {
+                                Json(json!({"ok": true, "user": {"is_bot": true}}))
+                            }
+                        }
+                        _ => Json(json!({"ok": true})),
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let slack_url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        }
+
+        let res = studio_db::test_util::isolated("turn_dedup", |pool| async move {
+            let state = crate::system_mcp::events::tests::state_for(pool.clone()).await?;
+            let owner = crate::system_mcp::events::tests::member(&state, "Dedup owner").await?;
+            let install_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','UAPP','token-ref',1)")
+                .bind(install_id).bind(owner.org_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U1',$3,$4)")
+                .bind(Uuid::new_v4()).bind(install_id).bind(owner.actor_id).bind(owner.id).execute(&pool).await?;
+
+            let install = crate::chat::Install {
+                id: install_id,
+                provider: crate::chat::Provider::Slack,
+                app_user_id: "UAPP".into(),
+                token: "xoxb-test".into(),
+                project_id: Some(owner.project_id),
+                app_version: 1,
+            };
+
+            // Seed prior conversation so audience_moved_with_turn can compare against it.
+            let conv_id = Uuid::new_v4();
+            let creation_prev =
+                crate::integrations::external_agents::ask_creation_operation(owner.project_id, "prev")?;
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+                .bind(conv_id).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,$5,'system-agent')")
+                .bind(conv_id).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).bind(&creation_prev).execute(&pool).await?;
+            sqlx::query("INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) VALUES($1,$2,$3,ARRAY[$2],false,false)")
+                .bind(owner.org_id).bind(owner.actor_id).bind(&creation_prev).execute(&pool).await?;
+
+            // Turn 1: is_external + audience_moved_with_turn + narrow_with_turn share 1 info + 1 members call.
+            let mut turn1 = super::super::audience::TurnChannel::new();
+            assert!(!turn1.is_external(&install, "C_DEDUP").await);
+            assert!(
+                !super::audience_moved_with_turn(
+                    &state,
+                    &install,
+                    &owner,
+                    "C_DEDUP",
+                    conv_id,
+                    owner.project_id,
+                    &mut turn1,
+                )
+                .await?
+            );
+            super::narrow_with_turn(
+                &state,
+                &install,
+                &owner,
+                "C_DEDUP",
+                "turn1-key",
+                owner.project_id,
+                &mut turn1,
+            )
+            .await?;
+            assert_eq!(
+                info_calls.load(Ordering::SeqCst),
+                1,
+                "within a single turn, conversations.info must be called once"
+            );
+            assert_eq!(
+                members_calls.load(Ordering::SeqCst),
+                1,
+                "within a single turn, conversations.members must be called once"
+            );
+
+            // Membership changes before Turn 2: an unlinked human joins the private channel.
+            unlinked_joined.store(true, Ordering::SeqCst);
+
+            // Turn 2: fresh TurnChannel must fetch live Slack membership and detect the change.
+            let mut turn2 = super::super::audience::TurnChannel::new();
+            assert!(
+                super::audience_moved_with_turn(
+                    &state,
+                    &install,
+                    &owner,
+                    "C_DEDUP",
+                    conv_id,
+                    owner.project_id,
+                    &mut turn2,
+                )
+                .await?,
+                "membership change must be caught on the very next turn (no cross-turn cache)"
+            );
+            assert_eq!(info_calls.load(Ordering::SeqCst), 2);
+            assert_eq!(members_calls.load(Ordering::SeqCst), 2);
+            Ok(())
+        })
+        .await;
+        server.abort();
+        res
     }
 }
 
