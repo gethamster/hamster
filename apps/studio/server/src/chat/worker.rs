@@ -2974,7 +2974,9 @@ async fn source_select_click(
         "SELECT l.actor_id, i.org_id \
          FROM chat_links l \
          JOIN chat_installs i ON i.id=l.install_id \
+         JOIN agent_connections c ON c.id=l.connection_id \
          WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL \
+           AND c.revoked_at IS NULL AND c.expires_at > now() \
          LIMIT 1",
     )
     .bind(install.id)
