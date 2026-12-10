@@ -720,6 +720,7 @@ async fn entries(
                 });
                 if actor == super::maintenance::ACTOR {
                     version["maintenance"] = json!(true);
+                    version["actor"] = json!(super::maintenance::DISPLAY_NAME);
                 }
                 *publications[i].last_mut().expect("pushed above") = Some(version);
             }

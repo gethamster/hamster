@@ -74,15 +74,34 @@ pub(super) async fn published_graph(
         None => head(state, project).await?.ok_or(AppError::NotFound)?,
     };
     graph::get_or_build(project, revision, storage.identity(), || async {
-        let snapshot = load_unchecked(state, project, Some(revision), storage).await?;
-        Ok(Graph::build(
-            revision,
-            snapshot
-                .files
-                .into_iter()
-                .map(|(id, path, content, _)| (id, path, content))
-                .collect(),
-        ))
+        let (_, manifest) = manifest_at(state, project, Some(revision), storage).await?;
+        let parent = manifest
+            .parent_revision
+            .and_then(|id| graph::cached_graph(project, id, storage.identity()));
+        let indexed = futures::stream::iter(manifest.files)
+            .map(|file| {
+                let parent = parent.as_deref();
+                async move {
+                    if let Some(node) = parent.and_then(|g| g.nodes.get(&file.id))
+                        && node.path == file.path
+                        && node.object.as_ref() == Some(&file.object)
+                    {
+                        return Ok(Arc::clone(node));
+                    }
+                    let bytes = storage.read(&file.object).await?;
+                    let content = String::from_utf8(bytes).map_err(anyhow::Error::from)?;
+                    Ok::<_, AppError>(Arc::new(graph::Node::index(
+                        file.id,
+                        file.path,
+                        content,
+                        Some(file.object),
+                    )))
+                }
+            })
+            .buffered(8)
+            .try_collect::<Vec<_>>()
+            .await?;
+        Ok(Graph::from_nodes(revision, indexed))
     })
     .await
 }
