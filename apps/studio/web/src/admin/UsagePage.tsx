@@ -1,5 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { isTransientError, request } from '@/api';
+import { useAuth } from '@/auth/AuthBoundary';
+import { settingsQueryKey } from '@/workspace-query-keys.mjs';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -109,32 +112,43 @@ function DecisionsSection({ decisions }: { decisions?: Decisions }) {
 
 /** What the organization's threads added to the Hamster bill in one month, for administrators. */
 export function UsagePage({ orgId }: { orgId: string }) {
+  const { session } = useAuth();
+  const userId = session.user.id;
   const [month, setMonth] = useState(thisMonth);
-  const [usage, setUsage] = useState<Usage | null>(null);
-  const [before, setBefore] = useState<number | null>(null);
   const [group, setGroup] = useState<Group>('threads');
-  const [error, setError] = useState('');
-  const [retryable, setRetryable] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    setUsage(null);
-    setBefore(null);
-    setError('');
-    request<Usage>(usageUrl(orgId, month), { signal: controller.signal })
-      .then(setUsage)
-      .catch(cause => { if (!controller.signal.aborted) { setError(userMessage(cause)); setRetryable(isTransientError(cause)); } });
-    // The month before, for comparison; the page works without it.
-    request<Usage>(usageUrl(orgId, previousMonth(month)), { signal: controller.signal })
-      .then(earlier => setBefore(earlier.billed ? earlier.total.billedUsd : null))
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [orgId, month, attempt]);
+  const prevMonth = previousMonth(month);
+  const monthKey = useMemo(() => settingsQueryKey(orgId, '', userId, 'usage', month), [orgId, userId, month]);
+  const prevMonthKey = useMemo(() => settingsQueryKey(orgId, '', userId, 'usage', prevMonth), [orgId, userId, prevMonth]);
+
+  const monthQuery = useQuery<Usage>({
+    queryKey: monthKey,
+    queryFn: ({ signal }) => request<Usage>(usageUrl(orgId, month), { signal }),
+    staleTime: 60_000,
+    retry: false,
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey[1] === orgId && previousQuery?.queryKey[3] === userId
+        ? previousData
+        : undefined,
+  });
+
+  // The month before, for comparison; the page works without it.
+  const prevMonthQuery = useQuery<Usage>({
+    queryKey: prevMonthKey,
+    queryFn: ({ signal }) => request<Usage>(usageUrl(orgId, prevMonth), { signal }),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const usage = monthQuery.data ?? null;
+  const before = prevMonthQuery.data?.billed ? prevMonthQuery.data.total.billedUsd : null;
+  const error = !monthQuery.isFetching && monthQuery.error ? userMessage(monthQuery.error) : '';
+  const retryable = !monthQuery.isFetching && monthQuery.error ? isTransientError(monthQuery.error) : false;
+
   const picker = <Input id="usage-month" type="month" aria-label="Month" value={month} max={thisMonth()}
     onChange={event => event.target.value && setMonth(event.target.value)} className="w-44" />;
   return <section className="grid min-w-0 gap-5">
     <PanelContentHeader title="Usage" actions={picker} />
-    {error && <div role="alert"><SettingsStatus label={error} action={retryable && <Button size="sm" variant="secondary" onClick={() => setAttempt(value => value + 1)}>Try again</Button>} /></div>}
+    {error && <div role="alert"><SettingsStatus label={error} action={retryable && <Button size="sm" variant="secondary" onClick={() => void monthQuery.refetch()}>Try again</Button>} /></div>}
     {!usage && !error && <LoadingPulse label="Loading usage…" />}
     {usage && !usage.billed && <SettingsStatus label="This instance is not billed by Hamster, so it shows no costs." />}
     {usage?.billed && <Billed usage={usage} before={before} group={group} setGroup={setGroup} />}

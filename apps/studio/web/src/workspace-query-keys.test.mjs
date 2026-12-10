@@ -112,3 +112,39 @@ test("knowledgeSearchKey and intelligencePresentationKey isolate by query and co
     intelligencePresentationKey("org-1", "proj-1", "user-1", "conv-2"),
   );
 });
+
+test("settingsQueryKey for Wave 3B settings tabs isolates by orgId, userId, and month", () => {
+  // User-scoped tabs: providers, agent-connections, alerts
+  for (const section of ["providers", "agent-connections", "alerts"]) {
+    const user1 = settingsQueryKey("", "", "user-1", section);
+    const user2 = settingsQueryKey("", "", "user-2", section);
+    assert.notDeepEqual(user1, user2, `${section} must isolate by userId`);
+    assert.equal(user1[3], "user-1");
+    assert.equal(user1[4], section);
+  }
+
+  // Org + user-scoped tabs: slack-dm, identity
+  for (const section of ["slack-dm", "identity"]) {
+    const base = settingsQueryKey("org-a", "", "user-1", section);
+    const otherOrg = settingsQueryKey("org-b", "", "user-1", section);
+    const otherUser = settingsQueryKey("org-a", "", "user-2", section);
+    assert.notDeepEqual(base, otherOrg, `${section} must isolate by orgId`);
+    assert.notDeepEqual(base, otherUser, `${section} must isolate by userId`);
+    assert.equal(base[1], "org-a");
+    assert.equal(base[3], "user-1");
+    assert.equal(base[4], section);
+  }
+
+  // Org + user + month-scoped tab: usage
+  const nov = settingsQueryKey("org-a", "", "user-1", "usage", "2026-11");
+  const dec = settingsQueryKey("org-a", "", "user-1", "usage", "2026-12");
+  const otherOrg = settingsQueryKey("org-b", "", "user-1", "usage", "2026-11");
+  const otherUser = settingsQueryKey("org-a", "", "user-2", "usage", "2026-11");
+  assert.notDeepEqual(nov, dec, "usage must isolate by month");
+  assert.notDeepEqual(nov, otherOrg, "usage must isolate by orgId");
+  assert.notDeepEqual(nov, otherUser, "usage must isolate by userId");
+  assert.equal(nov[1], "org-a");
+  assert.equal(nov[3], "user-1");
+  assert.equal(nov[4], "usage");
+  assert.equal(nov[5], "2026-11");
+});
