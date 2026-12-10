@@ -2974,7 +2974,9 @@ async fn source_select_click(
         "SELECT l.actor_id, i.org_id \
          FROM chat_links l \
          JOIN chat_installs i ON i.id=l.install_id \
+         JOIN agent_connections c ON c.id=l.connection_id \
          WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL \
+           AND c.revoked_at IS NULL AND c.expires_at > now() \
          LIMIT 1",
     )
     .bind(install.id)
@@ -3823,6 +3825,120 @@ pub(in crate::chat) mod tests {
         sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
             .bind(link).bind(install).bind(user).bind(member).bind(connection).execute(pool).await?;
         Ok((member, link))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_picker_save_needs_a_live_agent_connection() -> anyhow::Result<()> {
+        use std::sync::{Arc, Mutex};
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
+        let updates: Arc<Mutex<Vec<std::collections::HashMap<String, String>>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&updates);
+        let stub = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let recorded = Arc::clone(&recorded);
+            async move {
+                if uri.path().ends_with("chat.update") {
+                    recorded.lock().unwrap().push(
+                        url::form_urlencoded::parse(body.as_bytes())
+                            .into_owned()
+                            .collect(),
+                    );
+                }
+                axum::Json(json!({"ok": true, "channel": "D1", "ts": "1.1"}))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+        studio_db::test_util::isolated("slack_picker_live_link", |pool| async move {
+            let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+            let (org, install_id) = install(&pool).await?;
+            let install = crate::chat::Install {
+                id: install_id,
+                provider: crate::chat::Provider::Slack,
+                app_user_id: "UBOT".into(),
+                token: "xoxb-test".into(),
+                project_id: None,
+                app_version: crate::chat::slack::MANIFEST_VERSION,
+            };
+            let mut results = Vec::new();
+            for (user, ended) in [
+                ("ULIVE", ""),
+                ("UREVOKED", "revoked_at=now()"),
+                ("UEXPIRED", "expires_at=now()-interval '1 minute'"),
+            ] {
+                let (member, _) = linked_member(&pool, org, install_id, user).await?;
+                if !ended.is_empty() {
+                    sqlx::query(&format!(
+                        "UPDATE agent_connections SET {ended} WHERE actor_id=$1"
+                    ))
+                    .bind(member)
+                    .execute(&pool)
+                    .await?;
+                }
+                let project: Uuid = sqlx::query_scalar(
+                    "SELECT project_id FROM agent_connections WHERE actor_id=$1",
+                )
+                .bind(member)
+                .fetch_one(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$2,'project',$3)",
+                )
+                .bind(project)
+                .bind(org)
+                .bind(member)
+                .execute(&pool)
+                .await?;
+                let click = super::SourceSelectClick {
+                    user: user.into(),
+                    conversation: "D1".into(),
+                    message_ts: "1.1".into(),
+                    project_id: project,
+                    repositories: vec!["acme/api".into()],
+                };
+                assert!(super::source_select_click(&state, &install, click).await?);
+                results.push(updates.lock().unwrap().pop().expect("the card is updated"));
+            }
+            let saved: i64 = sqlx::query_scalar("SELECT count(*) FROM project_repositories")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(saved, 0, "no click saves a repository here");
+            let [live, revoked, expired] = <[_; 3]>::try_from(results).unwrap();
+            let link_first =
+                "Link your Hamster account first, then save repositories in Source settings.";
+            for (name, card) in [("revoked", &revoked), ("expired", &expired)] {
+                assert_eq!(
+                    card["text"], "Link your account to save project repositories.",
+                    "{name}"
+                );
+                assert!(
+                    card["blocks"].contains(link_first),
+                    "{name}: {}",
+                    card["blocks"]
+                );
+            }
+            assert!(
+                !live["blocks"].contains("Link your Hamster account first"),
+                "a live connection gets past the link check: {}",
+                live["blocks"]
+            );
+            assert!(
+                live["blocks"].contains("You need Merge Git permission"),
+                "a live connection reaches the permission check: {}",
+                live["blocks"]
+            );
+            Ok(())
+        })
+        .await?;
+        // SAFETY: restore process environment after the stub calls complete.
+        unsafe { std::env::remove_var("STUDIO_SLACK_API_URL") };
+        Ok(())
     }
 
     #[tokio::test]
