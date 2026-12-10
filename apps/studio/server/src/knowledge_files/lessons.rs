@@ -58,12 +58,14 @@ pub(super) fn publish_lint(file: &File) -> AppResult<()> {
         return Ok(());
     };
     let text = format!("{}\n{}", concept.title, concept.body);
+    if let Some(label) = personal_home_path(&text) {
+        return Err(AppError::Invalid(format!(
+            "This lesson contains {label}. Remove machine-specific paths so it applies on any checkout, or save personal setup notes with create memory instead."
+        )));
+    }
     let lower = text.to_ascii_lowercase();
     for (needle, label) in [
-        ("/users/", "a personal home path (`/Users/...`)"),
-        ("/home/", "a personal home path (`/home/...`)"),
         ("/opt/homebrew/", "a local Homebrew path (`/opt/homebrew/...`)"),
-        ("c:\\users\\", "a personal Windows path (`C:\\Users\\...`)"),
         ("my laptop", "a personal laptop reference (`my laptop`)"),
         ("my mac", "a personal machine reference (`my mac`)"),
         ("my machine", "a personal machine reference (`my machine`)"),
@@ -87,6 +89,46 @@ pub(super) fn publish_lint(file: &File) -> AppResult<()> {
         ));
     }
     Ok(())
+}
+
+/// Linux home folders that belong to a CI runner, container or sandbox image rather than a
+/// person, so a lesson about them applies to the whole team.
+const SHARED_HOMES: &[&str] = &[
+    "runner", "app", "sandbox", "node", "user", "vscode", "codespace", "coder", "ubuntu",
+    "debian", "ci", "build", "builder", "circleci", "gitlab-runner", "jenkins", "linuxbrew",
+    "dev", "agent", "appuser", "nonroot", "rust", "worker",
+];
+
+/// The kind of personal home path `text` names, if any: a macOS `/Users/<name>/`, a Windows
+/// `C:\Users\<name>\` or a Linux `/home/<name>/` whose name is not a shared CI or container
+/// account. A placeholder such as `/Users/<you>/` or `/home/$USER/` is not personal, and an
+/// API route such as `/users/{id}` is not a home path.
+fn personal_home_path(text: &str) -> Option<&'static str> {
+    let named = |rest: &str| {
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            .collect();
+        (!name.is_empty()).then_some(name)
+    };
+    for (marker, label) in [
+        ("/Users/", "a personal home path (`/Users/...`)"),
+        ("C:\\Users\\", "a personal Windows path (`C:\\Users\\...`)"),
+    ] {
+        for (at, _) in text.match_indices(marker) {
+            if named(&text[at + marker.len()..]).is_some_and(|n| n != "Shared") {
+                return Some(label);
+            }
+        }
+    }
+    for (at, _) in text.match_indices("/home/") {
+        if named(&text[at + "/home/".len()..])
+            .is_some_and(|n| !SHARED_HOMES.contains(&n.to_ascii_lowercase().as_str()))
+        {
+            return Some("a personal home path (`/home/<name>/...`)");
+        }
+    }
+    None
 }
 
 /// The effective lesson already published that a new lesson repeats, if any. A lesson that
@@ -227,6 +269,29 @@ mod tests {
         );
         let other = lesson("Squawk refuses a lock — split the index", "cargo dev", "");
         assert!(guard(&existing, &[kept, file(new, "lessons/y.md", other)]).is_ok());
+    }
+
+    #[test]
+    fn publish_lint_allows_shared_ci_and_container_homes() {
+        for body in [
+            "The cache lives in /home/runner/.cargo on CI.",
+            "The image runs as /home/app/bin/server.",
+            "Use /home/$USER/.config or /Users/<you>/dev on your machine.",
+            "GET /users/123 returns 404 for a removed member.",
+            "Files under /Users/Shared/ are visible to every account.",
+        ] {
+            let ok = lesson("Shared cache path differs on CI", "ci", "").replace("Body", body);
+            assert!(
+                guard(&BTreeSet::new(), &[file(Uuid::new_v4(), "lessons/ci.md", ok)]).is_ok(),
+                "{body}"
+            );
+        }
+        let personal = lesson("Shared cache path differs on CI", "ci", "")
+            .replace("Body", "It lives in /home/alice/.cargo.");
+        assert!(matches!(
+            guard(&BTreeSet::new(), &[file(Uuid::new_v4(), "lessons/p.md", personal)]),
+            Err(AppError::Invalid(m)) if m.contains("/home/")
+        ));
     }
 
     #[test]

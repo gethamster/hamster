@@ -2656,6 +2656,32 @@ class LessonTriggersTest(unittest.TestCase):
                 lesson_triggers.match_edit(root, [str(root / "apps/agent/src/delivery_run.rs")])
             )
 
+    def test_claude_failure_event_injects_and_marker_lets_passing_retry_count(self):
+        import lesson_triggers  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".hamster-oss").mkdir()
+            (root / ".hamster-oss/lesson-index.json").write_text(json.dumps({"lessons": [{
+                "id": "9ca2cbbe-0000-4000-8000-000000000001", "shortId": "9ca2cbbe",
+                "path": "lessons/sqlite-lock.md", "title": "SQLite returns database is locked",
+                "paths": [], "errors": ["database is locked"], "commands": [], "fix": "Retry."}]}))
+            # Claude Code sends a failing command to PostToolUseFailure, output in `error`.
+            failure = {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+                       "tool_input": {"command": "./check.sh"},
+                       "error": "Exit code 1\nError: database is locked"}
+            self.assertIn("9ca2cbbe", lesson_triggers.match_command(root, failure) or "")
+            marker = root / ".hamster-oss/lessons-pending"
+            self.assertTrue(marker.exists(), "the shell pre-filter needs the marker")
+            # The passing retry arrives on PostToolUse; "0 failed" there is not a failure.
+            passed = {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                      "tool_input": {"command": "./check.sh"},
+                      "tool_response": {"stdout": "3 passed; 0 failed", "stderr": ""}}
+            self.assertIsNone(lesson_triggers.match_command(root, passed))
+            state = json.loads((root / ".hamster-oss/lessons-injected.json").read_text())
+            self.assertEqual(state["recoveries"], 1)
+            self.assertFalse(marker.exists())
+
 
 def kit_module():
     import kit  # noqa: PLC0415
