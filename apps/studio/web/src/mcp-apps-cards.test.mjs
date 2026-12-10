@@ -1085,7 +1085,7 @@ test("Connect opens the sign-in from the result's widget-only meta and tells the
   assert.equal(started.next, CARD_WORDS.pasteCode);
   assert.match(connectContext({ service: "claude", connected: false, title: "Connect Claude", description: "" }, started), /update providers\/subscription\/code\?attempt=a-1/);
   const github = connectOutcome({ structuredContent: { expiresInMinutes: 15 }, _meta: { "supabuild/signIn": { redirectUrl: "https://studio.test/github/authorize?state=s", installUrl: "https://github.com/apps/x/installations/new" } } });
-  assert.equal(github.url, "https://studio.test/github/authorize?state=s");
+  assert.equal(github.url, "https://studio.test/github/authorize?state=s", "with no installation yet, the browser link's callback continues to the install page");
   assert.equal(github.next, "");
   assert.doesNotMatch(connectContext({ service: "github", connected: false, title: "Connect GitHub", description: "" }, github), /attempt/);
   const device = connectOutcome({ structuredContent: {}, _meta: { "supabuild/signIn": { redirectUrl: "https://studio.test/github/authorize?state=s", userCode: "ABCD-1234", verificationUri: "https://github.com/login/device" } } });

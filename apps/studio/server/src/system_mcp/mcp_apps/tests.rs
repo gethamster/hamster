@@ -1756,7 +1756,10 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         json!({"path":format!("providers/subscription/code?attempt={}", Uuid::new_v4()),"body":"pasted"}),
     )
     .await?;
-    assert!(pasted["structuredContent"].get("started").is_none(), "{pasted}");
+    assert!(
+        pasted["structuredContent"].get("started").is_none(),
+        "{pasted}"
+    );
     let refused = call(
         &owner,
         "update",
@@ -1766,6 +1769,18 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(refused.get("_meta").is_none(), "{refused}");
     assert_eq!(flows().await?, 0);
+    let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+    events::roleplay_eval::setup_eval::github_app(&github, &api).await?;
+    let install = call(
+        &owner,
+        "update",
+        json!({"path":"github/installations?via=card"}),
+    )
+    .await?;
+    let links = &install["_meta"][SIGN_IN_META];
+    assert!(links["redirectUrl"].is_string(), "{install}");
+    assert!(links.get("verificationUri").is_none(), "{install}");
+    assert!(github.calls("POST", "login/device/code").is_empty());
     let plain = member(&state, "Plain").await?;
     let text = call(
         &plain,

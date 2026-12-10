@@ -40,7 +40,8 @@ pub(super) async fn execute(
     match operation {
         GITHUB_CONNECT => {
             require_admin(state, grant).await?;
-            crate::github::begin_install(state, grant.actor_id, grant.org_id, true).await
+            let device = !super::mcp_apps::from_card(args);
+            crate::github::begin_install(state, grant.actor_id, grant.org_id, device).await
         }
         GITHUB_LINK => crate::github::begin_link(state, grant.actor_id, grant.org_id).await,
         SUBSCRIPTION_START => {
