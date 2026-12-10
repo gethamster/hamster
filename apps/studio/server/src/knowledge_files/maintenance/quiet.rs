@@ -90,7 +90,17 @@ async fn step(
         *demand = Demand::default();
         return Ok(());
     };
-    if demand.observe(Instant::now(), transactions) {
+    let quiet = demand.observe(Instant::now(), transactions);
+    if due {
+        tracing::debug!(
+            transactions,
+            transactions_per_second = demand.rates.back(),
+            samples = demand.rates.len(),
+            quiet,
+            "Sampled database demand for a due knowledge review"
+        );
+    }
+    if quiet {
         if due {
             super::tick(state).await?;
         }

@@ -220,6 +220,7 @@ fn fingerprint(a: &Node, b: &Node) -> String {
 
 pub(super) async fn tick(state: &AppState) -> AppResult<()> {
     if quiet::busy(&state.pool).await? {
+        tracing::debug!("Due knowledge review yielded to active database clients");
         return Ok(());
     }
     // Reserve the window before doing I/O. A crash costs one window, never an
@@ -245,6 +246,7 @@ pub(super) async fn tick(state: &AppState) -> AppResult<()> {
     .fetch_one(&mut *tx)
     .await?;
     if !owner {
+        tracing::debug!(%project, "Due knowledge review yielded to another review");
         sqlx::query("UPDATE knowledge_maintenance_projects SET next_review=now()+interval '1 minute' WHERE project_id=$1 AND next_review=$2")
             .bind(project).bind(window).execute(&mut *tx).await?;
         tx.commit().await?;
@@ -459,6 +461,7 @@ pub(super) async fn tick(state: &AppState) -> AppResult<()> {
         }
     }
     if !updates.is_empty() && quiet::busy(&state.pool).await? {
+        tracing::debug!(%project, "Knowledge repair publication yielded to active database clients");
         // Retry mechanical work in the next quiet window. A model comparison has
         // already spent this window's budget, even when publication yields to traffic.
         sqlx::query("UPDATE knowledge_maintenance_projects SET next_review=CASE WHEN $2::bigint=0 THEN now()+interval '1 minute' ELSE next_review END, model_calls=model_calls+$2 WHERE project_id=$1")
