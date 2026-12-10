@@ -120,13 +120,13 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     return () => { alive.current = false; };
   }, []);
 
-  const buildsQuery = useQuery<ReleaseOverview>({
+  const buildsQuery = useQuery<ReleaseOverview | null>({
     queryKey: buildsKey,
     enabled: active && !selected,
     staleTime: 60_000,
     retry: false,
     refetchOnWindowFocus: 'always',
-    refetchInterval: active && !selected ? query => (typeof document !== 'undefined' && document.hidden ? false : hasActiveBuilds(query.state.data) ? 5000 : false) : false,
+    refetchInterval: active && !selected ? query => (typeof document !== 'undefined' && document.hidden ? false : hasActiveBuilds(query.state.data ?? undefined) ? 5000 : false) : false,
     placeholderData: (previousData, previousQuery) => {
       const prevKey = previousQuery?.queryKey;
       if (
@@ -151,10 +151,10 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
         return value;
       } catch (failure) {
         if (!signal.aborted && alive.current) {
-          const shown = queryClient.getQueryData(buildsKey) !== undefined;
+          const shown = queryClient.getQueryData(buildsKey) != null;
           const outcome = failedReadOutcome(failure, { shown, started });
           if (outcome === 'refused') {
-            queryClient.removeQueries({ queryKey: buildsKey, exact: true });
+            queryClient.setQueryData(buildsKey, null);
             setForm(null);
             setChecks('');
             setLoadError(userMessage(failure));
@@ -169,13 +169,13 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     },
   });
 
-  const detailQuery = useQuery<BuildDetails>({
+  const detailQuery = useQuery<BuildDetails | null>({
     queryKey: detailKey,
     enabled: active && !!selected,
     staleTime: 60_000,
     retry: false,
     refetchOnWindowFocus: 'always',
-    refetchInterval: active && !!selected ? query => (typeof document !== 'undefined' && document.hidden ? false : hasActiveBuildDetail(query.state.data) ? 5000 : false) : false,
+    refetchInterval: active && !!selected ? query => (typeof document !== 'undefined' && document.hidden ? false : hasActiveBuildDetail(query.state.data ?? undefined) ? 5000 : false) : false,
     queryFn: async ({ signal }) => {
       const started = startedRead.current;
       startedRead.current = false;
@@ -186,10 +186,10 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
         return value;
       } catch (failure) {
         if (!signal.aborted && alive.current) {
-          const shown = queryClient.getQueryData(detailKey) !== undefined;
+          const shown = queryClient.getQueryData(detailKey) != null;
           const outcome = failedReadOutcome(failure, { shown, started });
           if (outcome === 'refused') {
-            queryClient.removeQueries({ queryKey: detailKey, exact: true });
+            queryClient.setQueryData(detailKey, null);
             setLoadError(userMessage(failure));
           } else if (outcome === 'in-place') {
             setLoadError(userMessage(failure));
@@ -244,7 +244,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     try {
       const configuration = await saveReleaseSettings(orgId, projectId, { ...form, requiredChecks: checks.split(',').map(value => value.trim()).filter(Boolean) }, effectiveRepository);
       if (alive.current) {
-        queryClient.setQueryData<ReleaseOverview>(buildsKey, current => current ? { ...current, configuration, variablesChanged: false } : current);
+        queryClient.setQueryData<ReleaseOverview | null>(buildsKey, current => current ? { ...current, configuration, variablesChanged: false } : current);
         void queryClient.invalidateQueries({ queryKey: buildsKey, refetchType: 'none' });
         setForm(editable(configuration));
         setChecks(configuration.requiredChecks.join(', '));

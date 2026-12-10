@@ -36,7 +36,7 @@ export function SystemReleaseTracks({ selected, onSelect, active: visible = true
   alive.current = true;
   return () => { alive.current = false; };
  }, []);
- const tracksQuery = useQuery({
+ const tracksQuery = useQuery<Overview | null>({
   queryKey: tracksKey,
   enabled: visible,
   staleTime: 60_000,
@@ -53,10 +53,10 @@ export function SystemReleaseTracks({ selected, onSelect, active: visible = true
     return value;
    } catch (failure) {
     if (!signal.aborted && alive.current) {
-     const shown = queryClient.getQueryData(tracksKey) !== undefined;
+     const shown = queryClient.getQueryData(tracksKey) != null;
      const outcome = failedReadOutcome(failure, { shown, started });
      if (outcome === 'refused') {
-      queryClient.removeQueries({ queryKey: tracksKey, exact: true });
+      queryClient.setQueryData(tracksKey, null);
       setError(userMessage(failure));
      } else if (outcome === 'in-place') {
       setError(userMessage(failure));

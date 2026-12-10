@@ -96,10 +96,10 @@ export function AgentConnections({ orgId }: { orgId: string }) {
 
   function listFailed(failure: unknown, started: boolean) {
     if (!mounted.current) return;
-    const shown = queryClient.getQueryData(connectionsKey) !== undefined;
+    const shown = queryClient.getQueryData(connectionsKey) != null;
     const outcome = failedReadOutcome(failure, { shown, started });
     if (outcome === 'refused') {
-      queryClient.removeQueries({ queryKey: connectionsKey, exact: true });
+      queryClient.setQueryData(connectionsKey, null);
       setRefusal(userMessage(failure));
       setLoadError('');
     } else if (outcome === 'in-place') {
@@ -109,7 +109,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     }
   }
 
-  const connectionsQuery = useQuery<AgentConnectionsData>({
+  const connectionsQuery = useQuery<AgentConnectionsData | null>({
     queryKey: connectionsKey,
     staleTime: 30_000,
     retry: false,
@@ -186,7 +186,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   }
   /** Shows one connection as the server just confirmed it, before the reload. */
   function show(changed: AgentConnection) {
-    queryClient.setQueryData<AgentConnectionsData>(connectionsKey, current => current && { ...current, connections: current.connections.map(item => item.id === changed.id ? changed : item) });
+    queryClient.setQueryData<AgentConnectionsData | null>(connectionsKey, current => current && { ...current, connections: current.connections.map(item => item.id === changed.id ? changed : item) });
   }
 
   function closeSetup() {

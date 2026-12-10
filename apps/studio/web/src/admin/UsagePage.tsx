@@ -11,7 +11,7 @@ import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PillPicker } from '@/components/PillPicker';
 import { SettingsSection, SettingsStatus } from '@/components/SettingsSection';
 import { LoadingPulse } from '@/components/LoadingPulse';
-import { userMessage } from '../api-errors.mjs';
+import { isAccessRefusal, userMessage } from '../api-errors.mjs';
 import { hours, tokens } from '../work-summary-text.mjs';
 import { previousMonth, projected, usd } from './usage-format.mjs';
 
@@ -139,10 +139,11 @@ export function UsagePage({ orgId }: { orgId: string }) {
     retry: false,
   });
 
-  const usage = monthQuery.data ?? null;
-  const before = prevMonthQuery.data?.billed ? prevMonthQuery.data.total.billedUsd : null;
+  const refused = !!monthQuery.error && isAccessRefusal(monthQuery.error);
   const error = !monthQuery.isFetching && monthQuery.error ? userMessage(monthQuery.error) : '';
-  const retryable = !monthQuery.isFetching && monthQuery.error ? isTransientError(monthQuery.error) : false;
+  const retryable = !monthQuery.isFetching && monthQuery.error && !refused ? isTransientError(monthQuery.error) : false;
+  const usage = refused || error ? null : (monthQuery.data ?? null);
+  const before = prevMonthQuery.data?.billed ? prevMonthQuery.data.total.billedUsd : null;
 
   const picker = <Input id="usage-month" type="month" aria-label="Month" value={month} max={thisMonth()}
     onChange={event => event.target.value && setMonth(event.target.value)} className="w-44" />;
