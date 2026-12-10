@@ -639,18 +639,15 @@ const TEAM_AND_FIRST_TASK: &str = "Recommend inviting teammates so they share th
 /// organization admin.
 #[cfg(test)]
 pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
-    for_manager(readiness, admin, admin);
+    for_manager(readiness, admin, admin, false);
 }
 
 /// Adds `canConfigure` and `nextStep`, what to tell the member. `manages`: the member holds
 /// Merge Git on the project, so they choose and create its repositories themselves.
 /// `admin`: they also administer the organization (connect GitHub, export). Anyone else
-/// asks an admin.
-pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
-    let card = readiness
-        .as_object_mut()
-        .and_then(|fields| fields.remove(SIGN_IN_BY_CARD))
-        == Some(json!(true));
+/// asks an admin. `card`: the host draws cards, so a sign-in is shown with `show_source`,
+/// whose Connect button starts it.
+pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool, card: bool) {
     readiness["canConfigure"] = json!(manages);
     if readiness["provider"] == "github" {
         if readiness["githubUnavailable"] == true {
@@ -776,9 +773,8 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
 /// The coding subscription connects beside the code, in parallel, not after it.
 const SUBSCRIPTION_WHEN_NEEDED: &str = " Connect the coding subscription in the same step as the code, not after it. Start the subscription sign-in now and tell the person once that they can finish both browser sign-ins while each one waits. Reuse an existing connection.";
 
-/// Set on a readiness by a host that draws cards, before [`for_manager`] builds the next step:
-/// there a sign-in is shown with `show_source`, whose Connect button starts it. `for_manager`
-/// takes it off the result.
+/// The `read source` argument a host that draws cards gets from the server, never from the
+/// path: its route takes no such query.
 pub(crate) const SIGN_IN_BY_CARD: &str = "signInByCard";
 /// The subscription step on a card host: which provider, without starting its sign-in.
 const SUBSCRIPTION_CHOICE: &str = "To run a coding session, the person connects their own coding subscription: reuse the provider they already named, or ask which one they use (claude, codex or cursor). Never infer their coding subscription from this chat app or recommend one without being asked.";
@@ -1151,10 +1147,8 @@ mod tests {
         });
         for admin in [true, false] {
             let mut card = unconnected.clone();
-            card[SIGN_IN_BY_CARD] = json!(true);
-            for_member(&mut card, admin);
+            for_manager(&mut card, admin, admin, true);
             let next = card["nextStep"].as_str().unwrap();
-            assert!(card.get(SIGN_IN_BY_CARD).is_none(), "{card}");
             assert!(next.contains("Call show_source with service"), "{next}");
             for start in [
                 "update github/installations",
@@ -1168,8 +1162,7 @@ mod tests {
             assert!(!plain["nextStep"].as_str().unwrap().contains("show_source"));
         }
         let mut ready = json!({"ready": true, "sourceReady": true, "codingSubscription": true, "studioUrl": "u"});
-        ready[SIGN_IN_BY_CARD] = json!(true);
-        for_member(&mut ready, true);
+        for_manager(&mut ready, true, true, true);
         assert_eq!(
             ready["nextStep"],
             format!("{DONE_STEP} {TEAM_AND_FIRST_TASK}")

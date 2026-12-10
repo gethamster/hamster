@@ -348,8 +348,8 @@ const ENVIRONMENT: Query = Query::Text("environment", "environment");
 const Q: Query = Query::Text("q", "q");
 const CURSOR: Query = Query::Text("cursor", "cursor");
 const SERVICE: Query = Query::Text("service", "service");
-/// `via=card`: the MCP Apps card's Connect button, the one start of a sign-in on a pinned card
-/// host (`mcp_apps::from_card`).
+/// `via=card`: the query the MCP Apps card's Connect button sends (`mcp_apps::from_card`). A
+/// caller that sends it by hand starts a sign-in and gets no link back.
 const VIA: Query = Query::Text("via", "via");
 const HEAD: Query = Query::Text("head", "headSha");
 const VERSION: Query = Query::Int("version", "expectedVersion");

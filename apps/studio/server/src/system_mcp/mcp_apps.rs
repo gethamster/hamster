@@ -1614,8 +1614,8 @@ pub fn sign_in_service(operation: &str, arguments: &Value) -> Option<&'static st
     }
 }
 
-/// Whether a sign-in `update` is the card's Connect, the one call that starts a sign-in on a
-/// pinned card host.
+/// Whether a sign-in `update` carries `via=card`, the query the card's Connect button sends. A
+/// caller that sends it by hand starts a sign-in and gets no link back.
 pub fn from_card(arguments: &Value) -> bool {
     arguments["via"] == "card"
 }

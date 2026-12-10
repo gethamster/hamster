@@ -610,10 +610,7 @@ async fn readiness_as(
             }
         }
     }
-    if card {
-        result[crate::source::readiness::SIGN_IN_BY_CARD] = json!(true);
-    }
-    crate::source::readiness::for_manager(&mut result, admin, manages);
+    crate::source::readiness::for_manager(&mut result, admin, manages, card);
     append_recovery(&mut result, &advices);
     Ok(result)
 }
@@ -1257,7 +1254,7 @@ mod tests {
             "provider": "github", "appConfigured": true, "githubConnected": true,
             "githubMemberAuthorized": false, "githubDeviceCode": "none",
         });
-        crate::source::readiness::for_manager(&mut read, false, true);
+        crate::source::readiness::for_manager(&mut read, false, true, false);
         let own = read["githubNextStep"].clone();
         assert_eq!(own["actor"], "member", "{own}");
         assert_eq!(own["path"], "github/account", "{own}");
@@ -1313,7 +1310,7 @@ mod tests {
         let mut read = waiting.clone();
         read["appConfigured"] = json!(true);
         read["githubMemberAuthorized"] = json!(false);
-        crate::source::readiness::for_manager(&mut read, false, true);
+        crate::source::readiness::for_manager(&mut read, false, true, false);
         let held = selection_refusal_with_progress(
             Err(AppError::SourceGitHubReach(
                 "This member has not authorized GitHub.".into(),
