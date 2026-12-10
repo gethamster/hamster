@@ -1029,25 +1029,63 @@ mod schema_roots {
                 "all variants selectable"
             );
         }
-        let setup_help = object_root(
-            serde_json::to_value(schemars::schema_for!(SetupHelpQuery)).unwrap(),
-        );
+        let setup_help =
+            object_root(serde_json::to_value(schemars::schema_for!(SetupHelpQuery)).unwrap());
         assert_eq!(setup_help["type"], "object");
         assert!(setup_help["properties"].get("topic").is_some());
         for (name, schema) in [
-            ("close_thread", serde_json::to_value(schemars::schema_for!(ThreadClose)).unwrap()),
-            ("reopen_thread", serde_json::to_value(schemars::schema_for!(ThreadReopen)).unwrap()),
-            ("retry_thread", serde_json::to_value(schemars::schema_for!(ThreadRetry)).unwrap()),
-            ("answer_thread_question", serde_json::to_value(schemars::schema_for!(ThreadAnswerQuestion)).unwrap()),
-            ("source_changes_list", serde_json::to_value(schemars::schema_for!(SourceChangesList)).unwrap()),
-            ("source_change_get", serde_json::to_value(schemars::schema_for!(SourceChangeGet)).unwrap()),
-            ("source_change_comment", serde_json::to_value(schemars::schema_for!(SourceChangeComment)).unwrap()),
-            ("organization_list", serde_json::to_value(schemars::schema_for!(OrganizationList)).unwrap()),
-            ("organization_create_unit", serde_json::to_value(schemars::schema_for!(OrganizationCreateUnit)).unwrap()),
-            ("organization_create_project", serde_json::to_value(schemars::schema_for!(OrganizationCreateProject)).unwrap()),
-            ("organization_rename", serde_json::to_value(schemars::schema_for!(OrganizationRename)).unwrap()),
-            ("goals_list", serde_json::to_value(schemars::schema_for!(GoalsList)).unwrap()),
-            ("goals_get", serde_json::to_value(schemars::schema_for!(GoalsGet)).unwrap()),
+            (
+                "close_thread",
+                serde_json::to_value(schemars::schema_for!(ThreadClose)).unwrap(),
+            ),
+            (
+                "reopen_thread",
+                serde_json::to_value(schemars::schema_for!(ThreadReopen)).unwrap(),
+            ),
+            (
+                "retry_thread",
+                serde_json::to_value(schemars::schema_for!(ThreadRetry)).unwrap(),
+            ),
+            (
+                "answer_thread_question",
+                serde_json::to_value(schemars::schema_for!(ThreadAnswerQuestion)).unwrap(),
+            ),
+            (
+                "source_changes_list",
+                serde_json::to_value(schemars::schema_for!(SourceChangesList)).unwrap(),
+            ),
+            (
+                "source_change_get",
+                serde_json::to_value(schemars::schema_for!(SourceChangeGet)).unwrap(),
+            ),
+            (
+                "source_change_comment",
+                serde_json::to_value(schemars::schema_for!(SourceChangeComment)).unwrap(),
+            ),
+            (
+                "organization_list",
+                serde_json::to_value(schemars::schema_for!(OrganizationList)).unwrap(),
+            ),
+            (
+                "organization_create_unit",
+                serde_json::to_value(schemars::schema_for!(OrganizationCreateUnit)).unwrap(),
+            ),
+            (
+                "organization_create_project",
+                serde_json::to_value(schemars::schema_for!(OrganizationCreateProject)).unwrap(),
+            ),
+            (
+                "organization_rename",
+                serde_json::to_value(schemars::schema_for!(OrganizationRename)).unwrap(),
+            ),
+            (
+                "goals_list",
+                serde_json::to_value(schemars::schema_for!(GoalsList)).unwrap(),
+            ),
+            (
+                "goals_get",
+                serde_json::to_value(schemars::schema_for!(GoalsGet)).unwrap(),
+            ),
         ] {
             let root = object_root(schema);
             assert_eq!(root["type"], "object", "{name}");

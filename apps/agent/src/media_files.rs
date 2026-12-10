@@ -359,8 +359,9 @@ pub async fn execute(
                 Some(ids) => Some(
                     ids.into_iter()
                         .map(|id| {
-                            id.parse::<uuid::Uuid>()
-                                .context("Give each mediaIds entry as a media ID that index.md lists")
+                            id.parse::<uuid::Uuid>().context(
+                                "Give each mediaIds entry as a media ID that index.md lists",
+                            )
                         })
                         .collect::<anyhow::Result<BTreeSet<_>>>()?,
                 ),
@@ -602,7 +603,9 @@ mod tests {
         let part_calls = Arc::new(AtomicUsize::new(0));
         let item_calls = Arc::new(AtomicUsize::new(0));
         Mock::given(method("POST"))
-            .and(path("/internal/agent/conversations/conversation/operations"))
+            .and(path(
+                "/internal/agent/conversations/conversation/operations",
+            ))
             .respond_with(MediaResponder {
                 layout: layout_response,
                 layout_calls: layout_calls.clone(),
@@ -738,7 +741,9 @@ mod tests {
 
         let studio = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/internal/agent/conversations/conversation/operations"))
+            .and(path(
+                "/internal/agent/conversations/conversation/operations",
+            ))
             .respond_with(PartialResponder {
                 layout: layout_response,
                 gone: gone_id,
