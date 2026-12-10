@@ -462,7 +462,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
           void refresh(undefined, { fresh: true });
           return;
         }
-        void refresh(undefined, result?.type === 'done' ? { fresh: true } : undefined);
+        void refresh(undefined, { fresh: true });
       },
     );
     void act(async () => { await flow; }, 'github-installations:manage');

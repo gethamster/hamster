@@ -1824,3 +1824,40 @@ async fn open_pull_request_works_in_key_mode_without_held_app() {
         }
     );
 }
+
+#[tokio::test]
+async fn sync_refreshes_member_installations_and_reach_from_stored_token() {
+    let broker = broker().await;
+    broker.link_as("tenant-a", "writer", MEMBER).await;
+    // Simulate a tenant whose recorded reach is missing installation 7 before sync.
+    let sync_path = wire::path(wire::route::MEMBER_SYNC, &[("member", &MEMBER.to_string())]);
+    let (status, _) = broker
+        .studio(
+            "tenant-a",
+            Method::DELETE,
+            &wire::path(wire::route::INSTALLATION, &[("id", "7")]),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(broker.record("tenant-a").links[&MEMBER].reach.is_empty());
+
+    // POST /v1/github/links/{member}/sync reads the stored user token and restores installation 7.
+    let (status, synced) = broker
+        .studio("tenant-a", Method::POST, &sync_path, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{synced}");
+    let synced: wire::Linked = serde_json::from_value(synced).expect("synced");
+    assert_eq!(synced.account.login, "writer");
+    assert_eq!(synced.installations.len(), 1);
+    assert_eq!(synced.installations[0].id, 7);
+    assert!(broker.record("tenant-a").links[&MEMBER].reach.contains_key(&7));
+
+    // Unlinked member returns member_not_linked.
+    let missing_path = wire::path(wire::route::MEMBER_SYNC, &[("member", &STRANGER.to_string())]);
+    let (status, refused) = broker
+        .studio("tenant-a", Method::POST, &missing_path, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+    assert_eq!(refused["error"]["code"], wire::Refusal::MemberNotLinked.code());
+}

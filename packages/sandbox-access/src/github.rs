@@ -592,6 +592,47 @@ async fn delete_member(
     Ok(())
 }
 
+/// `POST /v1/github/links/{member}/sync`: re-read what a linked member's stored
+/// user token reaches across all installations of the tenant's App, updating the
+/// stored reach so newly granted organizations or repositories appear without
+/// another OAuth popup (interface level 4).
+pub async fn sync(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(member): Path<Uuid>,
+) -> Result<Json<wire::Linked>, ApiError> {
+    let studio = studio(&app, &headers).await?;
+    let tenant = &studio.binding.tenant_id;
+    let token = member_user_token(&app, &studio.binding, member).await?;
+    let linked = studio.github.sync(&token).await;
+    drop(token);
+    let linked = match linked {
+        Ok(linked) => linked,
+        Err(authority::Error::Reauthenticate) => {
+            return Err(refused(Refusal::MemberCredentialUnusable));
+        }
+        Err(error) => return Err(github_error(error)),
+    };
+    let link = store::GitHubLink {
+        account: linked.account.clone(),
+        reach: linked.reach.clone(),
+    };
+    let _held = app.store.mutation.lock().await;
+    let now = app.store.tenant_app(tenant).map_err(store_error)?;
+    if now.map(|own| own.app_id) != studio.own.then(|| studio.github.identity().app_id) {
+        return Err(refused(Refusal::CodeRefused));
+    }
+    app.store
+        .update_github_tenant_locked(tenant, |record| record.links.insert(member, link))
+        .map_err(store_error)?;
+    tracing::info!(
+        %tenant,
+        reached = linked.reach.len(),
+        "synced a member's GitHub installations and reach"
+    );
+    Ok(Json(linked))
+}
+
 /// `GET /v1/github/links`: the linked members, and the installations they reach.
 pub async fn links(
     State(app): State<App>,

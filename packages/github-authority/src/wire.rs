@@ -20,6 +20,9 @@ pub mod route {
     pub const DEVICE_LINK: &str = "/v1/github/device/link";
     pub const LINKS: &str = "/v1/github/links";
     pub const MEMBER: &str = "/v1/github/links/{member}";
+    /// `POST` refreshes a linked member's installations and reach from GitHub using their stored
+    /// user token (interface level 4).
+    pub const MEMBER_SYNC: &str = "/v1/github/links/{member}/sync";
     pub const REPOSITORIES: &str = "/v1/github/links/{member}/installations/{id}/repositories";
     pub const INSTALLATION: &str = "/v1/github/installations/{id}";
     pub const TOKENS: &str = "/v1/github/tokens";

@@ -617,6 +617,14 @@ async fn overview_scoped(
     if !allowed {
         return Err(AppError::Forbidden);
     }
+    if force_refresh
+        && let Some(app) = app
+        && member_has_reach(&state.pool, user.user_id).await? == Some(true)
+        && let Err(error) =
+            super::flows::sync_member_installations(state, app, org, user.user_id, admin).await
+    {
+        tracing::warn!(%org, user = %user.user_id, %error, "GitHub installation sync on refresh failed");
+    }
     let (connected, selected_rows, has_reach) = tokio::try_join!(
         installations(state, org),
         fetch_selected_rows(&state.pool, org, project),
