@@ -66,6 +66,15 @@ enum Phase {
 fn attempts() -> &'static Mutex<HashMap<Uuid, Arc<Attempt>>> {
     ATTEMPTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
+/// How many sign-in attempts `user` has started, for tests that count starts.
+#[cfg(test)]
+pub(crate) async fn attempts_for(user: Uuid) -> usize {
+    let registry = attempts().lock().await;
+    registry
+        .values()
+        .filter(|item| item.user.user_id == user)
+        .count()
+}
 /// Seconds a rollout should wait for a pending provider sign-in, for the health response.
 /// `None` when nothing is pending, or when the registry is busy: health never waits on it.
 pub(crate) fn rollout_hold_seconds() -> Option<u64> {

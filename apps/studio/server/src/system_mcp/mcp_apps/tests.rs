@@ -583,50 +583,47 @@ fn the_source_card_says_whether_the_service_it_was_asked_about_is_connected() {
     );
 }
 
-/// On a card host a started sign-in carries its links only in widget-only `_meta`, for the
-/// card's Connect button: the model gets none to write out, and is sent to `show_source`. A
-/// subscription keeps what finishes it from the chat: its attempt and code.
+/// The card's Connect on a pinned card host gets what it reads in widget-only `_meta`, merged
+/// into any the result has: the model gets no link to write out. A subscription keeps what
+/// finishes it from the chat: its attempt and code entry.
 #[test]
-fn a_sign_in_on_a_card_host_keeps_its_link_for_the_card() {
-    let github = sign_in_for_card(
-        tools::result(
-            json!({"installUrl":"https://github.com/apps/x/installations/new","redirectUrl":"https://studio.example/github/connect?state=s","expiresInMinutes":15,"userCode":"ABCD-1234","verificationUri":"https://github.com/login/device"}),
-            false,
-        ),
-        "github",
+fn a_sign_in_from_the_card_keeps_its_links_for_the_card() {
+    let mut started = tools::result(
+        json!({"installUrl":"https://github.com/apps/x/installations/new","redirectUrl":"https://studio.example/github/connect?state=s","expiresInMinutes":15,"userCode":"ABCD-1234","verificationUri":"https://github.com/login/device"}),
+        false,
     );
+    started["_meta"] = json!({"kept": true});
+    let github = sign_in_for_card(started);
     let text = github["content"][0]["text"].as_str().unwrap();
-    assert!(!text.contains("https://"), "{text}");
     assert!(
-        github["structuredContent"]["signInGuidance"]
-            .as_str()
-            .unwrap()
-            .contains("show_source and service github")
+        !text.contains("https://") && !text.contains("ABCD"),
+        "{text}"
     );
     assert_eq!(github["structuredContent"]["expiresInMinutes"], 15);
+    assert_eq!(github["_meta"]["kept"], true);
     assert_eq!(
-        github["_meta"][SIGN_IN_META]["redirectUrl"],
-        "https://studio.example/github/connect?state=s"
+        github["_meta"][SIGN_IN_META],
+        json!({"redirectUrl":"https://studio.example/github/connect?state=s","userCode":"ABCD-1234","verificationUri":"https://github.com/login/device"})
     );
-    assert_eq!(github["_meta"][SIGN_IN_META]["userCode"], "ABCD-1234");
-    assert_eq!(github["isError"], false);
-    let claude = sign_in_for_card(
-        tools::result(
-            json!({"attemptId":"a-1","authorizationUrl":"https://claude.ai/oauth/authorize","userCode":null,"codeEntry":true}),
-            false,
-        ),
-        "claude",
-    );
-    assert_eq!(claude["structuredContent"]["attemptId"], "a-1");
-    assert_eq!(claude["structuredContent"]["codeEntry"], true);
-    assert!(
-        claude["structuredContent"]
-            .get("authorizationUrl")
-            .is_none()
+    let claude = sign_in_for_card(tools::result(
+        json!({"attemptId":"a-1","authorizationUrl":"https://claude.ai/oauth/authorize","userCode":null,"codeEntry":true}),
+        false,
+    ));
+    assert_eq!(
+        claude["structuredContent"],
+        json!({"attemptId":"a-1","codeEntry":true})
     );
     assert_eq!(
         claude["_meta"][SIGN_IN_META]["authorizationUrl"],
         "https://claude.ai/oauth/authorize"
+    );
+    let pointer = sign_in_pointer("claude");
+    assert_eq!(pointer["structuredContent"]["started"], false);
+    assert!(
+        pointer["structuredContent"]["signInGuidance"]
+            .as_str()
+            .unwrap()
+            .contains("show_source and service claude")
     );
 }
 
@@ -1648,6 +1645,10 @@ async fn postgres_card_tools_run_under_the_grant() -> anyhow::Result<()> {
             )
         };
     }
+    if std::env::var_os("STUDIO_SANDBOX_ACCESS_TENANT").is_none() {
+        // SAFETY: as above. Coding subscriptions are read in this installation's tenant.
+        unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "card-tools-test") };
+    }
     studio_db::test_util::isolated("mcp_card_tools", card_paths).await
 }
 
@@ -1717,6 +1718,70 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         json!({"service":"github","connected":false}),
         "{source}"
     );
+
+    // One press, one sign-in. On a pinned card host the model's own sign-in update starts
+    // nothing; the card's Connect starts one, with its links for the card alone; a refusal is
+    // left as it is. An unpinned host gets the link as text.
+    let flows = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM github_flows WHERE user_id=$1")
+            .bind(owner.actor_id)
+            .fetch_one(&pool)
+    };
+    let attempts = || crate::providers::attempts_for(owner.actor_id);
+    for arguments in [
+        json!({"path":"github/installations"}),
+        json!({"path":"github/account"}),
+        json!({"path":"providers/subscription","body":"claude"}),
+    ] {
+        let model = call(&owner, "update", arguments).await?;
+        assert_eq!(model["structuredContent"]["started"], false, "{model}");
+    }
+    assert_eq!((flows().await?, attempts().await), (0, 0));
+    let card = call(
+        &owner,
+        "update",
+        json!({"path":"providers/subscription?via=card","body":"claude"}),
+    )
+    .await?;
+    assert_eq!(card["isError"], false, "{card}");
+    assert!(
+        card["_meta"][SIGN_IN_META]["authorizationUrl"].is_string(),
+        "{card}"
+    );
+    assert!(!card["content"].to_string().contains("https://"), "{card}");
+    assert_eq!(attempts().await, 1);
+    let refused = call(
+        &owner,
+        "update",
+        json!({"path":"github/installations?via=card"}),
+    )
+    .await?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(refused.get("_meta").is_none(), "{refused}");
+    assert_eq!(flows().await?, 0);
+    let plain = member(&state, "Plain").await?;
+    let text = call(
+        &plain,
+        "update",
+        json!({"path":"providers/subscription","body":"codex"}),
+    )
+    .await?;
+    assert!(
+        text["structuredContent"]["authorizationUrl"].is_string(),
+        "{text}"
+    );
+
+    // A Claude subscription connected as claude-code, and a Codex one kept from before
+    // connections, are both listed by the name `show_source` takes.
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES(gen_random_uuid(),'card-tools-test','claude-code','subscription','claude-code','personal',$1,$1,'Claude','card-claude','card-claude','active',true)")
+        .bind(owner.actor_id).execute(&pool).await?;
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected,legacy_kind) VALUES(gen_random_uuid(),'legacy-test','codex','subscription','codex','personal',$1,$1,'Codex','card-codex','card-codex','active',false,'codex')")
+        .bind(owner.actor_id).execute(&pool).await?;
+    let source = call(&owner, "read", json!({"path":"source"})).await?;
+    let mut listed: Vec<String> =
+        serde_json::from_value(source["structuredContent"]["codingSubscriptions"].clone())?;
+    listed.sort();
+    assert_eq!(listed, ["claude", "codex"], "{source}");
 
     // Published knowledge: one decision among better-matching goals.
     let decision = Uuid::new_v4();

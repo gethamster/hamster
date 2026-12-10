@@ -1554,81 +1554,107 @@ fn source_card(content: Value, service: Option<String>, origin: &str, project: U
             json!({"fullName": repo["fullName"], "baseBranch": repo["baseBranch"], "private": repo["private"] == true})
         })
         .collect();
+    let subscription = service
+        .as_deref()
+        .is_some_and(|service| !service.starts_with("github"));
+    let studio_url = if subscription {
+        links::settings(origin, Some(links::SettingsPage::PersonalInference))
+    } else {
+        links::project_settings(origin, project, links::ProjectSettingsPage::Source)
+    };
+    let connect = service.map(|service| {
+        let done = match service.as_str() {
+            "github" => content["githubConnected"] == true,
+            "github-account" => content["githubMemberAuthorized"] == true,
+            _ => list(content["codingSubscriptions"].clone()).contains(&json!(service)),
+        };
+        json!({"service": service, "connected": done})
+    });
     let mut card = json!({
         "provider": content["provider"],
         "connected": connected,
         "ready": content["sourceReady"] != false,
         "repositories": repositories,
-        "studioUrl": links::project_settings(origin, project, "source"),
+        "studioUrl": studio_url,
         "untrusted": ["repositories"],
     });
-    if let Some(service) = service {
-        let done = match service.as_str() {
-            "github" => content["githubConnected"] == true,
-            "github-account" => content["githubMemberAuthorized"] == true,
-            _ => {
-                card["studioUrl"] = json!(links::settings(origin, Some("personal-inference")));
-                list(content["codingSubscriptions"].clone()).contains(&json!(service))
-            }
-        };
-        card["connect"] = json!({"service": service, "connected": done});
+    if let Some(connect) = connect {
+        card["connect"] = connect;
     }
     card
 }
 
 /// The widget-only result `_meta` key holding a sign-in's links on a card host.
 pub const SIGN_IN_META: &str = "supabuild/signIn";
-/// A sign-in result's links: the browser steps of `update github/installations`,
-/// `update github/account` and `update providers/subscription`.
-const SIGN_IN_LINKS: [&str; 3] = ["installUrl", "redirectUrl", "authorizationUrl"];
-/// GitHub's device code, which the card's Connect button replaces. A subscription's `userCode`
-/// stays with the model: the person enters it.
-const GITHUB_DEVICE_CODE: [&str; 2] = ["verificationUri", "userCode"];
+/// What the card's Connect button reads from a started sign-in: the link it opens and GitHub's
+/// device code. A pinned card host gets them in widget-only `_meta`, never in what the model reads.
+const SIGN_IN_LINKS: [&str; 4] = [
+    "redirectUrl",
+    "authorizationUrl",
+    "verificationUri",
+    "userCode",
+];
 
-/// The `show_source` service a started sign-in is for, by its setup operation and arguments as
+/// The `show_source` service a sign-in is for, by its setup operation and arguments as
 /// `update providers/subscription` takes them; none for any other operation.
 pub fn sign_in_service(operation: &str, arguments: &Value) -> Option<&'static str> {
     match operation {
         super::setup::GITHUB_CONNECT => Some("github"),
         super::setup::GITHUB_LINK => Some("github-account"),
-        super::setup::SUBSCRIPTION_START => match arguments["body"].as_str()?.trim() {
-            "claude" | "claude-code" => Some("claude"),
-            "codex" => Some("codex"),
-            "cursor" => Some("cursor"),
-            _ => None,
-        },
+        super::setup::SUBSCRIPTION_START => {
+            crate::providers::subscription(arguments["body"].as_str()?).map(|(service, ..)| service)
+        }
         _ => None,
     }
 }
 
-/// A sign-in started on a card host, with its links moved to widget-only `_meta`: the card's
-/// Connect button opens them, and the model, which would otherwise write the link out as a
-/// block of its own, is sent to `show_source`. A subscription keeps `attemptId` and
-/// `codeEntry` for the code the person pastes into the chat.
-pub fn sign_in_for_card(mut result: Value, service: &str) -> Value {
+/// Whether a sign-in `update` is the card's Connect, the one call that starts a sign-in on a
+/// pinned card host.
+pub fn from_card(arguments: &Value) -> bool {
+    arguments["via"] == "card"
+}
+
+/// The model's own sign-in `update` on a pinned card host: nothing starts, and the model is sent
+/// to `show_source`, whose card starts it, or whose `studioUrl` it gives when no card shows.
+pub fn sign_in_pointer(service: &str) -> Value {
+    tools::result(
+        json!({
+            "started": false,
+            "signInGuidance": format!("Nothing started. Show it with show_source and service {service}: the card's Connect button starts the sign-in. If no card shows, give the person show_source's studioUrl."),
+        }),
+        false,
+    )
+}
+
+/// `read source` on a pinned card host: its sign-ins go through `show_source`.
+pub fn with_card_sign_in(body: &mut Value) {
+    let next = body["nextStep"].as_str().unwrap_or_default();
+    body["nextStep"] = json!(format!("{next} On this host, don't call update github/installations, update github/account or update providers/subscription: show_source with the service draws a card whose Connect button starts the sign-in, and its studioUrl is the link to give when no card shows.").trim());
+}
+
+/// A sign-in the card's Connect started on a pinned card host: what the card reads moves to
+/// widget-only `_meta`, merged into any the result has, and GitHub's install page, which the card
+/// doesn't open, is dropped. A subscription keeps `attemptId` and `codeEntry` for the code the
+/// person pastes into the chat.
+pub fn sign_in_for_card(mut result: Value) -> Value {
     let mut content = result["structuredContent"].take();
     let mut links = serde_json::Map::new();
     if let Some(fields) = content.as_object_mut() {
-        let device: &[&str] = if service.starts_with("github") {
-            &GITHUB_DEVICE_CODE
-        } else {
-            &[]
-        };
-        for name in SIGN_IN_LINKS.iter().chain(device) {
-            if let Some(link) = fields.remove(*name) {
-                links.insert((*name).into(), link);
+        fields.remove("installUrl");
+        for name in SIGN_IN_LINKS {
+            if let Some(link) = fields.remove(name) {
+                links.insert(name.into(), link);
             }
         }
-        fields.insert(
-            "signInGuidance".into(),
-            json!(format!(
-                "Show it with show_source and service {service}: the card's Connect button opens the sign-in. Don't write a sign-in link."
-            )),
-        );
     }
-    result = tools::result(content, false);
-    result["_meta"] = json!({SIGN_IN_META: links});
-    result
+    let mut meta = result["_meta"].take();
+    if !meta.is_object() {
+        meta = json!({});
+    }
+    meta[SIGN_IN_META] = Value::Object(links);
+    let mut card = tools::result(content, false);
+    card["_meta"] = meta;
+    card
 }
 
 /// `open_decisions` shows at most this many: the card lists the top ones and links to Studio.

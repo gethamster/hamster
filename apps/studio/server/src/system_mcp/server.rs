@@ -769,16 +769,8 @@ impl SystemMcp {
                 ]
                 .contains(&call.operation()) =>
             {
-                let outcome = self.project_repositories(&call, access).await?;
-                match source::settled(
-                    &call,
-                    outcome,
-                    &self.state.pool,
-                    (access.grant.org_id, access.grant.actor_id),
-                    || source::is_admin(&self.state, &access.grant),
-                )
-                .await
-                {
+                let routed = self.routed(context).await;
+                match self.source(&call, access, routed).await? {
                     Ok(body) => {
                         let finished = call.operation() == source::READINESS_OPERATION
                             && tools::setup_finished(&body);
@@ -863,6 +855,13 @@ impl SystemMcp {
                     || models::OPERATIONS.contains(&call.operation())
                     || source_export::OPERATIONS.contains(&call.operation()) =>
             {
+                let card = match mcp_apps::sign_in_service(call.operation(), &call.arguments) {
+                    Some(service) if self.routed(context).await => Some(service),
+                    _ => None,
+                };
+                if let Some(service) = card.filter(|_| !mcp_apps::from_card(&call.arguments)) {
+                    return Ok(mcp_apps::sign_in_pointer(service));
+                }
                 let result = tools::outcome_recorded(
                     &self.state.pool,
                     &access.grant,
@@ -870,11 +869,10 @@ impl SystemMcp {
                     self.setup(&call, access).await?,
                 )
                 .await;
-                match mcp_apps::sign_in_service(call.operation(), &call.arguments) {
-                    Some(service) if result["isError"] == false && self.routed(context).await => {
-                        mcp_apps::sign_in_for_card(result, service)
-                    }
-                    _ => result,
+                if card.is_some() && result["isError"] == false {
+                    mcp_apps::sign_in_for_card(result)
+                } else {
+                    result
                 }
             }
             Ok(tools::Resolved::Call(call)) => {
@@ -1297,17 +1295,8 @@ impl SystemMcp {
                 }
             }
         }
-        // `read source` is served beside the operations `perform` runs, as the path tool serves it.
         let settled = if card == mcp_apps::Card::ShowSource {
-            let outcome = self.project_repositories(&call, access).await?;
-            source::settled(
-                &call,
-                outcome,
-                &self.state.pool,
-                (access.grant.org_id, access.grant.actor_id),
-                || source::is_admin(&self.state, &access.grant),
-            )
-            .await
+            self.source(&call, access, mcp_apps::routed(host)).await?
         } else {
             let outcome = self.perform(&call, access, context, card.wait()).await?;
             if let Some(refused) = self.thread_elsewhere(&call, access, &outcome).await {
@@ -1898,6 +1887,32 @@ impl SystemMcp {
             Ok(()) => guard.commit().await.and(outcome),
             Err(error) => Err(error),
         })
+    }
+
+    /// `read source` and `source/repositories`, settled the same for the path tool and
+    /// `show_source`. On a pinned card host, `read source` sends sign-ins to `show_source`.
+    async fn source(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+        routed: bool,
+    ) -> Result<Result<Value, Value>, ErrorData> {
+        let outcome = self.project_repositories(call, access).await?;
+        let mut settled = source::settled(
+            call,
+            outcome,
+            &self.state.pool,
+            (access.grant.org_id, access.grant.actor_id),
+            || source::is_admin(&self.state, &access.grant),
+        )
+        .await;
+        if routed
+            && call.operation() == source::READINESS_OPERATION
+            && let Ok(body) = &mut settled
+        {
+            mcp_apps::with_card_sign_in(body);
+        }
+        Ok(settled)
     }
 
     /// `read`/`update source/repositories`: under the member's own `manage_org`, for the
