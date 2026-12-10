@@ -7,43 +7,87 @@ const server = await createServer({ root: fileURLToPath(new URL('..', import.met
 await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 try {
-  const project = { id: 'project-1', orgId: 'org-1', name: 'Foundry', canManageAccess: true };
+  const project = { id: '11111111-1111-4111-8111-111111111111', orgId: 'org-1', name: 'Foundry', canManageAccess: true };
+  const file = '22222222-2222-4222-8222-222222222222';
+  const revision = '33333333-3333-4333-8333-333333333333';
+  const prior = '44444444-4444-4444-8444-444444444444';
   const page = await browser.newPage();
-  const reply = (route, body) => route.fulfill({ json: body });
-  await page.route('**/auth/session', route => reply(route, { user: { id: 'owner', name: 'Project owner' }, csrfToken: 'fixture',
-    organizations: [{ id: project.orgId, name: 'Foundry', canManageOrganization: true }], projects: [project] }));
-  const repair = { id: 'review', survivor: 'lesson', other: 'earlier', reviewedRevision: 'version', title: 'Use a versioned bucket for knowledge storage', reason: 'Both lessons describe the same storage repair.', undone: false };
-  const status = { enabled: false, comparisons: 3, compared: 2, repaired: 1, modelCalls: 1, canChange: true, repairs: [repair] };
-  await page.route('**/api/v1/projects/project-1/knowledge/maintenance', route => {
-    if (route.request().method() === 'PUT') Object.assign(status, route.request().postDataJSON());
-    return reply(route, status);
+  const reply = (route, json) => route.fulfill({ json });
+  const status = { enabled: false, comparisons: 7, canChange: true };
+  const repair = { id: 'repair', survivor: file, other: file, reviewedRevision: prior, resultRevision: revision, reason: 'The later accepted decision removed the cap.', undone: false };
+  let permissions = 0;
+  let repairReads = 0;
+  await page.route('**/auth/session', route => reply(route, { user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture',
+    organizations: [{ id: project.orgId, name: 'Foundry' }], projects: [project] }));
+  await page.route('**/access-options', route => reply(route, { project, members: [], groups: [], roles: [] }));
+  await page.route('**/resources/*/access', route => reply(route, { resource: { ...project, kind: 'project', private: false },
+    effectiveActions: ['read', 'manage_access', 'approve', 'edit'], grants: [], canChangeInheritance: false }));
+  const api = `**/api/v1/projects/${project.id}/knowledge`;
+  await page.route(`${api}/maintenance?*`, route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('permissionOnly') === 'true') {
+      permissions++;
+      if (route.request().method() === 'PUT') {
+        const input = route.request().postDataJSON();
+        assert.equal(input.comparisons, 7);
+        status.enabled = input.enabled;
+      }
+      return reply(route, status);
+    }
+    assert.equal(params.get('document'), file);
+    assert.equal(params.get('revision'), revision);
+    repairReads++;
+    return reply(route, { canChange: true, repairs: [repair] });
   });
-  await page.route('**/knowledge/maintenance/review/undo', route => { repair.undone = true; return reply(route, { revision: 'restored' }); });
-  await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html?projectId=project-1#settings/projects/project-1/knowledge`);
-  const control = page.getByRole('switch', { name: 'Maintain shared knowledge' });
-  assert.equal(await control.isChecked(), false);
-  await control.click();
-  await page.getByRole('combobox', { name: 'Comparisons per review' }).waitFor();
+  await page.route(`${api}/maintenance/repair/undo`, route => { repair.undone = true; return reply(route, { revision: prior }); });
+  const root = server.resolvedUrls.local[0];
+  const switcher = page.getByRole('switch', { name: 'Maintain shared knowledge' });
+  const openAccess = suffix => page.goto(`${root}tests/source-branches.html?projectId=${project.id}#settings/projects/${project.id}/${suffix}`);
+  await openAccess('access');
+  await switcher.waitFor();
+  assert.equal(await switcher.isChecked(), false);
+  await switcher.click();
+  await page.getByRole('switch', { name: 'Maintain shared knowledge', checked: true }).waitFor();
   assert.ok(status.enabled);
+  assert.equal(await page.getByRole('button', { name: 'Knowledge', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('combobox', { name: 'Comparisons per review' }).count(), 0);
+  assert.equal(repairReads, 0);
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 850 });
     for (const mode of ['light', 'dark']) {
-      await page.evaluate(async choice => (await import('/src/appearance.mjs')).setAppearance(choice, window, document), mode);
-      assert.ok(await control.isVisible());
-      const open = page.getByRole('link', { name: repair.title });
-      assert.equal(await open.getAttribute('href'), '/projects/project-1/knowledge/lesson');
-      if (process.env.KNOWLEDGE_REPAIR_SCREENSHOT) {
-        const path = process.env.KNOWLEDGE_REPAIR_SCREENSHOT.replace(/\.png$/, `-${width}-${mode}.png`);
-        await page.screenshot({ path, animations: 'disabled' });
-      }
+      await page.evaluate(async m => (await import('/src/appearance.mjs')).setAppearance(m, window, document), mode);
+      await switcher.scrollIntoViewIfNeeded();
+      if (process.env.KNOWLEDGE_REPAIR_SCREENSHOT) await page.screenshot({ path: `${process.env.KNOWLEDGE_REPAIR_SCREENSHOT}-${width}-${mode}.png`, animations: 'disabled' });
     }
   }
-  await page.getByRole('button', { name: 'Undo' }).click();
-  await page.getByText('Undone', { exact: true }).waitFor();
-  assert.ok(repair.undone);
-  await control.click();
-  await page.waitForFunction(() => !document.querySelector('[role="combobox"][aria-label="Comparisons per review"]'));
+  await page.goto('about:blank');
+  await openAccess('knowledge');
+  await switcher.waitFor();
+  assert.ok(await switcher.isChecked());
+  await switcher.click();
+  await page.getByRole('switch', { name: 'Maintain shared knowledge', checked: false }).waitFor();
   assert.equal(status.enabled, false);
+  const permissionCount = permissions;
+  const doc = { id: file, revision, title: 'Lesson selection', type: 'decision', standing: 'accepted', path: 'decisions/selection.md', content: 'Every qualifying lesson is served.' };
+  const history = [{ revision, maintenance: true, path: doc.path, actor: 'Knowledge maintenance', at: '2026-12-09T10:00:00Z' },
+    { revision: prior, path: doc.path, actor: 'Owner', at: '2026-12-08T10:00:00Z' }];
+  await page.route('**/api/v1/projects?*', route => reply(route, [project]));
+  await page.route(`${api}/documents**`, route => reply(route, new URL(route.request().url()).pathname.endsWith(file)
+    ? { revision, head: revision, document: doc, history, receipts: [], links: { outgoing: [], backlinks: [], unresolved: [] }, historyComplete: true }
+    : { revision, documents: [doc], types: ['decision'], total: 1, nextOffset: null }));
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.evaluate(async () => (await import('/src/appearance.mjs')).setAppearance('light', window, document));
+  await page.goto(`${root}tests/knowledge.html#knowledge&project=${project.id}&doc=${file}`);
+  const versions = page.getByRole('button', { name: 'Versions', exact: true });
+  await versions.waitFor();
+  assert.equal(repairReads, 0, 'opening an ordinary document made no repair requests');
+  await versions.click();
+  await page.getByText(repair.reason).waitFor();
+  if (process.env.KNOWLEDGE_REPAIR_SCREENSHOT) await page.screenshot({ path: `${process.env.KNOWLEDGE_REPAIR_SCREENSHOT}-version.png`, animations: 'disabled' });
+  await page.getByRole('button', { name: 'Undo repair' }).click();
+  await page.getByText('Repair undone').waitFor();
+  assert.equal(permissions, permissionCount);
+  assert.ok(repair.undone);
 } finally {
   await browser.close();
   await server.close();

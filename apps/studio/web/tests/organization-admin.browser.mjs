@@ -28,6 +28,8 @@ await page.route('**/auth/session', route => reply(route, {
 }));
 await page.route('**/api/v1/admin/organizations/org-1', route => overview(route));
 await page.route('**/api/v1/admin/organizations/org-1/resources/*/access', route => access(route));
+await page.route('**/api/v1/projects/project-1/knowledge/maintenance?permissionOnly=true', route =>
+  route.fulfill({ json: { enabled: false, comparisons: 3, canChange: false } }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/access-options', route => accessOptions(route));
 const open = async name => page.goto(`${server.resolvedUrls.local[0]}tests/organization-admin.html?page=${name}`);
 const tryAgain = () => page.getByRole('button', { name: 'Try again' });
