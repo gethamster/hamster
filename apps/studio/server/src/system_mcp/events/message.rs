@@ -1267,4 +1267,68 @@ mod tests {
         assert_eq!(project, second);
         Ok(())
     }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_webhook_delivery_counts_as_delivered() -> anyhow::Result<()> {
+        with_secret();
+        studio_db::test_util::isolated("team_messages_webhook_delivered", webhook_delivered).await
+    }
+
+    /// A message the member was already told of at session start is not sent again as a
+    /// catch-up when their webhook is set up; a new one the webhook delivers is not counted
+    /// at the next session start, and still waits for an answer.
+    async fn webhook_delivered(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        use super::super::{MESSAGE_UPDATED, settings, tests};
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = super::super::roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let send = |key: &'static str| {
+            let (state, ana, bob) = (state.clone(), ana.clone(), bob.clone());
+            async move {
+                let sent = run(&state, &ana, "messages.send", json!({"operationId": key, "body": key, "memberId": bob.actor_id})).await?;
+                anyhow::Ok(sent["messageId"].clone())
+            }
+        };
+        send("Told at session start.").await?;
+        assert_eq!(team_messages::delivery::tell(&pool, &bob).await?.count, 1);
+
+        let (url, callback) = tests::listen(true).await;
+        let webhook = settings::Webhook {
+            url,
+            authorization: None,
+            events: vec![MESSAGE_UPDATED.to_owned()],
+            batch: None,
+        };
+        settings::configure(&state, &bob, webhook, &crate::webhooks::Sender::loopback()).await?;
+        let fresh = send("Delivered by the webhook.").await?;
+        assert_eq!(team_messages::pending(&pool, &bob).await?.count, 1);
+        tests::sweep_and_settle(&state).await?;
+        let events: Vec<Value> = tests::received(&callback, 2)
+            .await
+            .into_iter()
+            .map(|(_, body, _)| body)
+            .filter(|body| body["name"] == MESSAGE_UPDATED)
+            .collect();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(
+            (&events[0]["data"]["change"], &events[0]["data"]["messageId"]),
+            (&json!("received"), &fresh),
+            "only the new message is sent"
+        );
+        // The delivery is recorded once the receiver answered.
+        let mut count = 1;
+        for _ in 0..50 {
+            count = team_messages::pending(&pool, &bob).await?.count;
+            if count == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(count, 0, "a webhook delivery counts as delivered");
+        assert_eq!(team_messages::delivery::tell(&pool, &bob).await?.count, 0);
+        let waiting = run(&state, &bob, "messages.list", json!({"state": "pending"})).await?;
+        assert_eq!(waiting["messages"].as_array().unwrap().len(), 2, "{waiting}");
+        Ok(())
+    }
 }

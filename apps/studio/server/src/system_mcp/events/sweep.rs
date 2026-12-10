@@ -362,6 +362,7 @@ async fn deliver_event(
             tracing::warn!(%error, "chat prompt not recorded; will retry next sweep");
             return false;
         }
+        messages_delivered(&state.pool, &event.subscription, &event.body).await;
         return true;
     }
     // Chat already recorded. Every other origin is masked by this connection's profile.
@@ -922,10 +923,11 @@ pub(super) async fn observe<K: Observed>(
             }
         };
         // A message from before the subscription existed is news only while it still waits
-        // for the member: one already answered, or an acknowledgement, is history.
+        // for the member and never reached a client of theirs: one already answered or
+        // delivered, or an acknowledgement, is history.
         if offer.name == MESSAGE_UPDATED
             && at < subscription.created_at
-            && status["yourState"] != "pending"
+            && (status["yourState"] != "pending" || !status["deliveredAt"].is_null())
         {
             continue;
         }
@@ -1630,6 +1632,25 @@ async fn progress_held<K: Observed>(
         && now - at < PROGRESS_GAP)
 }
 
+/// The teammates' messages an event delivered to `subscription`'s member reached their client:
+/// `read /` no longer counts them. A failed record is logged; the delivery stands.
+pub(super) async fn messages_delivered(
+    pool: &sqlx::PgPool,
+    subscription: &Subscription,
+    body: &str,
+) {
+    if subscription.event != MESSAGE_UPDATED {
+        return;
+    }
+    let messages = crate::team_messages::delivery::in_event(body);
+    if let Err(error) =
+        crate::team_messages::delivery::mark_for_connection(pool, subscription.grant_id, &messages)
+            .await
+    {
+        tracing::warn!(subscription = %subscription.id, %error, "delivered messages not recorded");
+    }
+}
+
 /// Send one delivery, a single event or a batch, signed as the first of `subscriptions`, the
 /// subscriptions whose events it carries. Each records the outcome; 410 ends every one of them,
 /// 413 drops only this delivery.
@@ -1694,6 +1715,12 @@ pub(super) async fn send(
             failure.describe()
         )),
     };
+    if outcome == Delivery::Delivered {
+        // A batch may carry several subscriptions' events; each marks its own member's.
+        for subscription in &subscriptions {
+            messages_delivered(&pool, subscription, &body).await;
+        }
+    }
     for subscription in &subscriptions {
         if outcome != Delivery::Gone
             && let Err(failure) = store::delivered(&pool, &subscription.id, error.as_deref()).await

@@ -4165,6 +4165,7 @@ CREATE TABLE public.team_message_recipients (
     state text DEFAULT 'pending'::text NOT NULL,
     responded_at timestamp with time zone,
     acknowledged_connection uuid,
+    delivered_at timestamp with time zone,
     CONSTRAINT team_message_recipients_check CHECK (((state = 'pending'::text) = (responded_at IS NULL))),
     CONSTRAINT team_message_recipients_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'replied'::text, 'acknowledged'::text])))
 );
