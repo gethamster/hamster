@@ -137,9 +137,9 @@ test("a document names the threads it came from, with how each contributed", () 
     { threadId: "t3", title: "Later", role: "brought" },
     { title: "no id" },
   ]), [
-    { threadId: "t 1", title: "Openshell storage", href: "#thread=t%201", note: null },
-    { threadId: "t2", title: "Untitled thread", href: "#thread=t2", note: "revised" },
-    { threadId: "t3", title: "Later", href: "#thread=t3", note: "brought in" },
+    { threadId: "t 1", title: "Openshell storage", href: "/#thread=t+1", note: null },
+    { threadId: "t2", title: "Untitled thread", href: "/#thread=t2", note: "revised" },
+    { threadId: "t3", title: "Later", href: "/#thread=t3", note: "brought in" },
   ]);
   assert.deepEqual(documentThreads(undefined), []);
 });

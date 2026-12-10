@@ -145,12 +145,9 @@ pub(super) async fn execute(
     }
 }
 
-/// `{origin}/#settings/projects/<id>/variables`: Settings > Variables and secrets.
+/// `{origin}/#settings/projects/<id>/variables`: Settings → Project → Variables and secrets.
 fn connect_url(state: &AppState, project: Uuid) -> String {
-    format!(
-        "{}/#settings/projects/{project}/variables",
-        state.config.origin()
-    )
+    super::links::ProjectSettingsPage::Variables.url(state.config.origin(), project)
 }
 
 fn consumers(args: &Value) -> Option<Vec<String>> {

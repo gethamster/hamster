@@ -327,7 +327,8 @@ async fn postgres_failed_browser_callback_preserves_own_waiting_device_code() ->
             .and_then(|v| v.to_str().ok())
             .expect("redirect location");
         assert!(
-            location.starts_with("/?githubConnectionError=") && location.contains("&githubScope=organization"),
+            location.starts_with("/?githubConnectionError=")
+                && location.contains("&githubScope=organization"),
             "{location}"
         );
         Ok(())
@@ -577,7 +578,10 @@ async fn postgres_unknown_or_foreign_callback_never_replaces_waiting_authorizati
                 .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok())
                 .expect("redirect location");
-            assert!(location.starts_with("/?githubConnectionError="), "{location}");
+            assert!(
+                location.starts_with("/?githubConnectionError="),
+                "{location}"
+            );
         }
         Ok(())
     })
@@ -704,7 +708,10 @@ async fn postgres_nonadmin_callback_never_prescribes_admin_authorization() -> an
                 .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok())
                 .expect("redirect location");
-            assert!(location.starts_with("/?githubConnectionError="), "{location}");
+            assert!(
+                location.starts_with("/?githubConnectionError="),
+                "{location}"
+            );
         }
         Ok(())
     })
@@ -901,7 +908,8 @@ async fn personal_callback_failure(pool: PgPool, two_memberships: bool) -> anyho
         .and_then(|v| v.to_str().ok())
         .expect("redirect location");
     assert!(
-        location.starts_with("/?githubConnectionError=") && !location.contains("githubScope=organization"),
+        location.starts_with("/?githubConnectionError=")
+            && !location.contains("githubScope=organization"),
         "{location}"
     );
     let event = fixture.event().await?;
@@ -1678,57 +1686,124 @@ async fn postgres_a_member_links_their_own_github_from_chat() -> anyhow::Result<
         let member_token = fixture.member_token.clone();
 
         // The member's step is a tool they can call, and its browser link.
-        let source = browser_terminal_tool(&state, &member_token, "read", json!({"path": "source"})).await?;
-        assert_eq!(source["githubNextStep"], json!({
-            "actor": "member", "action": "link_own_github_identity",
-            "tool": "update", "path": "github/account", "toolAvailable": true,
-            "browserAction": "redirectUrl",
-            "page": "#settings/github", "readAfter": "source",
-        }), "{source}");
+        let source =
+            browser_terminal_tool(&state, &member_token, "read", json!({"path": "source"})).await?;
+        assert_eq!(
+            source["githubNextStep"],
+            json!({
+                "actor": "member", "action": "link_own_github_identity",
+                "tool": "update", "path": "github/account", "toolAvailable": true,
+                "browserAction": "redirectUrl",
+                "page": "#settings/personal-source", "readAfter": "source",
+            }),
+            "{source}"
+        );
         assert_eq!(source["githubLogin"], Value::Null, "{source}");
 
         // Started and finished in the member's own browser: linked and named, nothing else connected.
-        let started = browser_terminal_tool(&state, &member_token, "update", json!({"path": "github/account"})).await?;
-        assert!(started["redirectUrl"].is_string() && started.get("installUrl").is_none(), "{started}");
+        let started = browser_terminal_tool(
+            &state,
+            &member_token,
+            "update",
+            json!({"path": "github/account"}),
+        )
+        .await?;
+        assert!(
+            started["redirectUrl"].is_string() && started.get("installUrl").is_none(),
+            "{started}"
+        );
         fixture.browser_link(member, &started, "writer").await?;
-        let linked = browser_terminal_tool(&state, &member_token, "read", json!({"path": "source"})).await?;
+        let linked =
+            browser_terminal_tool(&state, &member_token, "read", json!({"path": "source"})).await?;
         assert_eq!(linked["githubMemberAuthorized"], true, "{linked}");
         assert_eq!(linked["githubLogin"], "writer", "{linked}");
         // Linked, while no admin has connected the App: an admin acts, and no call is offered.
-        assert_eq!(linked["githubNextStep"], json!({
-            "actor": "organization_admin", "action": "connect_github_app",
-            "toolAvailable": false, "readAfter": "source",
-        }), "{linked}");
-        assert!(!linked["nextStep"].to_string().contains("update github/account"), "{linked}");
+        assert_eq!(
+            linked["githubNextStep"],
+            json!({
+                "actor": "organization_admin", "action": "connect_github_app",
+                "toolAvailable": false, "readAfter": "source",
+            }),
+            "{linked}"
+        );
+        assert!(
+            !linked["nextStep"]
+                .to_string()
+                .contains("update github/account"),
+            "{linked}"
+        );
         let event = fixture.event("member").await?;
         assert_eq!(event["step"], "github", "{event}");
         assert_eq!(event["ok"], true, "{event}");
-        assert_eq!(event["summary"], "GitHub account writer is linked.", "{event}");
-        assert_eq!(fixture.installations().await?, 0, "A personal link connects no installation");
+        assert_eq!(
+            event["summary"], "GitHub account writer is linked.",
+            "{event}"
+        );
+        assert_eq!(
+            fixture.installations().await?,
+            0,
+            "A personal link connects no installation"
+        );
 
         // A link over another account names the account it replaced.
-        sqlx::query("UPDATE member_github_accounts SET github_user_id=$2,login='reader' WHERE user_id=$1")
-            .bind(member).bind(system_github_authority::fake::user_id("reader") as i64)
-            .execute(&pool).await?;
-        let again = browser_terminal_tool(&state, &member_token, "update", json!({"path": "github/account"})).await?;
+        sqlx::query(
+            "UPDATE member_github_accounts SET github_user_id=$2,login='reader' WHERE user_id=$1",
+        )
+        .bind(member)
+        .bind(system_github_authority::fake::user_id("reader") as i64)
+        .execute(&pool)
+        .await?;
+        let again = browser_terminal_tool(
+            &state,
+            &member_token,
+            "update",
+            json!({"path": "github/account"}),
+        )
+        .await?;
         fixture.browser_link(member, &again, "writer").await?;
         let event = fixture.event("member").await?;
-        assert_eq!(event["summary"], "GitHub account writer is linked, in place of reader.", "{event}");
+        assert_eq!(
+            event["summary"], "GitHub account writer is linked, in place of reader.",
+            "{event}"
+        );
 
         // An admin's own link is only a link too, and may use a device code. A Studio that
         // predates personal links claims only the handles its holder issued and redeems the
         // stored handle as it is: neither reaches this code, so it links nothing.
         let (admin, admin_token) = (fixture.admin, fixture.admin_token.clone());
-        let started = browser_terminal_tool(&state, &admin_token, "update", json!({"path": "github/account"})).await?;
+        let started = browser_terminal_tool(
+            &state,
+            &admin_token,
+            "update",
+            json!({"path": "github/account"}),
+        )
+        .await?;
         assert_eq!(started["userCode"], "WDJB-MJHT", "{started}");
-        assert_eq!(started["verificationUri"], "https://github.com/login/device", "{started}");
-        assert!(started["redirectUrl"].is_string() && started.get("installUrl").is_none(), "{started}");
-        let stored: String = sqlx::query_scalar("SELECT handle FROM github_device_codes WHERE org_id=$1 AND user_id=$2")
-            .bind(org).bind(admin).fetch_one(&pool).await?;
+        assert_eq!(
+            started["verificationUri"], "https://github.com/login/device",
+            "{started}"
+        );
+        assert!(
+            started["redirectUrl"].is_string() && started.get("installUrl").is_none(),
+            "{started}"
+        );
+        let stored: String = sqlx::query_scalar(
+            "SELECT handle FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        )
+        .bind(org)
+        .bind(admin)
+        .fetch_one(&pool)
+        .await?;
         let app = GitHubApp::current().await?;
-        let held = app.authority.device_handles().expect("a key-mode App holds its codes");
+        let held = app
+            .authority
+            .device_handles()
+            .expect("a key-mode App holds its codes");
         assert!(!held.contains(&stored), "{stored} {held:?}");
-        assert!(held.iter().any(|handle| stored == format!("link:{handle}")), "{stored} {held:?}");
+        assert!(
+            held.iter().any(|handle| stored == format!("link:{handle}")),
+            "{stored} {held:?}"
+        );
         assert!(matches!(
             app.authority.device_link(&stored, admin, org).await?,
             super::super::authority::DeviceAnswer::NotHeldByThisProcess
@@ -1736,19 +1811,41 @@ async fn postgres_a_member_links_their_own_github_from_chat() -> anyhow::Result<
         let own = fixture.approve_and_wait(admin, &admin_token).await?;
         assert_eq!(own["githubLogin"], "writer", "{own}");
         assert!(own.get("githubPreviousLogin").is_none(), "{own}");
-        assert_eq!(fixture.event("admin").await?["summary"], "GitHub account writer is linked.");
+        assert_eq!(
+            fixture.event("admin").await?["summary"],
+            "GitHub account writer is linked."
+        );
         // The member linked `writer` first, so their agent hears who else linked it.
         let told = fixture.event("member").await?;
-        assert!(told["detail"].as_str().unwrap().starts_with("GitHub account writer, which this member linked, is now also linked by "), "{told}");
-        assert_eq!(fixture.installations().await?, 0, "An admin's personal link connects no installation");
+        assert!(
+            told["detail"].as_str().unwrap().starts_with(
+                "GitHub account writer, which this member linked, is now also linked by "
+            ),
+            "{told}"
+        );
+        assert_eq!(
+            fixture.installations().await?,
+            0,
+            "An admin's personal link connects no installation"
+        );
 
         // With the App's device flow off, the admin gets the browser link alone.
         fixture.switches.device_off.store(true, Ordering::SeqCst);
-        let browser = browser_terminal_tool(&state, &admin_token, "update", json!({"path": "github/account"})).await?;
-        assert!(browser["redirectUrl"].is_string() && browser.get("userCode").is_none(), "{browser}");
+        let browser = browser_terminal_tool(
+            &state,
+            &admin_token,
+            "update",
+            json!({"path": "github/account"}),
+        )
+        .await?;
+        assert!(
+            browser["redirectUrl"].is_string() && browser.get("userCode").is_none(),
+            "{browser}"
+        );
         assert_eq!(browser["expiresInMinutes"], 10, "{browser}");
         Ok(())
-    }).await
+    })
+    .await
 }
 
 /// A member who is not an admin of this instance gets only the browser link from
@@ -2224,8 +2321,7 @@ async fn postgres_an_admin_links_their_own_github_where_sandbox_access_holds_the
         assert_eq!(linked["githubLogin"], "writer", "{linked}");
         let event = fixture.event("admin").await?;
         assert_eq!(
-            event["summary"],
-            "GitHub account writer is linked.",
+            event["summary"], "GitHub account writer is linked.",
             "{event}"
         );
         assert_eq!(
@@ -3825,13 +3921,22 @@ fn callback_error_redirects_with_code_and_scope() {
         let org_resp = error_redirect(code, "&githubScope=organization");
         assert_eq!(org_resp.status(), StatusCode::SEE_OTHER);
         assert_eq!(
-            org_resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
-            Some(format!("/?githubConnectionError={expected_code}&githubScope=organization").as_str()),
+            org_resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some(
+                format!("/?githubConnectionError={expected_code}&githubScope=organization")
+                    .as_str()
+            ),
         );
         let personal_resp = error_redirect(code, "");
         assert_eq!(personal_resp.status(), StatusCode::SEE_OTHER);
         assert_eq!(
-            personal_resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            personal_resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
             Some(format!("/?githubConnectionError={expected_code}").as_str()),
         );
     }

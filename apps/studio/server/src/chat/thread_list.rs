@@ -1010,7 +1010,8 @@ pub(crate) fn thread_url_for_origin(origin: &str, thread_id: Uuid) -> String {
 
 pub(crate) fn agents_settings_url_for_origin(origin: &str) -> Option<String> {
     let trimmed = origin.trim().trim_end_matches('/');
-    is_valid_studio_url(trimmed).then(|| format!("{trimmed}/#settings/organization-agents"))
+    is_valid_studio_url(trimmed)
+        .then(|| crate::system_mcp::links::SettingsPage::OrganizationAgents.url(trimmed))
 }
 
 /// Escapes text for Slack mrkdwn without breaking intentional `<url|label>` links added by callers.
@@ -3113,10 +3114,8 @@ async fn show_in_list_with_cache(
                             if uploaded_count > 0 {
                                 delivered_comment = true;
                                 if !post_images.is_empty() {
-                                    let header = grouped_image_header(
-                                        &reply.actor_name,
-                                        post_images.len(),
-                                    );
+                                    let header =
+                                        grouped_image_header(&reply.actor_name, post_images.len());
                                     let fallback =
                                         fallback_reply_text(&public, &header, &post_images, "");
                                     let fallback_ts = match post_reply(
@@ -3782,7 +3781,10 @@ async fn stage_image_for_slack(
     })?;
     let item = crate::media::item(state, media_id).await?;
     if item.state != crate::media::State::Ready
-        || !matches!(item.kind, crate::media::Kind::Image | crate::media::Kind::Html)
+        || !matches!(
+            item.kind,
+            crate::media::Kind::Image | crate::media::Kind::Html
+        )
     {
         return Err(AppError::NotFound);
     }
@@ -4727,7 +4729,10 @@ pub(crate) fn fallback_reply_text(
                 text.push_str(&studio_media_line(origin, id, label));
             }
         } else {
-            text.push_str(&format!("\n{}", slack_media_link(&image.url, label, "Image")));
+            text.push_str(&format!(
+                "\n{}",
+                slack_media_link(&image.url, label, "Image")
+            ));
         }
     }
     text.push_str(other);
@@ -5096,7 +5101,9 @@ pub(crate) async fn ensure_origin_feed(
     project: Uuid,
 ) -> AppResult<()> {
     if let Some(connection) = list_connection(&state.pool, install_id).await?
-        && crate::agent_access::home_grant(state, connection).await.is_ok()
+        && crate::agent_access::home_grant(state, connection)
+            .await
+            .is_ok()
     {
         crate::system_mcp::events::thread_list_feed::sync_connection_projects(
             &state.pool,
@@ -5322,23 +5329,20 @@ async fn show(
     }
     let (options, options_error, notices) = match super::install(&state, install_id).await? {
         Some(install) => {
-            let channels_fut =
-                super::slack::private_channels_cached(install.id, &install.token);
+            let channels_fut = super::slack::private_channels_cached(install.id, &install.token);
             let notices_fut = async {
-                let pairs: Vec<(String, (Option<String>, i64))> =
-                    stream::iter(unique_channels)
-                        .map(|channel_id| {
-                            let state = &state;
-                            let install = &install;
-                            async move {
-                                let notice =
-                                    channel_notice(state, install, Some(&channel_id)).await?;
-                                AppResult::Ok((channel_id, notice))
-                            }
-                        })
-                        .buffer_unordered(CHANNEL_NOTICE_CONCURRENCY)
-                        .try_collect()
-                        .await?;
+                let pairs: Vec<(String, (Option<String>, i64))> = stream::iter(unique_channels)
+                    .map(|channel_id| {
+                        let state = &state;
+                        let install = &install;
+                        async move {
+                            let notice = channel_notice(state, install, Some(&channel_id)).await?;
+                            AppResult::Ok((channel_id, notice))
+                        }
+                    })
+                    .buffer_unordered(CHANNEL_NOTICE_CONCURRENCY)
+                    .try_collect()
+                    .await?;
                 AppResult::Ok(pairs.into_iter().collect::<HashMap<_, _>>())
             };
             let (channels_res, notices_res) = tokio::join!(channels_fut, notices_fut);
@@ -5367,10 +5371,8 @@ async fn show(
     for (project_id, ch) in overrides {
         match ch {
             Some(channel_id) => {
-                let (p_problem, p_unlinked) = notices
-                    .get(&channel_id)
-                    .cloned()
-                    .unwrap_or((None, 0));
+                let (p_problem, p_unlinked) =
+                    notices.get(&channel_id).cloned().unwrap_or((None, 0));
                 let mut entry = json!({
                     "projectId": project_id,
                     "mode": ProjectChannelMode::Channel,
@@ -5701,7 +5703,11 @@ fn welcomes_list(previous: Option<&str>, chosen: &str) -> bool {
     previous != Some(chosen)
 }
 
-pub(crate) async fn active_install(pool: &PgPool, org: Uuid, provider: super::Provider) -> AppResult<Uuid> {
+pub(crate) async fn active_install(
+    pool: &PgPool,
+    org: Uuid,
+    provider: super::Provider,
+) -> AppResult<Uuid> {
     sqlx::query_scalar(
         "SELECT id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
     )
@@ -9117,7 +9123,10 @@ pub(super) mod tests {
         );
 
         let mid_bs = studio_media_line(origin, id, r"C:\Users\edwin");
-        assert_eq!(mid_bs, format!("\n<{url}|C:\\\u{200b}Users\\\u{200b}edwin>"));
+        assert_eq!(
+            mid_bs,
+            format!("\n<{url}|C:\\\u{200b}Users\\\u{200b}edwin>")
+        );
         assert_eq!(
             super::super::slack::markdown::gfm_to_slack_mrkdwn(&mid_bs),
             format!("\n<{url}|C:\\\u{200b}Users\\\u{200b}edwin>")
@@ -9192,9 +9201,8 @@ pub(super) mod tests {
             image.url = for_slack(origin, &image.url);
         }
         let other = slack_member_urls(origin, &other);
-        let reply =
-            build_activity_reply_with_videos(&event, origin, None, images, videos, &other)
-                .expect("html page reply");
+        let reply = build_activity_reply_with_videos(&event, origin, None, images, videos, &other)
+            .expect("html page reply");
 
         let expected_url = format!("{origin}/api/v1/media/{page_id}");
         // Native upload `initial_comment` path (when `files:write` is enabled).
@@ -9234,7 +9242,8 @@ pub(super) mod tests {
 
     #[test]
     fn slack_media_link_escapes_special_chars_preserves_brackets_and_rejects_unsafe_urls() {
-        let url = "https://foundry.tryhamster.dev/api/v1/media/11111111-1111-1111-1111-111111111111";
+        let url =
+            "https://foundry.tryhamster.dev/api/v1/media/11111111-1111-1111-1111-111111111111";
         let caption = "[PASS] Suite (14/14) | A & B <tag> > 0";
         let link = slack_media_link(url, caption, "File");
         assert_eq!(
@@ -12915,10 +12924,19 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
     #[test]
     fn image_filename_and_title_sanitize_and_bound() {
         let id = Uuid::parse_str("12345678-90ab-cdef-1234-567890abcdef").unwrap();
-        assert_eq!(image_filename("Before: broken image.png", id, "png"), "before-broken-image.png");
+        assert_eq!(
+            image_filename("Before: broken image.png", id, "png"),
+            "before-broken-image.png"
+        );
         assert_eq!(image_filename("   \n  ", id, "jpg"), "image-12345678.jpg");
-        assert_eq!(image_filename("After\tfix!\nsecond line", id, "png"), "after-fix.png");
-        assert_eq!(image_title("Before: broken image\nsecond line"), "Before: broken image");
+        assert_eq!(
+            image_filename("After\tfix!\nsecond line", id, "png"),
+            "after-fix.png"
+        );
+        assert_eq!(
+            image_title("Before: broken image\nsecond line"),
+            "Before: broken image"
+        );
         assert_eq!(image_title("   "), "Image");
         let long = "a".repeat(250);
         assert_eq!(image_title(&long).chars().count(), 200);
@@ -13029,7 +13047,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                             calls.lock().unwrap().push((method.clone(), fields.clone()));
                             match method.as_str() {
                                 "conversations.info" => {
-                                    let ch = fields.get("channel").map(String::as_str).unwrap_or("");
+                                    let ch =
+                                        fields.get("channel").map(String::as_str).unwrap_or("");
                                     (
                                         StatusCode::OK,
                                         Json(json!({

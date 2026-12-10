@@ -89,7 +89,7 @@ static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
 });
 
 /// With the hosted model, a thread needs no coding subscription. Without it, the starter
-/// needs their own, imported from the legacy columns or connected in Settings → Providers.
+/// needs their own, imported from the legacy columns or connected in Settings → Personal → Inference.
 fn starter_can_code(hosted: bool, legacy_subscribed: bool, connected: bool) -> bool {
     hosted || legacy_subscribed || connected
 }
@@ -116,7 +116,7 @@ async fn signals(
     } else {
         std::collections::HashSet::new()
     };
-    // Settings → Providers connections count; an imported legacy sign-in still counts. One
+    // Settings → Personal → Inference connections count; an imported legacy sign-in still counts. One
     // statement answers every starter with no imported legacy sign-in in `provider_connections`.
     let mut starters: Vec<(Uuid, Uuid)> = rows
         .iter()

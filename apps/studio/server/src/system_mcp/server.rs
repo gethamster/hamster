@@ -133,8 +133,8 @@ pub(super) fn invitation_handoff(
     can_invite: bool,
 ) -> Value {
     let open_people = |who: &str| {
-        let origin = config.origin();
-        format!("{who} opens {origin}/#settings/people, then Invitations > Invite a member.")
+        let people_url = links::SettingsPage::OrganizationPeople.url(config.origin());
+        format!("{who} opens {people_url}, then Invitations > Invite a member.")
     };
     let workspace_admin = "An admin of this instance";
     let installation_admin = "An installation administrator";
@@ -439,8 +439,8 @@ impl SystemMcp {
             format!("Call read with path projects/{slug}/threads/{thread}.")
         } else {
             format!(
-                "This connection does not cover {name}. Only the person can add it, in {PRODUCT_NAME} with their own sign-in: send them {origin}/#settings/agents. They can open the thread there now: {link}.",
-                origin = self.state.config.origin().trim_end_matches('/'),
+                "This connection does not cover {name}. Only the person can add it, in {PRODUCT_NAME} with their own sign-in: send them {agents_url}. They can open the thread there now: {link}.",
+                agents_url = links::SettingsPage::PersonalAgents.url(self.state.config.origin()),
                 link = links::thread(
                     self.state.config.origin().trim_end_matches('/'),
                     &thread.to_string()
@@ -558,8 +558,8 @@ impl SystemMcp {
                     (
                         format!("This connection covers no project {reference}."),
                         format!(
-                            "Call read with path projects for the projects this connection covers, and use one's path. Only the person can add a project to this connection, in {PRODUCT_NAME} with their own sign-in: send them {}/#settings/agents.",
-                            self.state.config.origin()
+                            "Call read with path projects for the projects this connection covers, and use one's path. Only the person can add a project to this connection, in {PRODUCT_NAME} with their own sign-in: send them {}.",
+                            links::SettingsPage::PersonalAgents.url(self.state.config.origin())
                         ),
                     )
                 } else {

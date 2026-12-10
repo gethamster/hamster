@@ -340,7 +340,7 @@ common path on every install. The move keeps everyone's current access at each s
    checked by Studio and forwarded as `read` or `member`.
 3. **Move people.** Each member installs the agent kit, whose Git helper signs in in
    the browser (or with the device sign-in on a machine without one), or creates a Git
-   credential in Settings → Agents. The Git connections list shows who has moved.
+   credential in Settings → Personal → Source → Built-in Git access. The Git connections list shows who has moved.
 4. **Retire the Git service's own sign-in.** When nobody depends on a personal token
    any more, switch the Git service back to token mode
    and remove the edge locations that serve its sign-in and token pages. Its personal

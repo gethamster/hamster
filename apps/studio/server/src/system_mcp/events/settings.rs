@@ -607,7 +607,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         .map(|(event, origin, url)| json!({"event": event, "setIn": origin, "host": host(url)}))
         .collect();
     let receiver = receiver(provider);
-    let agents = format!("{}/#settings/agents", state.config.origin());
+    let agents = crate::system_mcp::links::SettingsPage::PersonalAgents.url(state.config.origin());
     let mut steps: Vec<String> = match provider {
         "openai" if !subscribed.is_empty() => vec![format!(
             "This client subscribed itself (events/subscribe) to {}. This alone does not establish teammate message delivery.",

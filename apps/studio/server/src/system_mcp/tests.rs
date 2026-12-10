@@ -5153,7 +5153,7 @@ async fn postgres_a_member_chooses_each_jobs_model_through_their_agent() -> anyh
     studio_db::test_util::isolated("mcp_models", models_per_job).await
 }
 
-/// A member's agent reads Settings > Models, sets and clears their own Delivery model, and is
+/// A member's agent reads Settings → Personal → Inference (Models tab), sets and clears their own Delivery model, and is
 /// refused the instance's defaults without the installation administrator role, a model the
 /// provider does not take, and another member's provider.
 async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
