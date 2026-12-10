@@ -51,7 +51,7 @@ export function useResourceAccess(base: string, resourceId: string, orgId = '') 
     return () => { mounted.current = false; };
   }, [queryKey]);
 
-  const query = useQuery<Access>({
+  const query = useQuery<Access | null>({
     queryKey,
     enabled: !!resourceId,
     staleTime: 30_000,
@@ -67,10 +67,10 @@ export function useResourceAccess(base: string, resourceId: string, orgId = '') 
       } catch (failure) {
         if (!signal.aborted && mounted.current) {
           if (isAccessRefusal(failure)) {
-            queryClient.removeQueries({ queryKey, exact: true });
+            queryClient.setQueryData(queryKey, null);
             setError(userMessage(failure));
             setRetryable(false);
-          } else if (queryClient.getQueryData(queryKey) === undefined) {
+          } else if (queryClient.getQueryData(queryKey) == null) {
             setError(userMessage(failure));
             setRetryable(isTransientError(failure));
           }
@@ -98,11 +98,11 @@ export function useResourceAccess(base: string, resourceId: string, orgId = '') 
     } catch (failure) {
       if (!mounted.current) return;
       // Try again runs with nothing loaded; a reload after a saved change runs with the grants on screen.
-      const shown = queryClient.getQueryData(queryKey) !== undefined;
+      const shown = queryClient.getQueryData(queryKey) != null;
       if (failedReadOutcome(failure, { shown, started: true }) === 'toast') {
         reloadWarning('access', ADMIN_RELOAD_TOAST, failure);
       } else {
-        queryClient.removeQueries({ queryKey, exact: true });
+        queryClient.setQueryData(queryKey, null);
         setError(userMessage(failure, 'Access could not be loaded. Refresh the page.'));
         setRetryable(isTransientError(failure));
       }

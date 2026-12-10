@@ -49,7 +49,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     return { kind: 'organization', data: await request<AdminData>(base, { signal }) };
   }, [base, page, projectId, canManageOrganization]);
 
-  const query = useQuery<LoadedData>({
+  const query = useQuery<LoadedData | null>({
     queryKey,
     retry: false,
     queryFn: async ({ signal }) => {
@@ -63,10 +63,10 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
       } catch (failure) {
         if (!signal.aborted && mounted.current) {
           if (isAccessRefusal(failure)) {
-            queryClient.removeQueries({ queryKey, exact: true });
+            queryClient.setQueryData(queryKey, null);
             setError(userMessage(failure));
             setRetryable(false);
-          } else if (queryClient.getQueryData(queryKey) === undefined) {
+          } else if (queryClient.getQueryData(queryKey) == null) {
             setError(userMessage(failure, 'Organization settings could not be loaded. Refresh the page.'));
             setRetryable(isTransientError(failure));
           }
@@ -96,7 +96,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
   const data = query.data ?? null;
 
   function showRefusal(failure: unknown) {
-    queryClient.removeQueries({ queryKey, exact: true });
+    queryClient.setQueryData(queryKey, null);
     setError(userMessage(failure));
     setRetryable(false);
   }

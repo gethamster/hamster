@@ -128,7 +128,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   });
   const sourceProvider = sourceQuery.data ?? null;
 
-  const changesQuery = useQuery({
+  const changesQuery = useQuery<{ changes: ReleaseChange[]; errors?: string[] } | null>({
     queryKey: changesKey,
     enabled: active,
     staleTime: 5_000,
@@ -140,7 +140,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         if (queryClient.getQueryData(sourceKey) !== 'github') {
           void loadRecordedChanges(orgId, projectId, signal).then(value => {
             if (signal.aborted || !alive.current || !value.changes.length) return;
-            queryClient.setQueryData(changesKey, (prev: { changes: ReleaseChange[]; errors?: string[] } | undefined) => prev ?? value);
+            queryClient.setQueryData<{ changes: ReleaseChange[]; errors?: string[] } | null>(changesKey, prev => prev ?? value);
           }).catch(() => { /* The full list reports its own failure. */ });
         }
       }
@@ -163,10 +163,10 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         return value;
       } catch (failure) {
         if (!signal.aborted && alive.current) {
-          const shown = queryClient.getQueryData(changesKey) !== undefined;
+          const shown = queryClient.getQueryData(changesKey) != null;
           const outcome = failedReadOutcome(failure, { shown, started: !!started });
           if (outcome === 'refused') {
-            queryClient.removeQueries({ queryKey: changesKey, exact: true });
+            queryClient.setQueryData(changesKey, null);
             frozen.current = null;
             loadedReview.current = "";
             setDetail(null);
