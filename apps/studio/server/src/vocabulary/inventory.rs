@@ -299,6 +299,36 @@ async fn github_head(
     }
 }
 
+/// Fetches and unpacks one GitHub commit tarball.
+async fn github_tree(
+    app: &crate::github::GitHubApp,
+    grant: &crate::github::authority::Grant,
+    full_name: &str,
+    commit: &str,
+) -> AppResult<MemoryTree> {
+    let bytes = app.tarball(grant, full_name, commit, MAX_ARCHIVE).await?;
+    tokio::task::spawn_blocking(move || untar(&bytes))
+        .await
+        .map_err(anyhow::Error::from)?
+}
+
+/// Resolves one repository's fetch step, logging and skipping per-repository errors so one
+/// failing or oversized repository never aborts the rest of the project.
+fn isolate_repo_error<T>(
+    project: Uuid,
+    repo: &str,
+    outcome: AppResult<Option<T>>,
+    message: &'static str,
+) -> Option<T> {
+    match outcome {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(%project, %repo, %error, "{message}");
+            None
+        }
+    }
+}
+
 /// Checks every source of the project and scans commits not seen before.
 pub async fn scan_project(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Scanned>> {
     let storage = Storage::configured()?;
@@ -310,29 +340,47 @@ pub async fn scan_project(state: &AppState, org: Uuid, project: Uuid) -> AppResu
                 full_name,
                 branch,
             } => {
-                let app = crate::github::GitHubApp::configured().await?;
-                // A repository waiting for its binder is skipped; the others are scanned.
-                let Some((grant, commit)) = github_head(
-                    &state.pool,
-                    &app,
-                    org,
+                // One repository GitHub cannot serve right now (or whose archive exceeds the
+                // bound) leaves the others scanned; the next watch tries it again.
+                let Some(app) = isolate_repo_error(
                     project,
-                    *repository,
-                    full_name,
-                    branch,
-                )
-                .await?
-                else {
+                    &source.repo,
+                    crate::github::GitHubApp::configured().await.map(Some),
+                    "GitHub vocabulary scan pending",
+                ) else {
+                    continue;
+                };
+                let Some((grant, commit)) = isolate_repo_error(
+                    project,
+                    &source.repo,
+                    github_head(
+                        &state.pool,
+                        &app,
+                        org,
+                        project,
+                        *repository,
+                        full_name,
+                        branch,
+                    )
+                    .await,
+                    "GitHub vocabulary scan pending",
+                ) else {
                     continue;
                 };
                 if let Some(scanned) = known(state, project, &source.repo, &commit).await? {
                     results.push(scanned);
                     continue;
                 }
-                let bytes = app.tarball(&grant, full_name, &commit, MAX_ARCHIVE).await?;
-                let tree = tokio::task::spawn_blocking(move || untar(&bytes))
-                    .await
-                    .map_err(anyhow::Error::from)??;
+                let Some(tree) = isolate_repo_error(
+                    project,
+                    &source.repo,
+                    github_tree(&app, &grant, full_name, &commit)
+                        .await
+                        .map(Some),
+                    "GitHub vocabulary scan pending",
+                ) else {
+                    continue;
+                };
                 (commit, tree)
             }
             Location::OurGit(project_source) => {
@@ -405,7 +453,7 @@ pub async fn scan_project(state: &AppState, org: Uuid, project: Uuid) -> AppResu
 /// checkout.
 pub async fn watched_projects(state: &AppState) -> AppResult<Vec<(Uuid, Uuid)>> {
     let mut projects: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT org_id,project_id FROM project_repositories \
+        "SELECT p.org_id,r.project_id FROM project_repositories r JOIN projects p ON p.id=r.project_id WHERE p.archived_at IS NULL \
          UNION SELECT p.org_id,r.project_id FROM our_git_repositories r JOIN projects p ON p.id=r.project_id WHERE r.selected AND p.archived_at IS NULL \
          ORDER BY 2",
     )
@@ -579,5 +627,28 @@ mod tests {
         let (second, _) = walk(dir.to_str().unwrap()).unwrap();
         assert_ne!(first, second);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn per_repo_errors_are_isolated_from_other_repositories() {
+        let project = Uuid::new_v4();
+        let outcomes: Vec<(&str, AppResult<Option<&str>>)> = vec![
+            (
+                "acme/oversized",
+                Err(AppError::Unavailable(
+                    "archive exceeded maximum size".into(),
+                )),
+            ),
+            ("acme/waiting", Ok(None)),
+            ("acme/healthy", Ok(Some("abc123"))),
+        ];
+        let scanned: Vec<(&str, &str)> = outcomes
+            .into_iter()
+            .filter_map(|(repo, outcome)| {
+                isolate_repo_error(project, repo, outcome, "GitHub vocabulary scan pending")
+                    .map(|commit| (repo, commit))
+            })
+            .collect();
+        assert_eq!(scanned, vec![("acme/healthy", "abc123")]);
     }
 }

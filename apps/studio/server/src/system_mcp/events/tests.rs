@@ -1169,15 +1169,16 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // Settings shows whether the receiver accepts events: delivered so far, then a 401.
     let view = store::studio(&pool, owner.id).await?.expect("webhook");
     assert!(view.last_delivery_at.is_some() && view.last_delivery_error.is_none());
-    callback.statuses.lock().unwrap().extend([401; 4]);
+    let before_401 = callback.seen.lock().unwrap().len();
+    callback.statuses.lock().unwrap().push(401);
     step(
         &state,
         thread,
         "UPDATE team_work SET state='completed',updated_at=now() WHERE thread_id=$1",
     )
     .await?;
-    received(&callback, 8).await;
-    // The outcome is recorded after the last retry's answer; wait for it rather than a fixed time.
+    let seen = received(&callback, before_401 + 1).await;
+    // Permanent 4xx fails on the first attempt without retries; wait for the recorded outcome.
     let mut view = store::studio(&pool, owner.id).await?.expect("webhook");
     for _ in 0..60 {
         if view.last_delivery_error.is_some() {
@@ -1186,9 +1187,15 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         view = store::studio(&pool, owner.id).await?.expect("webhook");
     }
+    assert_eq!(seen.len(), before_401 + 1, "401 is not retried");
+    assert_eq!(
+        callback.seen.lock().unwrap().len(),
+        before_401 + 1,
+        "401 is not retried"
+    );
     assert_eq!(
         view.last_delivery_error.as_deref(),
-        Some("Not delivered after retries. The webhook answered with a client error status.")
+        Some("Not delivered. The webhook answered with a client error status.")
     );
     // A thread-only failure does not yet establish that message delivery failed.
     let thread_only_help = settings::help(&state, &owner).await?;

@@ -449,10 +449,11 @@ async fn deliver(
         Delivery::Delivered => None,
         Delivery::Gone => Some("The receiver answered 410 Gone.".to_owned()),
         Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),
-        Delivery::Failed(failure) => Some(format!(
-            "Not delivered after retries. {}",
-            failure.describe()
-        )),
+        Delivery::Failed(failure) => Some(if failure.is_retryable() {
+            format!("Not delivered after retries. {}", failure.describe())
+        } else {
+            format!("Not delivered. {}", failure.describe())
+        }),
     };
     if let Some(error) = &error {
         tracing::warn!(%error, "setup webhook was not delivered");
