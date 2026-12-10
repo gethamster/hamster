@@ -266,6 +266,10 @@ mod tests {
             "{md}"
         );
         assert!(
+            !md.contains("install --client capy"),
+            "capy stays unlisted in /connect.md until live-verified: {md}"
+        );
+        assert!(
             md.contains(r#"{"hamster-acme":{"url":"https://acme.tryhamster.dev/mcp"}}"#),
             "{md}"
         );

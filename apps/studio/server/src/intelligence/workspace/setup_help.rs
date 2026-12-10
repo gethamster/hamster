@@ -34,6 +34,7 @@ enum AgentClient {
     Codex,
     Cursor,
     Antigravity,
+    Capy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +55,7 @@ const AVAILABLE_TOPICS: &[&str] = &[
     "codex",
     "cursor",
     "antigravity",
+    "capy",
     "invite",
     "members",
     "access",
@@ -83,6 +85,7 @@ fn parse_topic(raw: Option<&str>) -> (Topic, Option<String>) {
         "codex" => Topic::AgentKit(Some(AgentClient::Codex)),
         "cursor" => Topic::AgentKit(Some(AgentClient::Cursor)),
         "antigravity" | "agy" => Topic::AgentKit(Some(AgentClient::Antigravity)),
+        "capy" => Topic::AgentKit(Some(AgentClient::Capy)),
         "invite" | "invites" | "invitations" | "invitation" | "members" | "people" | "access"
         | "roles" | "permissions" => Topic::Invite,
         "models" | "model" | "inference" | "providers" | "provider" | "llm" => Topic::Models,
@@ -306,11 +309,16 @@ fn agent_kit_help(origin: &str, client: Option<AgentClient>) -> Value {
             Some("antigravity"),
             format!("Add the MCP server `{server}` (`{mcp_url}`) to Antigravity's `mcpServers` config: `{config_entry}`, or follow the connect guide."),
         ),
+        Some(AgentClient::Capy) => (
+            "Connect Capy",
+            Some("capy"),
+            format!("Install the Capy plugin (`~/.capy/plugins/hamster-oss`) via the connect guide and save it in a Capy thread (`plugin_save`), or add `{mcp_url}` in Capy Settings → MCP & plugins (`{config_entry}` under Advanced)."),
+        ),
         None => (
-            "Connect local coding agents (Claude Code, Codex, Cursor, Antigravity)",
+            "Connect local coding agents (Claude Code, Codex, Cursor, Antigravity, Capy)",
             None,
             format!(
-                "Add the MCP server `{server}` at `{mcp_url}` — for Claude Code run `{claude_cmd}`; for Codex run `{codex_cmd}`; for Cursor or Antigravity add `{config_entry}` to `mcpServers`."
+                "Add the MCP server `{server}` at `{mcp_url}` — for Claude Code run `{claude_cmd}`; for Codex run `{codex_cmd}`; for Cursor, Antigravity or Capy add `{config_entry}` to `mcpServers` (or save the Capy plugin)."
             ),
         ),
     };

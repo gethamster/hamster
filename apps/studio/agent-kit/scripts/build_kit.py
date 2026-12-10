@@ -40,7 +40,7 @@ def source_files():
             files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
     for name in SCRIPTS:
         files[f"scripts/{name}"] = (ROOT / "scripts" / name).read_bytes()
-    for path in [p for client in ("claude", "codex", "cursor", "antigravity")
+    for path in [p for client in ("claude", "codex", "cursor", "antigravity", "capy")
                  for p in sorted((ROOT / client).rglob("*"))]:
         if path.is_file():
             files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
@@ -71,10 +71,20 @@ def bundle(files, version, own):
     market = json.loads(files["claude/.claude-plugin/marketplace.json"])
     market["plugins"] = [{**p, "version": version} for p in market["plugins"]]
     out["claude/.claude-plugin/marketplace.json"] = _json(market)
-    # The Claude Code plugin carries the coder skill only; the coordinator skill is for Grok Bot.
+    # The Claude Code and Capy plugins carry the coder skill only; the coordinator skill is for Grok Bot.
     for name, data in files.items():
         if name.startswith(("skills/hamster-oss/", "scripts/")):
             out[f"claude/plugin/{name}"] = data
+        if name.startswith("skills/hamster-oss/"):
+            out[f"capy/{name}"] = data
+    server = own["name"] if own["name"].startswith("hamster-") else f"hamster-{own['name']}"
+    capy_plugin_raw = files["capy/plugin.json"].decode().replace("{{MCP_SERVER}}", server)
+    capy_plugin = json.loads(capy_plugin_raw)
+    out["capy/plugin.json"] = _json({**capy_plugin, "version": version})
+    capy_mcp_raw = (files["capy/mcp.json"].decode()
+                    .replace("{{MCP_SERVER}}", server)
+                    .replace("{{MCP_URL}}", own["mcpUrl"]))
+    out["capy/mcp.json"] = _json(json.loads(capy_mcp_raw))
     out["instance.json"] = _json(own)
     manifest = {
         "version": version,

@@ -1,0 +1,166 @@
+// hamster-oss-kit: native Capy plugin hooks delegating to hooks.py --client capy.
+import { statSync } from "node:fs";
+import { join } from "node:path";
+import { definePlugin } from "@capy/plugin-sdk";
+
+const HOOKS_PY = "{{HOOKS_PY}}";
+const POST_TRIGGER =
+  /git\s+(?:commit|push)\b|\.(?:png|jpe?g|webp|gif|mp4|webm|mov)\b|threads\/|thread[:=]|knowledge\/|discovery/i;
+const MEDIA_EXT = /\.(?:png|jpe?g|webp|gif|mp4|webm|mov)$/i;
+const MCP_WRITE_TOOL = /(?:^|__|[./:])(?:create|update|message)$/;
+
+function idleMarkerDue(repoDir: string): boolean {
+  const raw = process.env.HAMSTER_OSS_IDLE_MINUTES || process.env.SUPABUILD_IDLE_MINUTES || "30";
+  const minutes = /^\d+$/.test(raw) && Number(raw) > 0 ? Number(raw) : 30;
+  for (const folder of [".hamster-oss", ".supabuild"]) {
+    try {
+      const mtimeMs = statSync(join(repoDir, folder, ".shared")).mtimeMs;
+      return Date.now() - mtimeMs >= (minutes - 1) * 60_000;
+    } catch {
+      // marker absent in this folder
+    }
+  }
+  return false;
+}
+
+async function runHook(
+  ctx: {
+    repoDir: string;
+    exec: (
+      command: string,
+      args?: string[],
+      options?: { cwd?: string; timeoutMs?: number; input?: string }
+    ) => Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }>;
+  },
+  event: string,
+  payload: Record<string, unknown>
+): Promise<Record<string, unknown> | null> {
+  const res = await ctx.exec("python3", [HOOKS_PY, event, "--client", "capy"], {
+    cwd: ctx.repoDir,
+    input: JSON.stringify({ cwd: ctx.repoDir, ...payload }),
+    timeoutMs: 10_000,
+  });
+  if (res.timedOut || res.exitCode !== 0 || !res.stdout.trim()) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(res.stdout.trim());
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export default definePlugin({
+  name: "hamster-oss",
+  hooks: {
+    sessionStart: [
+      {
+        id: "hamster-oss-start",
+        description: "Check Hamster OSS instance status and thread context at session start",
+        timeoutSeconds: 15,
+        async run(event, ctx) {
+          const out = await runHook(ctx, "start", {
+            source: event.source,
+            threadCode: ctx.threadCode,
+          });
+          if (typeof out?.context === "string" && out.context) {
+            return { context: out.context };
+          }
+        },
+      },
+    ],
+    userPrompt: [
+      {
+        id: "hamster-oss-pre-inv",
+        description: "Deliver any pending Hamster OSS thread nudge before a turn",
+        timeoutSeconds: 15,
+        async run(event, ctx) {
+          const out = await runHook(ctx, "pre-inv", {
+            text: event.text,
+            threadCode: ctx.threadCode,
+          });
+          if (typeof out?.context === "string" && out.context) {
+            return { context: out.context };
+          }
+        },
+      },
+    ],
+    beforeTool: [
+      {
+        id: "hamster-oss-pre-edit",
+        description: "Require joining a Hamster thread (or marking scale: small) before editing code",
+        match: ["edit", "write", "apply_patch"],
+        onFailure: "open",
+        timeoutSeconds: 15,
+        async run(event, ctx) {
+          const out = await runHook(ctx, "pre", {
+            tool: event.tool,
+            input: event.input,
+            threadCode: ctx.threadCode,
+          });
+          if (typeof out?.block === "string" && out.block) {
+            return { block: out.block };
+          }
+        },
+      },
+    ],
+    afterTool: [
+      {
+        id: "hamster-oss-post-tool",
+        description: "Nudge for thread progress comments and media after commits, pushes, writes, MCP calls, or idle periods",
+        timeoutSeconds: 15,
+        async run(event, ctx) {
+          const tool = typeof event.tool === "string" ? event.tool : "";
+          const input = (event.input && typeof event.input === "object"
+            ? event.input
+            : {}) as Record<string, unknown>;
+          let shouldRun = false;
+          if (tool === "bash") {
+            const command = typeof input.command === "string" ? input.command : "";
+            shouldRun = POST_TRIGGER.test(command) || idleMarkerDue(ctx.repoDir);
+          } else if (tool === "write") {
+            const filePath = typeof input.filePath === "string" ? input.filePath : "";
+            shouldRun = MEDIA_EXT.test(filePath) || idleMarkerDue(ctx.repoDir);
+          } else if (MCP_WRITE_TOOL.test(tool)) {
+            shouldRun = true;
+          } else {
+            shouldRun = idleMarkerDue(ctx.repoDir);
+          }
+          if (!shouldRun) {
+            return;
+          }
+          const out = await runHook(ctx, "post", {
+            tool: event.tool,
+            input: event.input,
+            isError: event.isError,
+            exitCode: event.exitCode,
+            summary: event.summary,
+            threadCode: ctx.threadCode,
+          });
+          if (typeof out?.context === "string" && out.context) {
+            return { context: out.context };
+          }
+        },
+      },
+    ],
+    stop: [
+      {
+        id: "hamster-oss-stop",
+        description: "Check thread join, progress comments, lessons, and close-out before ending a turn",
+        timeoutSeconds: 15,
+        async run(event, ctx) {
+          const out = await runHook(ctx, "stop", {
+            session_id: ctx.threadCode,
+            reason: event.reason,
+            attempt: event.attempt,
+            maxAttempts: event.maxAttempts,
+          });
+          if (typeof out?.block === "string" && out.block) {
+            return { block: out.block };
+          }
+        },
+      },
+    ],
+  },
+});

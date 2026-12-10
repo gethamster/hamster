@@ -59,6 +59,7 @@ fn local_client(name: &str, redirects: &[String]) -> bool {
     words.contains(&"codex")
         || words.contains(&"cursor")
         || words.contains(&"antigravity")
+        || words.contains(&"capy")
         || (words.contains(&"claude") && words.contains(&"code"))
         || redirects.iter().any(|redirect| {
             url::Url::parse(redirect).ok().is_some_and(|url| {
@@ -72,7 +73,7 @@ mod tests {
     use super::local_client;
     #[test]
     fn coding_clients_and_local_callbacks_count_but_web_chat_does_not() {
-        for name in ["Claude Code", "codex", "Cursor", "Antigravity"] {
+        for name in ["Claude Code", "codex", "Cursor", "Antigravity", "Capy"] {
             assert!(local_client(name, &[]));
         }
         for name in ["Claude", "ChatGPT", "OpenAI", "Slack", "Grok", "other"] {

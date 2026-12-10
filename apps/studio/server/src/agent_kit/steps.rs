@@ -1,4 +1,4 @@
-//! `read agent-kit[?client=claude-code|codex|cursor|antigravity|grok-bot]`: the manifest plus the steps a person's
+//! `read agent-kit[?client=claude-code|codex|cursor|antigravity|capy|grok-bot]`: the manifest plus the steps a person's
 //! own agent runs to install, update, remove and check the kit for one client. The steps live
 //! here, on the instance that serves the kit, so they always describe the kit this instance
 //! serves; the account MCP only decides when to offer them.
@@ -41,12 +41,12 @@ pub fn read(state: &AppState, args: &Value) -> AppResult<Value> {
     let kit = super::kit(state);
     let client = match args["client"].as_str().map(str::trim) {
         None | Some("") => None,
-        Some(client @ ("claude-code" | "codex" | "cursor" | "antigravity" | GROK_BOT)) => {
+        Some(client @ ("claude-code" | "codex" | "cursor" | "antigravity" | "capy" | GROK_BOT)) => {
             Some(client)
         }
         Some(_) => {
             return Err(AppError::Invalid(
-                "Use client claude-code, codex, cursor, antigravity or grok-bot, as in read agent-kit?client=claude-code.".into(),
+                "Use client claude-code, codex, cursor, antigravity, capy or grok-bot, as in read agent-kit?client=claude-code.".into(),
             ));
         }
     };
@@ -65,6 +65,7 @@ pub(super) fn result(kit: &Kit, client: Option<&str>) -> Value {
             "codex": client_steps(kit, "codex"),
             "cursor": client_steps(kit, "cursor"),
             "antigravity": client_steps(kit, "antigravity"),
+            "capy": client_steps(kit, "capy"),
         }),
     };
     out["client"] = json!(client);
@@ -112,6 +113,7 @@ fn client_parts(client: &str) -> (&'static str, &'static str, &'static str, &'st
         "codex" => ("codex", "Codex", "codex --version", "codex"),
         "cursor" => ("cursor", "Cursor", "cursor --version", "cursor"),
         "antigravity" => ("antigravity", "Antigravity", "agy --version", "antigravity"),
+        "capy" => ("capy", "Capy", "capy dock version", "capy"),
         _ => ("claude", "Claude Code", "claude --version", "claudeCode"),
     }
 }
@@ -141,6 +143,9 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         "antigravity" => format!(
             "{HOME}, ~/.gemini/config/skills/hamster-oss and the five Hamster OSS hooks in ~/.gemini/config/hooks.json"
         ),
+        "capy" => format!(
+            "{HOME} and the Capy plugin (skill, native TypeScript hooks, and MCP config) in ~/.capy/plugins/hamster-oss"
+        ),
         _ => format!("{HOME} and the Claude Code plugin hamster-oss"),
     };
     let origin = &kit.instance.origin;
@@ -160,13 +165,17 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         format!(
             "When Antigravity's MCP servers (Manage MCP servers, ~/.gemini/config/mcp_config.json) have none with {mcp_url}, add {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under mcpServers; the person then signs in from Antigravity. A server already set up for {mcp_url} under any other name stays as it is."
         )
+    } else if flag == "capy" {
+        format!(
+            "Save ~/.capy/plugins/hamster-oss in a Capy thread (with plugin_save) and click Add plugin on the review link to register the skill, native TypeScript hooks, and the {server} MCP server ({mcp_url}, per-member OAuth). Alternatively, in Capy Settings → MCP & plugins, add a Streamable HTTP server for {mcp_url} (or paste {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under Advanced) and click Connect to sign in with OAuth. A server already set up for {mcp_url} under any other name stays as it is."
+        )
     } else {
         let cmd = studio_core::agent_connect::claude_code_command(&server, mcp_url);
         format!(
             "When `claude mcp list` has no server with {mcp_url}, run `{cmd}`; the person then signs in from /mcp in Claude Code. A server already set up for {mcp_url} under any other name stays as it is."
         )
     };
-    let session = if flag == "cursor" || flag == "antigravity" {
+    let session = if flag == "cursor" || flag == "antigravity" || flag == "capy" {
         "Ask the person to open a new agent chat in a checkout of one of the project's repositories and ask: Read my Hamster instance root and tell me how many teammate messages wait."
     } else if flag == "codex" {
         "codex exec \"Read my Hamster instance root and tell me how many teammate messages wait.\""
@@ -179,6 +188,8 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         "Ask the person to restart Cursor, so its hooks and the skill load."
     } else if flag == "antigravity" {
         "Ask the person to restart Antigravity, so its hooks and the skill load."
+    } else if flag == "capy" {
+        "Ask the person to approve the plugin's hooks for this device in Capy Settings → Devices → Plugin hooks, then start a new Capy thread."
     } else {
         "Ask the person to start a new Claude Code session, so the plugin loads."
     };
@@ -188,8 +199,8 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     } else {
         restart
     };
-    // Cursor and Antigravity run without their optional shell command on PATH.
-    let missing = if flag == "cursor" || flag == "antigravity" {
+    // Cursor, Antigravity and Capy run without their optional shell command on PATH.
+    let missing = if flag == "cursor" || flag == "antigravity" || flag == "capy" {
         format!("When the command is not found, go on: {label} runs without its shell command.")
     } else {
         format!("When it is not found, say {label} must be installed first and stop for {label}.")
