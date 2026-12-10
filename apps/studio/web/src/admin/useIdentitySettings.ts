@@ -38,7 +38,7 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
     if (outcome === 'silent') return;
     if (outcome === 'toast') reloadWarning('identity settings', ADMIN_RELOAD_TOAST, e);
     else if (outcome === 'refused') {
-      queryClient.removeQueries({ queryKey, exact: true });
+      queryClient.setQueryData(queryKey, null);
       setRefusal(userMessage(e, 'Identity settings could not be loaded. Refresh the page.'));
       setLoadError('');
     } else {
@@ -46,7 +46,7 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
     }
   }, [queryClient, queryKey]);
 
-  const identityQuery = useQuery<IdentityData>({
+  const identityQuery = useQuery<IdentityData | null>({
     queryKey,
     staleTime: 30_000,
     retry: false,
@@ -62,7 +62,7 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
         return value;
       } catch (failure) {
         if (alive.current && !signal.aborted) {
-          readFailed(failure, queryClient.getQueryData(queryKey) !== undefined, false);
+          readFailed(failure, queryClient.getQueryData(queryKey) != null, false);
         }
         throw failure;
       }

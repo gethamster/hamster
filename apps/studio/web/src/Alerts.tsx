@@ -69,10 +69,10 @@ export function Alerts({ onOpenAgents, projectId, initial, onCreated, showDestin
 
   function readFailed(failure: unknown, started: boolean) {
     if (!mounted.current) return;
-    const shown = queryClient.getQueryData(alertsKey) !== undefined;
+    const shown = queryClient.getQueryData(alertsKey) != null;
     const outcome = failedReadOutcome(failure, { shown, started });
     if (outcome === 'refused') {
-      queryClient.removeQueries({ queryKey: alertsKey, exact: true });
+      queryClient.setQueryData(alertsKey, null);
       setRefusal(userMessage(failure));
       setLoadError('');
       setRetryable(false);
@@ -85,7 +85,7 @@ export function Alerts({ onOpenAgents, projectId, initial, onCreated, showDestin
     }
   }
 
-  const alertsQuery = useQuery<AlertSettings>({
+  const alertsQuery = useQuery<AlertSettings | null>({
     queryKey: alertsKey,
     staleTime: 30_000,
     retry: false,
@@ -153,7 +153,7 @@ export function Alerts({ onOpenAgents, projectId, initial, onCreated, showDestin
   };
 
   function accepted(rule: AlertRule) {
-    queryClient.setQueryData<AlertSettings>(alertsKey, current => current && { ...current, items: [...current.items.filter(item => item.id !== rule.id), rule] });
+    queryClient.setQueryData<AlertSettings | null>(alertsKey, current => current && { ...current, items: [...current.items.filter(item => item.id !== rule.id), rule] });
   }
   function begin(rule?: AlertRule) {
     setDeleting(null); setFormError(''); setActionError('');
@@ -204,7 +204,7 @@ export function Alerts({ onOpenAgents, projectId, initial, onCreated, showDestin
           panel={deleting === rule.id && <ConfirmInline label={`Delete ${rule.name}`} message={`Delete ${rule.name}? Future notifications for this alert will stop.`}
             confirmLabel="Delete" busy={busy} onCancel={() => setDeleting(null)} onConfirm={() => void act(async () => {
               await removeAlert(rule.id);
-              if (mounted.current) { queryClient.setQueryData<AlertSettings>(alertsKey, current => current && { ...current, items: current.items.filter(item => item.id !== rule.id) }); setDeleting(null); await refresh(true); }
+              if (mounted.current) { queryClient.setQueryData<AlertSettings | null>(alertsKey, current => current && { ...current, items: current.items.filter(item => item.id !== rule.id) }); setDeleting(null); await refresh(true); }
             })} />}>
           <div className="grid gap-1 text-sm break-words">
             <p>{condition(rule)}</p>

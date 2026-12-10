@@ -76,7 +76,7 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
   },
  });
 
- const sourceQuery=useQuery<Source>({
+ const sourceQuery=useQuery<Source|null>({
   queryKey:sourceKey,
   staleTime:30_000,
   retry:false,
@@ -91,10 +91,10 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
    }catch(failure){
     if(!signal.aborted&&mounted.current){
      if(isAccessRefusal(failure)){
-      queryClient.removeQueries({queryKey:sourceKey,exact:true});
+      queryClient.setQueryData(sourceKey,null);
       setError(userMessage(failure));
       setRefused(true);
-     }else if(queryClient.getQueryData(sourceKey)===undefined){
+     }else if(queryClient.getQueryData(sourceKey)==null){
       setError(userMessage(failure));
       setRefused(false);
      }
@@ -125,7 +125,7 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
   }catch(e){
    if(mounted.current){
     if(isAccessRefusal(e)){
-     queryClient.removeQueries({queryKey:sourceKey,exact:true});
+     queryClient.setQueryData(sourceKey,null);
      setError(userMessage(e));
      setRefused(true);
     }else report?.(e);
