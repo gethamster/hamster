@@ -67,9 +67,14 @@ export function SystemUpdates() {
   // Refs, because the poll closure outlives this render.
   const shown = useRef(report); shown.current = report;
   const shownFeatures = useRef(features); shownFeatures.current = features;
+  const alive = useRef(true);
   useEffect(() => {
-    let alive = true;
-    const load = singleFlight(async () => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+  const loadRef = useRef<(() => Promise<void>) | null>(null);
+  if (!loadRef.current) {
+    loadRef.current = singleFlight(async () => {
       const started = revision.current;
       try {
         const value = await request<Report>('/api/v1/system/updates');
@@ -77,7 +82,7 @@ export function SystemUpdates() {
         let featureFailure: unknown = null;
         try { effective = await request<Features>('/api/v1/system/features'); }
         catch (cause) { featureFailure = cause; }
-        if (alive && started === revision.current) {
+        if (alive.current && started === revision.current) {
           setReport(value);
           if (featureFailure === null) {
             setFeatures(effective); setLoadError('');
@@ -90,17 +95,37 @@ export function SystemUpdates() {
           }
         }
       } catch (e) {
-        if (!alive) return;
+        if (!alive.current) return;
         const outcome = failedReadOutcome(e, { shown: !!shown.current, started: false });
         if (outcome === 'refused') { setReport(null); setFeatures(null); setDetails(null); setLoadError(userMessage(e, 'Update status is unavailable. Refresh the page.')); }
         else if (outcome === 'in-place') setLoadError(userMessage(e, 'Update status is unavailable. Refresh the page.'));
       }
-      finally { if (alive) setLoading(false); }
+      finally { if (alive.current) setLoading(false); }
     });
+  }
+  const load = loadRef.current;
+  const shouldPoll = Boolean(
+    report?.pending
+    || scheduleRequest
+    || trackRequest
+    || installRequest
+    || (report?.status && ['checking', 'downloading', 'restarting', 'verifying'].includes(report.status.phase)),
+  );
+  useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), 3000);
-    return () => { alive = false; window.clearInterval(timer); };
-  }, []);
+    const onVisibilityChange = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => { document.removeEventListener('visibilitychange', onVisibilityChange); };
+  }, [load]);
+  useEffect(() => {
+    if (!shouldPoll) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void load();
+    }, 3000);
+    return () => { window.clearInterval(timer); };
+  }, [shouldPoll, load]);
   useEffect(() => {
     if (!dirty && report?.status) {
       setSchedule(report.status.schedule);
