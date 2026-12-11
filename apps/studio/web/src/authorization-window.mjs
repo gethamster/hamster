@@ -53,35 +53,45 @@ function writePopupLoadingState(popup, view) {
 }
 
 /** Opens the authorization popup. Call it synchronously in the click: a window opened after an await is blocked.
+ * With `keepOpener`, the popup keeps this page as its opener, which is what lets this page close it once it shows
+ * another origin's page.
  * @param {Window} [view]
+ * @param {{ keepOpener?: boolean }} [options]
  * @returns {Window | null} null when the browser blocked it. */
-export function openAuthorizationWindow(view = window) {
+export function openAuthorizationWindow(view = window, options = {}) {
   const width = 600, height = 760;
   const left = Math.max(0, view.screenX + (view.outerWidth - width) / 2), top = Math.max(0, view.screenY + (view.outerHeight - height) / 2);
-  // The popup copies session storage as it opens, so only the popup keeps the marker. Nothing needs its opener:
-  // dropping it keeps the provider's page from navigating this one.
+  // The popup copies session storage as it opens, so only the popup keeps the marker. Sign-in flows do not need
+  // its opener: dropping it keeps the provider's page from navigating this one. A flow this page closes on the
+  // person's return keeps it: a browser lets only a window's opener close it once it shows another origin.
   view.sessionStorage.setItem(marker, '1');
   let popup;
   try { popup = view.open('', name, `popup,width=${width},height=${height},left=${left},top=${top}`); }
   finally { view.sessionStorage.removeItem(marker); }
   if (popup) {
-    popup.opener = null;
+    if (!options.keepOpener) popup.opener = null;
     try { writePopupLoadingState(popup, view); } catch { /* ignore cross-origin or synthetic popups */ }
   }
   return popup;
 }
 
 /** Sends a provider's authorize or install page to a popup and calls `onDone` when its Studio landing says it
- * finished (see `finishAuthorizationPopup`), and each time this page gets focus back, as when the person closes
- * the popup. A blocked popup sends this tab instead, as before, preserving any `#system` Chief chat hash so the
- * return lands back in Chief instead of opening Settings. Call it synchronously in the click; `url` may still be
- * pending. A null url, or a failure, closes the popup.
+ * finished (see `finishAuthorizationPopup`), and each time the person comes back to this page after leaving it,
+ * as when they close the popup. A blocked popup sends this tab instead, as before, preserving any `#system` Chief
+ * chat hash so the return lands back in Chief instead of opening Settings. Call it synchronously in the click;
+ * `url` may still be pending. A null url, or a failure, closes the popup.
+ *
+ * With `closeOnReturn`, coming back also closes a popup still open and ends the flow. GitHub sends a person
+ * back to Studio only from an install, or from an installation's Configure page after they press Save there
+ * with "Redirect on update" on: a person who opens Configure for an App already installed and changes nothing
+ * is never sent back, so the popup would stay open on GitHub.
  * @param {string | null | Promise<string | null>} url
  * @param {(result?: { type: 'done' } | { type: 'error'; code: string; scope?: string }) => void} onDone
  * @param {Window} [view]
+ * @param {{ closeOnReturn?: boolean }} [options]
  * @returns {Promise<Window | null>} the popup, or null when nothing opened in one. */
-export async function authorizeInPopup(url, onDone, view = window) {
-  const popup = openAuthorizationWindow(view);
+export async function authorizeInPopup(url, onDone, view = window, options = {}) {
+  const popup = openAuthorizationWindow(view, { keepOpener: Boolean(options.closeOnReturn) });
   let target;
   try { target = await url; } catch (failure) { popup?.close(); throw failure; }
   if (!target) { popup?.close(); return null; }
@@ -95,17 +105,42 @@ export async function authorizeInPopup(url, onDone, view = window) {
   }
   if (popup.closed) return null;
   popup.location.href = target;
-  // ponytail: the focus refresh stays until the landing reports; an abandoned popup leaves it for the page's life.
-  const onFocus = () => onDone();
+  // The person left for the popup; only a return after that counts. Focus and visibility both report a
+  // return, so one return calls `onDone` once.
+  const document = view.document;
+  // The popup took focus as it opened, before `url` resolved: a page without focus is already left.
+  let away = typeof document?.hasFocus === 'function' ? !document.hasFocus() : false;
+  const onAway = () => { away = true; };
+  const onVisibility = () => { if (document?.visibilityState === 'hidden') onAway(); else onReturn(); };
   const finished = new view.BroadcastChannel(channel);
-  finished.onmessage = event => {
+  const stop = () => {
     finished.close();
-    view.removeEventListener('focus', onFocus);
+    view.removeEventListener('blur', onAway);
+    view.removeEventListener('focus', onReturn);
+    document?.removeEventListener?.('visibilitychange', onVisibility);
+  };
+  // ponytail: without closeOnReturn the return refresh stays until the landing reports; an abandoned popup
+  // leaves it for the page's life.
+  function onReturn() {
+    if (!away) return;
+    away = false;
+    if (options.closeOnReturn) {
+      stop();
+      try { if (!popup.closed) popup.close(); } catch { /* a provider page that cut itself off closes itself */ }
+    }
+    onDone();
+  }
+  finished.onmessage = event => {
+    stop();
     const data = event?.data;
     const payload = data && typeof data === 'object' ? data : data === 'done' ? { type: 'done' } : undefined;
-    onDone(payload);
+    // GitHub returned with no Studio flow, as after Save on an installation's Configure page with "Redirect on
+    // update" on. Studio's landing then says to go back to where the person started: this page is that place.
+    onDone(payload?.type === 'error' && payload.code === 'finish-in-studio' ? { type: 'done' } : payload);
   };
-  view.addEventListener('focus', onFocus);
+  view.addEventListener('blur', onAway);
+  view.addEventListener('focus', onReturn);
+  document?.addEventListener?.('visibilitychange', onVisibility);
   return popup;
 }
 

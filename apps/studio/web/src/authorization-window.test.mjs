@@ -5,14 +5,24 @@ import { authorizeInPopup, finishAuthorizationPopup, githubReturnHashKey } from 
 const storage = () => { const items = new Map(); return { getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, value), removeItem: key => items.delete(key), items }; };
 /** A page that opened (or will open) the popup; `open` copies its session storage, as browsers do. */
 function opener(popupResult = 'open') {
-  const focus = new Set();
+  const listeners = { focus: new Set(), blur: new Set(), visibilitychange: new Set() };
+  const fire = type => [...listeners[type]].forEach(listener => listener());
+  const document = {
+    visibilityState: 'visible', focused: true, hasFocus: () => document.focused,
+    addEventListener: (type, listener) => listeners[type].add(listener), removeEventListener: (type, listener) => listeners[type].delete(listener),
+  };
   const page = {
-    sessionStorage: storage(), assigned: [], popup: null,
+    sessionStorage: storage(), assigned: [], popup: null, document,
     location: { assign: href => page.assigned.push(href) },
     BroadcastChannel,
     screenX: 0, screenY: 0, outerWidth: 1200, outerHeight: 900,
-    addEventListener: (_, listener) => focus.add(listener), removeEventListener: (_, listener) => focus.delete(listener),
-    focus: () => focus.forEach(listener => listener()), focusListeners: focus,
+    addEventListener: (type, listener) => listeners[type].add(listener), removeEventListener: (type, listener) => listeners[type].delete(listener),
+    /** The person goes to the popup, then comes back to this page. */
+    leave: () => { document.focused = false; fire('blur'); },
+    focus: () => { document.focused = true; fire('focus'); },
+    hide: () => { document.visibilityState = 'hidden'; fire('visibilitychange'); },
+    show: () => { document.visibilityState = 'visible'; fire('visibilitychange'); },
+    focusListeners: listeners.focus,
     open: () => {
       if (popupResult === 'blocked') return null;
       const copy = storage(); page.sessionStorage.items.forEach((value, key) => copy.setItem(key, value));
@@ -67,12 +77,39 @@ test('coming back to the page refreshes until the landing reports', async () => 
   const page = opener();
   const received = [];
   await authorizeInPopup('https://provider.test/auth', result => { received.push(result); }, page);
-  page.focus(); page.focus();
+  page.focus();
+  assert.deepEqual(received, [], 'focus without leaving is no return');
+  page.leave(); page.focus(); page.leave(); page.focus();
   assert.deepEqual(received, [undefined, undefined]);
   finishAuthorizationPopup(page.popup);
   await delivered();
-  page.focus();
+  page.leave(); page.focus();
   assert.deepEqual(received, [undefined, undefined, { type: 'done' }]);
+});
+
+test('the popup took focus before the url resolved, so the first focus back is a return', async () => {
+  const page = opener();
+  const received = [];
+  let resolveUrl;
+  const flow = authorizeInPopup(new Promise(resolve => { resolveUrl = resolve; }), result => { received.push(result); }, page);
+  page.leave();
+  resolveUrl('https://github.test/installations/new');
+  await flow;
+  page.focus();
+  assert.deepEqual(received, [undefined]);
+});
+
+test('with closeOnReturn, coming back closes a popup GitHub never sent back, and finishes once', async () => {
+  const page = opener();
+  const received = [];
+  await authorizeInPopup('https://github.test/settings/installations/1', result => { received.push(result); }, page, { closeOnReturn: true });
+  page.leave();
+  page.hide(); page.show(); page.focus();
+  assert.equal(page.popup.closed, true);
+  assert.deepEqual(received, [undefined], 'visibility and focus report one return');
+  assert.equal(page.focusListeners.size, 0, 'a finished flow stops listening');
+  page.leave(); page.focus();
+  assert.deepEqual(received, [undefined]);
 });
 
 test('a page opened as a full tab is not a popup', () => {
@@ -127,4 +164,14 @@ test('a newly opened popup renders a loading state instead of a blank page', asy
   assert.match(html, /role="status"/);
   finishAuthorizationPopup(page.popup);
   await delivered();
+});
+
+test('GitHub returning after Save on Configure, with no Studio flow, finishes the flow in this page', async () => {
+  const page = opener();
+  let received;
+  await authorizeInPopup('https://github.test/settings/installations/1', result => { received = result; }, page, { closeOnReturn: true });
+  page.popup.location.search = '?githubConnectionError=finish-in-studio&githubScope=organization';
+  assert.equal(finishAuthorizationPopup(page.popup), true);
+  await delivered();
+  assert.deepEqual(received, { type: 'done' });
 });

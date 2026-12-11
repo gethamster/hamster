@@ -209,7 +209,8 @@ async function run(theme) {
     assert.equal(await slack.getByRole('form', { name: 'Update the Slack app', exact: true }).count(), 0, 'Allow finishes the update; the token form does not stay up');
     install = { ...installed, updateAvailable: false };
     pending = null;
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    // The person was in the Slack popup and comes back.
+    await page.evaluate(() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); });
     await page.getByText('Slack app updated.').waitFor();
     assert.equal(writes.filter(write => write.path === `${settingsPath}/app/update`).length, updatesBefore + 1, 'Allow does not ask for the token again');
 
@@ -259,7 +260,7 @@ async function run(theme) {
     const refreshedAfterOn = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
     await threadListSave.click();
     await refreshedAfterOn;
-    await slack.getByText(/1 person in this channel is not linked/).waitFor();
+    await slack.getByText(/1 unlinked member can read but not comment/).waitFor();
     assert.equal(await threadListSave.isDisabled(), true, 'Save changes disables after saving a channel');
     // Refresh sends ?refresh=true to bypass server cache and preserves unsaved draft changes.
     await threadListControl.selectOption('C2');

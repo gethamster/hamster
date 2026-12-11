@@ -95,7 +95,7 @@ export const cancelChatApp = <Setup,>(org: string, provider: ChatProvider) =>
   request<ChatSettings<Setup>>(`${settingsPath(org, provider)}/app`, { method: 'DELETE' });
 
 /** A one-time link offer a chat app sent a person, as the signed-in member sees it. */
-export type ChatLinkOffer = { provider: string; externalUserId: string; userName: string | null; workspaceId: string; workspaceName: string | null; projectName: string };
+export type ChatLinkOffer = { provider: string; externalUserId: string; userName: string | null; workspaceId: string; workspaceName: string | null; projectName?: string | null };
 // The token goes in the body, so request logs never hold it.
 export const loadChatLink = (token: string, signal?: AbortSignal) =>
   request<ChatLinkOffer>('/api/v1/chat/links/lookup', { method: 'POST', body: JSON.stringify({ token }), signal });
