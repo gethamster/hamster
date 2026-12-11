@@ -2,6 +2,10 @@
 
 Run from a built kit (`build_kit.py`), unpacked at `~/.hamster-oss/agent-kit/<version>/`:
 
+- `install --client <client> --url <instance MCP address>` registers the kit for that
+  instance; the bundle names none, so every instance serves the same bytes. Without `--url`
+  it reuses the one instance this machine already knows, and refuses when it knows none or
+  several. Then:
 - `install --client claude` points `current` at this kit, adds its folder as the
   `hamster-oss` Claude Code plugin marketplace and installs the `hamster-oss` plugin
   (the skill and its hooks), or updates both when they are already there.
@@ -13,7 +17,9 @@ Run from a built kit (`build_kit.py`), unpacked at `~/.hamster-oss/agent-kit/<ve
 - `install --client antigravity` copies the skill to `~/.gemini/config/skills/hamster-oss`
   and adds the kit's five hooks to `~/.gemini/config/hooks.json`.
 - `install --client capy` writes the Capy plugin folder to `~/.capy/plugins/hamster-oss`
-  (plugin.json, mcp.json, native TypeScript hooks.ts, and skills/hamster-oss).
+  (plugin.json, native TypeScript hooks.ts, and skills/hamster-oss), the same files as its
+  public repository, for Capy's plugin_save. Neither names an instance: the person adds the
+  instance's MCP server in Capy, and the hooks run the kit installed here.
 - Every client also points Git at the kit's credential helper for the instance's Git address only
   (`credential.<origin>/git.helper`), so the first fetch, clone or push signs Git in once in
   the browser (git_credential.py).
@@ -21,6 +27,12 @@ Run from a built kit (`build_kit.py`), unpacked at `~/.hamster-oss/agent-kit/<ve
   the Git token, forgets it and removes the helper from Git. `doctor` reports what is
   installed, the instances and repositories the hooks know, whether the current checkout is
   on, and the Git sign-in: helper configured, token present and live, `git ls-remote` works.
+- `check` is the fast offline check: one row per client the kit ships, each with its
+  installed version, where it lives and the exact next step. An unknown client is
+  `unsupported` with the supported list.
+
+Install and doctor say in plain words whether the hooks are active in the current checkout,
+and when they are dormant, why and which clone would switch them on.
 
 Every command prints one JSON result. Standard library only.
 """
@@ -35,6 +47,9 @@ import git_credential
 import hooks
 
 PLUGIN = "hamster-oss"
+# Where the Capy plugin is published, for Capy's "add plugin from repository": the same
+# files `build_kit.py --capy-plugin` writes, with no instance and no secret in them.
+CAPY_PLUGIN_REPOSITORY = "https://github.com/gethamster/hamster-oss-capy-plugin"
 MARKETPLACE = "hamster-oss"
 MARK = ": hamster-oss-kit"
 HOOKS_PY = "{{HOOKS_PY}}"
@@ -44,11 +59,11 @@ def _kit():
     """This kit's root and manifest; refuses the unbuilt source folder."""
     root = hooks.KIT_ROOT
     manifest = hooks._load_json(root / "manifest.json")
-    if not (root / "instance.json").is_file() or not manifest.get("version"):
+    if not manifest.get("version"):
         raise SystemExit(
             "This is the kit's source, not a built kit. Build one with "
-            "build_kit.py --mcp-url <instance MCP address> --out <folder>, or fetch it "
-            "from your Hamster instance (read agent-kit)."
+            "build_kit.py --out <folder>, or fetch it from your Hamster instance "
+            "(read agent-kit)."
         )
     return root, manifest
 
@@ -84,25 +99,68 @@ def _prune(base, keep):
             shutil.rmtree(path, ignore_errors=True)
 
 
-def _register(root, home, version, client, now=None):
-    own = hooks._load_json(root / "instance.json")
-    url = hooks.normal_url(own.get("mcpUrl") or "")
+# The clients the kit ships, by their `--client` name, in kit.json's order.
+CLIENTS = ("claude", "codex", "cursor", "antigravity", "capy")
+
+
+def supported():
+    """The supported `--client` names, as people and `read agent-kit` name them."""
+    return ["claude-code" if c == "claude" else c for c in CLIENTS]
+
+
+def unsupported(client):
+    names = ", ".join(supported())
+    return {"ok": False, "client": client, "reason": "unsupported", "supported": supported(),
+            "next": f"The agent kit has no client named {client!r}. Use one of: {names}. "
+                    "Any other MCP client can still connect to the instance's MCP address "
+                    "without the kit."}
+
+
+def resolve_url(url, home):
+    """The instance this install is for: `--url`, or the one instance already known.
+
+    Returns (url, None) or (None, a refusal that says what to pass)."""
+    known = sorted(hooks.load_instances(home))
+    if url:
+        found = hooks.mcp_url(url)
+        if found:
+            return found, None
+        return None, {"ok": False, "reason": "bad_url",
+                      "detail": f"{url} is not an instance MCP address.",
+                      "next": "Pass --url https://<instance host>/mcp, the address the "
+                              "connect page names."}
+    if len(known) == 1:
+        return known[0], None
+    detail = ("This machine knows no Hamster instance yet." if not known else
+              "This machine knows several Hamster instances: " + ", ".join(known) + ".")
+    return None, {"ok": False, "reason": "url_required", "known": known, "detail": detail,
+                  "next": "Run install again with --url <instance MCP address>, the "
+                          "address of the instance you are connecting."}
+
+
+def _register(url, home, version, client):
     path = hooks.instances_path(home)
     cache = hooks._load_json(path)
     entry = dict(cache.get(url) or {})
-    entry.setdefault("name", own.get("name") or hooks.instance_name(url))
+    entry.setdefault("name", hooks.instance_name(url))
     entry["kit"] = {**(entry.get("kit") or {}), "installed": version}
+    entry["clients"] = sorted({*(entry.get("clients") or []), client})
     hooks._write_json(path, {**cache, url: entry})
-    if isinstance(own.get("repositories"), list) and own["repositories"] and not entry.get("repositories"):
-        hooks.save_repositories(
-            url,
-            {"provider": own.get("provider"), "repositories": own["repositories"]},
-            home,
-            now or hooks.dt.datetime.now(hooks.dt.timezone.utc),
-        )
     installed_path = hooks.kit_home(home) / "installed.json"
     hooks._write_json(installed_path, {**hooks._load_json(installed_path), client: version})
     return url
+
+
+def _unregister(home, client):
+    """Forget that the kit is installed for `client` on each instance (instances stay)."""
+    path = hooks.instances_path(home)
+    cache = hooks._load_json(path)
+    if not cache:
+        return
+    hooks._write_json(path, {
+        url: ({**entry, "clients": [c for c in entry.get("clients") or [] if c != client]}
+              if isinstance(entry, dict) else entry)
+        for url, entry in cache.items()})
 
 
 def _run(*args, max_output=800):
@@ -223,23 +281,21 @@ def _capy_plugin(home):
 
 
 def _capy_install(active, home):
+    """The plugin folder for plugin_save: the same files as its public repository."""
     plugin = _capy_plugin(home)
     if plugin.exists() or plugin.is_symlink():
         shutil.rmtree(plugin) if plugin.is_dir() and not plugin.is_symlink() else plugin.unlink()
     plugin.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(active / "capy", plugin)
-    hooks_ts = plugin / "hooks.ts"
-    script = json.dumps(str(active / "scripts" / "hooks.py"))[1:-1]
-    hooks_ts.write_text(hooks_ts.read_text().replace(HOOKS_PY, script))
     return {
         "plugin": str(plugin),
         "skill": str(plugin / "skills" / PLUGIN),
-        "hooks": str(hooks_ts),
-        "mcp": str(plugin / "mcp.json"),
+        "hooks": str(plugin / "hooks.ts"),
+        "repository": CAPY_PLUGIN_REPOSITORY,
         "next": (
-            f"Ask the person to save {plugin} in a Capy thread (with plugin_save), click "
-            "Add plugin on the review link, connect the MCP server, and approve its hooks "
-            "for this device in Settings → Devices → Plugin hooks."
+            f"Ask the person to add the Hamster OSS plugin in any Capy thread from "
+            f"{CAPY_PLUGIN_REPOSITORY} (or save {plugin} there with plugin_save), and approve "
+            "its hooks for this device in Settings → Devices → Plugin hooks."
         ),
     }
 
@@ -267,19 +323,19 @@ def _claude_install(active):
             "next": "Restart Claude Code (or start a new session) to load the plugin."}
 
 
-def _origin(root):
-    """The kit's instance origin, or None for a kit without one."""
-    origin = hooks._load_json(root / "instance.json").get("origin")
+def _origin(url):
+    """The instance origin of an MCP address, or None."""
+    origin = url[: -len("/mcp")] if url.endswith("/mcp") else url
     try:
         return git_credential.normal_origin(origin) if origin else None
     except git_credential.HelperError:
         return None
 
 
-def _git_install(active, root):
-    origin = _origin(root)
+def _git_install(active, url):
+    origin = _origin(url)
     if not origin:
-        return {"ok": False, "detail": "The kit names no instance origin."}
+        return {"ok": False, "detail": f"{url} names no instance origin."}
     try:
         done = git_credential.configure(origin, active / "scripts" / "hooks.py")
     except git_credential.HelperError as error:
@@ -289,8 +345,13 @@ def _git_install(active, root):
                     "once to approve Git access."}
 
 
-def install(client, home, now, cwd=None):
+def install(client, home, now, cwd=None, url=None):
+    if client not in CLIENTS:
+        return unsupported(client)
     root, manifest = _kit()
+    url, refused = resolve_url(url, home)
+    if refused:
+        return {"client": client, "version": manifest["version"], **refused}
     active = _active(root, home)
     if client == "claude":
         result = _claude_install(active)
@@ -301,15 +362,19 @@ def install(client, home, now, cwd=None):
     else:
         result = _codex_install(active, home)
     if result.get("ok", True):
-        url = _register(root, home, manifest["version"], client, now)
-        git = _git_install(active, root)
+        _register(url, home, manifest["version"], client)
+        git = _git_install(active, url)
     else:
         url, git = None, None
-    return {"client": client, "version": manifest["version"], "kit": str(active),
-            "instance": url, "git": git, **result}
+    out = {"client": client, "version": manifest["version"], "kit": str(active),
+           "instance": url, "git": git, **result}
+    here = checkout(cwd, home, client)
+    return {**out, "here": here} if here else out
 
 
-def uninstall(client, home, now, cwd=None):
+def uninstall(client, home, now, cwd=None, url=None):
+    if client not in CLIENTS:
+        return unsupported(client)
     if client == "claude":
         steps = [_run("claude", "plugin", "uninstall", f"{PLUGIN}@{MARKETPLACE}"),
                  _run("claude", "plugin", "marketplace", "remove", MARKETPLACE)]
@@ -329,6 +394,7 @@ def uninstall(client, home, now, cwd=None):
     installed_path = hooks.kit_home(home) / "installed.json"
     left = {k: v for k, v in hooks._load_json(installed_path).items() if k != client}
     hooks._write_json(installed_path, left)
+    _unregister(home, client)
     git = None if left else _git_uninstall(home)
     return {"client": client, "uninstalled": True, "git": git, **result}
 
@@ -370,7 +436,6 @@ def _client_check(client, home):
             "plugin": (plugin / "plugin.json").is_file(),
             "skill": (plugin / "skills" / PLUGIN / "SKILL.md").is_file(),
             "hooks": has_hooks,
-            "mcp": (plugin / "mcp.json").is_file(),
         }
     config = hooks._load_json(_codex_home(home) / "hooks.json")
     commands = [h.get("command", "") for groups in (config.get("hooks") or {}).values()
@@ -379,11 +444,56 @@ def _client_check(client, home):
             "hooks": sum(MARK in c for c in commands)}
 
 
+def _location(client, home):
+    """Where a client's part of the kit lives on this machine."""
+    if client == "claude":
+        return f"Claude Code plugin {PLUGIN}@{MARKETPLACE}"
+    if client in ("cursor", "antigravity"):
+        skill, path, _ = _file_client(client, home)
+        return f"{skill} and {path}"
+    if client == "capy":
+        return str(_capy_plugin(home))
+    return f"{_codex_skill(home)} and {_codex_home(home) / 'hooks.json'}"
+
+
+def _install_command(client, url):
+    name = "claude-code" if client == "claude" else client
+    target = f" --url {url}" if url else " --url <instance MCP address>"
+    return f"python3 {hooks.KIT_ROOT / 'scripts' / 'hooks.py'} install --client {name}{target}"
+
+
+def _rows(home, current_version, url):
+    """One row per client the kit ships: installed version, location and the next step."""
+    installed = hooks.installed_clients(home)
+    rows = []
+    for client in CLIENTS:
+        have = installed.get(client) or None
+        label = hooks.client_label(client)
+        if not have:
+            state = "not_installed"
+            step = (f"Not set up for {label}. To set it up, run "
+                    f"`{_install_command(client, url)}` from the downloaded kit.")
+        elif current_version and have != current_version:
+            state = "outdated"
+            step = (f"{label} has kit {have}; this machine's kit is {current_version}. "
+                    f"Run `{_install_command(client, url)}` from the new kit.")
+        else:
+            state = "installed"
+            step = ""
+        rows.append({"client": "claude-code" if client == "claude" else client,
+                     "label": label, "state": state, "installedVersion": have,
+                     "location": _location(client, home), "next": step})
+    return rows
+
+
 def check(client, home, now=None, cwd=None, url=None, expected_version=None):
     """Fast, offline-only check reading local installed.json and instances.json only.
 
-    Never runs subprocesses, git ls-remote, or network probes.
+    Never runs subprocesses, git ls-remote, or network probes. `reason` is for the named
+    client; `clients` has one row per client the kit ships.
     """
+    if client not in CLIENTS:
+        return unsupported(client)
     base = hooks.kit_home(home)
     current = base / "current"
     manifest = hooks._load_json(current / "manifest.json") if current.exists() else {}
@@ -391,69 +501,119 @@ def check(client, home, now=None, cwd=None, url=None, expected_version=None):
     installed = hooks.installed_clients(home)
     installed_version = installed.get(client) or None
     target_version = expected_version or current_version
+    norm = hooks.mcp_url(url) if url else None
+
+    def result(ok, reason, next_step=""):
+        return {"ok": ok, "client": client, "version": target_version,
+                "installedVersion": installed_version, "reason": reason,
+                "next": next_step, "clients": _rows(home, current_version, norm)}
+
+    label = hooks.client_label(client)
     if not current.exists() or (not installed and not current_version):
-        return {
-            "ok": False,
-            "version": target_version,
-            "installedVersion": None,
-            "reason": "missing_kit",
-        }
+        name = "claude-code" if client == "claude" else client
+        return {**result(False, "missing_kit",
+                         "The agent kit is not installed on this machine. Follow the install "
+                         f"steps of read agent-kit?client={name}."), "installedVersion": None}
     if not installed_version:
-        return {
-            "ok": False,
-            "version": target_version,
-            "installedVersion": None,
-            "reason": "missing_client",
-        }
+        return result(False, "missing_client",
+                      f"The kit is on this machine but not set up for {label}. Run "
+                      f"`{_install_command(client, norm)}`.")
     if (expected_version and installed_version != expected_version) or (
         current_version and installed_version != current_version
     ):
-        return {
-            "ok": False,
-            "version": target_version,
-            "installedVersion": installed_version,
-            "reason": "outdated",
-        }
+        return result(False, "outdated",
+                      f"{label} has kit {installed_version}; the instance serves "
+                      f"{target_version}. Follow the update steps.")
     instances = hooks.load_instances(home)
-    if url:
-        entry = instances.get(hooks.normal_url(url))
+    if norm:
+        entry = instances.get(norm)
         if entry is None:
-            return {
-                "ok": False,
-                "version": target_version,
-                "installedVersion": installed_version,
-                "reason": "missing_instance",
-            }
+            return result(False, "missing_instance",
+                          f"The kit is set up, but not for {norm}. Run "
+                          f"`{_install_command(client, norm)}` and save its repository list.")
         if not hooks.repositories_saved(entry):
-            return {
-                "ok": False,
-                "version": target_version,
-                "installedVersion": installed_version,
-                "reason": "missing_repos",
-            }
+            return result(False, "missing_repos",
+                          "Save the instance's repository list: read source, then pass it "
+                          f"to `hooks.py repos --url {norm}`.")
     elif not instances:
-        return {
-            "ok": False,
-            "version": target_version,
-            "installedVersion": installed_version,
-            "reason": "missing_instance",
-        }
-    return {
-        "ok": True,
-        "version": target_version,
-        "installedVersion": installed_version,
-        "reason": "ok",
-    }
+        return result(False, "missing_instance",
+                      f"No instance is registered. Run `{_install_command(client, None)}`.")
+    return result(True, "ok")
 
 
-def doctor(client, home, now, cwd=None):
+def _activation_urls(home):
+    """{instance: [clone URLs]} that would switch the hooks on in a checkout."""
+    out = {}
+    for url, entry in hooks.load_instances(home).items():
+        urls = []
+        for repo in entry.get("repositories") or []:
+            if not isinstance(repo, dict) or not repo.get("fullName"):
+                continue
+            provider = str(repo.get("provider") or "").lower()
+            if repo.get("cloneUrl") or repo.get("remote"):
+                urls.append(repo.get("cloneUrl") or repo["remote"])
+            elif provider == "github":
+                urls.append(f"https://{repo.get('host') or 'github.com'}/{repo['fullName']}")
+            elif repo.get("host"):
+                urls.append(f"https://{repo['host']}/{repo['fullName']}")
+        out[url] = urls
+    return out
+
+
+def checkout(cwd, home, client):
+    """Whether the hooks speak in the checkout at `cwd`, and why, in plain words."""
+    root = hooks.repo_root(cwd or Path.cwd())
+    if root is None:
+        return {"repository": None, "hooks": "dormant", "why": "not_a_checkout",
+                "summary": "This folder is not a Git checkout. The hooks work only inside a "
+                           "checkout of one of your project's repositories."}
+    on, url, why = hooks.switched_on(root, home)
+    remotes = sorted({f"{host}/{path}" for host, path in hooks.remotes(root)})
+    activation = _activation_urls(home)
+    report = {"repository": str(root), "remotes": remotes, "instance": url, "why": why}
+    if why == "off":
+        return {**report, "hooks": "off",
+                "summary": "The hooks are off in this checkout because it has a "
+                           ".hamster-oss/off file. Delete that file to turn them on."}
+    if on:
+        server = hooks.find_instance(client, root, home, url)
+        where = (f"its remote is a repository of {hooks.instance_name(url)}'s project"
+                 if why == "project" else "it has a .hamster-oss/on file")
+        connected = ("" if server else
+                     f" This {hooks.client_label(client)} has no MCP server for the instance "
+                     "yet, so the hooks only suggest connecting it.")
+        return {**report, "hooks": "active", "mcpServer": server[0] if server else None,
+                "summary": f"The hooks are active in this checkout: {where}.{connected}"}
+    clone_urls = sorted({u for urls in activation.values() for u in urls})
+    report = {**report, "hooks": "dormant", "activateWith": clone_urls}
+    if not activation:
+        return {**report, "summary": "The hooks are dormant here: no Hamster instance is "
+                                     "registered on this machine yet. Run the kit's install "
+                                     "with --url <instance MCP address>."}
+    if not clone_urls:
+        names = ", ".join(sorted(activation))
+        return {**report, "summary": "The hooks are dormant here: no repository list is "
+                                     f"saved yet for {names}. Read source and save it with "
+                                     "hooks.py repos --url <instance MCP address>; then a "
+                                     "checkout of one of those repositories switches them on."}
+    seen = ", ".join(remotes) if remotes else "no Git remote"
+    return {**report, "summary": f"The hooks are dormant here: this checkout's remotes "
+                                 f"({seen}) are not one of your project's repositories. Work "
+                                 f"in a clone of {clone_urls[0]}"
+                                 + (f" (or {len(clone_urls) - 1} more)" if len(clone_urls) > 1 else "")
+                                 + " to switch them on, or add a .hamster-oss/on file here."}
+
+
+def doctor(client, home, now, cwd=None, url=None):
+    if client not in CLIENTS:
+        return unsupported(client)
     base = hooks.kit_home(home)
     current = base / "current"
     manifest = hooks._load_json(current / "manifest.json") if current.exists() else {}
     instances = []
-    for url, entry in hooks.load_instances(home).items():
+    for known, entry in hooks.load_instances(home).items():
         instances.append({
-            "url": url,
+            "url": known,
             "repositories": len(entry.get("repositories") or []),
             # Where each repository is cloned and pushed.
             "cloneUrls": [r["cloneUrl"] for r in entry.get("repositories") or []
@@ -468,13 +628,11 @@ def doctor(client, home, now, cwd=None):
         "installed": hooks.installed_clients(home).get(client),
         "client_setup": _client_check(client, home),
         "instances": instances,
+        "clients": _rows(home, manifest.get("version"),
+                         hooks.mcp_url(url) if url else None),
     }
-    root = hooks.repo_root(cwd or Path.cwd())
-    if root is not None:
-        on, url, why = hooks.switched_on(root, home)
-        server = hooks.find_instance(client, root, home, url) if on else None
-        report["here"] = {"repository": str(root), "on": on, "why": why, "instance": url,
-                          "mcpServer": server[0] if server else None}
+    here = checkout(cwd, home, client)
+    report["here"] = {**here, "on": here["hooks"] == "active"}
     report["git"] = [git_check(origin, home) for origin in _git_origins(home)]
     report["ok"] = bool(report["installed"] and all(report["client_setup"].values())
                         and instances and all(g["helper"] for g in report["git"]))
