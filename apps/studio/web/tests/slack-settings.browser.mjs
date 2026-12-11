@@ -259,7 +259,7 @@ async function run(theme) {
     const refreshedAfterOn = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
     await threadListSave.click();
     await refreshedAfterOn;
-    await slack.getByText(/1 person in this channel is not linked/).waitFor();
+    await slack.getByText(/1 unlinked member can read but not comment/).waitFor();
     assert.equal(await threadListSave.isDisabled(), true, 'Save changes disables after saving a channel');
     // Refresh sends ?refresh=true to bypass server cache and preserves unsaved draft changes.
     await threadListControl.selectOption('C2');
