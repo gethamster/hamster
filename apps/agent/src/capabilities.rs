@@ -136,6 +136,11 @@ where
                         ),
                         outside_role(name)
                     );
+                    let input = if name == "context" {
+                        crate::workflows::sanitize_context_input(input)?
+                    } else {
+                        input
+                    };
                     let parsed: T = serde_json::from_value(input)?;
                     let mut args = serde_json::to_value(parsed)?;
                     args = crate::delivery_tools::arguments(name, args)?;
@@ -895,7 +900,7 @@ fn native_tool_definitions(
         "context",
         "workspace.context",
         Orientation,
-        "Read an authorized project, thread, document, revision or event page. Do not infer completion from missing evidence."
+        "Read an authorized project, thread, document, revision or event page. kind \"threads\" returns up to 100 newest threads (use q to search older threads; cursor is only for kind \"thread_events\"). Do not infer completion from missing evidence."
     );
     if !crate::minion::thread_minion() {
         tool!(
@@ -1033,6 +1038,26 @@ mod schema_roots {
             object_root(serde_json::to_value(schemars::schema_for!(SetupHelpQuery)).unwrap());
         assert_eq!(setup_help["type"], "object");
         assert!(setup_help["properties"].get("topic").is_some());
+        let context_schema =
+            object_root(serde_json::to_value(schemars::schema_for!(ContextQuery)).unwrap());
+        assert!(
+            context_schema["properties"]["cursor"]["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("thread_events")),
+            "flattened context schema must document cursor as thread_events-only: {context_schema}"
+        );
+        assert!(
+            context_schema["properties"]["id"]["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("thread_events") && d.contains("document")),
+            "flattened context schema must document id across all id-taking kinds: {context_schema}"
+        );
+        assert!(
+            context_schema["properties"]["checkpointId"]["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("document_revision")),
+            "flattened context schema must document checkpointId as document_revision-only: {context_schema}"
+        );
         for (name, schema) in [
             (
                 "close_thread",
