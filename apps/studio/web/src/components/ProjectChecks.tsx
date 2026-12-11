@@ -1,7 +1,7 @@
 import { useId } from "react";
 import { Checkbox } from "./ui/checkbox";
 import { Badge } from "./ui/badge";
-import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from "./ui/field";
+import { Field, FieldLabel, FieldLegend, FieldSet } from "./ui/field";
 
 type Project = { id: string; name: string; orgId?: string };
 
@@ -28,6 +28,5 @@ export function ProjectChecks({ projects, value, home, disabled, onChange }: {
         </FieldLabel>
       </Field>;
     })}
-    {several && <FieldDescription>The agent works in the Default project unless it names another.</FieldDescription>}
   </FieldSet>;
 }

@@ -41,8 +41,6 @@ const LABEL_MAX = 120;
 type RowMode = 'webhook' | 'projects' | 'reconnect' | 'revoke';
 const statuses = { pending: 'Waiting for agent handshake', connected: 'Connected', expired: 'Expired', revoked: 'Revoked' };
 
-const PROJECT_SCOPE = 'It acts with your current permissions in each project you select and can carry what it reads in one into another.';
-
 /** A connection's first project, then the further projects it covers. */
 function projectNames(connection: AgentConnection) {
   return [connection.projectName, ...(connection.alsoProjects ?? []).map(item => item.name)].join(', ');
@@ -250,7 +248,6 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     if (mode === 'projects') {
       const chosen = alsoRow.filter(id => id !== connection.projectId && projects.some(item => item.id === id));
       return <section aria-label="Projects" aria-describedby={formError ? errorId : undefined} className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
-        <p className="text-muted-foreground">{PROJECT_SCOPE}</p>
         <ProjectChecks projects={projects} value={chosen} home={connection.projectId} disabled={busy} onChange={setAlsoRow} />
         {formFeedback}
         <SettingsActions>
@@ -336,7 +333,6 @@ export function AgentConnections({ orgId }: { orgId: string }) {
               <p className="text-muted-foreground">Agents that sign in (Claude, ChatGPT, Grok Bot, Cursor) need no token: add the MCP server address, then approve the connection when the agent opens {PRODUCT_NAME}. Create a token only for an agent that asks for a header.</p>
               <Field label="Name"><Input required value={label} maxLength={LABEL_MAX} placeholder="Grok Bot" disabled={busy} onChange={event => setLabel(event.target.value)} /></Field>
               {projects.length > 0 && <ProjectChecks projects={projects} value={ticked} disabled={busy} onChange={setTickedNew} />}
-              <p className="text-muted-foreground">{PROJECT_SCOPE}</p>
               {formFeedback}
               <SettingsActions busy={busy} disabled={!ticked.length || !label.trim()} submitLabel="Create token" busyLabel="Creating…" />
             </>)}
