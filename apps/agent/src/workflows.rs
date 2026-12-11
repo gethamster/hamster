@@ -266,7 +266,7 @@ pub struct ResearchSearch {
     /// Limit the search to a directory or glob, such as `apps/studio` or `**/*.rs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// Read `query` as an extended regular expression.
+    /// Read `query` as a POSIX extended regular expression (PCRE syntax like `(?:...)` or `(?i)` is unsupported).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regex: Option<bool>,
     /// Most results: 10 lines when omitted and 50 at most; 50 paths when omitted and 200 at most.

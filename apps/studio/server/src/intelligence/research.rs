@@ -15,6 +15,16 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
+pub(super) const MAX_SEARCH_QUERY_BYTES: usize = 1024;
+pub(super) const MAX_READ_FILE_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_READ_SLICE_BYTES: usize = 128 * 1024;
+
+const OVERSIZED_FILE: &str =
+    "File exceeds the 16 MiB text read limit. Use research_search to inspect specific matches instead.";
+const BINARY_FILE: &str =
+    "File contains binary data, not UTF-8 text. Skip this file or read a text file instead.";
+const NON_UTF8_FILE: &str =
+    "File is not UTF-8 text. Skip this file or read a text file instead.";
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Source {
@@ -139,6 +149,216 @@ fn read_window(args: &Value) -> (usize, usize) {
     )
 }
 
+/// Streams a UTF-8 file in chunks, computing the full-file SHA-256 and exact `str::lines()`
+/// count while retaining only the requested `(startLine, lineCount)` window up to
+/// `max_slice_bytes`. Rejects NUL bytes, non-UTF-8 sequences, and files larger than
+/// `max_file_bytes` without buffering the whole file in memory.
+pub(super) struct WindowedUtf8Reader {
+    start: usize,
+    count: usize,
+    max_file_bytes: usize,
+    max_slice_bytes: usize,
+    total_bytes: usize,
+    hasher: Sha256,
+    utf8_carry: [u8; 4],
+    utf8_carry_len: usize,
+    total_lines: usize,
+    in_line: bool,
+    pending_cr: bool,
+    collected: String,
+    collected_lines: usize,
+    line_buf: String,
+    slice_done: bool,
+    byte_truncated: bool,
+}
+
+impl WindowedUtf8Reader {
+    pub(super) fn new(
+        (start, count): (usize, usize),
+        max_file_bytes: usize,
+        max_slice_bytes: usize,
+    ) -> Self {
+        Self {
+            start: start.max(1),
+            count: count.max(1),
+            max_file_bytes,
+            max_slice_bytes,
+            total_bytes: 0,
+            hasher: Sha256::new(),
+            utf8_carry: [0; 4],
+            utf8_carry_len: 0,
+            total_lines: 0,
+            in_line: false,
+            pending_cr: false,
+            collected: String::new(),
+            collected_lines: 0,
+            line_buf: String::new(),
+            slice_done: false,
+            byte_truncated: false,
+        }
+    }
+
+    pub(super) fn push(&mut self, chunk: &[u8]) -> AppResult<()> {
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        if chunk.contains(&0) {
+            return Err(AppError::Invalid(BINARY_FILE.into()));
+        }
+        let next_total = self.total_bytes.saturating_add(chunk.len());
+        if next_total > self.max_file_bytes {
+            return Err(AppError::Invalid(OVERSIZED_FILE.into()));
+        }
+        self.total_bytes = next_total;
+        self.hasher.update(chunk);
+
+        let mut rest = chunk;
+        if self.utf8_carry_len > 0 {
+            while !rest.is_empty() && self.utf8_carry_len < self.utf8_carry.len() {
+                self.utf8_carry[self.utf8_carry_len] = rest[0];
+                self.utf8_carry_len += 1;
+                rest = &rest[1..];
+                match std::str::from_utf8(&self.utf8_carry[..self.utf8_carry_len]) {
+                    Ok(text) => {
+                        let carried = text.to_owned();
+                        self.utf8_carry_len = 0;
+                        self.process_str(&carried);
+                        break;
+                    }
+                    Err(err) if err.error_len().is_some() => {
+                        return Err(AppError::Invalid(NON_UTF8_FILE.into()));
+                    }
+                    Err(_) => {}
+                }
+            }
+            if self.utf8_carry_len > 0 {
+                return Ok(());
+            }
+        }
+
+        match std::str::from_utf8(rest) {
+            Ok(text) => self.process_str(text),
+            Err(err) => {
+                let valid = err.valid_up_to();
+                if valid > 0
+                    && let Ok(text) = std::str::from_utf8(&rest[..valid])
+                {
+                    self.process_str(text);
+                }
+                if err.error_len().is_some() {
+                    return Err(AppError::Invalid(NON_UTF8_FILE.into()));
+                }
+                let trailing = &rest[valid..];
+                self.utf8_carry[..trailing.len()].copy_from_slice(trailing);
+                self.utf8_carry_len = trailing.len();
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self, path: &str) -> AppResult<Value> {
+        if self.utf8_carry_len > 0 {
+            return Err(AppError::Invalid(NON_UTF8_FILE.into()));
+        }
+        if self.pending_cr {
+            self.pending_cr = false;
+            self.push_char('\r');
+        }
+        if self.in_line {
+            self.finish_line();
+        }
+        let end = self.start - 1 + self.collected_lines;
+        let version = format!("sha256:{}", hex::encode(self.hasher.finalize()));
+        Ok(json!({
+            "path": path,
+            "content": self.collected,
+            "startLine": self.start,
+            "endLine": end,
+            "totalLines": self.total_lines,
+            "truncated": self.byte_truncated || end < self.total_lines,
+            "version": version,
+        }))
+    }
+
+    fn current_line_in_window(&self) -> bool {
+        let line_no = self.total_lines + 1;
+        line_no >= self.start && line_no.saturating_sub(self.start) < self.count
+    }
+
+    fn process_str(&mut self, text: &str) {
+        for ch in text.chars() {
+            match ch {
+                '\r' => {
+                    if self.pending_cr {
+                        self.push_char('\r');
+                    }
+                    self.pending_cr = true;
+                    self.in_line = true;
+                }
+                '\n' => {
+                    self.pending_cr = false;
+                    self.finish_line();
+                    self.in_line = false;
+                }
+                other => {
+                    if self.pending_cr {
+                        self.pending_cr = false;
+                        self.push_char('\r');
+                    }
+                    self.push_char(other);
+                    self.in_line = true;
+                }
+            }
+        }
+    }
+
+    fn push_char(&mut self, ch: char) {
+        if self.slice_done || !self.current_line_in_window() {
+            return;
+        }
+        let sep = usize::from(self.collected_lines > 0);
+        let projected = self.collected.len() + sep + self.line_buf.len() + ch.len_utf8();
+        if projected > self.max_slice_bytes {
+            if self.collected_lines == 0 {
+                self.collected = std::mem::take(&mut self.line_buf);
+                self.collected_lines = 1;
+            } else {
+                self.line_buf.clear();
+            }
+            self.byte_truncated = true;
+            self.slice_done = true;
+            return;
+        }
+        self.line_buf.push(ch);
+    }
+
+    fn finish_line(&mut self) {
+        let in_window = self.current_line_in_window();
+        self.total_lines += 1;
+        if self.slice_done || !in_window {
+            self.line_buf.clear();
+            return;
+        }
+        let sep = usize::from(self.collected_lines > 0);
+        let projected = self.collected.len() + sep + self.line_buf.len();
+        if projected > self.max_slice_bytes {
+            self.line_buf.clear();
+            self.byte_truncated = true;
+            self.slice_done = true;
+            return;
+        }
+        if self.collected_lines > 0 {
+            self.collected.push('\n');
+        }
+        self.collected.push_str(&self.line_buf);
+        self.line_buf.clear();
+        self.collected_lines += 1;
+        if self.collected_lines == self.count {
+            self.slice_done = true;
+        }
+    }
+}
+
 /// The requested lines of a file, with what the agent needs to read the rest: where the
 /// part starts and ends, how long the file is, and whether lines follow. `version` is the
 /// digest of the whole file, so a citation names the same file whichever part was read.
@@ -252,7 +472,7 @@ pub async fn execute(
             let value = argument(
                 &args,
                 if search { "query" } else { "path" },
-                if search { 256 } else { 2048 },
+                if search { MAX_SEARCH_QUERY_BYTES } else { 2048 },
             )?
             .to_owned();
             let limit = args
@@ -336,5 +556,87 @@ mod tests {
         assert!(p.get("root").is_none());
         assert_eq!(p["untrustedContent"], true);
         assert_ne!(version(b"first"), version(b"second"));
+    }
+
+    #[test]
+    fn windowed_utf8_reader_matches_read_result_across_chunk_boundaries() {
+        let samples = [
+            "",
+            "\n",
+            "single line without newline",
+            "line 1\nline 2\nline 3\n",
+            "crlf 1\r\ncrlf 2\r\n",
+            "bare\rcr\r\nsecond\r\r\nend\r",
+            "emoji 🦀 café — line 1\n日本語 line 2\nplain line 3\n",
+        ];
+        for sample in samples {
+            let digest = version(sample.as_bytes());
+            for window in [(1, 200), (1, 1), (2, 2), (10, 5)] {
+                let expected = read_result("f.rs", sample, &digest, window);
+                for chunk_size in [1, 2, 3, 7, 64] {
+                    let mut reader = WindowedUtf8Reader::new(
+                        window,
+                        MAX_READ_FILE_BYTES,
+                        MAX_READ_SLICE_BYTES,
+                    );
+                    for chunk in sample.as_bytes().chunks(chunk_size) {
+                        reader.push(chunk).unwrap();
+                    }
+                    let actual = reader.finish("f.rs").unwrap();
+                    assert_eq!(
+                        actual, expected,
+                        "mismatch for sample={sample:?} window={window:?} chunk_size={chunk_size}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn windowed_utf8_reader_enforces_slice_and_file_caps_and_utf8() {
+        // Multi-line slice byte cap stops cleanly on a line boundary.
+        let mut r = WindowedUtf8Reader::new((1, 10), 1024, 10);
+        r.push(b"abcde\nfghij\nklmno\n").unwrap();
+        let res = r.finish("a.rs").unwrap();
+        assert_eq!(res["content"], "abcde");
+        assert_eq!(res["startLine"], 1);
+        assert_eq!(res["endLine"], 1);
+        assert_eq!(res["totalLines"], 3);
+        assert_eq!(res["truncated"], true);
+
+        // Empty line right after exact byte-cap boundary does not overflow.
+        let mut r = WindowedUtf8Reader::new((1, 10), 1024, 10);
+        r.push(b"abcdefghij\n\n").unwrap();
+        let res = r.finish("a.rs").unwrap();
+        assert_eq!(res["content"], "abcdefghij");
+        assert_eq!(res["endLine"], 1);
+        assert_eq!(res["totalLines"], 2);
+        assert_eq!(res["truncated"], true);
+
+        // Single oversized line truncates cleanly at a UTF-8 char boundary and marks truncated.
+        let mut r = WindowedUtf8Reader::new((1, 10), 1024, 5);
+        r.push("a🦀b".as_bytes()).unwrap(); // 'a' (1) + '🦀' (4) = 5 bytes, 'b' overflows
+        let res = r.finish("a.rs").unwrap();
+        assert_eq!(res["content"], "a🦀");
+        assert_eq!(res["endLine"], 1);
+        assert_eq!(res["totalLines"], 1);
+        assert_eq!(res["truncated"], true);
+
+        // Binary NUL byte rejected with actionable message.
+        let mut r = WindowedUtf8Reader::new((1, 10), 1024, 1024);
+        let err = r.push(b"abc\0def").unwrap_err();
+        assert!(matches!(err, AppError::Invalid(m) if m.contains("binary")));
+
+        // Invalid UTF-8 mid-stream and truncated UTF-8 at EOF rejected.
+        let mut r = WindowedUtf8Reader::new((1, 10), 1024, 1024);
+        assert!(matches!(r.push(&[0xff, 0xfe]), Err(AppError::Invalid(m)) if m.contains("UTF-8")));
+        let mut r = WindowedUtf8Reader::new((1, 10), 1024, 1024);
+        r.push(&[0xf0, 0x9f]).unwrap();
+        assert!(matches!(r.finish("a.rs"), Err(AppError::Invalid(m)) if m.contains("UTF-8")));
+
+        // Oversized file > max_file_bytes rejected with actionable message.
+        let mut r = WindowedUtf8Reader::new((1, 10), 8, 1024);
+        let err = r.push(b"123456789").unwrap_err();
+        assert!(matches!(err, AppError::Invalid(m) if m.contains("16 MiB")));
     }
 }
