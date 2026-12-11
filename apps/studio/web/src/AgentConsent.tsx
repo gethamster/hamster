@@ -244,7 +244,7 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject,
     <p>Signed in as {view.userName}.{onSwitchAccount && <> Not you? <button type="button" disabled={busy} onClick={onSwitchAccount} className="underline underline-offset-4">Use another account</button></>}</p>
     {view.client.verified && view.client.publisher && <p>This agent’s name comes from <strong>{view.client.publisher}</strong>. After you connect, you return to <strong>{view.client.redirectHost}</strong>.</p>}
     {!view.client.verified && <p><strong>Unverified agent:</strong> it named itself. Continue only if you started this at <strong>{view.client.redirectHost}</strong>; you return there after connecting.</p>}
-    <p>It acts with your current permissions in each project you select: it can read and update shared work, submit builds, and make decisions. The selected projects’ content goes to the agent’s provider.</p>
+    <p>It acts with your current permissions in each project you select: it can read and update shared work, submit builds, make decisions, and carry what it reads between projects. The selected projects’ content goes to the agent’s provider.</p>
     <p>The connection expires in 30 days; revoke it anytime in <a href="/#settings/agents" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Settings → Agents</a>.</p>
     {!view.projects.length && !!view.createProjectIn?.length && <form onSubmit={createProject} className="grid gap-4" aria-busy={busy}>
       <p>Name a project for this agent to work in. Then connect GitHub and pick its repositories so it can deliver code.</p>
