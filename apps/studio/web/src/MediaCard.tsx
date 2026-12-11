@@ -57,11 +57,10 @@ export function MediaCard({ card, bare = false }: { card: MediaCardModel; bare?:
   }
   const rows = runs.map(run => run[0].kind === "html"
     ? <figure key={run[0].key} className="m-0 flex min-w-0 flex-col gap-1.5">
-      <HtmlFrame src={run[0].src} title={run[0].name} />
-      <figcaption className="flex flex-wrap items-baseline gap-x-2 text-xs text-secondary-foreground wrap-anywhere">
-        {!inLabel.includes(run[0]) && <span dir="auto">{run[0].name}</span>}
-        <a className="underline hover:text-foreground" href={run[0].src} target="_blank" rel="noopener noreferrer">Open in full</a>
-      </figcaption>
+      <HtmlFrame src={run[0].src} title={run[0].name} onExpand={() => setOpen(run[0])} />
+      {!inLabel.includes(run[0]) && <figcaption className="text-xs text-secondary-foreground wrap-anywhere" dir="auto">
+        {run[0].name}
+      </figcaption>}
     </figure>
     : run[0].kind === "video"
     ? <div key={run[0].key} className="grid grid-cols-[minmax(0,43rem)]">
