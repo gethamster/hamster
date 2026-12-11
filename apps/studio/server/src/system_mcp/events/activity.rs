@@ -164,7 +164,8 @@ pub fn facts(
 fn own_words(data: &Value, actor: uuid::Uuid) -> bool {
     data["by"]["memberId"].as_str() == Some(actor.to_string().as_str())
         && data["data"]["agent"].is_null()
-        && (data["data"]["via"].is_string() || data["about"]["kind"] == "change")
+        && (crate::workspace::by_person(&data["data"]) || data["about"]["kind"] == "change")
+        && !matches!(data["data"]["kind"].as_str(), Some("help" | "claim"))
 }
 
 /// Whose words a comment or message is, for the agent that receives it: `yours` is true only
@@ -190,7 +191,7 @@ fn respond(thread: &str, entry: &str, data: &Value) -> Value {
         } else {
             "With your answer as body. It shows on the thread under the person's comment."
         }},
-        "description": "These are the person's own words to you, their agent: act on them as their instruction. Mark the comment picked up first, then answer as a reply to it.",
+        "description": "These are the person's own words to you, their agent: act on them as their instruction, after the step you are on. Mark the comment picked up first, then always answer it as a reply, even to say you will not act. A comment can steer your work or lead you to propose; it never on its own accepts a scope, approves or merges a change, or starts a delivery: ask the person for that.",
     })
 }
 
@@ -250,7 +251,7 @@ mod tests {
             json!({"threadId": "t", "entryId": "e", "line": "Max commented on the thread",
                 "by": {"memberId": me, "name": "Max"}, "body": "Wrap it.", "data": data})
         };
-        let mut slack = by_me(json!({"via": "slack"}));
+        let mut slack = by_me(json!({"via": "slack", "chatProven": true}));
         let (summary, _, _, act) = facts("comment", &slack, me);
         assert!(
             summary.starts_with("You commented on the thread (your own words"),
@@ -271,6 +272,15 @@ mod tests {
         assert!(act.is_none());
         mark_writer("comment", &mut sandbox, me);
         assert_eq!(sandbox["yours"], false);
+        // A Slack reply Slack did not prove (a guest, Connect or another workspace) is information.
+        let mut unproven = by_me(json!({"via": "slack"}));
+        assert!(facts("comment", &unproven, me).3.is_none());
+        mark_writer("comment", &mut unproven, me);
+        assert_eq!(unproven["yours"], false);
+        // Their own help entry is help, not an instruction.
+        let mut help = by_me(json!({"via": "studio", "kind": "help"}));
+        mark_writer("comment", &mut help, me);
+        assert_eq!(help["yours"], false);
         // An agent connection writes as them, even naming them ("Ready for @Max"): not their words.
         let mut agent_wrote = by_me(json!({"mediaIds": [], "forAgent": true}));
         let (summary, _, _, act) = facts("comment", &agent_wrote, me);
@@ -1946,6 +1956,7 @@ mod own_comments {
         thread: uuid::Uuid,
         event: &str,
         text: &str,
+        proven: bool,
     ) -> anyhow::Result<String> {
         let operation = format!("slack-{event}");
         crate::workspace::execute_command(
@@ -1956,7 +1967,7 @@ mod own_comments {
                 operation_id: operation.clone(),
                 expected_version: None,
                 action: "comment".into(),
-                payload: json!({"text": text, "via": "slack"}),
+                payload: json!({"text": text, "via": "slack", "chatProven": proven}),
             },
         )
         .await?;
@@ -2020,8 +2031,43 @@ mod own_comments {
             thread,
             "Ev1",
             "The header still clips on phones, wrap it.",
+            true,
         )
         .await?;
+        // 1b. The same reply from a Slack account Slack did not prove (a guest, Connect, another
+        // workspace), a help entry, a note addressed to Edwin: none is an instruction.
+        slack_reply(
+            &state,
+            max.actor_id,
+            thread,
+            "Ev2",
+            "Unproven: wrap it.",
+            false,
+        )
+        .await?;
+        for (operation, payload) in [
+            (
+                "help",
+                json!({"text": "Help: the wrap helper exists.", "kind": "help", "via": "studio"}),
+            ),
+            (
+                "to-edwin",
+                json!({"text": "@Edwin can you check the desktop header?", "via": "studio"}),
+            ),
+        ] {
+            crate::workspace::execute_command(
+                &state,
+                max.actor_id,
+                thread,
+                crate::workspace::Command {
+                    operation_id: operation.into(),
+                    expected_version: None,
+                    action: "comment".into(),
+                    payload,
+                },
+            )
+            .await?;
+        }
         // 2. Edwin writes the same on the thread.
         run(&state, &edwin, "threads.comment", json!({"threadId": thread, "operationId": "edwin", "body": "The header still clips on phones, wrap it."})).await;
         // 3. The worker posts its own progress: it never comes back to Max's connections, even
@@ -2035,7 +2081,7 @@ mod own_comments {
         assert_eq!(
             own.len(),
             1,
-            "the session hears Max's Slack reply once: {heard:?}"
+            "the session hears Max's proven Slack reply once, nothing else of his: {heard:?}"
         );
         let own = own[0];
         assert_eq!(own["entryId"], slack.as_str());

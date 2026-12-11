@@ -17,7 +17,7 @@ pub(crate) mod scope;
 mod scope_smoke;
 pub(crate) use commands::comment_operation;
 pub use commands::{Command, execute as execute_command};
-pub(crate) use commands::from_connection;
+pub(crate) use commands::{by_person, from_connection};
 mod list;
 #[cfg(test)]
 mod list_smoke;

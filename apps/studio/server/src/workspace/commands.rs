@@ -171,6 +171,7 @@ pub(crate) fn from_connection(action: &str, payload: &mut Value, connection: Uui
     if let Some(fields) = payload.as_object_mut() {
         fields.remove("via");
         fields.remove("forAgent");
+        fields.remove("chatProven");
         fields.insert("connection".into(), json!(connection));
     }
 }
@@ -184,6 +185,7 @@ fn by_hand(mut input: Command) -> Command {
     if let Some(fields) = input.payload.as_object_mut() {
         fields.remove("connection");
         fields.remove("forAgent");
+        fields.remove("chatProven");
         fields.remove("via");
         if input.action == "comment" {
             fields.insert("via".into(), json!(crate::thread_conversation::VIA_STUDIO));
@@ -1089,9 +1091,10 @@ async fn comment(
         .fetch_one(&mut **tx)
         .await?;
     let mut data = comment_data(&media, p);
-    // Only a person's own hand (Studio or a chat reply, `via`) can call their agent: a comment
-    // an agent connection writes ("Ready for @Max") is never the member's instruction.
-    if data["via"].is_string() && (self_mentioned || text.is_some_and(mentions_agent)) {
+    // Only a person's own hand (Studio, or a chat reply whose sender the chat proved) can call
+    // their agent: a comment an agent connection writes ("Ready for @Max") is never the member's
+    // instruction.
+    if by_person(&data) && (self_mentioned || text.is_some_and(mentions_agent)) {
         data["forAgent"] = json!(true);
     }
     if let Some(answered) = reply_to(tx, org, thread, p).await? {
@@ -1114,6 +1117,13 @@ async fn comment(
     )
     .await?;
     conversation::take_part(tx, org, thread, actor, Reason::Commented).await
+}
+
+/// Whether a comment's data says a person wrote it by hand, as the server recorded it when it
+/// was written: Studio's composer, or a chat reply whose sender the chat proved.
+pub(crate) fn by_person(data: &Value) -> bool {
+    data["via"] == crate::thread_conversation::VIA_STUDIO
+        || (data["via"] == "slack" && data["chatProven"] == true)
 }
 
 /// Whether a comment calls the writer's own agent by name: `@agent`.
@@ -1170,6 +1180,10 @@ fn comment_data(media: &[Uuid], p: &Value) -> Value {
         .and_then(|id| Uuid::parse_str(id).ok())
     {
         data["connection"] = json!(connection);
+    }
+    // Set only by Studio's own chat worker after the chat proved who replied (`chat::worker`).
+    if data["via"] == "slack" && p["chatProven"] == true {
+        data["chatProven"] = json!(true);
     }
     // A help entry (`thread_conversation::help`); a plain comment's data is unchanged.
     if p["kind"] == crate::thread_conversation::help::KIND {

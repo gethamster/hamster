@@ -594,6 +594,12 @@ pub(super) async fn attach_slack_media_to_thread(
     media_ids: &[Uuid],
 ) -> AppResult<bool> {
     let operation = format!("slack-{event_id}");
+    let mut payload = json!({"text": text, "mediaIds": media_ids, "via": "slack"});
+    // Slack proves who replied: only a full member of the install's own workspace (no guest,
+    // Connect or deactivated user) can give their own agent an instruction from Slack.
+    if slack_member_proven(state, install, grant).await? {
+        payload["chatProven"] = json!(true);
+    }
     if let Err(error) = crate::workspace::execute_command(
         state,
         grant.actor_id,
@@ -602,7 +608,7 @@ pub(super) async fn attach_slack_media_to_thread(
             operation_id: operation.clone(),
             expected_version: None,
             action: "comment".into(),
-            payload: json!({"text": text, "mediaIds": media_ids, "via": "slack"}),
+            payload,
         },
     )
     .await
@@ -634,6 +640,26 @@ pub(super) async fn attach_slack_media_to_thread(
     // fresh reply below their message instead of editing an older grouped image post above it.
     super::thread_list::clear_last_media_group(&state.pool, install.id, resource).await?;
     Ok(true)
+}
+
+/// Whether the linked Slack user behind `grant` is, by Slack's own account, a full member of
+/// the install's workspace (`slack::proven_member`). Other chat providers prove nothing yet.
+async fn slack_member_proven(state: &AppState, install: &Install, grant: &Grant) -> AppResult<bool> {
+    if install.provider != super::Provider::Slack {
+        return Ok(false);
+    }
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT l.external_user_id,i.workspace_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+         WHERE l.install_id=$1 AND l.connection_id=$2 AND l.revoked_at IS NULL",
+    )
+    .bind(install.id)
+    .bind(grant.id)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(match row {
+        Some((user, team)) => super::slack::proven_member(&install.token, &user, &team).await,
+        None => false,
+    })
 }
 
 enum Stored {

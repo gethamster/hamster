@@ -1003,6 +1003,32 @@ pub(crate) async fn is_bot(token: &str, user: &str) -> AppResult<bool> {
     Ok(response["user"]["is_bot"] == json!(true))
 }
 
+/// Whether Slack itself says `user` is a full member of the install's own workspace `team`
+/// (`users:read`): not a guest (single- or multi-channel), not a person from another
+/// organization (Slack Connect), not deactivated and not a bot. Only such a person's reply can
+/// count as their own instruction to their agent; anything else, or an error, says no.
+pub(crate) async fn proven_member(token: &str, user: &str, team: &str) -> bool {
+    match api::call(token, "users.info", json!({ "user": user })).await {
+        Ok(response) => is_proven_member(&response["user"], team),
+        Err(error) => {
+            tracing::warn!(%error, "slack member check failed; the reply stays information");
+            false
+        }
+    }
+}
+
+pub(crate) fn is_proven_member(user: &Value, team: &str) -> bool {
+    let yes = |field: &str| user[field] == json!(true);
+    !team.is_empty()
+        && user["team_id"].as_str() == Some(team)
+        && !yes("is_restricted")
+        && !yes("is_ultra_restricted")
+        && !yes("is_stranger")
+        && !yes("deleted")
+        && !yes("is_bot")
+        && !yes("is_app_user")
+}
+
 /// Link: the person's display name (`users:read`), or `None` when Slack does not say.
 pub(crate) async fn user_name(token: &str, user: &str) -> AppResult<Option<String>> {
     let response = api::request(token, "users.info", json!({ "user": user })).await?;
@@ -2662,6 +2688,21 @@ pub(crate) fn unescape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_full_member_of_the_install_workspace_is_proven() {
+        use serde_json::json;
+        let member = json!({"team_id": "T1", "is_restricted": false, "is_ultra_restricted": false, "deleted": false, "is_bot": false});
+        assert!(super::is_proven_member(&member, "T1"));
+        assert!(!super::is_proven_member(&member, "T2"), "another workspace");
+        assert!(!super::is_proven_member(&member, ""), "no install workspace known");
+        for flag in ["is_restricted", "is_ultra_restricted", "is_stranger", "deleted", "is_bot", "is_app_user"] {
+            let mut user = member.clone();
+            user[flag] = json!(true);
+            assert!(!super::is_proven_member(&user, "T1"), "{flag}");
+        }
+        assert!(!super::is_proven_member(&json!({}), "T1"), "no answer");
+    }
+
     #[test]
     fn an_image_without_a_caption_still_has_alt_text() {
         let images = [super::super::media::Image {
