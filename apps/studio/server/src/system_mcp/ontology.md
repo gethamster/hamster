@@ -1108,7 +1108,8 @@ hooks that connect a person's own coding agent to this instance, served by this 
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `agent-kit[?client=claude-code\|codex\|cursor\|antigravity\|capy\|grok-bot]` | none | The kit's `version`, `instance` (`name`, `mcpUrl`, `origin`), `bundle` (`url`, `sha256`, `bytes`), `clients`, `minimumClient` and `folder`, and `steps` for the named client (for each client when none is named): `install`, `update`, `uninstall` and `doctor`, each a list of `step`, `detail` and, where a command runs, `run`. |
+| read | `agent-kit[?client=claude-code\|codex\|cursor\|antigravity\|capy\|grok-bot]` | none | The kit's `version`, `instance` (`name`, `mcpUrl`, `origin`), `bundle` (`url`, `sha256`, `bytes`), `clients`, `minimumClient`, `folder`, `supported`, `requirements` (each piece of a connect: `required`, and what is lost `without` it), and `steps` for the named client (for each client when none is named): `install`, `update`, `uninstall` and `doctor`, each a list of `step`, `detail` and, where a command runs, `run`. A client the kit does not support gets `supported` and the plain `mcpUrl` instead of steps. |
+| read | `setup[?client=<client>][&kit=<installed version>\|none][&remote=<url>,<url>]` | none | `kind`: the first line to tell the person, which says whether this connect gives this agent Hamster tools only or also makes this checkout's coding sessions Hamster participants. `steps`: one per piece, in order (`mcp`, `auth`, `kit`, `skill`, `hooks`, `repos`, `git`), each with `required`, `state` (`pass`, `fail`, `unknown` or `skip`), `detail`, `nextAction` and what is lost `without` it; `lines` says the same one line per piece. `checkout`: whether the hooks are `active` or `dormant` in the checkout whose Git `remote`s you passed, why, and `activateWith`, the clone URLs that would switch them on. `nextAction` is the one thing to do next. `client` is the supported client this connection is (from `client`, else the client's own MCP name, else its sign-in), or null with `supported`. Pass `kit` from the kit's own check (`installedVersion`, or `none`), and `remote` from `git remote get-url origin`: the server cannot see the person's machine, so without them those pieces read `unknown` and say how to find out. |
 | update | `agent-kit/declination?key=<key>` | none | Records that this connection opted out of the automatic agent-kit check on `read /`. Other connections of the same member are unaffected. |
 
 When the person asks to set up the Hamster agent kit, or for their coding agent to work with
@@ -1121,8 +1122,12 @@ offered without the person asking, and do not ask again once they agree. Never s
 script flags (`doctor`, `ok: false`, `client_setup.plugin: false`, raw `hooks.py` flags) to
 the person; translate any remaining action into plain English (for example, "Start a new
 Claude Code session to load the plugin and sign in via /mcp."). The kit holds no
-secret: only this instance's public MCP address. The same manifest is served without sign-in
+secret and no instance: its install names the instance with `--url`. The same manifest is served without sign-in
 at `<origin>/agent-kit/manifest.json`, and the `agent-kit` MCP prompt runs these steps.
+
+`read setup` checks this connection's whole setup in one call. Use it to finish setting up a coding agent and to verify it: run the `nextAction` when it is a
+command on this machine, then read it again. Tell the person the `kind` line and the one next
+action in plain words.
 
 Grok Bot desktop coordinates and never codes. With `client=grok-bot` the result also holds
 `skill` (the `hamster-oss-coordinator` skill's `name`, `description`, `sha256` and `text`, which

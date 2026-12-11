@@ -17,7 +17,7 @@ pub use git_connections::{
 use guard::drain_revoked;
 pub use guard::{OperationGuard, operation_guard};
 pub use registration::{
-    CHATGPT_REDIRECT_URI, CLAUDE_REDIRECT_URI, CURSOR_WEB_REDIRECT_URI, Host, host,
+    CHATGPT_REDIRECT_URI, CLAUDE_REDIRECT_URI, CURSOR_WEB_REDIRECT_URI, Host, client_name, host,
 };
 
 use crate::{
