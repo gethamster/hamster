@@ -1406,6 +1406,586 @@ Quartz decision content in Open project.
         "non-Slack single-project MCP grant workspace.context(kind=projects) must return ONLY the granted project"
     );
 
+    // 16. Cross-project snapshot / runtime-limit validation, channel_requests, chief.get,
+    //     channel-type fences, non-Slack MCP regression, and approved_read_sources preservation.
+    Box::pin(exercise_cross_project_snapshots_and_limits(
+        &state,
+        &pool,
+        org,
+        alice,
+        open,
+        restricted_a,
+        restricted_ab,
+        open_thread,
+        _secret_thread,
+        dm_conv,
+        dm_conn,
+        &dm_fenced,
+        &dm_ctx_rev,
+        &priv_fenced,
+        &priv_ctx_rev,
+        &pub_fenced2,
+        &pub_ctx2_rev,
+        ext_conn,
+        &with_rev(&ext_ctx),
+        ext_unmapped_conn,
+        &with_rev(&ext_unmapped_ctx),
+        dm_ctx_rev.policy_revision,
+    ))
+    .await?;
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments, unsafe_code)]
+async fn exercise_cross_project_snapshots_and_limits(
+    state: &AppState,
+    pool: &PgPool,
+    org: Uuid,
+    alice: Uuid,
+    open: Uuid,
+    restricted_a: Uuid,
+    restricted_ab: Uuid,
+    open_thread: Uuid,
+    secret_thread: Uuid,
+    dm_conv: Uuid,
+    dm_conn: Uuid,
+    dm_fenced: &AppState,
+    dm_ctx_rev: &ExecutionContext,
+    priv_fenced: &AppState,
+    priv_ctx_rev: &ExecutionContext,
+    pub_fenced2: &AppState,
+    pub_ctx2_rev: &ExecutionContext,
+    ext_conn: Uuid,
+    ext_ctx_rev: &ExecutionContext,
+    ext_unmapped_conn: Uuid,
+    ext_unmapped_ctx_rev: &ExecutionContext,
+    policy_revision: i64,
+) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let dm_session = "wrun_cross_project_dm_smoke";
+    let dm_question = json!({
+        "requestId": "dm-q-1",
+        "kind": "question",
+        "prompt": "Should we proceed with Quartz?",
+        "action": {
+            "kind": "tool-call",
+            "toolName": "ask_question",
+            "callId": "dm-q-1",
+            "input": {"sourceId": open_thread}
+        },
+        "allowFreeform": true
+    });
+    let dm_req_event = json!({
+        "type": "input.requested",
+        "meta": {"at": "2026-12-01T00:00:00Z", "id": "dm-q-event-1"},
+        "data": {"requests": [dm_question.clone()]}
+    });
+    let dm_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let dm_harness_origin = format!("http://{}", dm_listener.local_addr()?);
+    let prior_harness_url = studio_core::env::var("STUDIO_HARNESS_URL").ok();
+    let prior_harness_secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_URL", &dm_harness_origin);
+        std::env::set_var(
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            "projects-smoke-harness-service-secret-32b",
+        );
+    }
+    let dm_peer = axum::Router::new().route(
+        "/eve/v1/session/{id}/stream",
+        axum::routing::get({
+            let body = format!("{dm_req_event}\n");
+            move || {
+                let body = body.clone();
+                async move { body }
+            }
+        }),
+    );
+    let dm_serving = tokio::spawn(async move { axum::serve(dm_listener, dm_peer).await.unwrap() });
+    sqlx::query(
+        "UPDATE agent_conversations \
+         SET creation_operation = 'mcp-invocation-slack-dm-alice', \
+             harness_session_id = $2, runtime_url = $3, application_revision = 'smoke-rev', \
+             execution_tenant = 'projects-smoke', execution_project = 'chief' \
+         WHERE id = $1",
+    )
+    .bind(dm_conv)
+    .bind(dm_session)
+    .bind(&dm_harness_origin)
+    .execute(pool)
+    .await?;
+    let dm_conv_ver: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id = $1")
+        .bind(dm_conv)
+        .fetch_one(pool)
+        .await?;
+    let dm_proof = json!({
+        "authority": "emitting-step",
+        "scope": {"organizationId": org, "conversationId": dm_conv, "sessionId": dm_session},
+        "eventId": "dm-q-event-1",
+        "inputRequestIds": ["dm-q-1"],
+        "respondentId": alice,
+        "targetId": dm_conv,
+        "targetVersion": dm_conv_ver,
+        "policyRevision": dm_ctx_rev.policy_revision,
+        "audience": [alice]
+    });
+    sqlx::query(
+        "INSERT INTO intelligence_events(id,org_id,resource_id,producer,operation_id,direction,kind,payload_hash,payload,state,context) \
+         VALUES($1,$2,$3,'system-agent:committed-runtime','dm-q-event-1','observe','input.requested','fixture','{}','complete',$4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(org)
+    .bind(dm_conv)
+    .bind(&dm_proof)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision) \
+         VALUES($1,$2,$3,1,$4,$5) ON CONFLICT DO NOTHING",
+    )
+    .bind(org)
+    .bind(dm_conv)
+    .bind(open_thread)
+    .bind(alice)
+    .bind(dm_ctx_rev.policy_revision)
+    .execute(pool)
+    .await?;
+
+    // 16a. Verified Slack DM cross-project turn succeeds under within_project(org, restricted_a, dm_conn)
+    //      with BOTH ctx.external_grant_id = Some(dm_conn) AND None (simulating browser_context).
+    let dm_conversation =
+        crate::integrations::conversations::load(dm_fenced, alice, dm_conv, "read").await?;
+    let dm_limit_req = json!({
+        "requestId": format!("{dm_session}:limit:input:100"),
+        "kind": "session-limit",
+        "prompt": "Continue?",
+        "action": {
+            "kind": "tool-call",
+            "toolName": "session_limit_continuation",
+            "callId": format!("{dm_session}:limit:input:100"),
+            "input": {"kind": "input", "limit": 99, "usedTokens": 100}
+        },
+        "display": "confirmation",
+        "allowFreeform": false,
+        "options": [
+            {"description": "Grant a fresh token budget", "id": "continue", "label": "Approve", "style": "primary"},
+            {"description": "Stop now", "id": "stop", "label": "Stop", "style": "danger"}
+        ]
+    });
+    let mut dm_ctx_no_grant = dm_ctx_rev.clone();
+    dm_ctx_no_grant.external_grant_id = None;
+    for ctx_case in [dm_ctx_rev, &dm_ctx_no_grant] {
+        let mut tx = pool.begin().await?;
+        let snap = super::presentation::capture_source_snapshot(
+            dm_fenced,
+            &mut tx,
+            ctx_case,
+            &json!({"sourceId": open_thread}),
+        )
+        .await?;
+        assert!(
+            snap.as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["sourceId"] == open_thread.to_string()),
+            "snapshot must include cross-project open_thread"
+        );
+        assert!(
+            super::presentation::snapshot_valid(dm_fenced, &mut tx, ctx_case, &snap).await?,
+            "snapshot_valid must succeed for verified Slack DM cross-project citation"
+        );
+        assert!(
+            super::presentation::snapshot_readable(dm_fenced, &mut tx, ctx_case, &snap).await?,
+            "snapshot_readable must succeed for verified Slack DM cross-project citation"
+        );
+        tx.commit().await?;
+    }
+    // runtime_limits::capture & valid (eligible requires ctx.external_grant_id.is_none(), as browser_context sets it)
+    {
+        let mut tx = pool.begin().await?;
+        let _captured = super::presentation::runtime_limits::capture(
+            dm_fenced,
+            &mut tx,
+            &dm_ctx_no_grant,
+            &dm_conversation,
+            &dm_limit_req,
+        )
+        .await?;
+        let open_snap = json!([{"sourceId": open_thread, "sourceVersion": 1}]);
+        assert!(
+            super::presentation::runtime_limits::valid(
+                dm_fenced,
+                &mut tx,
+                &dm_ctx_no_grant,
+                &dm_conversation,
+                &dm_limit_req,
+                &open_snap,
+            )
+            .await?,
+            "runtime_limits::valid must allow verified Slack DM cross-project citation"
+        );
+        tx.commit().await?;
+    }
+    let dm_requests = super::presentation::channel_requests(dm_fenced, alice, dm_conv).await?;
+    assert_eq!(dm_requests.len(), 1);
+    assert_eq!(dm_requests[0]["requestId"], "dm-q-1");
+    let dm_grant = crate::agent_access::conversation_grant(state, dm_conn, org, dm_conv).await?;
+    let chief_get = crate::integrations::external_agents::execute(
+        dm_fenced,
+        &dm_grant,
+        "chief.get",
+        &json!({"invocationId": dm_conv}),
+    )
+    .await?;
+    assert_eq!(chief_get["invocationId"], dm_conv.to_string());
+    dm_serving.abort();
+    unsafe {
+        match prior_harness_url {
+            Some(v) => std::env::set_var("STUDIO_HARNESS_URL", v),
+            None => std::env::remove_var("STUDIO_HARNESS_URL"),
+        }
+        match prior_harness_secret {
+            Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
+            None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+        }
+    }
+
+    // 16b. Verified Slack private channel, public fallback channel (including private resource
+    //      defense-in-depth inside Open), and Slack Connect external channel.
+    let private_in_open = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id,private) \
+         VALUES($1,$2,$3,$3,'thread',$4,true)",
+    )
+    .bind(private_in_open)
+    .bind(org)
+    .bind(open)
+    .bind(alice)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Private in Open','Restricted')",
+    )
+    .bind(private_in_open)
+    .execute(pool)
+    .await?;
+
+    // Private channel (audience {Alice, Bob}, home = RestrictedAB): allows open_thread, refuses secret_thread.
+    let mut priv_ctx_no_grant = priv_ctx_rev.clone();
+    priv_ctx_no_grant.external_grant_id = None;
+    {
+        let mut tx = pool.begin().await?;
+        let open_snap = json!([{"sourceId": open_thread, "sourceVersion": 1}]);
+        let secret_snap = json!([{"sourceId": secret_thread, "sourceVersion": 1}]);
+        assert!(
+            super::presentation::snapshot_valid(
+                priv_fenced,
+                &mut tx,
+                &priv_ctx_no_grant,
+                &open_snap,
+            )
+            .await?
+        );
+        assert!(
+            super::presentation::snapshot_readable(
+                priv_fenced,
+                &mut tx,
+                &priv_ctx_no_grant,
+                &open_snap,
+            )
+            .await?
+        );
+        assert!(
+            !super::presentation::snapshot_valid(
+                priv_fenced,
+                &mut tx,
+                &priv_ctx_no_grant,
+                &secret_snap,
+            )
+            .await?
+        );
+        assert!(
+            !super::presentation::snapshot_readable(
+                priv_fenced,
+                &mut tx,
+                &priv_ctx_no_grant,
+                &secret_snap,
+            )
+            .await?
+        );
+        tx.commit().await?;
+    }
+
+    // Public fallback channel (fallback = true, home = RestrictedAB): allows open_thread,
+    // refuses private_in_open (not readable by all active org members).
+    let mut pub_ctx2_no_grant = pub_ctx2_rev.clone();
+    pub_ctx2_no_grant.external_grant_id = None;
+    {
+        let mut tx = pool.begin().await?;
+        let open_snap = json!([{"sourceId": open_thread, "sourceVersion": 1}]);
+        let priv_in_open_snap = json!([{"sourceId": private_in_open, "sourceVersion": 1}]);
+        assert!(
+            super::presentation::snapshot_valid(
+                pub_fenced2,
+                &mut tx,
+                &pub_ctx2_no_grant,
+                &open_snap,
+            )
+            .await?,
+            "fallback channel allows org-wide readable resource in Open"
+        );
+        assert!(
+            !super::presentation::snapshot_valid(
+                pub_fenced2,
+                &mut tx,
+                &pub_ctx2_no_grant,
+                &priv_in_open_snap,
+            )
+            .await?,
+            "fallback channel must refuse private resource inside Open"
+        );
+        assert!(
+            !super::presentation::snapshot_readable(
+                pub_fenced2,
+                &mut tx,
+                &pub_ctx2_no_grant,
+                &priv_in_open_snap,
+            )
+            .await?
+        );
+        tx.commit().await?;
+    }
+
+    // Slack Connect external channel: mapped to Open allows open_thread; unmapped refuses open_thread.
+    // (Section 15e remapped `open` to `C_EXT_OPEN`; restore `C_EXT_MAPPED` for `ext_conv` here.)
+    sqlx::query(
+        "UPDATE slack_thread_list_project_channels SET channel_id = 'C_EXT_MAPPED' \
+         WHERE project_id = $1",
+    )
+    .bind(open)
+    .execute(pool)
+    .await?;
+    let ext_fenced = AppState {
+        authz: Arc::new(state.authz.within_project(org, restricted_ab, ext_conn)),
+        ..state.clone()
+    };
+    let mut ext_ctx_no_grant = ext_ctx_rev.clone();
+    ext_ctx_no_grant.external_grant_id = None;
+    let ext_unmapped_fenced = AppState {
+        authz: Arc::new(
+            state
+                .authz
+                .within_project(org, restricted_ab, ext_unmapped_conn),
+        ),
+        ..state.clone()
+    };
+    let mut ext_unmapped_no_grant = ext_unmapped_ctx_rev.clone();
+    ext_unmapped_no_grant.external_grant_id = None;
+    {
+        let mut tx = pool.begin().await?;
+        let open_snap = json!([{"sourceId": open_thread, "sourceVersion": 1}]);
+        assert!(
+            super::presentation::snapshot_valid(
+                &ext_fenced,
+                &mut tx,
+                &ext_ctx_no_grant,
+                &open_snap,
+            )
+            .await?,
+            "external channel mapped to Open must allow open_thread"
+        );
+        assert!(
+            !super::presentation::snapshot_valid(
+                &ext_unmapped_fenced,
+                &mut tx,
+                &ext_unmapped_no_grant,
+                &open_snap,
+            )
+            .await?,
+            "unmapped external channel must refuse non-home open_thread"
+        );
+        tx.commit().await?;
+    }
+
+    // 16c. Non-Slack single-project MCP grant adversarial regression:
+    //      same `open_thread` citation under within_project(org, restricted_a, mcp_ra_conn)
+    //      with ctx.external_grant_id = None MUST return Forbidden / false everywhere.
+    let mcp_ra_conv =
+        insert_conversation(pool, org, restricted_a, alice, "mcp-ra-adversarial").await?;
+    let mcp_ra_conn = insert_connection(pool, org, restricted_a, alice, "claude-code").await?;
+    let mcp_ra_session = "wrun_mcp_ra_adversarial";
+    sqlx::query(
+        "UPDATE agent_conversations \
+         SET harness_session_id = $2, runtime_url = $3, application_revision = 'smoke-rev', \
+             execution_tenant = 'projects-smoke', execution_project = 'chief' \
+         WHERE id = $1",
+    )
+    .bind(mcp_ra_conv)
+    .bind(mcp_ra_session)
+    .bind(&dm_harness_origin)
+    .execute(pool)
+    .await?;
+    let mut mcp_ra_ctx = make_ctx(
+        org,
+        alice,
+        restricted_a,
+        mcp_ra_conv,
+        vec![alice],
+        None, // simulates browser_context!
+    );
+    mcp_ra_ctx.policy_revision = policy_revision;
+    mcp_ra_ctx.external_grant_id = None;
+    let mcp_ra_fenced = AppState {
+        authz: Arc::new(state.authz.within_project(org, restricted_a, mcp_ra_conn)),
+        ..state.clone()
+    };
+    let mcp_ra_conversation =
+        crate::integrations::conversations::load(&mcp_ra_fenced, alice, mcp_ra_conv, "read")
+            .await?;
+    sqlx::query(
+        "INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision) \
+         VALUES($1,$2,$3,1,$4,$5)",
+    )
+    .bind(org)
+    .bind(mcp_ra_conv)
+    .bind(open_thread)
+    .bind(alice)
+    .bind(mcp_ra_ctx.policy_revision)
+    .execute(pool)
+    .await?;
+    let mcp_ra_limit_req = json!({
+        "requestId": format!("{mcp_ra_session}:limit:input:100"),
+        "kind": "session-limit",
+        "prompt": "Continue?",
+        "action": {
+            "kind": "tool-call",
+            "toolName": "session_limit_continuation",
+            "callId": format!("{mcp_ra_session}:limit:input:100"),
+            "input": {"kind": "input", "limit": 99, "usedTokens": 100}
+        },
+        "display": "confirmation",
+        "allowFreeform": false,
+        "options": [
+            {"description": "Grant a fresh token budget", "id": "continue", "label": "Approve", "style": "primary"},
+            {"description": "Stop now", "id": "stop", "label": "Stop", "style": "danger"}
+        ]
+    });
+    assert!(
+        matches!(
+            sources::revalidate(&mcp_ra_fenced, &mcp_ra_ctx).await,
+            Err(AppError::Forbidden)
+        ),
+        "non-Slack MCP grant with ctx.external_grant_id=None must refuse cross-project sources::revalidate"
+    );
+    {
+        let mut tx = pool.begin().await?;
+        let open_snap = json!([{"sourceId": open_thread, "sourceVersion": 1}]);
+        assert!(matches!(
+            super::presentation::capture_source_snapshot(
+                &mcp_ra_fenced,
+                &mut tx,
+                &mcp_ra_ctx,
+                &json!({"sourceId": open_thread}),
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ));
+        assert!(
+            !super::presentation::snapshot_valid(&mcp_ra_fenced, &mut tx, &mcp_ra_ctx, &open_snap)
+                .await?
+        );
+        assert!(
+            !super::presentation::snapshot_readable(
+                &mcp_ra_fenced,
+                &mut tx,
+                &mcp_ra_ctx,
+                &open_snap,
+            )
+            .await?
+        );
+        assert!(matches!(
+            super::presentation::runtime_limits::capture(
+                &mcp_ra_fenced,
+                &mut tx,
+                &mcp_ra_ctx,
+                &mcp_ra_conversation,
+                &mcp_ra_limit_req,
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ));
+        assert!(
+            !super::presentation::runtime_limits::valid(
+                &mcp_ra_fenced,
+                &mut tx,
+                &mcp_ra_ctx,
+                &mcp_ra_conversation,
+                &mcp_ra_limit_req,
+                &open_snap,
+            )
+            .await?
+        );
+        tx.commit().await?;
+    }
+
+    // 16d. `approved_read_sources` preservation: wrapping dm_fenced.authz with
+    //      `within_approved_read_sources` refuses unapproved cross-project resources while
+    //      allowing approved ones.
+    let unapproved_open_thread = insert_thread(
+        pool,
+        org,
+        open,
+        alice,
+        "Unapproved Open thread",
+        "Not in approved_read_sources",
+    )
+    .await?;
+    let dm_approved_fenced = AppState {
+        authz: Arc::new(
+            dm_fenced
+                .authz
+                .within_resource(org, dm_conv)
+                .within_approved_read_sources(org, vec![(open_thread, 1)])?,
+        ),
+        ..dm_fenced.clone()
+    };
+    {
+        let mut tx = pool.begin().await?;
+        let approved_snap = json!([{"sourceId": open_thread, "sourceVersion": 1}]);
+        let unapproved_snap = json!([{"sourceId": unapproved_open_thread, "sourceVersion": 1}]);
+        assert!(
+            super::presentation::snapshot_valid(
+                &dm_approved_fenced,
+                &mut tx,
+                &dm_ctx_no_grant,
+                &approved_snap,
+            )
+            .await?,
+            "approved cross-project resource must pass within_approved_read_sources"
+        );
+        assert!(
+            !super::presentation::snapshot_valid(
+                &dm_approved_fenced,
+                &mut tx,
+                &dm_ctx_no_grant,
+                &unapproved_snap,
+            )
+            .await?,
+            "unapproved cross-project resource must be refused by within_approved_read_sources"
+        );
+        assert!(
+            !super::presentation::snapshot_readable(
+                &dm_approved_fenced,
+                &mut tx,
+                &dm_ctx_no_grant,
+                &unapproved_snap,
+            )
+            .await?
+        );
+        tx.commit().await?;
+    }
+
     Ok(())
 }
 

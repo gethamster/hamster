@@ -2468,18 +2468,28 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         return Ok(true);
     }
     let link_row = answer_link(state, ask.install, link).await?;
+    let mut refused_connection = None;
+    let mut refused_org_id = None;
+    let mut refused_project_id = None;
+    let mut refused_actor_id = None;
     let read = match link_row {
         Some((connection, org_id)) => {
+            refused_connection = Some(connection);
+            refused_org_id = Some(org_id);
             match agent_access::conversation_grant(state, connection, org_id, invocation).await {
-                Ok(grant) => run(
-                    state,
-                    &grant,
-                    "chief.get",
-                    json!({"invocationId": invocation}),
-                )
-                .await
-                .map(|result| (grant, result))
-                .map_err(|error| ("chief.get", error)),
+                Ok(grant) => {
+                    refused_project_id = Some(grant.project_id);
+                    refused_actor_id = Some(grant.actor_id);
+                    run(
+                        state,
+                        &grant,
+                        "chief.get",
+                        json!({"invocationId": invocation}),
+                    )
+                    .await
+                    .map(|result| (grant, result))
+                    .map_err(|error| ("chief.get", error))
+                }
                 Err(error) => Err(("conversation_grant", error)),
             }
         }
@@ -2494,8 +2504,19 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             // An unavailable conversation or lost permission is not proof that the member
             // unlinked. Re-read the link too: it may have ended while Chief was being read.
             let ended = answer_link(state, ask.install, link).await?.is_none();
-            tracing::warn!(?error, stage, install=%ask.install, invocation=%invocation, link=%link,
-                link_ended=ended, "chat ask read refused");
+            tracing::warn!(
+                ?error,
+                stage,
+                install = %ask.install,
+                invocation = %invocation,
+                link = %link,
+                connection = ?refused_connection,
+                org_id = ?refused_org_id,
+                project_id = ?refused_project_id,
+                actor_id = ?refused_actor_id,
+                link_ended = ended,
+                "chat ask read refused"
+            );
             let text = if ended {
                 "I can no longer read this ask because your link to Hamster ended. Send me a direct message to link again."
             } else {
