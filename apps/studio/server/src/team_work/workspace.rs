@@ -755,11 +755,16 @@ pub(crate) async fn touch_conversation<'e>(
 }
 
 /// A verified workspace callback is activity for idle accounting.
+/// Throttled to once per 30 seconds so parallel Chief callbacks do not contend on one row lock.
 pub(crate) async fn touch(state: &AppState, project: Uuid) -> AppResult<()> {
-    sqlx::query("UPDATE team_workspaces SET last_activity_at=now() WHERE project_id=$1 AND phase IN ('active','idle')")
-        .bind(project)
-        .execute(&state.pool)
-        .await?;
+    sqlx::query(
+        "UPDATE team_workspaces SET last_activity_at=now() \
+         WHERE project_id=$1 AND phase IN ('active','idle') \
+         AND (last_activity_at IS NULL OR last_activity_at < now() - interval '30 seconds')",
+    )
+    .bind(project)
+    .execute(&state.pool)
+    .await?;
     Ok(())
 }
 

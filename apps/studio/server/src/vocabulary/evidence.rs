@@ -197,15 +197,22 @@ pub async fn record_tx(
 
 /// Expires unprocessed evidence past retention, clearing its excerpt.
 pub async fn expire(state: &AppState) -> AppResult<u64> {
-    let rows = sqlx::query("UPDATE vocabulary_evidence SET state='expired',excerpt=NULL WHERE state IN ('pending','held') AND expires_at<=now() RETURNING project_id")
-        .fetch_all(&state.pool).await?;
-    for row in &rows {
-        sqlx::query("UPDATE vocabulary_settings SET expired=expired+1 WHERE project_id=$1")
-            .bind(row.get::<Uuid, _>("project_id"))
-            .execute(&state.pool)
-            .await?;
-    }
-    Ok(rows.len() as u64)
+    let count: i64 = sqlx::query_scalar(
+        "WITH expired AS ( \
+             UPDATE vocabulary_evidence SET state='expired', excerpt=NULL \
+             WHERE state IN ('pending','held') AND expires_at<=now() \
+             RETURNING project_id \
+         ), counts AS ( \
+             SELECT project_id, count(*) AS n FROM expired GROUP BY project_id \
+         ), updated AS ( \
+             UPDATE vocabulary_settings s SET expired=s.expired+c.n \
+             FROM counts c WHERE s.project_id=c.project_id \
+         ) \
+         SELECT COALESCE(sum(n), 0)::bigint FROM counts",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(count.max(0) as u64)
 }
 
 /// Shared material changed (new code or docs): names held for corroboration get another look.

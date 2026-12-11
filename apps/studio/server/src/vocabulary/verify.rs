@@ -16,7 +16,9 @@ use crate::knowledge_files::graph::tokens;
 use crate::knowledge_files::okf::{MAX_RELATIONS, Origin, Relation, RelationKind, TermSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use system_product_inventory::{Anchor, Inventory, Resolution};
 use uuid::Uuid;
 
@@ -52,7 +54,7 @@ pub struct RunContext {
     pub project: Uuid,
     pub evidence: Vec<Evidence>,
     pub terms: BTreeMap<Uuid, Current>,
-    pub inventories: Vec<Inventory>,
+    pub inventories: Vec<Arc<Inventory>>,
     /// Anchors the snapshot offered, in written form.
     pub candidates: BTreeSet<String>,
     pub suppressions: Vec<Suppression>,
@@ -462,6 +464,12 @@ pub fn phrase_in(text: &str, name: &str) -> bool {
     hay.windows(needle.len()).any(|w| w == needle.as_slice())
 }
 
+/// Same as [`phrase_in`], against pre-tokenized text to avoid repeated tokenization in loops.
+pub fn phrase_in_tokens(hay: &[String], name: &str) -> bool {
+    let needle = tokens(name);
+    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle.as_slice())
+}
+
 fn same_name(a: &str, b: &str) -> bool {
     !tokens(a).is_empty() && tokens(a) == tokens(b)
 }
@@ -502,6 +510,8 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
     let mut touched = BTreeSet::new();
     // Seed terms this batch folds into the project's own term (see MergeTerms).
     let mut folded = BTreeSet::new();
+    // Lazily pre-tokenized corroborating texts for `check_names` (each with `trusted_text`).
+    let corroborating_tokens: OnceCell<Vec<Vec<String>>> = OnceCell::new();
     for (i, op) in proposal.operations.iter().enumerate() {
         let at = format!("operations[{i}]");
         let cite = |ids: &[Uuid], required: bool, refusals: &mut Vec<Refusal>| -> Vec<&Evidence> {
@@ -545,7 +555,15 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
                         break 'op;
                     }
                     let names = term.names();
-                    match check_names(ctx, &at, &names, &cited, &resolving, None) {
+                    match check_names(
+                        ctx,
+                        &at,
+                        &names,
+                        &cited,
+                        &resolving,
+                        None,
+                        &corroborating_tokens,
+                    ) {
                         Ok(Some(held)) => {
                             verified.held.push(held);
                             break 'op;
@@ -616,7 +634,15 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
                                 && !current.avoid.iter().any(|a| same_name(&a.name, n))
                         })
                         .collect();
-                    match check_names(ctx, &at, &fresh, &cited, &resolving, Some(*target)) {
+                    match check_names(
+                        ctx,
+                        &at,
+                        &fresh,
+                        &cited,
+                        &resolving,
+                        Some(*target),
+                        &corroborating_tokens,
+                    ) {
                         Ok(Some(held)) => {
                             verified.held.push(held);
                             break 'op;
@@ -1170,6 +1196,7 @@ fn check_names(
     cited: &[&Evidence],
     resolving: &BTreeSet<String>,
     target: Option<Uuid>,
+    corroborating_tokens: &OnceCell<Vec<Vec<String>>>,
 ) -> Result<Option<Held>, Vec<Refusal>> {
     let mut refusals = Vec::new();
     let mut held = None;
@@ -1218,12 +1245,17 @@ fn check_names(
             });
             continue;
         }
-        let confirmed = in_code
-            || in_shared
-            || ctx
-                .corroborating
+        let confirmed = in_code || in_shared || {
+            let tokenized = corroborating_tokens.get_or_init(|| {
+                ctx.corroborating
+                    .iter()
+                    .map(|text| tokens(&support::trusted_text(text)))
+                    .collect()
+            });
+            tokenized
                 .iter()
-                .any(|text| phrase_in(&support::trusted_text(text), name));
+                .any(|hay| phrase_in_tokens(hay, name))
+        };
         if !confirmed && held.is_none() {
             held = Some(Held {
                 name: name.to_owned(),
@@ -1400,7 +1432,7 @@ mod tests {
             project: Uuid::new_v4(),
             evidence,
             terms: terms.into_iter().map(|t| (t.id, t)).collect(),
-            inventories: vec![inventory],
+            inventories: vec![Arc::new(inventory)],
             candidates,
             ..RunContext::default()
         }

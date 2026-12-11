@@ -13,13 +13,97 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::io::Read;
-use system_product_inventory::{self as inventory, Anchor, Inventory, MemoryTree, Resolution};
+use std::ops::Deref;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
+use system_product_inventory::{
+    self as inventory, Anchor, CandidateIndex, Inventory, MemoryTree, Resolution,
+};
 use uuid::Uuid;
 
 /// The largest compressed repository archive Studio downloads for an inventory.
 const MAX_ARCHIVE: usize = 64 * 1024 * 1024;
 /// The most bytes read out of one archive or local checkout.
 const MAX_TREE: usize = 256 * 1024 * 1024;
+/// Bounded in-memory cache of parsed inventories and their candidate indexes.
+/// Keeps peak RSS well bounded on a 2 GiB pod while serving hot dreaming and anchor reads.
+const CACHE_CAPACITY: usize = 6;
+/// Cooperative pacing during background repository scans so a large scan never exhausts
+/// CFS CPU quota on a 500m-CPU Studio pod.
+const SCAN_PAUSE_EVERY: usize = 32;
+const SCAN_PAUSE: Duration = Duration::from_millis(2);
+
+/// A digest-verified inventory paired with its prebuilt inverted candidate index.
+pub struct CachedInventory {
+    pub inventory: Arc<Inventory>,
+    pub index: CandidateIndex,
+}
+
+impl Deref for CachedInventory {
+    type Target = Inventory;
+    fn deref(&self) -> &Self::Target {
+        &self.inventory
+    }
+}
+
+pub trait AsInventory {
+    fn as_inventory(&self) -> &Inventory;
+}
+
+impl AsInventory for Inventory {
+    fn as_inventory(&self) -> &Inventory {
+        self
+    }
+}
+
+impl AsInventory for CachedInventory {
+    fn as_inventory(&self) -> &Inventory {
+        &self.inventory
+    }
+}
+
+impl AsInventory for Arc<CachedInventory> {
+    fn as_inventory(&self) -> &Inventory {
+        &self.inventory
+    }
+}
+
+type CacheKey = (Uuid, String, String);
+type CacheEntries = Vec<(CacheKey, Arc<CachedInventory>)>;
+
+fn cache() -> &'static Mutex<CacheEntries> {
+    static CACHE: OnceLock<Mutex<CacheEntries>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::with_capacity(CACHE_CAPACITY)))
+}
+
+fn cache_get(project: Uuid, repo: &str, sha256: &str) -> Option<Arc<CachedInventory>> {
+    let mut entries = cache().lock().unwrap_or_else(PoisonError::into_inner);
+    let pos = entries
+        .iter()
+        .position(|((p, r, s), _)| *p == project && r == repo && s == sha256)?;
+    let entry = entries.remove(pos);
+    let value = Arc::clone(&entry.1);
+    entries.push(entry);
+    Some(value)
+}
+
+fn cache_put(project: Uuid, repo: String, sha256: String, value: Arc<CachedInventory>) {
+    let mut entries = cache().lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(pos) = entries
+        .iter()
+        .position(|((p, r, s), _)| *p == project && r == &repo && s == &sha256)
+    {
+        entries.remove(pos);
+    } else if entries.len() >= CACHE_CAPACITY {
+        entries.remove(0);
+    }
+    entries.push(((project, repo, sha256), value));
+}
+
+fn scan_gate() -> &'static tokio::sync::Semaphore {
+    static GATE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::Semaphore::new(1))
+}
 
 /// An operator-approved local checkout scanned for one project: the local
 /// equivalent of a GitHub repository, configured outside the source tree.
@@ -235,6 +319,8 @@ pub struct Scanned {
     pub changed: bool,
     pub anchors: usize,
     pub incomplete: Vec<String>,
+    /// The freshly scanned inventory when `changed` is true, avoiding a redundant reload.
+    pub inventory: Option<Arc<CachedInventory>>,
 }
 
 fn key(project: Uuid, repo: &str, commit: &str) -> String {
@@ -272,6 +358,7 @@ async fn known(
         changed: false,
         anchors: usize::try_from(anchors).unwrap_or_default(),
         incomplete,
+        inventory: None,
     }))
 }
 
@@ -331,6 +418,10 @@ fn isolate_repo_error<T>(
 
 /// Checks every source of the project and scans commits not seen before.
 pub async fn scan_project(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Scanned>> {
+    let _permit = scan_gate()
+        .acquire()
+        .await
+        .map_err(|e| AppError::Internal(anyhow::Error::from(e)))?;
     let storage = Storage::configured()?;
     let mut results = Vec::new();
     for source in sources(state, org, project).await? {
@@ -418,32 +509,50 @@ pub async fn scan_project(state: &AppState, org: Uuid, project: Uuid) -> AppResu
             continue;
         }
         let (repo, at) = (source.repo.clone(), commit.clone());
-        let scanned = tokio::task::spawn_blocking(move || {
-            inventory::scan(&repo, &at, &tree, &inventory::default_scanners())
+        let (scanned, index, bytes) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let scanned = inventory::scan_paced(
+                &repo,
+                &at,
+                &tree,
+                &inventory::default_scanners(),
+                SCAN_PAUSE_EVERY,
+                SCAN_PAUSE,
+            );
+            let bytes = serde_json::to_vec(&scanned)?;
+            let index = scanned.candidate_index();
+            Ok((scanned, index, bytes))
         })
         .await
-        .map_err(anyhow::Error::from)?;
-        let bytes = serde_json::to_vec(&scanned).map_err(anyhow::Error::from)?;
+        .map_err(anyhow::Error::from)??;
         let object = storage
             .put(&key(project, &source.repo, &commit), bytes)
             .await?;
+        let sha256 = object.sha256().to_owned();
+        let anchor_count = scanned.anchors.len();
+        let incomplete = scanned.incomplete.clone();
         sqlx::query("INSERT INTO vocabulary_inventories(project_id,repo,commit_id,object_ref,sha256,anchors,incomplete) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING")
             .bind(project)
             .bind(&source.repo)
             .bind(&commit)
             .bind(serde_json::to_value(&object).map_err(anyhow::Error::from)?)
-            .bind(object.sha256())
-            .bind(scanned.anchors.len() as i64)
-            .bind(&scanned.incomplete)
+            .bind(&sha256)
+            .bind(anchor_count as i64)
+            .bind(&incomplete)
             .execute(&state.pool)
             .await?;
-        tracing::info!(%project, repo = %source.repo, %commit, anchors = scanned.anchors.len(), "vocabulary inventory scanned");
+        let cached = Arc::new(CachedInventory {
+            inventory: Arc::new(scanned),
+            index,
+        });
+        cache_put(project, source.repo.clone(), sha256, Arc::clone(&cached));
+        tracing::info!(%project, repo = %source.repo, %commit, anchors = anchor_count, "vocabulary inventory scanned");
         results.push(Scanned {
             repo: source.repo,
             commit,
             changed: true,
-            anchors: scanned.anchors.len(),
-            incomplete: scanned.incomplete,
+            anchors: anchor_count,
+            incomplete,
+            inventory: Some(cached),
         });
     }
     Ok(results)
@@ -467,10 +576,24 @@ pub async fn watched_projects(state: &AppState) -> AppResult<Vec<(Uuid, Uuid)>> 
     Ok(projects)
 }
 
-/// The newest inventory of each repository, read back digest-verified.
-pub async fn latest(state: &AppState, project: Uuid) -> AppResult<Vec<Inventory>> {
+async fn decode_cached(bytes: Vec<u8>) -> AppResult<Arc<CachedInventory>> {
+    tokio::task::spawn_blocking(move || -> anyhow::Result<Arc<CachedInventory>> {
+        let inventory: Inventory = serde_json::from_slice(&bytes)?;
+        let index = inventory.candidate_index();
+        Ok(Arc::new(CachedInventory {
+            inventory: Arc::new(inventory),
+            index,
+        }))
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+    .map_err(AppError::from)
+}
+
+/// The newest inventory of each repository, read back digest-verified and cached by digest.
+pub async fn latest(state: &AppState, project: Uuid) -> AppResult<Vec<Arc<CachedInventory>>> {
     let rows = sqlx::query(
-        "SELECT DISTINCT ON (repo) object_ref FROM vocabulary_inventories WHERE project_id=$1 ORDER BY repo, scanned_at DESC",
+        "SELECT DISTINCT ON (repo) repo,sha256,object_ref FROM vocabulary_inventories WHERE project_id=$1 ORDER BY repo, scanned_at DESC",
     )
     .bind(project)
     .fetch_all(&state.pool)
@@ -478,13 +601,25 @@ pub async fn latest(state: &AppState, project: Uuid) -> AppResult<Vec<Inventory>
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let storage = Storage::configured()?;
-    let mut found = Vec::new();
+    let mut storage: Option<Storage> = None;
+    let mut found = Vec::with_capacity(rows.len());
     for row in rows {
+        let repo: String = row.get("repo");
+        let sha256: String = row.get("sha256");
+        if let Some(hit) = cache_get(project, &repo, &sha256) {
+            found.push(hit);
+            continue;
+        }
+        let storage = match storage.as_ref() {
+            Some(s) => s,
+            None => storage.insert(Storage::configured()?),
+        };
         let object: ObjectRef =
             serde_json::from_value(row.get("object_ref")).map_err(anyhow::Error::from)?;
         let bytes = storage.read(&object).await?;
-        found.push(serde_json::from_slice(&bytes).map_err(anyhow::Error::from)?);
+        let cached = decode_cached(bytes).await?;
+        cache_put(project, repo, sha256, Arc::clone(&cached));
+        found.push(cached);
     }
     Ok(found)
 }
@@ -495,9 +630,9 @@ pub async fn previous(
     project: Uuid,
     repo: &str,
     commit: &str,
-) -> AppResult<Option<Inventory>> {
+) -> AppResult<Option<Arc<CachedInventory>>> {
     let row = sqlx::query(
-        "SELECT object_ref FROM vocabulary_inventories WHERE project_id=$1 AND repo=$2 AND commit_id<>$3 ORDER BY scanned_at DESC LIMIT 1",
+        "SELECT sha256,object_ref FROM vocabulary_inventories WHERE project_id=$1 AND repo=$2 AND commit_id<>$3 ORDER BY scanned_at DESC LIMIT 1",
     )
     .bind(project)
     .bind(repo)
@@ -505,16 +640,20 @@ pub async fn previous(
     .fetch_optional(&state.pool)
     .await?;
     let Some(row) = row else { return Ok(None) };
+    let sha256: String = row.get("sha256");
+    if let Some(hit) = cache_get(project, repo, &sha256) {
+        return Ok(Some(hit));
+    }
     let object: ObjectRef =
         serde_json::from_value(row.get("object_ref")).map_err(anyhow::Error::from)?;
     let bytes = Storage::configured()?.read(&object).await?;
-    Ok(Some(
-        serde_json::from_slice(&bytes).map_err(anyhow::Error::from)?,
-    ))
+    let cached = decode_cached(bytes).await?;
+    cache_put(project, repo.to_owned(), sha256, Arc::clone(&cached));
+    Ok(Some(cached))
 }
 
 /// How each written anchor fares against the newest inventories.
-pub fn resolve(inventories: &[Inventory], anchors: &[String]) -> Vec<Value> {
+pub fn resolve<I: AsInventory>(inventories: &[I], anchors: &[String]) -> Vec<Value> {
     anchors
         .iter()
         .map(|written| match written.parse::<Anchor>() {
@@ -524,10 +663,11 @@ pub fn resolve(inventories: &[Inventory], anchors: &[String]) -> Vec<Value> {
             }
             Ok(anchor) => match inventories
                 .iter()
+                .map(AsInventory::as_inventory)
                 .find(|i| i.resolve(&anchor) == Resolution::Resolved)
             {
                 Some(found) => json!({"anchor":anchor.to_string(),"resolution":"resolved","repo":found.repo,"commit":found.commit}),
-                None => json!({"anchor":anchor.to_string(),"resolution":"dangling","commits":inventories.iter().map(|i| json!({"repo":i.repo,"commit":i.commit})).collect::<Vec<_>>()}),
+                None => json!({"anchor":anchor.to_string(),"resolution":"dangling","commits":inventories.iter().map(AsInventory::as_inventory).map(|i| json!({"repo":i.repo,"commit":i.commit})).collect::<Vec<_>>()}),
             },
         })
         .collect()
