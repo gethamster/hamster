@@ -5,11 +5,11 @@
 -- optional personal note, shown in the invitation email. Studio applies the access in the
 -- transaction that admits the person, so they never hold more than the invitation names.
 --
--- A project invitation is stored with `proof_required` and no `join_token_hash`, which a
--- Studio from before these columns reads as "admits nobody": rolled back, it keeps the
--- invitation pending instead of admitting the person to every project. Its own mailed-link
--- proof, when it needs one, is `scope_join_token_hash`, which only a Studio that applies the
--- projects reads.
+-- An invitation with projects or a role other than Contributor is stored with
+-- `proof_required` and no `join_token_hash`, which a Studio from before these columns reads
+-- as "admits nobody": during a rolling update or a rollback it keeps the invitation pending
+-- instead of admitting the person with other access. Its own mailed-link proof, when it needs
+-- one, is `scope_join_token_hash`, which only a Studio that applies the access reads.
 -- `tier` matches authz_roles.tier (smallint): it holds 1 to 3.
 ALTER TABLE identity_invitations
     ADD COLUMN projects uuid[],

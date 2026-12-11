@@ -888,7 +888,8 @@ impl Authorization {
     /// they never hold more, even briefly. A workspace invitation gives its role on the
     /// organization, Contributor by default, as before. A project invitation gives its role on
     /// each named project and nothing on the organization: the person sees no other project.
-    /// A project the person can already read keeps the access they have, so accepting never
+    /// A project where the person already holds every action of the invited role keeps the
+    /// access they have; a lower role there is raised to the invited one. Accepting never
     /// lowers anyone. A suspended membership gains nothing.
     pub async fn grant_invited_access_in_tx(
         &self,
@@ -925,12 +926,28 @@ impl Authorization {
                 tracing::warn!(organization = %org, %project, "An invitation named a project that no longer exists");
                 continue;
             }
-            let reads = self
-                .evaluate_all(conn, user, org, project, &["read"], false)
+            // Tiers nest, so access that already holds every action of the invited tier keeps
+            // what it has; anything less is raised to the invited tier, never lowered.
+            let invited = tier_actions(tier);
+            let held = self
+                .evaluate_all(conn, user, org, project, &invited, false)
                 .await?;
-            if reads.first().copied().unwrap_or(false) {
+            if held.iter().all(|held| *held) {
                 continue;
             }
+            // A lower project role the person holds there gives way to the invited one.
+            sqlx::query(
+                "DELETE FROM authz_grants g USING authz_roles r WHERE r.org_id=g.org_id AND r.id=g.role_id \
+                 AND g.org_id=$1 AND g.resource_id=$2 AND g.subject_type='user' AND g.subject_id=$3 \
+                 AND g.source=$4 AND r.tier IS NOT NULL AND r.tier<$5",
+            )
+            .bind(org)
+            .bind(project)
+            .bind(user)
+            .bind(TIER_SOURCE)
+            .bind(tier)
+            .execute(&mut *conn)
+            .await?;
             self.internal_tier_grant(conn, org, project, user, tier, TIER_SOURCE, false)
                 .await?;
         }
@@ -1523,6 +1540,17 @@ fn bootstrap_organization_id(existing: Option<Uuid>, configured: Option<&str>) -
     }
 }
 
+/// The actions tier `tier` holds on a project (`manage_org` stays at the organization).
+fn tier_actions(tier: i16) -> Vec<&'static str> {
+    tier_roles()
+        .into_iter()
+        .find(|(_, number, _)| *number == tier)
+        .map(|(_, _, actions)| actions)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|action| *action != "manage_org")
+        .collect()
+}
 /// The tier an accepted invitation grants at the organization.
 const INVITED_MEMBER_TIER: i16 = CONTRIBUTOR_TIER;
 /// The tier a thread participant holds on the thread.

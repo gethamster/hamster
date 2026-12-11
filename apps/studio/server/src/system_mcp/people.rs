@@ -17,16 +17,18 @@ use uuid::Uuid;
 pub const MEMBERS: &str = "members.list";
 pub const INVITE: &str = "invitations.create";
 pub const REVOKE_INVITATION: &str = "invitations.revoke";
+pub const EDIT_INVITATION: &str = "invitations.update";
 pub const GRANT: &str = "grants.create";
 pub const REMOVE_GRANT: &str = "grants.remove";
 pub const SUSPEND: &str = "members.suspend";
 pub const RESTORE: &str = "members.restore";
 pub const ADD_TO_GROUP: &str = "members.groups.add";
 pub const REMOVE_FROM_GROUP: &str = "members.groups.remove";
-pub const OPERATIONS: [&str; 9] = [
+pub const OPERATIONS: [&str; 10] = [
     MEMBERS,
     INVITE,
     REVOKE_INVITATION,
+    EDIT_INVITATION,
     GRANT,
     REMOVE_GRANT,
     SUSPEND,
@@ -70,6 +72,20 @@ pub(super) async fn execute(
             )
             .await?;
             Ok(json!({"invitationId": id, "revoked": true}))
+        }
+        EDIT_INVITATION => {
+            let id = id(args, "invitationId")?;
+            identity_admin(state, grant).await?;
+            let (actor, org) = (grant.actor_id, grant.org_id);
+            let terms = crate::auth::identity_admin::InviteTerms::resolve(
+                state,
+                org,
+                &projects(args),
+                args["role"].as_str(),
+                args["note"].as_str(),
+            )
+            .await?;
+            crate::auth::identity_admin::edit_invitation_as(state, actor, org, id, &terms).await
         }
         GRANT => create_grant(state, grant, args).await,
         REMOVE_GRANT => {
@@ -153,16 +169,10 @@ pub(super) async fn invite(
     }
     let name = crate::auth::identity::member_name(given, email);
     let (actor, org) = (grant.actor_id, grant.org_id);
-    let projects: Vec<String> = args["projects"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|project| project.as_str().map(str::to_owned))
-        .collect();
     let terms = crate::auth::identity_admin::InviteTerms::resolve(
         state,
         org,
-        &projects,
+        &projects(args),
         args["role"].as_str(),
         args["note"].as_str(),
     )
@@ -225,6 +235,16 @@ fn identity_service() -> AppResult<()> {
         ));
     }
     Ok(())
+}
+
+/// The `projects` an invitation names: project names or IDs.
+fn projects(args: &Value) -> Vec<String> {
+    args["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|project| project.as_str().map(str::to_owned))
+        .collect()
 }
 
 fn text<'a>(args: &'a Value, name: &str) -> AppResult<&'a str> {

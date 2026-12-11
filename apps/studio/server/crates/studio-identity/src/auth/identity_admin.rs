@@ -10,7 +10,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route(
             "/api/v1/identity/{org}/invitations/{id}",
-            axum::routing::delete(revoke_invitation),
+            axum::routing::delete(revoke_invitation).patch(edit_invitation),
         )
         .route(
             "/api/v1/identity/{org}/users/{user}/recovery",
@@ -151,7 +151,7 @@ async fn overview(
     })))
 }
 /// Pending invitations with the Studio user each identity already belongs to, if any.
-const PENDING_INVITATIONS: &str = "SELECT i.id,i.issuer,i.subject,i.expires_at,(CASE WHEN (i.projects IS NOT NULL AND i.proof_required AND i.join_token_hash IS NULL) THEN i.scope_join_token_hash IS NOT NULL ELSE i.proof_required END) AS proof_required,i.projects,i.tier,i.note,u.name,u.email \
+const PENDING_INVITATIONS: &str = "SELECT i.id,i.issuer,i.subject,i.expires_at,(CASE WHEN ((i.projects IS NOT NULL OR i.tier IS NOT NULL) AND i.proof_required AND i.join_token_hash IS NULL) THEN i.scope_join_token_hash IS NOT NULL ELSE i.proof_required END) AS proof_required,i.projects,i.tier,i.note,u.name,u.email \
     FROM identity_invitations i \
     LEFT JOIN external_identities e ON e.issuer=i.issuer AND e.subject=i.subject \
     LEFT JOIN users u ON u.id=e.user_id \
@@ -732,7 +732,8 @@ async fn store_invitation(
     join_token_hash: Option<&str>,
     terms: &InviteTerms,
 ) -> AppResult<Uuid> {
-    let scoped = terms.access.scoped();
+    // Projects or a role other than the default: guarded from an older Studio.
+    let scoped = terms.access.guarded();
     let mut tx = s.pool.begin().await?;
     s.authz
         .check_in_tx(&mut tx, actor, org, org, "manage_org")
@@ -1215,6 +1216,74 @@ async fn revoke_invitation(
 ) -> AppResult<Json<Value>> {
     revoke_invitation_as(&s, u.user_id, org, id).await?;
     Ok(Json(json!({"ok":true})))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InvitationEdit {
+    /// Project IDs or names the person joins; empty for every project.
+    #[serde(default)]
+    projects: Vec<String>,
+    role: Option<String>,
+    note: Option<String>,
+}
+/// `PATCH /api/v1/identity/{org}/invitations/{id}`: People changes what a pending
+/// invitation grants before the person accepts.
+async fn edit_invitation(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, id)): Path<(Uuid, Uuid)>,
+    Json(i): Json<InvitationEdit>,
+) -> AppResult<Json<Value>> {
+    let terms =
+        InviteTerms::resolve(&s, org, &i.projects, i.role.as_deref(), i.note.as_deref()).await?;
+    edit_invitation_as(&s, u.user_id, org, id, &terms).await.map(Json)
+}
+/// Change what a pending invitation grants, as `actor`, an organization admin: its projects,
+/// role and note. People and the actor's agent both use it. The invitation keeps its link and
+/// expiry. Moving between workspace and project access moves its mailed-link proof to where
+/// that kind of invitation keeps it (as `ADMITTING` reads it), so an older Studio still admits
+/// nobody with a project invitation. Returns the access as People lists it.
+pub async fn edit_invitation_as(
+    s: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    id: Uuid,
+    terms: &InviteTerms,
+) -> AppResult<Value> {
+    authorize_actor(s, actor, org).await?;
+    let mut tx = s.pool.begin().await?;
+    s.authz
+        .check_in_tx(&mut tx, actor, org, org, "manage_org")
+        .await?;
+    let projects = terms.access.stored_projects();
+    let edit = "UPDATE identity_invitations SET projects=$3,tier=$4,note=$5,\
+        proof_required=CASE WHEN $3::uuid[] IS NOT NULL OR $4::smallint IS NOT NULL THEN true ELSE (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash IS NOT NULL ELSE proof_required END) END,\
+        join_token_hash=CASE WHEN $3::uuid[] IS NOT NULL OR $4::smallint IS NOT NULL THEN NULL ELSE (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash ELSE join_token_hash END) END,\
+        scope_join_token_hash=CASE WHEN $3::uuid[] IS NOT NULL OR $4::smallint IS NOT NULL THEN (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash ELSE join_token_hash END) END \
+        WHERE id=$1 AND org_id=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())";
+    let updated = sqlx::query(edit)
+        .bind(id)
+        .bind(org)
+        .bind(projects)
+        .bind(terms.access.tier)
+        .bind(terms.note.as_deref())
+        .execute(&mut *tx)
+        .await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    crate::authz::Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        actor,
+        org,
+        "identity.invitation.edit",
+        json!({"invitationId":id,"projects":projects,"role":terms.access.role_name()}),
+    )
+    .await?;
+    let access = terms.access.describe(&mut *tx, org).await?;
+    tx.commit().await?;
+    Ok(json!({"invitationId": id, "access": access, "note": terms.note}))
 }
 /// Revoke a pending invitation as `actor`, an organization admin. People settings and the
 /// actor's agent both use it.

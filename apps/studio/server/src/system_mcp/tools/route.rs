@@ -374,7 +374,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 154] = [
+pub(super) static ROUTES: [Route; 155] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -395,6 +395,15 @@ pub(super) static ROUTES: [Route; 154] = [
             &[Seg::Lit("invitations"), INVITATION, Seg::Lit("revocation")],
             people::REVOKE_INVITATION,
         )
+    },
+    Route {
+        verb: Verb::Update,
+        query: &[
+            Query::List("projects", "projects"),
+            Query::Text("role", "role"),
+            Query::Text("note", "note"),
+        ],
+        ..base(&[Seg::Lit("invitations"), INVITATION], people::EDIT_INVITATION)
     },
     base(&[Seg::Lit("members")], people::MEMBERS),
     Route {

@@ -470,6 +470,7 @@ fn effect(operation: &str) -> Effect {
         // Settings > People and Access under the member's own admin permissions.
         | "invitations.create"
         | "invitations.revoke"
+        | "invitations.update"
         | "grants.create"
         | "grants.remove"
         | "members.suspend"
@@ -606,6 +607,7 @@ fn search_and_read_split_queries_from_lookups() {
         routes(Verb::Update),
         [
             "invitations.revoke",
+            "invitations.update",
             "grants.remove",
             "members.suspend",
             "members.restore",

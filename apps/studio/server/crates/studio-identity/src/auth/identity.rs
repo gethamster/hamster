@@ -1901,12 +1901,13 @@ pub(super) async fn ensure_identity(
 }
 /// The live invitations a sign-in as `$2` admits: every one that needs no mailed link, and
 /// the proof-required one minted with the join token whose hash (`$3`) this sign-in carries.
-/// A project invitation is stored with `proof_required` and no `join_token_hash`, which a
-/// Studio that does not apply projects reads as "admits nobody"; its own proof is
-/// `scope_join_token_hash`. The same reading is in `identity_join`, recovery and People's list.
+/// An invitation with projects or a non-default role is stored with `proof_required` and no
+/// `join_token_hash`, which a Studio that does not apply access reads as "admits nobody"; its
+/// proof is `scope_join_token_hash`. The same reading is in `identity_join`, recovery, People's
+/// list and the invitation edit.
 const ADMITTING: &str = "issuer=$1 AND subject=$2 AND revoked_at IS NULL \
     AND (expires_at IS NULL OR expires_at>now()) \
-    AND (NOT (CASE WHEN (projects IS NOT NULL AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash IS NOT NULL ELSE proof_required END) OR (CASE WHEN (projects IS NOT NULL AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash ELSE join_token_hash END)=$3)";
+    AND (NOT (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash IS NOT NULL ELSE proof_required END) OR (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash ELSE join_token_hash END)=$3)";
 pub(super) async fn complete(
     s: &AppState,
     z: &ZitadelClient,
@@ -3369,7 +3370,7 @@ async fn recovery_finish_inner(
         // is revoked, expired or consumed, its code admits nobody.
         let pending: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM identity_invitations WHERE issuer=$1 AND subject=$2 \
-             AND NOT (CASE WHEN (projects IS NOT NULL AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash IS NOT NULL ELSE proof_required END) AND revoked_at IS NULL \
+             AND NOT (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash IS NOT NULL ELSE proof_required END) AND revoked_at IS NULL \
              AND (expires_at IS NULL OR expires_at>now()))",
         )
         .bind(&z.config.issuer)

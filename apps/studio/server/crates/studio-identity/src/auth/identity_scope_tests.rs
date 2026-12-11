@@ -83,6 +83,25 @@ async fn grants(
     .await?)
 }
 
+/// How many invitations of `subject` a Studio from before invitations carried access would
+/// admit, with its admission query as written there.
+async fn older_studio_admits(
+    pool: &sqlx::PgPool,
+    identity: &ZitadelClient,
+    subject: &str,
+    token: Option<&str>,
+) -> anyhow::Result<i64> {
+    let before = "SELECT count(*) FROM identity_invitations WHERE issuer=$1 AND subject=$2 \
+        AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()) \
+        AND (NOT proof_required OR join_token_hash=$3)";
+    Ok(sqlx::query_scalar(before)
+        .bind(&identity.config.issuer)
+        .bind(subject)
+        .bind(token.map(super::super::hash))
+        .fetch_one(pool)
+        .await?)
+}
+
 /// Accepting a project invitation admits its person to that project only: before accepting
 /// they hold nothing, from the sign-in that accepts it they read and change that project and
 /// nothing else, and a Studio from before project invitations admits nobody with one. A
@@ -171,6 +190,62 @@ async fn postgres_project_invitation_admits_to_its_projects_only() -> anyhow::Re
         assert!(!may(&state, lin_id, org, descubre, "edit").await?);
         assert!(!may(&state, lin_id, org, other, "read").await?);
         assert_eq!(listed(&state, lin_id).await?, [descubre]);
+
+        // Invited again as Contributor to the same project, Lin is raised from Read only.
+        let (status, sent) = invite(&state, org, &cookie, json!({"email": lin,
+            "projects": ["Descubre"], "role": "Contributor"})).await?;
+        assert_eq!(status, StatusCode::OK, "{sent}");
+        let token = mailed_join_token(&identity, &lin_subject).await?;
+        hold(&state, &lin_subject, &token).await?;
+        assert_eq!(password_sign_in(&state, lin).await?.status(), StatusCode::OK);
+        assert!(may(&state, lin_id, org, descubre, "edit").await?, "raised to Contributor");
+        assert_eq!(
+            grants(&pool, org, lin_id).await?,
+            [(descubre, "Contributor".to_string(), "role".to_string())],
+            "one project role, the invited one"
+        );
+        assert!(!may(&state, lin_id, org, other, "read").await?);
+
+        // A workspace Read only invitation is guarded from an older Studio too, and here it
+        // gives Read only on every project.
+        let ro = "ro@example.test";
+        let ro_subject = ready_account(&identity, ro).await?;
+        let (status, sent) = invite(&state, org, &cookie, json!({"email": ro, "role": "Read only"})).await?;
+        assert_eq!(status, StatusCode::OK, "{sent}");
+        assert_eq!(sent["access"], json!({"scope": "workspace", "role": "Read only", "projects": []}));
+        let token = mailed_join_token(&identity, &ro_subject).await?;
+        assert_eq!(older_studio_admits(&pool, &identity, &ro_subject, Some(&token)).await?, 0);
+        hold(&state, &ro_subject, &token).await?;
+        assert_eq!(password_sign_in(&state, ro).await?.status(), StatusCode::OK);
+        let ro_id = user_id(&pool, ro).await?;
+        for project in [descubre, other] {
+            assert!(may(&state, ro_id, org, project, "read").await?);
+            assert!(!may(&state, ro_id, org, project, "edit").await?, "Read only, not Contributor");
+        }
+
+        // Editing a pending invitation before acceptance: a workspace invitation narrowed to
+        // Descubre stays guarded and admits to Descubre only.
+        let ed = "ed@example.test";
+        let ed_subject = ready_account(&identity, ed).await?;
+        let (status, sent) = invite(&state, org, &cookie, json!({"email": ed})).await?;
+        assert_eq!(status, StatusCode::OK, "{sent}");
+        let token = mailed_join_token(&identity, &ed_subject).await?;
+        assert_eq!(older_studio_admits(&pool, &identity, &ed_subject, Some(&token)).await?, 1, "a plain workspace invitation is unchanged");
+        let path = format!("/api/v1/identity/{org}/invitations/{}", sent["invitationId"].as_str().unwrap());
+        let edited = private_invitation_request(&state, "PATCH", &path, Some(&cookie),
+            json!({"projects": ["Descubre"], "role": "Read only", "note": "Solo Descubre"})).await?;
+        assert_eq!(edited.status(), StatusCode::OK);
+        let edited = private_invitation_json(edited).await?;
+        assert_eq!(edited["access"]["scope"], "projects", "{edited}");
+        assert_eq!(older_studio_admits(&pool, &identity, &ed_subject, Some(&token)).await?, 0, "narrowed: guarded");
+        hold(&state, &ed_subject, &token).await?;
+        assert_eq!(password_sign_in(&state, ed).await?.status(), StatusCode::OK, "the mailed link still works");
+        let ed_id = user_id(&pool, ed).await?;
+        assert_eq!(
+            grants(&pool, org, ed_id).await?,
+            [(descubre, "Read only".to_string(), "role".to_string())]
+        );
+        assert!(!may(&state, ed_id, org, other, "read").await?);
 
         // A workspace invitation behaves as before: Contributor on every project.
         let bob = "bob@example.test";

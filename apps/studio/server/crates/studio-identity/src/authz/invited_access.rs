@@ -37,6 +37,13 @@ impl InvitedAccess {
         !self.projects.is_empty()
     }
 
+    /// Whether a Studio from before invitations carried access would admit the person with
+    /// other access than this: any projects, or a role other than the default Contributor.
+    /// Such an invitation is stored so that Studio admits nobody with it.
+    pub fn guarded(&self) -> bool {
+        self.scoped() || self.tier.is_some()
+    }
+
     /// The role's name, as People and `read members` name tiers.
     pub fn role_name(&self) -> &'static str {
         tier_name(self.tier.unwrap_or(CONTRIBUTOR_TIER))
@@ -58,9 +65,11 @@ impl InvitedAccess {
             .filter(|project| !project.is_empty())
             .collect();
         if wanted.is_empty() {
+            // A workspace Contributor is what every invitation gave before: stored as the
+            // default, so older Studios admit it the same way.
             return Ok(Self {
                 projects: Vec::new(),
-                tier,
+                tier: tier.filter(|tier| *tier != CONTRIBUTOR_TIER),
             });
         }
         if tier == Some(ADMIN_TIER) {

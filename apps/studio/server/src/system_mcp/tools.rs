@@ -809,6 +809,18 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(json!({"invitationId": uuid()}), &["invitationId"]),
         ),
         (
+            crate::system_mcp::people::EDIT_INVITATION,
+            object(
+                json!({
+                    "invitationId": uuid(),
+                    "projects": {"type":"array","items":{"type":"string","minLength":1,"maxLength":200},"maxItems":50},
+                    "role": {"type":"string","maxLength":40},
+                    "note": {"type":"string","maxLength":1000},
+                }),
+                &["invitationId"],
+            ),
+        ),
+        (
             crate::system_mcp::people::GRANT,
             object(
                 json!({"memberId": uuid(), "groupId": uuid(), "roleId": uuid(), "resourceId": uuid()}),
