@@ -334,7 +334,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
             {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}. Sign in to your instance. Then approve the projects it works in.</p> : <>
               <p className="text-muted-foreground">Agents that sign in (Claude, ChatGPT, Grok Bot, Cursor) need no token: add the MCP server address, then approve the connection when the agent opens {PRODUCT_NAME}. Create a token only for an agent that asks for a header.</p>
               <Field label="Name"><Input required value={label} maxLength={LABEL_MAX} placeholder="Grok Bot" disabled={busy} onChange={event => setLabel(event.target.value)} /></Field>
-              {projects.length > 0 && <ProjectChecks projects={projects} value={ticked} disabled={busy} onChange={setTickedNew} />}
+              {projects.length > 0 && <div><ProjectChecks projects={projects} value={ticked} disabled={busy} onChange={setTickedNew} /></div>}
               {projects.length > 1 && <p className="text-muted-foreground">{PROJECT_SHARING}</p>}
               {formFeedback}
               <SettingsActions busy={busy} disabled={!ticked.length || !label.trim()} submitLabel="Create token" busyLabel="Creating…" />
