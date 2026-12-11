@@ -70,6 +70,11 @@ async fn list(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResul
             "Use a search of at most 200 characters.".into(),
         ));
     }
+    let allowed = if ctx.external_grant_id.is_some() {
+        Some(super::projects::AllowedProjects::load(state, ctx).await?)
+    } else {
+        None
+    };
     let mut tx = state.pool.begin().await?;
     let scope = ctx
         .resource_id
@@ -80,7 +85,17 @@ async fn list(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResul
         .bind(ctx.organization_id).bind(query).fetch_all(&mut *tx).await?;
     let mut items = Vec::new();
     for id in ids {
-        if store::accessible(state, &mut tx, ctx, id).await? {
+        let visible = if store::accessible(state, &mut tx, ctx, id).await? {
+            true
+        } else if let Some(ref allowed) = allowed
+            && allowed.contains(id)
+        {
+            let proj_state = allowed.state_for(state, id)?;
+            store::accessible(&proj_state, &mut tx, ctx, id).await?
+        } else {
+            false
+        };
+        if visible {
             items.push(project(&mut tx, ctx.organization_id, id).await?);
             if items.len() == limit {
                 break;

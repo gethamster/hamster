@@ -203,18 +203,42 @@ pub async fn execute(
                 .ok_or_else(|| AppError::Invalid("Select a context type.".into()))?;
             match kind {
                 "projects" => {
-                    let projects = state.authz.accessible_projects(context.actor_id).await?;
-                    let mut visible = Vec::new();
-                    for project in projects {
-                        if project["orgId"] != context.organization_id.to_string() {
-                            continue;
+                    if context.external_grant_id.is_some() {
+                        let allowed = super::projects::AllowedProjects::load(state, context).await?;
+                        let projects = state
+                            .authz
+                            .across_projects()
+                            .accessible_projects(context.actor_id)
+                            .await?;
+                        let mut visible = Vec::new();
+                        for project in projects {
+                            if project["orgId"] != context.organization_id.to_string() {
+                                continue;
+                            }
+                            let resource = id(&project, "id")?;
+                            if !allowed.contains(resource) {
+                                continue;
+                            }
+                            let proj_state = allowed.state_for(state, resource)?;
+                            if audience_read(&proj_state, context, resource).await.is_ok() {
+                                visible.push(project);
+                            }
                         }
-                        let resource = id(&project, "id")?;
-                        if audience_read(state, context, resource).await.is_ok() {
-                            visible.push(project);
+                        Ok(json!(visible))
+                    } else {
+                        let projects = state.authz.accessible_projects(context.actor_id).await?;
+                        let mut visible = Vec::new();
+                        for project in projects {
+                            if project["orgId"] != context.organization_id.to_string() {
+                                continue;
+                            }
+                            let resource = id(&project, "id")?;
+                            if audience_read(state, context, resource).await.is_ok() {
+                                visible.push(project);
+                            }
                         }
+                        Ok(json!(visible))
                     }
-                    Ok(json!(visible))
                 }
                 "threads" => {
                     threads_for(state, context, args.get("q").and_then(Value::as_str)).await
