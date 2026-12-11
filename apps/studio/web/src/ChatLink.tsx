@@ -7,6 +7,7 @@ import { Button } from './components/ui/button';
 import { LoadingPulse } from './components/LoadingPulse';
 import { userMessage } from './api-errors.mjs';
 import { confirmChatLink, loadChatLink, type ChatLinkOffer } from './chat';
+import { PRODUCT_NAME } from './product-name.mjs';
 
 /**
  * A chat app (Slack first) sent a person a one-time link. The signed-in member sees which chat
@@ -49,7 +50,7 @@ export function ChatLink({ token }: { token: string }) {
       {resumed
         ? <p role="status">Linked. Your message is being answered now.</p>
         : <p role="status">Linked. Go back to {offer?.provider} and send your message again.</p>}
-      {offer && <p>{offer.provider} user <b>{offer.userName ?? offer.externalUserId}</b> in workspace <b>{offer.workspaceName ?? offer.workspaceId}</b> now asks your team's agent as you, <b>{session.user.email}</b>, in the project <b>{offer.projectName}</b>.</p>}
+      {offer && <p>{offer.provider} user <b>{offer.userName ?? offer.externalUserId}</b> in workspace <b>{offer.workspaceName ?? offer.workspaceId}</b> now asks your team's agent as you, <b>{session.user.email}</b>, across the projects you can access in {PRODUCT_NAME}.</p>}
       <p className="text-sm text-muted-foreground">{resumed
         ? `Go back to ${offer?.provider ?? 'the chat'} to read the reply.`
         : 'The message that opened this link was not started again.'}</p>
@@ -57,7 +58,7 @@ export function ChatLink({ token }: { token: string }) {
       : error ? <p role="alert" className="text-destructive">{error}</p>
       : !offer ? <LoadingPulse label="Loading the link…" />
       : <div className="mx-auto grid w-full max-w-xl gap-4">
-        <p>{offer.provider} user <b>{offer.userName ?? offer.externalUserId}</b> in workspace <b>{offer.workspaceName ?? offer.workspaceId}</b> will ask your team's agent as you, <b>{session.user.email}</b>, in the project <b>{offer.projectName}</b>.</p>
+        <p>{offer.provider} user <b>{offer.userName ?? offer.externalUserId}</b> in workspace <b>{offer.workspaceName ?? offer.workspaceId}</b> will ask your team's agent as you, <b>{session.user.email}</b>, across the projects you can access in {PRODUCT_NAME}.</p>
         <p className="text-sm text-muted-foreground">Confirm only if you opened this link from your own {offer.provider} account. You can end this later by revoking the {offer.provider} connection under your agent connections.</p>
         <div><Button disabled={busy} onClick={() => void confirm()}>{busy ? 'Linking…' : `Link my ${offer.provider} account`}</Button></div>
       </div>}

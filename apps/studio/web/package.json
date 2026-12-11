@@ -78,6 +78,7 @@
     "test:agent-connections": "node tests/agent-connections.browser.mjs",
     "test:updates-landing": "node tests/updates-landing.browser.mjs",
     "test:slack-direct-messages": "node tests/slack-direct-messages.browser.mjs",
+    "test:chat-link": "node tests/chat-link.browser.mjs",
     "test:thread-table": "node tests/thread-table.browser.mjs",
     "test:virtual-lists": "node tests/virtual-lists.browser.mjs",
     "test:virtual-timelines": "node tests/virtual-timelines.browser.mjs",
