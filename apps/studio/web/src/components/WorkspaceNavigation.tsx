@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Button } from "@/components/ui/button";
+import { Item } from "@/components/ui/item";
 import { preferenceSaved } from "../run-action";
 import type { PinTarget } from "../PinButton";
 import { pinKey } from "../pins.mjs";
@@ -238,10 +239,10 @@ export function WorkspaceNavigation({
       );
     }
     return (
-      <div className="grid gap-1 rounded-lg border border-border bg-surface-panel/70 px-2.5 py-2 text-xs">
+      <Item variant="outline" size="xs" className="relative flex-col items-start gap-1 bg-surface-panel/70 text-xs hover:bg-hover-solid has-focus-visible:border-stroke-strong has-focus-visible:bg-hover-solid has-disabled:pointer-events-none has-disabled:opacity-50">
         <button
           type="button"
-          className="inline-flex items-center gap-1.5 text-left font-medium text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
+          className="inline-flex max-w-full cursor-pointer items-center gap-1.5 text-left font-medium text-foreground outline-none after:absolute after:inset-0 after:rounded-lg"
           disabled={connectPrompt.busy}
           onClick={() => navigate(connectPrompt.onConnect)}
         >
@@ -250,13 +251,13 @@ export function WorkspaceNavigation({
         </button>
         <button
           type="button"
-          className="w-fit text-left text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
+          className="relative cursor-pointer text-left text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline"
           disabled={connectPrompt.busy}
           onClick={connectPrompt.onBrowserOnly}
         >
           Browser only
         </button>
-      </div>
+      </Item>
     );
   };
   const projectPicker = (compact = false) => (
