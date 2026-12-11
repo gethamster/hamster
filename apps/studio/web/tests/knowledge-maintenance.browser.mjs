@@ -13,7 +13,7 @@ try {
   const prior = '44444444-4444-4444-8444-444444444444';
   const page = await browser.newPage();
   const reply = (route, json) => route.fulfill({ json });
-  const status = { enabled: false, comparisons: 7, canChange: true };
+  const status = { enabled: false, comparisons: 7, canChange: true, activeRun: null, cooldownUntil: null, lastReview: null };
   const repair = { id: 'repair', survivor: file, other: file, reviewedRevision: prior, resultRevision: revision, reason: 'The later accepted decision removed the cap.', undone: false };
   let permissions = 0;
   let repairReads = 0;
@@ -49,6 +49,13 @@ try {
     status.enabled = input.enabled;
     return reply(route, { ...status, compared: 0, repaired: 0, repairs: [] });
   });
+  let runNowCalls = 0;
+  await page.route(`${api}/maintenance/run`, route => {
+    assert.equal(route.request().method(), 'POST');
+    runNowCalls++;
+    status.activeRun = { id: '55555555-5555-4555-8555-555555555555', state: 'running', trigger: 'manual', startedAt: '2026-12-12T08:50:00Z' };
+    return reply(route, { run: status.activeRun, alreadyActive: false });
+  });
   await page.route(`${api}/maintenance/repair/undo`, route => { repair.undone = true; return reply(route, { revision: prior }); });
   const root = server.resolvedUrls.local[0];
   const switcher = page.getByRole('switch', { name: 'Knowledge dreaming' });
@@ -78,6 +85,15 @@ try {
   assert.equal(status.comparisons, 4);
   assert.ok(status.enabled);
   assert.equal(repairReads, 0);
+  // Run review now queues/starts one review and disables the button while active.
+  const runNowBtn = page.getByRole('button', { name: 'Run review now' });
+  await runNowBtn.waitFor();
+  await runNowBtn.click();
+  const runningBtn = page.getByRole('button', { name: 'Review running' });
+  await runningBtn.waitFor();
+  assert.equal(await runningBtn.isDisabled(), true, 'Run button is disabled while a review is running');
+  assert.equal(runNowCalls, 1);
+  await page.getByText(/Review running \(started /).waitFor();
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 850 });
     for (const mode of ['light', 'dark']) {
