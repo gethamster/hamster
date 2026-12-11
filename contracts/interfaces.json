@@ -15,6 +15,12 @@
       "serves": {"min": 1, "max": 1},
       "consumers": {}
     },
+    "studio-own-comments-reach-own-agent": {
+      "summary": "Studio sends a member's own comment meant for their agent as thread.activity to the live connection that joined the thread, else their other connections, with yours and respondWith; threads/<id>/comments takes optional replyTo, and an answer to a Slack reply posts in that Slack thread. Additive.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "studio-system-mcp-feedback": {
       "summary": "Studio serves additive project feedback reads and entries through System MCP path tools.",
       "provider": "studio",

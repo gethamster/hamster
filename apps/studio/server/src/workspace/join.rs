@@ -71,8 +71,19 @@ pub(crate) async fn join_in_tx(
     operation: &str,
     payload: &Value,
 ) -> AppResult<()> {
-    let mut data = session(payload)?;
+    // The connection a local session joined from, set by the server (`threads.join`), never by
+    // the session's own words: the member's own comments reach it while it is live
+    // (`thread_conversation::own_comment_sql`).
+    let mut words = payload.clone();
+    let connection = words
+        .as_object_mut()
+        .and_then(|fields| fields.remove("connection"))
+        .and_then(|value| value.as_str().and_then(|id| Uuid::parse_str(id).ok()));
+    let mut data = session(&words)?;
     data["operationId"] = json!(operation);
+    if let Some(connection) = connection {
+        data["connection"] = json!(connection);
+    }
     // A thread resource with no thread record (only made by hand; Chief writes both) has no
     // member list to join: say so, rather than fail on the member list's foreign key.
     let recorded: bool =

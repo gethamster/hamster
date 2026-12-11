@@ -589,6 +589,8 @@ pub(super) static ROUTES: [Route; 154] = [
             Query::List("to", "recipientIds"),
             Query::Text("kind", "kind"),
             Query::Int("item", "item"),
+            // The comment this one answers: an answer to a Slack reply posts in that Slack thread.
+            Query::Text("replyTo", "replyTo"),
         ],
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("comments")],

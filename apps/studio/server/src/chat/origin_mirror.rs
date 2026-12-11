@@ -31,6 +31,9 @@ pub(crate) enum Item {
     Change,
     /// A decision proposal published on the thread.
     Proposal,
+    /// An answer to a Slack reply (`replyTo`): it goes back to the Slack thread the reply came
+    /// from (decision "A member's own comments reach the agent working that thread", rule 5).
+    Answer,
 }
 
 /// The post-once key of an entry in an origin conversation. Distinct from the sync channel's own
@@ -42,6 +45,23 @@ pub(crate) fn origin_key(entry: &str) -> String {
 /// Whether an entry came from a Slack reply: such an entry is already in Slack.
 pub(crate) fn from_slack(data: &Value) -> bool {
     data["data"]["via"] == "slack"
+}
+
+/// Whether a comment answers a comment that came from a Slack reply.
+fn answers_slack(data: &Value) -> bool {
+    data["data"]["replyTo"]["via"] == "slack"
+        && data["body"].as_str().is_some_and(|body| !body.trim().is_empty())
+}
+
+/// The line over an answer: a person's own answer, or the agent's that answered for them.
+pub(crate) fn answer_header(data: &Value) -> String {
+    let name = actor_name(data);
+    if data["data"]["via"].is_string() {
+        format!("{name} answered on the thread")
+    } else {
+        let owner = if name.ends_with('s') { "'" } else { "'s" };
+        format!("{name}{owner} agent answered on the thread")
+    }
 }
 
 fn has_media(data: &Value) -> bool {
@@ -56,6 +76,7 @@ pub(crate) fn item(data: &Value) -> Option<Item> {
     }
     match data["change"].as_str()? {
         "comment" | "media" if has_media(data) => Some(Item::Media),
+        "comment" if answers_slack(data) => Some(Item::Answer),
         "change" => Some(Item::Change),
         "proposal" => Some(Item::Proposal),
         _ => None,
@@ -268,6 +289,22 @@ async fn post_full(
             }
             Ok(())
         }
+        Item::Answer => {
+            let body = data["body"].as_str().unwrap_or_default().trim();
+            let header = answer_header(data);
+            let rendered =
+                super::slack::markdown::format_comment_for_slack(Some(&header), body, &[], "");
+            list::post_formatted_reply(
+                install,
+                &origin.channel,
+                &origin.thread,
+                &rendered.fallback_mrkdwn,
+                &rendered.fallback_mrkdwn,
+                rendered.blocks.as_deref().unwrap_or(&[]),
+            )
+            .await?;
+            Ok(())
+        }
         Item::Change | Item::Proposal => {
             let linked = match item {
                 Item::Change => list::change_activity_mrkdwn(data, &public, project),
@@ -308,6 +345,22 @@ mod tests {
         for quiet in ["joined", "revision", "nudge", "outcome", "decision", "shared"] {
             assert_eq!(item(&json!({"change": quiet})), None, "{quiet}");
         }
+    }
+
+    #[test]
+    fn an_answer_to_a_slack_reply_goes_back_to_slack() {
+        let answer = json!({"change": "comment", "body": "Fixed: the header now wraps.", "by": {"name": "Max"},
+            "data": {"mediaIds": [], "replyTo": {"entryId": "e", "via": "slack"}}});
+        assert_eq!(item(&answer), Some(Item::Answer));
+        assert_eq!(answer_header(&answer), "Max's agent answered on the thread");
+        let by_hand = json!({"by": {"name": "Max"}, "data": {"via": "studio"}});
+        assert_eq!(answer_header(&by_hand), "Max answered on the thread");
+        // An answer to a Studio comment stays on the thread, as any text comment does.
+        let studio = json!({"change": "comment", "body": "Done.", "data": {"replyTo": {"entryId": "e", "via": "studio"}}});
+        assert_eq!(item(&studio), None);
+        // A Slack reply that answers another is already in Slack.
+        let echo = json!({"change": "comment", "body": "ok", "data": {"via": "slack", "replyTo": {"entryId": "e", "via": "slack"}}});
+        assert_eq!(item(&echo), None);
     }
 
     #[test]
