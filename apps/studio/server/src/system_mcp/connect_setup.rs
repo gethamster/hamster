@@ -11,6 +11,7 @@ use std::{
 };
 
 use serde_json::Value;
+use studio_core::agent_connect;
 use uuid::Uuid;
 
 use crate::{
@@ -52,23 +53,38 @@ pub(super) async fn read(
     args: &Value,
     client_info: Option<String>,
 ) -> AppResult<Value> {
+    // `?client=` wins as given, even unknown: the agent said which client it is. Otherwise the
+    // first source that names a supported client, else the first name seen.
     let query = args["client"]
         .as_str()
         .map(str::trim)
         .filter(|c| !c.is_empty())
         .map(|c| (c.to_owned(), ClientFrom::Query));
-    let client = match query
-        .or_else(|| client_info.map(|name| (name, ClientFrom::ClientInfo)))
-        .or_else(|| remembered(grant.id).map(|name| (name, ClientFrom::Initialize)))
-    {
+    let client = match query {
         Some(found) => Some(found),
-        None => agent_access::client_name(state, &grant.client_id)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(?error, "read setup could not read the OAuth client's name");
-                None
-            })
-            .map(|name| (name, ClientFrom::OAuth)),
+        None => {
+            let mut seen: Vec<(String, ClientFrom)> = client_info
+                .map(|name| (name, ClientFrom::ClientInfo))
+                .into_iter()
+                .chain(remembered(grant.id).map(|name| (name, ClientFrom::Initialize)))
+                .collect();
+            if !seen
+                .iter()
+                .any(|(name, _)| agent_connect::client_from_name(name).is_some())
+            {
+                match agent_access::client_name(state, &grant.client_id).await {
+                    Ok(Some(name)) => seen.push((name, ClientFrom::OAuth)),
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(?error, "read setup could not read the OAuth client's name")
+                    }
+                }
+            }
+            seen.iter()
+                .find(|(name, _)| agent_connect::client_from_name(name).is_some())
+                .or_else(|| seen.first())
+                .cloned()
+        }
     };
     let (expires_at, source) = tokio::join!(
         agent_access::expires_at(state, grant.id),
