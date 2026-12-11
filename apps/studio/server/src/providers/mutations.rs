@@ -448,7 +448,13 @@ async fn replace_with_source(
     if !legacy && scope != old_scope {
         return Err(invalid("Create a new provider to change who can use it."));
     }
-    if !legacy && before.get::<Value, _>("public_config") != json!(prepared.public) {
+    if !legacy
+        && !credentials::same_public(
+            &before.get::<String, _>("library_id"),
+            &before.get::<Value, _>("public_config"),
+            &prepared.public,
+        )
+    {
         return Err(invalid(
             "Create a new provider to change its endpoint or account.",
         ));
