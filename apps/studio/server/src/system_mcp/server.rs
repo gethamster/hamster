@@ -697,6 +697,30 @@ impl SystemMcp {
             Ok(tools::Resolved::Call(call)) if call.operation() == crate::agent_kit::READ => {
                 tools::outcome(&call, crate::agent_kit::read(&self.state, &call.arguments))
             }
+            Ok(tools::Resolved::Call(call))
+                if call.operation() == crate::agent_kit::setup::READ =>
+            {
+                let client_info = context
+                    .meta
+                    .client_info()
+                    .map(|info| info.name)
+                    .or_else(|| {
+                        context
+                            .peer
+                            .peer_info()
+                            .map(|info| info.client_info.name.clone())
+                    });
+                tools::outcome(
+                    &call,
+                    super::connect_setup::read(
+                        &self.state,
+                        &access.grant,
+                        &call.arguments,
+                        client_info,
+                    )
+                    .await,
+                )
+            }
             Ok(tools::Resolved::Call(call)) if call.operation() == crate::agent_kit::DECLINE => {
                 tools::outcome(
                     &call,
@@ -2048,6 +2072,9 @@ impl ServerHandler for SystemMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, ErrorData> {
         context.peer.set_peer_info(request.clone());
+        if let Some(access) = access(&context) {
+            super::connect_setup::remember(access.grant.id, &request.client_info.name);
+        }
         let mut result = self.negotiate_initialize(&request)?;
         if self.routed(&context).await {
             result.instructions = Some(mcp_apps::instructions(self.managed()));

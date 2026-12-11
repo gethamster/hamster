@@ -22,7 +22,7 @@
       "consumers": {}
     },
     "studio-agent-kit": {
-      "summary": "Studio serves the agent kit without sign-in (GET /agent-kit/manifest.json, GET /agent-kit/<version>/agent-kit.tar.gz) and System MCP read agent-kit[?client=claude-code|codex] with install, update, uninstall and doctor steps. The account MCP's onboarding guide relies on read agent-kit; an instance without it answers not_found.",
+      "summary": "Studio serves the agent kit without sign-in (GET /agent-kit/manifest.json, GET /agent-kit/<version>/agent-kit.tar.gz, GET /connect.md[?client=<client>]) and System MCP read agent-kit[?client=claude-code|codex|cursor|antigravity|capy|grok-bot] with install, update, uninstall and doctor steps, plus read setup (each connect layer with its state and next action). The bundle names no instance: its install takes --url. The account MCP's onboarding guide relies on read agent-kit; an instance without it answers not_found, and one without read setup answers not_found there.",
       "provider": "studio",
       "serves": {"min": 1, "max": 1},
       "consumers": {}
