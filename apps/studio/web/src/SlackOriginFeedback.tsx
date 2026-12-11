@@ -34,6 +34,6 @@ export function OriginFeedback({ orgId }: { orgId: string }) {
   }
   if (enabled === null) return null;
   return <SettingsRow label="Updates in the starting conversation" controlLayout="inline" htmlFor="slack-origin-feedback"
-    description="A thread started from a Slack conversation posts screenshots, changes and proposals there, and feedback replies from linked members become thread comments."
+    description="Post thread updates back to the Slack conversation where it started. Replies become comments."
     control={<Switch id="slack-origin-feedback" checked={enabled} disabled={busy} onCheckedChange={next => { void change(next); }} />} />;
 }
