@@ -66,9 +66,9 @@ pub(crate) struct ProjectDirectoryEntry {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct ChatAudienceFlags {
-    external: bool,
-    fallback: bool,
+pub(crate) struct ChatAudienceFlags {
+    pub(crate) external: bool,
+    pub(crate) fallback: bool,
 }
 
 impl AllowedProjects {
@@ -312,7 +312,7 @@ impl AllowedProjects {
     }
 }
 
-async fn load_chat_flags(
+pub(crate) async fn load_chat_flags(
     state: &AppState,
     conversation_id: Option<Uuid>,
 ) -> AppResult<ChatAudienceFlags> {

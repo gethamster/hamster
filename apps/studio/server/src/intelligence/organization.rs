@@ -107,11 +107,51 @@ async fn list(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResul
 }
 
 async fn directory(state: &AppState, ctx: &ExecutionContext) -> AppResult<Value> {
-    let mut tx = state.pool.begin().await?;
-    store::guard(state, &mut tx, ctx, ctx.organization_id, "manage_org", true).await?;
+    // Verified internal chat conversations (Slack DMs and all-linked private channels) mount
+    // `within_project(home)` on their external grant, which would otherwise block checking
+    // `manage_org` on the organization resource (`project_id IS NULL`). Widen to
+    // `across_projects()` only for verified, non-external, non-fallback chat links; ordinary
+    // single-project MCP grants, external Slack Connect channels, and fallback channels remain
+    // fenced, and `across_projects()` preserves `resource_scope` and live `manage_org` checks.
+    let dir_state = if let (Some(grant), Some(conv)) = (ctx.external_grant_id, ctx.conversation_id)
+    {
+        let is_chat = crate::agent_access::is_verified_chat_link(
+            &state.pool,
+            conv,
+            grant,
+            ctx.actor_id,
+            ctx.organization_id,
+        )
+        .await?;
+        if is_chat {
+            let flags = super::projects::load_chat_flags(state, Some(conv)).await?;
+            if !flags.external && !flags.fallback {
+                AppState {
+                    authz: std::sync::Arc::new(state.authz.across_projects()),
+                    ..state.clone()
+                }
+            } else {
+                state.clone()
+            }
+        } else {
+            state.clone()
+        }
+    } else {
+        state.clone()
+    };
+    let mut tx = dir_state.pool.begin().await?;
+    store::guard(
+        &dir_state,
+        &mut tx,
+        ctx,
+        ctx.organization_id,
+        "manage_org",
+        true,
+    )
+    .await?;
     // Administrative directory details cannot be published into a non-admin audience.
     for actor in &ctx.audience {
-        state
+        dir_state
             .authz
             .check_in_tx(
                 &mut tx,

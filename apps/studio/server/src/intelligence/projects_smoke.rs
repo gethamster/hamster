@@ -1408,3 +1408,424 @@ Quartz decision content in Open project.
 
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_slack_dm_directory_and_cross_project_workspace_context() -> anyhow::Result<()> {
+    studio_db::test_util::isolated(
+        "slack_dm_directory_and_workspace_context",
+        exercise_directory_and_workspace_context,
+    )
+    .await
+}
+
+async fn exercise_directory_and_workspace_context(pool: PgPool) -> anyhow::Result<()> {
+    let authz = crate::authz::Authorization::new(pool.clone()).await?;
+    let state = test_state(pool.clone(), authz);
+
+    let alice = insert_user(&pool, "Alice").await?;
+    let bob = insert_user(&pool, "Bob").await?;
+    let carol = insert_user(&pool, "Carol").await?;
+    let org = state.authz.bootstrap_org(alice).await?;
+    add_member_with_role(&state, org, alice, bob, "Read only").await?;
+    add_member_with_role(&state, org, alice, carol, "Read only").await?;
+
+    let restricted_a =
+        create_project(&pool, org, alice, "RestrictedA", "restricted-a", true, false).await?;
+    let open = create_project(&pool, org, alice, "Open", "open", false, false).await?;
+    grant_project_role(&state, org, restricted_a, alice, alice, "Admin").await?;
+
+    let secret_thread = insert_thread(
+        &pool,
+        org,
+        restricted_a,
+        alice,
+        "Secret home thread",
+        "Only visible in RestrictedA",
+    )
+    .await?;
+    let open_thread = insert_thread(
+        &pool,
+        org,
+        open,
+        alice,
+        "Cross-project open thread",
+        "Visible in Open project",
+    )
+    .await?;
+
+    // Conversations and grants:
+    // 1. Alice Slack DM (home = RestrictedA, org admin, verified chat link, !external && !fallback)
+    let dm_conv = insert_conversation(&pool, org, restricted_a, alice, "slack-dm-alice").await?;
+    let dm_conn = insert_connection(&pool, org, restricted_a, alice, "slack").await?;
+    insert_chat_link_and_ask(&pool, org, restricted_a, alice, dm_conn, dm_conv, "D_ALICE", &[])
+        .await?;
+    let dm_fenced = AppState {
+        authz: Arc::new(state.authz.within_project(org, restricted_a, dm_conn)),
+        ..state.clone()
+    };
+
+    // 2. Bob Slack DM (home = Open, non-admin)
+    let bob_conv = insert_conversation(&pool, org, open, bob, "slack-dm-bob").await?;
+    let bob_conn = insert_connection(&pool, org, open, bob, "slack").await?;
+    insert_chat_link_and_ask(&pool, org, open, bob, bob_conn, bob_conv, "D_BOB", &[]).await?;
+    let bob_fenced = AppState {
+        authz: Arc::new(state.authz.within_project(org, open, bob_conn)),
+        ..state.clone()
+    };
+
+    // 3. Mixed private channel (Alice admin + Bob non-admin, fallback = false)
+    let priv_conv = insert_conversation(&pool, org, open, alice, "slack-priv-mixed").await?;
+    let priv_conn = insert_connection(&pool, org, open, alice, "slack").await?;
+    insert_chat_link_and_ask(&pool, org, open, alice, priv_conn, priv_conv, "G_MIXED", &[]).await?;
+    sqlx::query(
+        "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
+         VALUES($1,$2,'slack-priv-mixed',$3,false,false)",
+    )
+    .bind(org)
+    .bind(alice)
+    .bind(vec![alice, bob])
+    .execute(&pool)
+    .await?;
+    let priv_fenced = AppState {
+        authz: Arc::new(state.authz.within_project(org, open, priv_conn)),
+        ..state.clone()
+    };
+
+    // 4. Fallback channel (home = RestrictedA, audience = {Alice, Bob}, fallback = true)
+    let pub_conv = insert_conversation(&pool, org, restricted_a, alice, "slack-pub-fb").await?;
+    let pub_conn = insert_connection(&pool, org, restricted_a, alice, "slack").await?;
+    insert_chat_link_and_ask(&pool, org, restricted_a, alice, pub_conn, pub_conv, "C_PUB", &[])
+        .await?;
+    sqlx::query(
+        "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
+         VALUES($1,$2,'slack-pub-fb',$3,false,true)",
+    )
+    .bind(org)
+    .bind(alice)
+    .bind(vec![alice, bob])
+    .execute(&pool)
+    .await?;
+    let pub_fenced = AppState {
+        authz: Arc::new(state.authz.within_project(org, restricted_a, pub_conn)),
+        ..state.clone()
+    };
+
+    // 5. External Slack Connect channel (external = true)
+    let ext_conv = insert_conversation(&pool, org, open, alice, "slack-ext-conn").await?;
+    let ext_conn = insert_connection(&pool, org, open, alice, "slack").await?;
+    insert_chat_link_and_ask(&pool, org, open, alice, ext_conn, ext_conv, "C_EXT", &[open])
+        .await?;
+    sqlx::query(
+        "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
+         VALUES($1,$2,'slack-ext-conn',$3,true,false)",
+    )
+    .bind(org)
+    .bind(alice)
+    .bind(vec![alice])
+    .execute(&pool)
+    .await?;
+    let ext_fenced = AppState {
+        authz: Arc::new(state.authz.within_project(org, open, ext_conn)),
+        ..state.clone()
+    };
+
+    // 6. Non-Slack single-project MCP grant (is_verified_chat_link = false, covering Open only)
+    let mcp_conv = insert_conversation(&pool, org, open, alice, "mcp-single-proj").await?;
+    let mcp_conn = insert_connection(&pool, org, open, alice, "mcp").await?;
+    let mcp_fenced = AppState {
+        authz: Arc::new(state.authz.within_project(org, open, mcp_conn)),
+        ..state.clone()
+    };
+
+    let policy_rev: i64 = sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
+        .bind(org)
+        .fetch_one(&pool)
+        .await?;
+    let with_rev = |mut ctx: ExecutionContext| -> ExecutionContext {
+        ctx.policy_revision = policy_rev;
+        ctx
+    };
+
+    let dm_ctx = with_rev(make_ctx(org, alice, restricted_a, dm_conv, vec![alice], Some(dm_conn)));
+    let bob_ctx = with_rev(make_ctx(org, bob, open, bob_conv, vec![bob], Some(bob_conn)));
+    let priv_ctx = with_rev(make_ctx(
+        org,
+        alice,
+        open,
+        priv_conv,
+        vec![alice, bob],
+        Some(priv_conn),
+    ));
+    let pub_ctx = with_rev(make_ctx(
+        org,
+        alice,
+        restricted_a,
+        pub_conv,
+        vec![alice, bob],
+        Some(pub_conn),
+    ));
+    let ext_ctx = with_rev(make_ctx(org, alice, open, ext_conv, vec![alice], Some(ext_conn)));
+    let mcp_ctx = with_rev(make_ctx(org, alice, open, mcp_conv, vec![alice], Some(mcp_conn)));
+
+    // --- Part A: `organization.directory` ---
+    // Alice Slack DM (org admin, verified chat link, !external && !fallback): succeeds + sources::capture passes.
+    let dm_dir = super::organization::execute(&dm_fenced, &dm_ctx, "organization.directory", json!({}))
+        .await?;
+    assert!(
+        dm_dir["people"].as_array().is_some_and(|p| p.len() >= 3),
+        "Alice Slack DM organization.directory should return org people"
+    );
+    assert!(
+        dm_dir["roles"].as_array().is_some_and(|r| !r.is_empty()),
+        "Alice Slack DM organization.directory should return org roles"
+    );
+    sources::capture(&dm_fenced, &dm_ctx, &dm_dir).await?;
+
+    // Non-admin Bob Slack DM: Forbidden.
+    assert!(
+        matches!(
+            super::organization::execute(&bob_fenced, &bob_ctx, "organization.directory", json!({}))
+                .await,
+            Err(AppError::Forbidden)
+        ),
+        "non-admin Bob Slack DM must get Forbidden on organization.directory"
+    );
+
+    // Mixed admin + non-admin private channel: Forbidden.
+    assert!(
+        matches!(
+            super::organization::execute(&priv_fenced, &priv_ctx, "organization.directory", json!({}))
+                .await,
+            Err(AppError::Forbidden)
+        ),
+        "mixed admin/non-admin private channel must get Forbidden on organization.directory"
+    );
+
+    // Fallback channel (even with admin-only audience slice): Forbidden.
+    let pub_ctx_admin = ExecutionContext {
+        audience: vec![alice],
+        ..pub_ctx.clone()
+    };
+    assert!(
+        matches!(
+            super::organization::execute(
+                &pub_fenced,
+                &pub_ctx_admin,
+                "organization.directory",
+                json!({})
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ),
+        "fallback channel must get Forbidden on organization.directory"
+    );
+
+    // External Slack Connect channel (even with admin-only audience): Forbidden.
+    assert!(
+        matches!(
+            super::organization::execute(&ext_fenced, &ext_ctx, "organization.directory", json!({}))
+                .await,
+            Err(AppError::Forbidden)
+        ),
+        "external Slack Connect channel must get Forbidden on organization.directory"
+    );
+
+    // Non-Slack single-project MCP grant (even for org admin): Forbidden.
+    assert!(
+        matches!(
+            super::organization::execute(&mcp_fenced, &mcp_ctx, "organization.directory", json!({}))
+                .await,
+            Err(AppError::Forbidden)
+        ),
+        "non-Slack single-project MCP grant must get Forbidden on organization.directory"
+    );
+
+    // --- Part B: Cross-project `workspace.context` ---
+    // Alice Slack DM (home = RestrictedA) reading `open_thread` in `Open`: succeeds + sources::capture/revalidate pass.
+    let dm_cross_thread = super::workspace::execute(
+        &dm_fenced,
+        &dm_ctx,
+        "workspace.context",
+        json!({"kind": "thread", "id": open_thread}),
+    )
+    .await?;
+    assert_eq!(dm_cross_thread["id"], open_thread.to_string());
+    sources::capture(&dm_fenced, &dm_ctx, &dm_cross_thread).await?;
+    sources::revalidate(&dm_fenced, &dm_ctx).await?;
+
+    let dm_cross_delivery = super::workspace::execute(
+        &dm_fenced,
+        &dm_ctx,
+        "workspace.context",
+        json!({"kind": "thread_delivery", "id": open_thread}),
+    )
+    .await?;
+    assert_eq!(dm_cross_delivery["id"], open_thread.to_string());
+
+    let dm_cross_events = super::workspace::execute(
+        &dm_fenced,
+        &dm_ctx,
+        "workspace.context",
+        json!({"kind": "thread_events", "id": open_thread}),
+    )
+    .await?;
+    assert!(dm_cross_events.is_array());
+
+    // Bob Slack DM (home = Open, lacks read on RestrictedA) reading `secret_thread`: Forbidden.
+    assert!(
+        matches!(
+            super::workspace::execute(
+                &bob_fenced,
+                &bob_ctx,
+                "workspace.context",
+                json!({"kind": "thread", "id": secret_thread})
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ),
+        "Bob Slack DM must get Forbidden reading thread in unreadable RestrictedA"
+    );
+
+    // Non-Slack single-project MCP grant (covering Open only) reading `secret_thread`: Forbidden.
+    assert!(
+        matches!(
+            super::workspace::execute(
+                &mcp_fenced,
+                &mcp_ctx,
+                "workspace.context",
+                json!({"kind": "thread", "id": secret_thread})
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ),
+        "non-Slack MCP grant must get Forbidden reading thread outside covered project"
+    );
+
+    // Fallback channel (home = RestrictedA, fallback = true):
+    // * open thread in Open (readable by all active org members): succeeds.
+    let pub_open_thread = super::workspace::execute(
+        &pub_fenced,
+        &pub_ctx,
+        "workspace.context",
+        json!({"kind": "thread", "id": open_thread}),
+    )
+    .await?;
+    assert_eq!(pub_open_thread["id"], open_thread.to_string());
+
+    // * private thread in Open (readable by Alice & Bob, NOT Carol): Forbidden.
+    let private_in_open = insert_thread(
+        &pool,
+        org,
+        open,
+        alice,
+        "Private thread inside Open",
+        "Must not leak to fallback channel",
+    )
+    .await?;
+    sqlx::query("UPDATE resources SET private = true WHERE id = $1")
+        .bind(private_in_open)
+        .execute(&pool)
+        .await?;
+    {
+        let mut tx = pool.begin().await?;
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, private_in_open, alice)
+            .await?;
+        sqlx::query(
+            "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+             SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Read only'",
+        )
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .bind(private_in_open)
+        .bind(bob)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    }
+    let pub_ctx_fresh = ExecutionContext {
+        policy_revision: sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
+            .bind(org)
+            .fetch_one(&pool)
+            .await?,
+        ..pub_ctx.clone()
+    };
+    assert!(
+        matches!(
+            super::workspace::execute(
+                &pub_fenced,
+                &pub_ctx_fresh,
+                "workspace.context",
+                json!({"kind": "thread", "id": private_in_open})
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ),
+        "fallback channel must get Forbidden on private thread in non-home Open project"
+    );
+
+    // * open thread in Open with a private child artifact (readable by Alice & Bob, NOT Carol): Forbidden.
+    let open_with_priv_child = insert_thread(
+        &pool,
+        org,
+        open,
+        alice,
+        "Open thread with private child",
+        "Child artifact is private to Alice & Bob",
+    )
+    .await?;
+    let priv_child = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,private) \
+         VALUES($1,$2,$3,$4,'document',$5,true)",
+    )
+    .bind(priv_child)
+    .bind(org)
+    .bind(open)
+    .bind(open_with_priv_child)
+    .bind(alice)
+    .execute(&pool)
+    .await?;
+    {
+        let mut tx = pool.begin().await?;
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, priv_child, alice)
+            .await?;
+        sqlx::query(
+            "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+             SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Read only'",
+        )
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .bind(priv_child)
+        .bind(bob)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    }
+    let pub_ctx_fresh2 = ExecutionContext {
+        policy_revision: sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
+            .bind(org)
+            .fetch_one(&pool)
+            .await?,
+        ..pub_ctx.clone()
+    };
+    assert!(
+        matches!(
+            super::workspace::execute(
+                &pub_fenced,
+                &pub_ctx_fresh2,
+                "workspace.context",
+                json!({"kind": "thread", "id": open_with_priv_child})
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ),
+        "fallback channel must get Forbidden on open thread with private child artifact in non-home project"
+    );
+
+    Ok(())
+}
