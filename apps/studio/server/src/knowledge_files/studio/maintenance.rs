@@ -46,6 +46,10 @@ pub(super) async fn settings(
                 .await
                 .is_ok()
     );
+    let (active_run, cooldown_until) =
+        super::super::maintenance::active_and_cooldown(&state.pool, project).await?;
+    status["activeRun"] = json!(active_run);
+    status["cooldownUntil"] = json!(cooldown_until);
     if view.permission_only {
         return Ok(Json(status));
     }
@@ -102,6 +106,23 @@ pub(super) async fn update(
         .bind(project).bind(user.user_id).bind(input.enabled).bind(input.comparisons).bind(view.permission_only).execute(&mut *tx).await?;
     tx.commit().await?;
     settings(State(state), user, Path(project), Query(view)).await
+}
+
+pub(super) async fn run_now(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(project): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    let org = authority(&state, &user, project).await?;
+    for action in ["approve", "edit", "manage_access"] {
+        state
+            .authz
+            .check(user.user_id, org, project, action)
+            .await?;
+    }
+    let result =
+        super::super::maintenance::request_run_now(&state, project, user.user_id).await?;
+    Ok(Json(json!(result)))
 }
 
 pub(super) async fn undo(
