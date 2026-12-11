@@ -28,8 +28,8 @@ function ChangeIcon({ change }: { change: ReleaseChange }) {
   return <Icon size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />;
 }
 
-export function ChangeCollection({ changes, loading, error, projectId, orgId, actions, selectedId, onPrefetch }: {
-  changes: ReleaseChange[]; loading: boolean; error: boolean; projectId: string; orgId: string; actions?: ReactNode; selectedId?: string | null; onPrefetch?: (change: ReleaseChange) => void;
+export function ChangeCollection({ changes, loading, hideLoadingIndicator = false, error, projectId, orgId, actions, selectedId, onPrefetch }: {
+  changes: ReleaseChange[]; loading: boolean; hideLoadingIndicator?: boolean; error: boolean; projectId: string; orgId: string; actions?: ReactNode; selectedId?: string | null; onPrefetch?: (change: ReleaseChange) => void;
 }) {
   const prefetch = useHoverPrefetch();
   const [query, setQuery] = useState('');
@@ -52,7 +52,7 @@ export function ChangeCollection({ changes, loading, error, projectId, orgId, ac
         options: Object.entries(sourceLabels).map(([value, label]) => ({ value, label })) }] : []),
     ]} actions={<>{actions}<ListDisplay view={layout === 'grid' ? 'grid' : 'table'} onView={value => setLayout(value === 'grid' ? 'grid' : 'table')}
       viewLabel="Change view" views={[{ value: 'table', label: 'Table', icon: Table2 }, { value: 'grid', label: 'Kanban', icon: Columns3 }]} /></>} />
-    {loading ? <LoadingPulse label="Loading changes…" />
+    {loading ? (hideLoadingIndicator ? null : <LoadingPulse label="Loading changes…" />)
       : !matches.length ? (!error || changes.length > 0) && <EmptyList message={changes.length ? 'No changes match your filters.' : 'No source changes to review.'} />
       : layout === 'grid' ? <ChangeBoard changes={matches} onOpen={open} onPrefetchEnter={armPrefetch} onPrefetchLeave={cancelPrefetch} />
       : <ChangeTable changes={matches} onOpen={open} selectedId={selectedId} onPrefetchEnter={armPrefetch} onPrefetchLeave={cancelPrefetch} />}
