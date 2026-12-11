@@ -417,10 +417,16 @@ pub fn connect_guide_markdown(
         GuideFor::Coding(client) => format!(
             "# Connect {label} to Hamster: {KIND_TOOLS}, then {KIND_PARTICIPANTS}\n\
              \n\
-             Connect {label} to this Hamster instance: MCP server `{server}` at `{mcp_url}`. This guide is for {label} only; the other supported clients are {supported}.\n\
+             Connect {label} to this Hamster instance: MCP server `{server}` at `{mcp_url}`. This guide is for {label} only; the other supported clients are {others}.\n\
              \n\
              {requirements}{coding}{next}",
             label = client_label(client),
+            others = CODING_CLIENTS
+                .iter()
+                .filter(|c| **c != client)
+                .map(|c| format!("{} (`?client={c}`)", client_label(c)))
+                .collect::<Vec<_>>()
+                .join(", "),
             coding = coding_part(&ctx, &[client]),
             next = next_session(&ctx),
         ),
@@ -638,12 +644,13 @@ mod tests {
             "{capy}"
         );
         assert_eq!(capy.matches("Restart:").count(), 1, "{capy}");
-        for other in CODING_CLIENTS {
+        for other in CODING_CLIENTS.iter().filter(|c| **c != "capy") {
             assert!(
                 capy.contains(&format!("`?client={other}`")),
                 "{other}: {capy}"
             );
         }
+        assert!(!capy.contains("`?client=capy`"), "{capy}");
 
         let unknown =
             connect_guide_markdown(url, &guide_kit(), GuideFor::from_query(Some("windsurf<x>")));
