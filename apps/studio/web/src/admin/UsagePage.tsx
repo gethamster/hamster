@@ -140,7 +140,7 @@ export function UsagePage({ orgId }: { orgId: string }) {
     retry: false,
   });
   const prevMonthQuery = useQuery<Usage>(comparison(shown));
-  useQuery<Usage>({ ...comparison(month), enabled: month !== shown });
+  useQuery<Usage>(comparison(month));
 
   const refused = !!monthQuery.error && isAccessRefusal(monthQuery.error);
   const error = !monthQuery.isFetching && monthQuery.error ? userMessage(monthQuery.error) : '';
