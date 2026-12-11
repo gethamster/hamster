@@ -75,7 +75,7 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
   adding?: boolean; linksFor?: (media: Evidence['media']) => { src: string; still: string | null };
 }) {
   const [adding, setAdding] = useState(startAdding);
-  const [open, setOpen] = useState<{ src: string; name: string } | null>(null);
+  const [open, setOpen] = useState<{ src: string; name: string; kind?: 'image' | 'html' } | null>(null);
   if (!listing.media.length && !listing.canAdd && !error) return null;
   const rows = evidenceRows(listing.media);
   return <section aria-label="Evidence" className="grid min-w-0 gap-3">
@@ -92,7 +92,7 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
         const taken = takenAt(attachment, headSha);
         return <figure key={attachment.id} className="m-0 flex min-w-0 flex-col gap-1.5">
           {media.kind === 'html'
-            ? <HtmlFrame src={links.src} title={media.caption} />
+            ? <HtmlFrame src={links.src} title={media.caption} onExpand={() => setOpen({ src: links.src, name: media.caption, kind: 'html' })} />
             : media.kind === 'video'
             ? <video controls preload="metadata" playsInline src={videoPreviewSrc(links.src, links.still)} poster={links.still ?? undefined} aria-label={media.caption} className="block max-h-100 w-full rounded-md border bg-muted" />
             : <button type="button" aria-label={`Open ${media.caption}`} onClick={() => setOpen({ src: links.src, name: media.caption })}
@@ -102,7 +102,6 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
           <figcaption className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground wrap-anywhere">
             {attachment.side && <span className="font-medium text-foreground">{attachment.side === 'before' ? 'Before' : 'After'}</span>}
             {media.kind === 'video' && <Play size={12} aria-label="Video" />}
-            {media.kind === 'html' && <a className="underline" href={links.src} target="_blank" rel="noopener noreferrer">Open in full</a>}
             <span dir="auto">{media.caption}</span>
             {taken && <span>taken at <code title={attachment.headSha ?? undefined}>{taken}</code></span>}
           </figcaption>
