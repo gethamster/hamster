@@ -165,15 +165,19 @@ pub(crate) async fn section(
     }))
 }
 
-/// The link an image loads from inline: its JPEG preview, else the original when the
-/// provider shows that type. A video never shows inline; an HTML page shows only its
-/// picture (the preview), and its link stays in the text.
+/// The link an image loads from inline: the original for animated GIFs (whose JPEG preview is
+/// only a static first frame), otherwise its JPEG preview or the original when the provider
+/// shows that type. A video never shows inline; an HTML page shows only its picture (the
+/// preview), and its link stays in the text.
 fn inline_link(item: &Item, link: &media::MemberLinks) -> Option<String> {
     if item.video {
         return None;
     }
     if item.page {
         return link.preview_url.clone();
+    }
+    if item.media_type == "image/gif" {
+        return Some(link.url.clone());
     }
     link.preview_url.clone().or_else(|| {
         INLINE_TYPES
@@ -356,6 +360,23 @@ mod tests {
             expires_at: chrono::Utc::now(),
         };
         let preview = Some("https://s.example/m/preview");
+        assert_eq!(
+            inline_link(&item("image/gif", false), &links(preview)).as_deref(),
+            Some("https://s.example/m/original"),
+            "animated GIF uses original URL instead of static first-frame JPEG preview"
+        );
+        assert_eq!(
+            inline_link(&item("image/gif", false), &links(None)).as_deref(),
+            Some("https://s.example/m/original")
+        );
+        assert_eq!(
+            inline_link(&item("image/png", false), &links(preview)).as_deref(),
+            preview
+        );
+        assert_eq!(
+            inline_link(&item("image/jpeg", false), &links(preview)).as_deref(),
+            preview
+        );
         assert_eq!(
             inline_link(&item("image/webp", false), &links(preview)).as_deref(),
             preview
