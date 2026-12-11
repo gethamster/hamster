@@ -151,7 +151,7 @@ async fn overview(
     })))
 }
 /// Pending invitations with the Studio user each identity already belongs to, if any.
-const PENDING_INVITATIONS: &str = "SELECT i.id,i.issuer,i.subject,i.expires_at,i.proof_required,u.name,u.email \
+const PENDING_INVITATIONS: &str = "SELECT i.id,i.issuer,i.subject,i.expires_at,(CASE WHEN (i.projects IS NOT NULL AND i.proof_required AND i.join_token_hash IS NULL) THEN i.scope_join_token_hash IS NOT NULL ELSE i.proof_required END) AS proof_required,i.projects,i.tier,i.note,u.name,u.email \
     FROM identity_invitations i \
     LEFT JOIN external_identities e ON e.issuer=i.issuer AND e.subject=i.subject \
     LEFT JOIN users u ON u.id=e.user_id \
@@ -180,25 +180,38 @@ async fn pending_invitations(s: &AppState, z: &ZitadelClient, org: Uuid) -> AppR
             HashMap::new()
         });
 
-    let pending = rows.iter().map(|r| {
-        let subject: String = r.get("subject");
-        let stored = (
-            r.get::<Option<String>, _>("name"),
-            r.get::<Option<String>, _>("email"),
-        );
-        let (name, email) = match stored {
-            (Some(name), email) => (Some(name), email),
-            (None, _) => profiles.get(&subject).cloned().unwrap_or_default(),
-        };
-        let id: Uuid = r.get("id");
-        let expires_at = r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("expires_at");
-        let existing_account: bool = r.get("proof_required");
-        json!({
-            "id": id, "subject": subject, "name": name, "email": email, "expiresAt": expires_at,
-            "existingAccount": existing_account,
-        })
-    });
-    Ok(pending.collect())
+    let mut conn = s.pool.acquire().await?;
+    let mut pending = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let access = crate::authz::InvitedAccess::stored(r.get("projects"), r.get("tier"));
+        let mut row = pending_row(r, &profiles);
+        row["access"] = access.describe(&mut conn, org).await?;
+        row["note"] = json!(r.get::<Option<String>, _>("note"));
+        pending.push(row);
+    }
+    Ok(pending)
+}
+/// One pending invitation as People lists it, before its access.
+fn pending_row(
+    r: &sqlx::postgres::PgRow,
+    profiles: &HashMap<String, (Option<String>, Option<String>)>,
+) -> Value {
+    let subject: String = r.get("subject");
+    let stored = (
+        r.get::<Option<String>, _>("name"),
+        r.get::<Option<String>, _>("email"),
+    );
+    let (name, email) = match stored {
+        (Some(name), email) => (Some(name), email),
+        (None, _) => profiles.get(&subject).cloned().unwrap_or_default(),
+    };
+    let id: Uuid = r.get("id");
+    let expires_at = r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("expires_at");
+    let existing_account: bool = r.get("proof_required");
+    json!({
+        "id": id, "subject": subject, "name": name, "email": email, "expiresAt": expires_at,
+        "existingAccount": existing_account,
+    })
 }
 /// The pending invitations People lists, for the agent of `actor`, an organization admin
 /// (`manage_org`, People's own check). An installation without an identity service holds none.
@@ -320,6 +333,13 @@ async fn create_user(
 struct Invite {
     name: Option<String>,
     email: Option<String>,
+    /// Project IDs or names the person joins; none for every project.
+    #[serde(default)]
+    projects: Vec<String>,
+    /// Admin, Contributor or Read only; Contributor when absent.
+    role: Option<String>,
+    /// A personal note shown in the invitation email.
+    note: Option<String>,
 }
 /// `POST /api/v1/identity/{org}/invitations`: People invites a teammate by email, with their
 /// name if given (`member_name`). An address whose account can already sign in gets a join
@@ -340,15 +360,22 @@ async fn invite(
         let z = authorize_actor(&s, u.user_id, org).await?;
         let email = invited_address(i.email.as_deref())?;
         let name = super::identity::member_name(i.name.as_deref(), email);
-        match invite_by_email_as(&s, u.user_id, org, email, name).await? {
-            Invitation::Created(invited) => Ok(Json(invited)),
+        let terms =
+            InviteTerms::resolve(&s, org, &i.projects, i.role.as_deref(), i.note.as_deref())
+                .await?;
+        match invite_by_email_as(&s, u.user_id, org, email, name, &terms).await? {
+            Invitation::Created(mut invited) => {
+                let mut conn = s.pool.acquire().await?;
+                invited["access"] = terms.access.describe(&mut conn, org).await?;
+                Ok(Json(invited))
+            }
             Invitation::NeedsLocalPasswords => Err(AppError::Invalid(
                 super::identity::password_invitations_disabled_message(z.config.hosted).into(),
             )),
             Invitation::NeedsPrivateLink if !manages_identity(&s, &u, &z).await? => Err(
                 AppError::Invalid(NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN.into()),
             ),
-            Invitation::NeedsPrivateLink => private_link(&s, &u, org, email, name).await,
+            Invitation::NeedsPrivateLink => private_link(&s, &u, org, email, name, &terms).await,
         }
     }
     .await;
@@ -411,6 +438,7 @@ async fn private_link(
     org: Uuid,
     email: &str,
     name: &str,
+    terms: &InviteTerms,
 ) -> AppResult<Json<Value>> {
     let z = authorize_identity(s, u, org).await?;
     // An address with an account is refused first. An earlier invitation's unfinished
@@ -445,6 +473,7 @@ async fn private_link(
         Some(email),
         INVITATION_LIFETIME,
         None,
+        terms,
     )
     .await?;
     let sign_in = {
@@ -495,13 +524,15 @@ pub async fn invite_by_email_as(
     org: Uuid,
     email: &str,
     name: &str,
+    terms: &InviteTerms,
 ) -> AppResult<Invitation> {
     let z = authorize_actor(s, actor, org).await?;
     s.authz.check(actor, org, org, "manage_access").await?;
     let email = invited_address(Some(email))?;
     let holder = match address_holder(&z, email).await? {
         Holder::Ready(subject) => {
-            let invited = invite_ready_identity(s, &z, actor, org, &subject, email, name).await?;
+            let invited =
+                invite_ready_identity(s, &z, actor, org, &subject, email, name, terms).await?;
             return Ok(Invitation::Created(invited));
         }
         Holder::Unfinished(subject) => Some(subject),
@@ -513,7 +544,7 @@ pub async fn invite_by_email_as(
     if !z.email_delivery().await? {
         return Ok(Invitation::NeedsPrivateLink);
     }
-    let invited = invite_by_email(s, &z, actor, org, email, name, holder).await?;
+    let invited = invite_by_email(s, &z, actor, org, email, name, holder, terms).await?;
     Ok(Invitation::Created(invited))
 }
 /// The emailed invitation of an identity that cannot sign in yet: the identity service sends
@@ -525,6 +556,7 @@ pub async fn invite_by_email_as(
 /// sign in (a password, passkey or provider link) is invited by `invite_ready_identity`
 /// instead. When the address is someone else's login name, creating the user is refused by
 /// the identity service, whose usernames are unique.
+#[allow(clippy::too_many_arguments)]
 async fn invite_by_email(
     s: &AppState,
     z: &ZitadelClient,
@@ -533,6 +565,7 @@ async fn invite_by_email(
     email: &str,
     name: &str,
     unfinished: Option<String>,
+    terms: &InviteTerms,
 ) -> AppResult<Value> {
     // The invitation expires when its code does, at most seven days; with no answer nothing
     // is created.
@@ -567,6 +600,7 @@ async fn invite_by_email(
         Some(email),
         lifetime,
         None,
+        terms,
     )
     .await?;
     z.email_invite_code(&subject, &s.config.public_origin)
@@ -580,6 +614,7 @@ async fn invite_by_email(
 /// service sends mail, it mails the address a link to this instance's join page. Otherwise the
 /// result carries the link (`joinUrl`) once, for the administrator to share; it is never
 /// stored or shown again. A renewal mints a new token, so an earlier link stops working.
+#[allow(clippy::too_many_arguments)]
 async fn invite_ready_identity(
     s: &AppState,
     z: &ZitadelClient,
@@ -588,6 +623,7 @@ async fn invite_ready_identity(
     subject: &str,
     email: &str,
     name: &str,
+    terms: &InviteTerms,
 ) -> AppResult<Value> {
     let mailed = z.email_delivery().await?;
     let token = random()?;
@@ -602,6 +638,7 @@ async fn invite_ready_identity(
         Some(email),
         INVITATION_LIFETIME,
         Some(&token_hash),
+        terms,
     )
     .await?;
     if mailed {
@@ -642,6 +679,40 @@ async fn unfinished_identity(z: &ZitadelClient, email: &str) -> AppResult<Option
         Holder::Ready(_) => Err(AppError::ExistingAccount),
     }
 }
+/// What an invitation grants and says: the access the person joins with and the inviter's
+/// optional note for the invitation email.
+#[derive(Clone, Debug, Default)]
+pub struct InviteTerms {
+    pub access: crate::authz::InvitedAccess,
+    pub note: Option<String>,
+}
+/// Longest note an invitation carries.
+const NOTE_MAX_CHARS: usize = 1000;
+impl InviteTerms {
+    /// The validated terms of an invitation to `org`: its projects (IDs or names), role and
+    /// note, as People and the invite path take them.
+    pub async fn resolve(
+        s: &AppState,
+        org: Uuid,
+        projects: &[String],
+        role: Option<&str>,
+        note: Option<&str>,
+    ) -> AppResult<Self> {
+        let role = role.map(str::trim).filter(|role| !role.is_empty());
+        let mut conn = s.pool.acquire().await?;
+        let access = crate::authz::InvitedAccess::resolve(&mut conn, org, projects, role).await?;
+        let note = note.map(str::trim).filter(|note| !note.is_empty());
+        if note.is_some_and(|note| note.chars().count() > NOTE_MAX_CHARS) {
+            return Err(AppError::Invalid(format!(
+                "The note is at most {NOTE_MAX_CHARS} characters. Shorten it."
+            )));
+        }
+        Ok(Self {
+            access,
+            note: note.map(str::to_owned),
+        })
+    }
+}
 /// Seven days, in seconds: how long an invitation without an emailed code stays pending.
 const INVITATION_LIFETIME: i64 = 7 * 24 * 60 * 60;
 /// Record an invitation, or renew the pending one for the same identity, for `lifetime`
@@ -659,17 +730,22 @@ async fn store_invitation(
     email: Option<&str>,
     lifetime: i64,
     join_token_hash: Option<&str>,
+    terms: &InviteTerms,
 ) -> AppResult<Uuid> {
+    let scoped = terms.access.scoped();
     let mut tx = s.pool.begin().await?;
     s.authz
         .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
     let store = "INSERT INTO identity_invitations\
-        (id,org_id,issuer,subject,invited_by,expires_at,proof_required,email,join_token_hash) \
-        VALUES($1,$2,$3,$4,$5,now()+make_interval(secs=>$6),$7,$8,$9) \
+        (id,org_id,issuer,subject,invited_by,expires_at,proof_required,email,join_token_hash,\
+        projects,tier,note,scope_join_token_hash) \
+        VALUES($1,$2,$3,$4,$5,now()+make_interval(secs=>$6),$7,$8,$9,$10,$11,$12,$13) \
         ON CONFLICT(org_id,issuer,subject) DO UPDATE SET invited_by=excluded.invited_by,\
         expires_at=excluded.expires_at,revoked_at=NULL,proof_required=excluded.proof_required,\
-        email=excluded.email,join_token_hash=excluded.join_token_hash,issued_at=now() \
+        email=excluded.email,join_token_hash=excluded.join_token_hash,issued_at=now(),\
+        projects=excluded.projects,tier=excluded.tier,note=excluded.note,\
+        scope_join_token_hash=excluded.scope_join_token_hash \
         RETURNING id";
     let id: Uuid = sqlx::query_scalar(store)
         .bind(Uuid::new_v4())
@@ -678,9 +754,15 @@ async fn store_invitation(
         .bind(subject)
         .bind(actor)
         .bind(lifetime as f64)
-        .bind(join_token_hash.is_some())
+        // A project invitation reads as "admits nobody" to a Studio that would not apply its
+        // projects; its own proof goes to `scope_join_token_hash` (as `ADMITTING` reads it).
+        .bind(scoped || join_token_hash.is_some())
         .bind(email)
-        .bind(join_token_hash)
+        .bind(join_token_hash.filter(|_| !scoped))
+        .bind(terms.access.stored_projects())
+        .bind(terms.access.tier)
+        .bind(terms.note.as_deref())
+        .bind(join_token_hash.filter(|_| scoped))
         .fetch_one(&mut *tx)
         .await?;
     crate::authz::Authorization::bump_in_tx(
@@ -689,7 +771,8 @@ async fn store_invitation(
         actor,
         org,
         "identity.invitation.create",
-        json!({"subject":subject,"name":name,"email":email}),
+        json!({"subject":subject,"name":name,"email":email,
+            "projects":terms.access.stored_projects(),"role":terms.access.role_name()}),
     )
     .await?;
     tx.commit().await?;

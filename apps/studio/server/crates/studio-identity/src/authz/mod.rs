@@ -2,6 +2,7 @@
 mod admin;
 mod admin_policy;
 mod identity_roles;
+mod invited_access;
 mod people_access;
 mod request_cache;
 #[cfg(any(test, feature = "test-util"))]
@@ -16,6 +17,7 @@ pub use admin::{
     remove_grant_as, rename_in_tx,
 };
 pub(crate) use admin::{InvitedRestore, SET_MEMBERSHIP_ACTIVE, restore_invited_in_tx};
+pub use invited_access::{InvitedAccess, parse_tier, tier_name};
 pub use people_access::{
     LISTING_STATEMENT_TIMEOUT, MEMBER_ACCESS, MemberListing, listing_failure, listing_snapshot,
     managed_resources, member_listing, tiers as tier_role_list,
@@ -879,6 +881,22 @@ impl Authorization {
         org: Uuid,
         user: Uuid,
     ) -> AppResult<()> {
+        self.grant_invited_access_in_tx(conn, org, user, &InvitedAccess::default())
+            .await
+    }
+    /// The access an accepted invitation names, in the transaction that admits the person, so
+    /// they never hold more, even briefly. A workspace invitation gives its role on the
+    /// organization, Contributor by default, as before. A project invitation gives its role on
+    /// each named project and nothing on the organization: the person sees no other project.
+    /// A project the person can already read keeps the access they have, so accepting never
+    /// lowers anyone. A suspended membership gains nothing.
+    pub async fn grant_invited_access_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        user: Uuid,
+        access: &InvitedAccess,
+    ) -> AppResult<()> {
         let active: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM memberships WHERE org_id=$1 AND user_id=$2 AND active)",
         )
@@ -889,16 +907,34 @@ impl Authorization {
         if !active {
             return Ok(());
         }
-        self.internal_tier_grant(
-            conn,
-            org,
-            org,
-            user,
-            INVITED_MEMBER_TIER,
-            "invitation",
-            false,
-        )
-        .await
+        let tier = access.tier.unwrap_or(INVITED_MEMBER_TIER);
+        if access.projects.is_empty() {
+            return self
+                .internal_tier_grant(conn, org, org, user, tier, "invitation", false)
+                .await;
+        }
+        for &project in &access.projects {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM resources WHERE org_id=$1 AND id=$2 AND kind='project')",
+            )
+            .bind(org)
+            .bind(project)
+            .fetch_one(&mut *conn)
+            .await?;
+            if !exists {
+                tracing::warn!(organization = %org, %project, "An invitation named a project that no longer exists");
+                continue;
+            }
+            let reads = self
+                .evaluate_all(conn, user, org, project, &["read"], false)
+                .await?;
+            if reads.first().copied().unwrap_or(false) {
+                continue;
+            }
+            self.internal_tier_grant(conn, org, project, user, tier, TIER_SOURCE, false)
+                .await?;
+        }
+        Ok(())
     }
     pub async fn grant_owner_in_tx(
         &self,

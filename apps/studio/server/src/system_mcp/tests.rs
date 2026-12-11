@@ -1852,6 +1852,63 @@ async fn postgres_agent_invites_an_existing_account_by_email() -> anyhow::Result
     .await
 }
 
+/// An agent invites to chosen projects in one call: the invitation records the projects and
+/// role, the result and `read members` show them, and an Admin invitation names no projects.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_agent_invites_to_chosen_projects_in_one_call() -> anyhow::Result<()> {
+    const TEST: &str = "system_mcp::tests::postgres_agent_invites_to_chosen_projects_in_one_call";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_project_invitation", |pool| async move {
+        let tenant = MailingTenant::new(pool.clone()).await?;
+        let (actor, org) = (tenant.owner.actor_id, tenant.owner.org_id);
+        let mut tx = pool.begin().await?;
+        let input = crate::authz::ProjectInput {
+            name: "Descubre".into(),
+            unit_id: None,
+            repository_id: None,
+            slug: None,
+            backend_tenant_id: None,
+            backend_project_id: None,
+        };
+        let created =
+            crate::authz::create_project_in_tx(&tenant.state, &mut tx, actor, org, input).await?;
+        tx.commit().await?;
+        let descubre = created["id"].clone();
+
+        let admin = json!({"path":"invitations?email=new@example.test&projects=Descubre&role=Admin"});
+        let refused = tenant.call("create", admin).await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(refused["structuredContent"]["error"]["code"], "invalid_input", "{refused}");
+
+        let invite = json!({"path":"invitations?email=new@example.test&projects=Descubre&role=Read%20only&note=Hola","body":"New"});
+        let invited = tenant.call("create", invite).await?;
+        assert_eq!(invited["isError"], false, "{invited}");
+        assert_eq!(
+            invited["structuredContent"]["access"],
+            json!({"scope":"projects","role":"Read only","projects":[{"projectId":descubre,"name":"Descubre"}]}),
+            "{invited}"
+        );
+        let stored: (Option<Vec<uuid::Uuid>>, Option<i16>, Option<String>) = sqlx::query_as(
+            "SELECT projects,tier,note FROM identity_invitations WHERE org_id=$1",
+        )
+        .bind(org)
+        .fetch_one(&pool)
+        .await?;
+        let descubre: uuid::Uuid = serde_json::from_value(descubre)?;
+        assert_eq!(stored, (Some(vec![descubre]), Some(1), Some("Hola".into())));
+
+        let listed = tenant.call("read", json!({"path":"members"})).await?;
+        let pending = &listed["structuredContent"]["invitations"][0];
+        assert_eq!(pending["access"]["scope"], "projects", "{listed}");
+        assert_eq!(pending["note"], "Hola", "{listed}");
+        Ok(())
+    })
+    .await
+}
+
 /// Studio's own stored invitations never depend on the mail check: with the mail-provider
 /// read failing, or answering that no provider is active, `read members` still lists the
 /// pending invitation and revocation still works. A failed read is the identity request's

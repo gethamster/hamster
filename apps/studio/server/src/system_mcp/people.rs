@@ -153,8 +153,31 @@ pub(super) async fn invite(
     }
     let name = crate::auth::identity::member_name(given, email);
     let (actor, org) = (grant.actor_id, grant.org_id);
+    let projects: Vec<String> = args["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|project| project.as_str().map(str::to_owned))
+        .collect();
+    let terms = crate::auth::identity_admin::InviteTerms::resolve(
+        state,
+        org,
+        &projects,
+        args["role"].as_str(),
+        args["note"].as_str(),
+    )
+    .await?;
     let invited =
-        crate::auth::identity_admin::invite_by_email_as(state, actor, org, email, name).await?;
+        crate::auth::identity_admin::invite_by_email_as(state, actor, org, email, name, &terms)
+            .await?;
+    let invited = match invited {
+        Invitation::Created(mut result) => {
+            let mut conn = state.pool.acquire().await?;
+            result["access"] = terms.access.describe(&mut conn, org).await?;
+            Invitation::Created(result)
+        }
+        other => other,
+    };
     Ok(match invited {
         Invitation::Created(mut result) if result.get("joinUrl").is_some() => {
             result["guidance"] = json!(JOIN_LINK_GUIDANCE);

@@ -10,8 +10,9 @@
 use super::*;
 
 /// A live invitation that only its mailed join token admits.
-const PROOF_PENDING: &str = "issuer=$1 AND subject=$2 AND proof_required \
-    AND join_token_hash=$3 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())";
+/// A project invitation keeps its proof apart (as `ADMITTING` reads it).
+const PROOF_PENDING: &str = "issuer=$1 AND subject=$2 AND (CASE WHEN (projects IS NOT NULL AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash IS NOT NULL ELSE proof_required END) \
+    AND (CASE WHEN (projects IS NOT NULL AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash ELSE join_token_hash END)=$3 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
