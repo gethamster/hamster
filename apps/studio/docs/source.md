@@ -736,11 +736,9 @@ exact `headSha`) is available to any member with Write Git for a Thread change
 that is available, held, or awaiting approval. Studio records the rejection on
 `source_submissions` (state `rejected`, `rejected_by`, `rejected_at`) with a
 `source.reject` audit event, removes the change from the open list (it appears
-under Completed as Rejected), and deletes the Thread branch only while it still
-points at the rejected head. Retrying the same operation returns the same
-rejection. A change that is approved or already in the base branch cannot be
-rejected, and nothing merged is deleted. If the branch cannot be deleted, the
-rejection stands and retrying it deletes the branch.
+under Completed as Rejected), and keeps the Thread branch in Our Git. Retrying
+the same operation returns the same rejection. A change that is approved or
+already in the base branch cannot be rejected.
 
 ### Changes raised from a member's branch
 
@@ -808,7 +806,6 @@ differences come from the branch belonging to the member:
   drops an approval of the earlier head. A partial unique index on
   `(thread_id, repository_id, source_branch)` for pending and held rows keeps one
   open change per branch.
-- Rejecting it records the rejection and does not delete the branch.
 - Merging it does not end the Thread's delivery work, and it is not exported as a
   pull request on another host.
 
@@ -843,9 +840,9 @@ submission, then lets the connection go, pushes the merge commit, and then decid
 from the submission as it is now. The Git host refuses to move a branch back, so a
 decision made at the old head while the push ran keeps the merge commit: an approval
 still lands the approved head (the merge worker takes a Thread branch whose one new
-commit is Studio's merge of the base onto that head), and a rejection deletes the
-branch with a lease on the merge commit, as it would have deleted it at the old
-head. A push that loses its lease to another writer is not an error: nothing was
+commit is Studio's merge of the base onto that head), and a rejection keeps the
+Thread branch in Our Git at the merge commit and updates the rejection record to
+follow it there, so that head stays rejected. A push that loses its lease to another writer is not an error: nothing was
 pushed, and the next read or pass sees the new head.
 
 Studio's persistent Source worker records a deterministic merge identity before
