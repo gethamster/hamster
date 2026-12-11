@@ -16,6 +16,29 @@ fn exhausted_provider_admission_reports_installation_recovery() {
 }
 
 #[test]
+fn a_compatible_connection_saved_before_its_api_and_models_fields_takes_a_new_key() {
+    let endpoint = "https://models.example/v1";
+    let form = std::collections::BTreeMap::from([
+        ("endpoint".to_owned(), endpoint.to_owned()),
+        ("apiKey".to_owned(), "sk-new".to_owned()),
+        ("transport".to_owned(), "chat".to_owned()),
+        ("models".to_owned(), String::new()),
+    ]);
+    let prepared = credentials::prepare("openai-compatible", "api-key", &form).unwrap();
+    let same =
+        |saved: Value| credentials::same_public("openai-compatible", &saved, &prepared.public);
+    assert!(same(json!({ "endpoint": endpoint })));
+    assert!(same(
+        json!({ "endpoint": endpoint, "transport": "chat", "models": "" })
+    ));
+    assert!(!same(json!({ "endpoint": "https://other.example/v1" })));
+    assert!(!same(
+        json!({ "endpoint": endpoint, "transport": "responses" })
+    ));
+    assert!(!same(json!({ "endpoint": endpoint, "models": "gpt-x" })));
+}
+
+#[test]
 fn only_saves_that_never_reached_the_gateway_are_retried() {
     use crate::sandbox_access::Error;
     for error in [
