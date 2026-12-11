@@ -24,6 +24,8 @@ use uuid::Uuid;
 
 /// The most threads one post shows media for.
 pub(crate) const MAX_THREADS: usize = 3;
+/// The most Chief-created prototypes one post shows media for.
+pub(crate) const MAX_CREATED_MEDIA: usize = 3;
 /// The newest items shown per thread; the rest are counted, with the thread's link.
 const ITEMS_PER_THREAD: i64 = 4;
 /// Maximum inline image blocks attached to a single chat reply across all shown threads,
@@ -172,6 +174,101 @@ pub(crate) fn threads_named(result: &Value, origin: &str) -> Vec<Uuid> {
         }
     }
     threads
+}
+
+/// One Chief-created media item reported on a `chief.get` result (`result["media"]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CreatedItem {
+    pub(crate) id: Uuid,
+    pub(crate) caption: String,
+    pub(crate) thread_ids: Vec<Uuid>,
+}
+
+/// Chief-created media items carried in `result["media"]`, capped at [`MAX_CREATED_MEDIA`].
+pub(crate) fn created_items(result: &Value) -> Vec<CreatedItem> {
+    let mut out = Vec::new();
+    for entry in result["media"].as_array().into_iter().flatten() {
+        if out.len() >= MAX_CREATED_MEDIA {
+            break;
+        }
+        let Some(id) = entry["mediaId"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
+            continue;
+        };
+        if out.iter().any(|known: &CreatedItem| known.id == id) {
+            continue;
+        }
+        let Some(caption) = entry["caption"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let thread_ids = entry["targets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.as_str()?.strip_prefix("thread:")?.parse().ok())
+            .collect();
+        out.push(CreatedItem {
+            id,
+            caption: caption.to_owned(),
+            thread_ids,
+        });
+    }
+    out
+}
+
+/// Formats Chief-created prototypes (`result["media"]`) for a chat post, each with its own
+/// [`Reach`]: DMs get member links and inline JPEG previews (`Reach::Member`); shared channels
+/// get inline previews only when attached to a thread passing audience checks (`Reach::Readers`),
+/// and otherwise fall back to caption + sign-in link only (`Reach::Shared`).
+pub(crate) async fn created_section(
+    state: &AppState,
+    grant: &Grant,
+    items: &[(CreatedItem, Reach)],
+) -> AppResult<Option<Section>> {
+    if items.is_empty() {
+        return Ok(None);
+    }
+    let link_ids: Vec<Uuid> = items
+        .iter()
+        .filter(|(_, reach)| *reach != Reach::Shared)
+        .map(|(item, _)| item.id)
+        .collect();
+    let member_links = if link_ids.is_empty() {
+        Vec::new()
+    } else {
+        media::issue_member_links(state, grant.id, &link_ids).await?
+    };
+    let origin = state.config.origin().trim_end_matches('/');
+    let mut text = String::from("\n\n**Interactive prototypes** (sign in to Hamster to open):");
+    let mut images = Vec::new();
+    for (item, reach) in items {
+        text.push_str(&format!(
+            "\n• [{}]({origin}/api/v1/media/{})",
+            escape(&item.caption),
+            item.id
+        ));
+        if *reach != Reach::Shared
+            && let Some(link) = member_links.iter().find(|l| l.media_id == item.id)
+        {
+            if *reach == Reach::Member {
+                text.push_str(&format!(
+                    " · [your link]({}), for you only, for 24 hours",
+                    link.url
+                ));
+            }
+            if let Some(preview) = &link.preview_url {
+                images.push(Image {
+                    media_id: Some(item.id),
+                    url: preview.clone(),
+                    caption: item.caption.clone(),
+                });
+            }
+        }
+    }
+    Ok(Some(Section { text, images }))
 }
 
 /// One thread's media, as a post shows it.
