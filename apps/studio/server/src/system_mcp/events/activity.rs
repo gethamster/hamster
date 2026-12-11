@@ -106,8 +106,7 @@ pub fn facts(
         .into_iter()
         .flatten()
         .any(|m| m["memberId"].as_str() == Some(actor.to_string().as_str()));
-    // A comment their delivery sandbox wrote carries their name but is not their words.
-    let instruction = own && change == "comment" && data["data"]["agent"].is_null();
+    let instruction = change == "comment" && own_words(data, actor);
     let place = if instruction {
         " (your own words, for your agent working this thread)"
     } else if addressed {
@@ -159,6 +158,15 @@ pub fn facts(
     (summary, true, read, act)
 }
 
+/// Whether an entry is the member's own words: written by them by hand (in Studio or as a chat
+/// reply, `via`), or their comment on a change. A comment their delivery sandbox or an agent
+/// connection posted as them (progress, "Ready for @Max") carries their name but is not.
+fn own_words(data: &Value, actor: uuid::Uuid) -> bool {
+    data["by"]["memberId"].as_str() == Some(actor.to_string().as_str())
+        && data["data"]["agent"].is_null()
+        && (data["data"]["via"].is_string() || data["about"]["kind"] == "change")
+}
+
 /// Whose words a comment or message is, for the agent that receives it: `yours` is true only
 /// for the member's own (a field Studio sets from the entry's author, never from its words).
 /// The member's own words are their instructions; a teammate's stay information.
@@ -166,8 +174,7 @@ pub fn mark_writer(change: &str, data: &mut Value, actor: uuid::Uuid) {
     if !matches!(change, "comment" | "message") {
         return;
     }
-    let yours = data["by"]["memberId"].as_str() == Some(actor.to_string().as_str())
-        && data["data"]["agent"].is_null();
+    let yours = own_words(data, actor);
     data["yours"] = json!(yours);
 }
 
@@ -264,6 +271,13 @@ mod tests {
         assert!(act.is_none());
         mark_writer("comment", &mut sandbox, me);
         assert_eq!(sandbox["yours"], false);
+        // An agent connection writes as them, even naming them ("Ready for @Max"): not their words.
+        let mut agent_wrote = by_me(json!({"mediaIds": [], "forAgent": true}));
+        let (summary, _, _, act) = facts("comment", &agent_wrote, me);
+        assert!(!summary.contains("your own words"), "{summary}");
+        assert!(act.is_none());
+        mark_writer("comment", &mut agent_wrote, me);
+        assert_eq!(agent_wrote["yours"], false);
         // A teammate's comment stays information.
         let mut teammate = by_me(json!({"via": "studio"}));
         mark_writer("comment", &mut teammate, uuid::Uuid::new_v4());
@@ -2010,8 +2024,10 @@ mod own_comments {
         .await?;
         // 2. Edwin writes the same on the thread.
         run(&state, &edwin, "threads.comment", json!({"threadId": thread, "operationId": "edwin", "body": "The header still clips on phones, wrap it."})).await;
-        // 3. The worker posts its own progress: it never comes back to Max's connections.
+        // 3. The worker posts its own progress: it never comes back to Max's connections, even
+        // when it names him (an agent's words are never his instruction).
         run(&state, &session, "threads.comment", json!({"threadId": thread, "operationId": "progress", "body": "Header wraps now; checking phone width next."})).await;
+        run(&state, &session, "threads.comment", json!({"threadId": thread, "operationId": "ready", "body": "Ready for @Max to review, @agent."})).await;
         tests::sweep_and_settle(&state).await?;
 
         let heard = comments(&session_hears);
@@ -2054,6 +2070,34 @@ mod own_comments {
                 .any(|b| b.starts_with("Header wraps now")),
             "the session never hears its own progress"
         );
+        let ready: Value =
+            sqlx::query_scalar("SELECT data FROM thread_activity WHERE operation_id=$1")
+                .bind(crate::workspace::comment_operation(max.actor_id, "ready"))
+                .fetch_one(&state.pool)
+                .await?;
+        assert!(
+            ready.get("forAgent").is_none(),
+            "an agent's @-mention calls no one: {ready}"
+        );
+        for (who, heard) in [
+            ("session", &session_hears),
+            ("coordinator", &coordinator_hears),
+        ] {
+            assert!(
+                !bodies(heard)
+                    .iter()
+                    .any(|b| b.starts_with("Ready for @Max")),
+                "{who} never hears the worker's own words as Max's"
+            );
+        }
+        // Edwin hears it as information.
+        assert!(comments(&edwin_hears).iter().any(|d| {
+            d["body"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Ready for @Max")
+                && d["yours"] == false
+        }));
         // While the session is live, Max's coordinator does not hear his own comment.
         let coordinator = comments(&coordinator_hears);
         assert!(

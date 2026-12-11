@@ -1089,7 +1089,9 @@ async fn comment(
         .fetch_one(&mut **tx)
         .await?;
     let mut data = comment_data(&media, p);
-    if self_mentioned || text.is_some_and(mentions_agent) {
+    // Only a person's own hand (Studio or a chat reply, `via`) can call their agent: a comment
+    // an agent connection writes ("Ready for @Max") is never the member's instruction.
+    if data["via"].is_string() && (self_mentioned || text.is_some_and(mentions_agent)) {
         data["forAgent"] = json!(true);
     }
     if let Some(answered) = reply_to(tx, org, thread, p).await? {
@@ -1115,7 +1117,7 @@ async fn comment(
 }
 
 /// Whether a comment calls the writer's own agent by name: `@agent`.
-pub(crate) fn mentions_agent(text: &str) -> bool {
+fn mentions_agent(text: &str) -> bool {
     !parse_mentions(text, &[(Uuid::nil(), "agent".to_owned())]).is_empty()
 }
 
