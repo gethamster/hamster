@@ -28,6 +28,6 @@ export function ProjectChecks({ projects, value, home, disabled, onChange }: {
         </FieldLabel>
       </Field>;
     })}
-    {several && <FieldDescription>Calls that name no project go to Default.</FieldDescription>}
+    {several && <FieldDescription>The agent works in the Default project unless it names another.</FieldDescription>}
   </FieldSet>;
 }
