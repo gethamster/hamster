@@ -1,4 +1,5 @@
 use super::{AppError, STARTUP_ATTEMPTS, STARTUP_RETRY_INITIAL, STARTUP_RETRY_MAX, ZitadelClient};
+use futures::StreamExt;
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -20,6 +21,7 @@ const TEXT_FIELDS: [&str; 6] = [
     "buttonText",
 ];
 const BUDGET: Duration = Duration::from_secs(30);
+const MAX_CONCURRENCY: usize = 8;
 
 #[derive(Default)]
 struct Counts {
@@ -149,13 +151,23 @@ async fn reconcile(client: &ZitadelClient, counts: &mut Counts) -> Pass {
         return Pass::Incomplete;
     };
     counts.pairs = TYPES.len() * languages.len();
-    for language in languages {
-        for kind in TYPES {
-            match reconcile_pair(client, kind, language.as_str()).await {
-                Ok(true) => counts.written += 1,
-                Ok(false) => counts.skipped += 1,
-                Err(()) => counts.failed += 1,
-            }
+    let pairs: Vec<(usize, Option<String>)> = languages
+        .iter()
+        .flat_map(|language| {
+            let language = language.as_str().map(str::to_owned);
+            (0..TYPES.len()).map(move |index| (index, language.clone()))
+        })
+        .collect();
+    let mut results = futures::stream::iter(pairs)
+        .map(|(index, language)| async move {
+            reconcile_pair(client, TYPES[index], language.as_deref()).await
+        })
+        .buffer_unordered(MAX_CONCURRENCY);
+    while let Some(result) = results.next().await {
+        match result {
+            Ok(true) => counts.written += 1,
+            Ok(false) => counts.skipped += 1,
+            Err(()) => counts.failed += 1,
         }
     }
     if counts.failed == 0 {
