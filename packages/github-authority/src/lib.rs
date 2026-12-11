@@ -75,6 +75,10 @@ const MAX_NEW_REACH: usize = 20;
 const NEW_REACH_CONCURRENCY: usize = 8;
 /// GitHub's largest page.
 const PER_PAGE: usize = 100;
+/// Pages of one listing read at once after the first, once its `total_count`
+/// says how many there are. A 474-repository installation took five sequential
+/// page reads of about a second each.
+const PAGE_CONCURRENCY: usize = 4;
 
 /// Durable polling ownership, independent of GitHub's requested polling pace.
 pub const DEVICE_POLL_LEASE: Duration = Duration::from_secs(60);
@@ -1022,30 +1026,81 @@ impl App {
         response.json().await.map_err(|_| Error::Unavailable)
     }
 
-    /// Every item under `key` of a paged listing.
+    /// One page of a paged listing: its items under `key`, and GitHub's count of the whole listing.
+    async fn page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        key: &str,
+        bearer: &str,
+        page: u32,
+    ) -> Result<(Vec<T>, Option<u64>)> {
+        let value: Value = self
+            .send(self.request(
+                reqwest::Method::GET,
+                &format!("{path}?per_page={PER_PAGE}&page={page}"),
+                bearer,
+            ))
+            .await?;
+        let batch: Vec<T> =
+            serde_json::from_value(value[key].clone()).map_err(|_| Error::Unavailable)?;
+        Ok((batch, value["total_count"].as_u64()))
+    }
+
+    /// Every item under `key` of a paged listing. The first page's `total_count` says how
+    /// many pages follow; they are read [`PAGE_CONCURRENCY`] at a time, in order.
     async fn pages<T: DeserializeOwned>(
         &self,
         path: &str,
         key: &str,
         bearer: &str,
     ) -> Result<Listing<T>> {
-        let mut items = Vec::new();
-        for page in 1..=MAX_PAGES {
-            let value: Value = self
-                .send(self.request(
-                    reqwest::Method::GET,
-                    &format!("{path}?per_page={PER_PAGE}&page={page}"),
-                    bearer,
-                ))
+        use futures::stream::{self, StreamExt, TryStreamExt};
+        let (first, total) = self.page::<T>(path, key, bearer, 1).await?;
+        if let Some(total) = total
+            && first.len() == PER_PAGE
+            && total > PER_PAGE as u64
+        {
+            let needed = u32::try_from(total.div_ceil(PER_PAGE as u64)).unwrap_or(u32::MAX);
+            let last = needed.min(MAX_PAGES);
+            let rest: Vec<Vec<T>> = stream::iter(2..=last)
+                .map(|page| async move {
+                    self.page::<T>(path, key, bearer, page)
+                        .await
+                        .map(|(batch, _)| batch)
+                })
+                .buffered(PAGE_CONCURRENCY)
+                .try_collect()
                 .await?;
-            let batch: Vec<T> =
-                serde_json::from_value(value[key].clone()).map_err(|_| Error::Unavailable)?;
+            let items: Vec<T> = first
+                .into_iter()
+                .chain(rest.into_iter().flatten())
+                .collect();
+            let complete = needed <= MAX_PAGES || items.len() as u64 >= total;
+            return Ok(Listing { items, complete });
+        }
+        self.pages_from(path, key, bearer, first, total).await
+    }
+
+    /// [`App::pages`] one page at a time after `first`, for a listing whose count GitHub did not give.
+    async fn pages_from<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        key: &str,
+        bearer: &str,
+        first: Vec<T>,
+        first_total: Option<u64>,
+    ) -> Result<Listing<T>> {
+        let mut items = Vec::new();
+        let mut next = Some((first, first_total));
+        for page in 1..=MAX_PAGES {
+            let (batch, total) = match next.take() {
+                Some(read) => read,
+                None => self.page::<T>(path, key, bearer, page).await?,
+            };
             let last = batch.len() < PER_PAGE;
             items.extend(batch);
             // GitHub counts the whole listing; a short page also ends it.
-            let counted = value["total_count"]
-                .as_u64()
-                .is_some_and(|total| items.len() as u64 >= total);
+            let counted = total.is_some_and(|total| items.len() as u64 >= total);
             if last || counted {
                 return Ok(Listing {
                     items,

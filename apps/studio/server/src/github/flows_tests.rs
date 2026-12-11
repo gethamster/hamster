@@ -1,6 +1,24 @@
 use super::*;
 use sqlx::PgPool;
 
+#[test]
+fn a_sync_reads_again_only_installations_whose_reach_changed() {
+    let reach = |pairs: &[(u64, &[u64])]| -> system_github_authority::Reach {
+        pairs
+            .iter()
+            .map(|(id, repos)| (*id, repos.iter().copied().collect()))
+            .collect()
+    };
+    let before = reach(&[(11, &[101]), (12, &[201, 202])]);
+    // A new organization shared, and a repository added to another; the large account is as before.
+    let after = reach(&[(11, &[101]), (12, &[201, 202, 203]), (13, &[301])]);
+    assert_eq!(changed_reach(Some(&before), &after), vec![12, 13]);
+    // An installation the member no longer reaches is read again too.
+    assert_eq!(changed_reach(Some(&after), &before), vec![12, 13]);
+    assert!(changed_reach(Some(&before), &before).is_empty());
+    assert_eq!(changed_reach(None, &after), vec![11, 12, 13]);
+}
+
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_a_labelled_flow_is_single_use_member_bound_and_expires() -> anyhow::Result<()> {
