@@ -1115,5 +1115,296 @@ Quartz decision content in Open project.
         "projects.read(kind=thread) must refuse a thread belonging to a different project on web"
     );
 
+    // 15. Regression: `organization.list` and `workspace.context(kind="projects")` under
+    //     `within_project` for verified Slack links vs non-Slack single-project MCP grants.
+    let private_ab2 =
+        create_project(&pool, org, alice, "PrivateAB2", "private-ab2", true, false).await?;
+    grant_project_role(&state, org, private_ab2, alice, alice, "Admin").await?;
+    grant_project_role(&state, org, private_ab2, alice, bob, "Read only").await?;
+
+    // Add a business unit to verify `business_unit` rows are NOT widened under `within_project`.
+    let bu_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,private) \
+         VALUES($1,$2,NULL,$2,'business_unit',$3,false)",
+    )
+    .bind(bu_id)
+    .bind(org)
+    .bind(alice)
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO business_units(id,org_id,name) VALUES($1,$2,'CoreUnit')")
+        .bind(bu_id)
+        .bind(org)
+        .execute(&pool)
+        .await?;
+
+    let policy_rev: i64 =
+        sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
+            .bind(org)
+            .fetch_one(&pool)
+            .await?;
+    let with_rev = |ctx: &ExecutionContext| ExecutionContext {
+        policy_revision: policy_rev,
+        ..ctx.clone()
+    };
+    let item_ids = |val: &Value| -> std::collections::BTreeSet<Uuid> {
+        val["items"]
+            .as_array()
+            .expect("items array")
+            .iter()
+            .map(|v| v["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+            .collect()
+    };
+    let proj_ids = |val: &Value| -> std::collections::BTreeSet<Uuid> {
+        val.as_array()
+            .expect("projects array")
+            .iter()
+            .map(|v| v["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+            .collect()
+    };
+
+    // 15a. Slack DM (Alice): returns home + other active readable projects; excludes archived & business_unit;
+    //      `sources::capture` succeeds on `organization.list`.
+    let dm_ctx_rev = with_rev(&dm_ctx);
+    let dm_org_list =
+        super::organization::execute(&dm_fenced, &dm_ctx_rev, "organization.list", json!({}))
+            .await?;
+    let dm_list_ids = item_ids(&dm_org_list);
+    assert_eq!(
+        dm_list_ids,
+        [open, restricted_a, restricted_ab, private_ab2]
+            .into_iter()
+            .collect(),
+        "Alice Slack DM organization.list should include all active readable projects and exclude archived/business_unit"
+    );
+    assert!(
+        !dm_list_ids.contains(&bu_id),
+        "business_unit must not be widened under within_project"
+    );
+    sources::capture(&dm_fenced, &dm_ctx_rev, &dm_org_list).await?;
+
+    let dm_ws_projects = super::workspace::execute(
+        &dm_fenced,
+        &dm_ctx_rev,
+        "workspace.context",
+        json!({"kind": "projects"}),
+    )
+    .await?;
+    assert_eq!(
+        proj_ids(&dm_ws_projects),
+        [open, restricted_a, restricted_ab, private_ab2]
+            .into_iter()
+            .collect(),
+        "Alice Slack DM workspace.context(kind=projects) should return all active readable projects"
+    );
+
+    // 15b. Slack DM (Bob): returns Open, RestrictedAB, PrivateAB2; excludes RestrictedA (unreadable to Bob) & Archived.
+    let bob_dm_conv = insert_conversation(&pool, org, restricted_ab, bob, "slack-dm-bob").await?;
+    let bob_dm_conn = insert_connection(&pool, org, restricted_ab, bob, "slack").await?;
+    insert_chat_link_and_ask(
+        &pool,
+        org,
+        restricted_ab,
+        bob,
+        bob_dm_conn,
+        bob_dm_conv,
+        "D_BOB",
+        &[],
+    )
+    .await?;
+    let bob_dm_ctx = with_rev(&make_ctx(
+        org,
+        bob,
+        restricted_ab,
+        bob_dm_conv,
+        vec![bob],
+        Some(bob_dm_conn),
+    ));
+    let bob_dm_fenced = AppState {
+        authz: Arc::new(state.authz.within_project(org, restricted_ab, bob_dm_conn)),
+        ..state.clone()
+    };
+    let bob_dm_list = super::organization::execute(
+        &bob_dm_fenced,
+        &bob_dm_ctx,
+        "organization.list",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(
+        item_ids(&bob_dm_list),
+        [open, restricted_ab, private_ab2].into_iter().collect(),
+        "Bob Slack DM organization.list must exclude unreadable RestrictedA"
+    );
+    sources::capture(&bob_dm_fenced, &bob_dm_ctx, &bob_dm_list).await?;
+    let bob_dm_ws = super::workspace::execute(
+        &bob_dm_fenced,
+        &bob_dm_ctx,
+        "workspace.context",
+        json!({"kind": "projects"}),
+    )
+    .await?;
+    assert_eq!(
+        proj_ids(&bob_dm_ws),
+        [open, restricted_ab, private_ab2].into_iter().collect(),
+        "Bob Slack DM workspace.context(kind=projects) must exclude unreadable RestrictedA"
+    );
+
+    // 15c. Slack private channel (multi-user audience = {Alice, Bob}, home = RestrictedAB, fallback = false):
+    //      returns RestrictedAB, Open, PrivateAB2; excludes RestrictedA (Bob cannot read it).
+    let priv_ctx_rev = with_rev(&priv_ctx);
+    let priv_list = super::organization::execute(
+        &priv_fenced,
+        &priv_ctx_rev,
+        "organization.list",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(
+        item_ids(&priv_list),
+        [open, restricted_ab, private_ab2].into_iter().collect()
+    );
+    sources::capture(&priv_fenced, &priv_ctx_rev, &priv_list).await?;
+    let priv_ws = super::workspace::execute(
+        &priv_fenced,
+        &priv_ctx_rev,
+        "workspace.context",
+        json!({"kind": "projects"}),
+    )
+    .await?;
+    assert_eq!(
+        proj_ids(&priv_ws),
+        [open, restricted_ab, private_ab2].into_iter().collect()
+    );
+
+    // 15d. Slack public / fallback channel (`fallback = true`, audience = {Alice, Bob}, home = RestrictedAB):
+    //      returns home (RestrictedAB) + org-wide readable Open; excludes non-home PrivateAB2 & RestrictedA.
+    let pub_fenced2 = AppState {
+        authz: Arc::new(state.authz.within_project(org, restricted_ab, pub_conn2)),
+        ..state.clone()
+    };
+    let pub_ctx2_rev = with_rev(&pub_ctx2);
+    let pub_list = super::organization::execute(
+        &pub_fenced2,
+        &pub_ctx2_rev,
+        "organization.list",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(
+        item_ids(&pub_list),
+        [open, restricted_ab].into_iter().collect(),
+        "fallback channel organization.list must exclude non-home private projects (PrivateAB2)"
+    );
+    sources::capture(&pub_fenced2, &pub_ctx2_rev, &pub_list).await?;
+    let pub_ws = super::workspace::execute(
+        &pub_fenced2,
+        &pub_ctx2_rev,
+        "workspace.context",
+        json!({"kind": "projects"}),
+    )
+    .await?;
+    assert_eq!(
+        proj_ids(&pub_ws),
+        [open, restricted_ab].into_iter().collect(),
+        "fallback channel workspace.context(kind=projects) must exclude non-home private projects"
+    );
+
+    // 15e. Slack Connect external channel (`external = true`, mapped to Open only, home = Open):
+    //      returns Open only (excludes RestrictedAB, PrivateAB2, RestrictedA).
+    let ext_open_conv =
+        insert_conversation(&pool, org, open, alice, "slack-ext-open-only").await?;
+    let ext_open_conn = insert_connection(&pool, org, open, alice, "slack").await?;
+    insert_chat_link_and_ask(
+        &pool,
+        org,
+        open,
+        alice,
+        ext_open_conn,
+        ext_open_conv,
+        "C_EXT_OPEN",
+        &[open],
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
+         VALUES($1,$2,'slack-ext-open-only',$3,true,false)",
+    )
+    .bind(org)
+    .bind(alice)
+    .bind(vec![alice, bob])
+    .execute(&pool)
+    .await?;
+    let ext_open_fenced = AppState {
+        authz: Arc::new(state.authz.within_project(org, open, ext_open_conn)),
+        ..state.clone()
+    };
+    let ext_open_ctx = with_rev(&make_ctx(
+        org,
+        alice,
+        open,
+        ext_open_conv,
+        vec![alice, bob],
+        Some(ext_open_conn),
+    ));
+    let ext_list = super::organization::execute(
+        &ext_open_fenced,
+        &ext_open_ctx,
+        "organization.list",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(
+        item_ids(&ext_list),
+        [open].into_iter().collect(),
+        "Slack Connect external channel organization.list must return mapped projects only"
+    );
+    sources::capture(&ext_open_fenced, &ext_open_ctx, &ext_list).await?;
+    let ext_ws = super::workspace::execute(
+        &ext_open_fenced,
+        &ext_open_ctx,
+        "workspace.context",
+        json!({"kind": "projects"}),
+    )
+    .await?;
+    assert_eq!(
+        proj_ids(&ext_ws),
+        [open].into_iter().collect(),
+        "Slack Connect external channel workspace.context(kind=projects) must return mapped projects only"
+    );
+
+    // 15f. Non-Slack single-project MCP grant (`is_verified_chat_link = false`, covering Open only):
+    //      returns ONLY the granted project (Open).
+    let mcp_fenced = AppState {
+        authz: Arc::new(state.authz.within_project(org, open, mcp_conn)),
+        ..state.clone()
+    };
+    let mcp_ctx_rev = with_rev(&mcp_ctx);
+    let mcp_list = super::organization::execute(
+        &mcp_fenced,
+        &mcp_ctx_rev,
+        "organization.list",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(
+        item_ids(&mcp_list),
+        [open].into_iter().collect(),
+        "non-Slack single-project MCP grant organization.list must return ONLY the granted project"
+    );
+    let mcp_ws = super::workspace::execute(
+        &mcp_fenced,
+        &mcp_ctx_rev,
+        "workspace.context",
+        json!({"kind": "projects"}),
+    )
+    .await?;
+    assert_eq!(
+        proj_ids(&mcp_ws),
+        [open].into_iter().collect(),
+        "non-Slack single-project MCP grant workspace.context(kind=projects) must return ONLY the granted project"
+    );
+
     Ok(())
 }
