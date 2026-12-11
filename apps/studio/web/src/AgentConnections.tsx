@@ -38,10 +38,9 @@ const providers: { value: AgentProvider; label: string; glyph: ReactNode }[] = [
   { value: 'grok', label: 'Grok', glyph: <GrokGlyph size={16} /> }, { value: 'other', label: 'Other MCP client', glyph: <Plug size={16} /> },
 ];
 const LABEL_MAX = 120;
+const PROJECT_SHARING = 'The agent can share information between selected projects.';
 type RowMode = 'webhook' | 'projects' | 'reconnect' | 'revoke';
 const statuses = { pending: 'Waiting for agent handshake', connected: 'Connected', expired: 'Expired', revoked: 'Revoked' };
-
-const PROJECT_SCOPE = 'It uses your permissions in each selected project and can carry what it reads in one into another.';
 
 /** A connection's first project, then the further projects it covers. */
 function projectNames(connection: AgentConnection) {
@@ -62,9 +61,8 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const [provider, setProvider] = useState<AgentProvider>('other');
   const [showManualUrl, setShowManualUrl] = useState(false);
   const [showTokenForm, setShowTokenForm] = useState(false);
-  const [projectId, setProjectId] = useState<string | null>(null);
-  // The further projects chosen for a new token, and for the row whose projects are open.
-  const [alsoNew, setAlsoNew] = useState<string[]>([]);
+  // The projects ticked for a new token (null until the person ticks one), and the further projects of the row whose projects are open.
+  const [tickedNew, setTickedNew] = useState<string[] | null>(null);
   const [alsoRow, setAlsoRow] = useState<string[]>([]);
   // The new token, with the server address it goes with: a refused reload drops the list, never a token shown once.
   const [access, setAccess] = useState<(AgentAccess & { mcpUrl: string }) | null>(null);
@@ -143,7 +141,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const data = connectionsQuery.data ?? null;
   const slack = slackQuery.data ?? null;
   const projects = session.projects.filter(project => project.orgId === orgId && !project.archived);
-  const project = projectId === null ? projects[0] : projects.find(item => item.id === projectId);
+  const ticked = (tickedNew ?? (projects.length === 1 ? [projects[0].id] : [])).filter(id => projects.some(item => item.id === id));
   const selected = providers.find(item => item.value === provider)!;
   const clients = providers.filter(item => item.value === 'other' || data?.oauthClients.some(client => client.provider === item.value));
 
@@ -190,7 +188,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   }
 
   function closeSetup() {
-    setShowManualUrl(false); setShowTokenForm(false); setAccess(null); setOpen(null); setFormError(''); setProvider('other'); setLabel(''); setAlsoNew([]);
+    setShowManualUrl(false); setShowTokenForm(false); setAccess(null); setOpen(null); setFormError(''); setProvider('other'); setLabel(''); setTickedNew(null);
   }
   function saveRename(connection: AgentConnection) {
     if (!renaming || mutating.current) return;
@@ -249,11 +247,10 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       <AgentWebhook connectionId={connection.id} initial={webhook} onClose={close} onChanged={updatesChanged} />
     </section>;
     if (mode === 'projects') {
-      const others = projects.filter(item => item.id !== connection.projectId);
-      const chosen = alsoRow.filter(id => others.some(item => item.id === id));
+      const chosen = alsoRow.filter(id => id !== connection.projectId && projects.some(item => item.id === id));
       return <section aria-label="Projects" aria-describedby={formError ? errorId : undefined} className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
-        <p className="text-muted-foreground">This agent works in {connection.projectName}. {PROJECT_SCOPE}</p>
-        <ProjectChecks projects={others} value={chosen} disabled={busy} onChange={setAlsoRow} />
+        <p className="text-muted-foreground">{PROJECT_SHARING}</p>
+        <ProjectChecks projects={projects} value={chosen} home={connection.projectId} disabled={busy} hideLegend onChange={setAlsoRow} />
         {formFeedback}
         <SettingsActions>
           <Button size="sm" variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
@@ -332,16 +329,15 @@ export function AgentConnections({ orgId }: { orgId: string }) {
               <p className="text-xs text-muted-foreground">For web connectors (Claude, ChatGPT, Grok) or manual MCP client configuration.</p>
             </div>
           )}
-          {(showTokenForm || access) && <form aria-label="Bearer token" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && project && label.trim()) void act(() => saveAccess(() => createAgentAccess(project.id, alsoNew.filter(id => id !== project.id), provider, label.trim()))); }}>
+          {(showTokenForm || access) && <form aria-label="Bearer token" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && ticked.length && label.trim()) void act(() => saveAccess(() => createAgentAccess(ticked[0], ticked.slice(1), provider, label.trim()))); }}>
             {!access && clients.length > 1 && <Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label, icon: item.glyph }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); }} />}
             {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}. Sign in to your instance. Then approve the projects it works in.</p> : <>
               <p className="text-muted-foreground">Agents that sign in (Claude, ChatGPT, Grok Bot, Cursor) need no token: add the MCP server address, then approve the connection when the agent opens {PRODUCT_NAME}. Create a token only for an agent that asks for a header.</p>
               <Field label="Name"><Input required value={label} maxLength={LABEL_MAX} placeholder="Grok Bot" disabled={busy} onChange={event => setLabel(event.target.value)} /></Field>
-              <Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={setProjectId} />
-              {project && projects.length > 1 && <ProjectChecks projects={projects.filter(item => item.id !== project.id)} value={alsoNew.filter(id => id !== project.id)} disabled={busy} onChange={setAlsoNew} />}
-              <p className="text-muted-foreground">{PROJECT_SCOPE} It works in the project above unless it names another.</p>
+              {projects.length > 0 && <div><ProjectChecks projects={projects} value={ticked} disabled={busy} onChange={setTickedNew} /></div>}
+              {projects.length > 1 && <p className="text-muted-foreground">{PROJECT_SHARING}</p>}
               {formFeedback}
-              <SettingsActions busy={busy} disabled={!project || !label.trim()} submitLabel="Create token" busyLabel="Creating…" />
+              <SettingsActions busy={busy} disabled={!ticked.length || !label.trim()} submitLabel="Create token" busyLabel="Creating…" />
             </>)}
             {tokenBlock}
           </form>}
