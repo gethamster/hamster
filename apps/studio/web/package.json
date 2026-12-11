@@ -69,6 +69,7 @@
     "test:thread-actions": "node tests/thread-actions.browser.mjs",
     "test:thread-outcomes": "node tests/thread-outcomes.browser.mjs",
     "test:sidebar-account-forward": "node tests/sidebar-account-forward.browser.mjs",
+    "test:sidebar-connect-card": "node tests/sidebar-connect-card.browser.mjs",
     "test:dev-components": "node tests/dev-components.browser.mjs && node tests/dev-components.browser.mjs --preview",
     "test:github-app": "node tests/github-app.browser.mjs",
     "test:github-installations-return": "node tests/github-installations-return.browser.mjs",
