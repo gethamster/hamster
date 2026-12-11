@@ -156,9 +156,18 @@ fn command_request(id: Uuid, input: &Command, origin: CommandOrigin) -> Value {
     request
 }
 
+/// Whether a command records where it came from: a comment, or a local session's join.
+fn sourced(action: &str) -> bool {
+    matches!(action, "comment" | "join")
+}
+
 /// Where a comment or join came from is the server's to say, never the caller's: an agent's
 /// command names the connection it came over, and loses any `via` or `forAgent` it set.
-pub(crate) fn from_connection(payload: &mut Value, connection: Uuid) {
+/// Other actions are left as they are.
+pub(crate) fn from_connection(action: &str, payload: &mut Value, connection: Uuid) {
+    if !sourced(action) {
+        return;
+    }
     if let Some(fields) = payload.as_object_mut() {
         fields.remove("via");
         fields.remove("forAgent");
@@ -169,6 +178,9 @@ pub(crate) fn from_connection(payload: &mut Value, connection: Uuid) {
 /// A person's own command from Studio: a comment is marked as written by hand there
 /// (`thread_conversation::VIA_STUDIO`), and nothing claims a connection.
 fn by_hand(mut input: Command) -> Command {
+    if !sourced(&input.action) {
+        return input;
+    }
     if let Some(fields) = input.payload.as_object_mut() {
         fields.remove("connection");
         fields.remove("forAgent");

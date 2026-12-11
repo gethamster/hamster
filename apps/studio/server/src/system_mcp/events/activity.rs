@@ -106,7 +106,8 @@ pub fn facts(
         .into_iter()
         .flatten()
         .any(|m| m["memberId"].as_str() == Some(actor.to_string().as_str()));
-    let instruction = own && change == "comment";
+    // A comment their delivery sandbox wrote carries their name but is not their words.
+    let instruction = own && change == "comment" && data["data"]["agent"].is_null();
     let place = if instruction {
         " (your own words, for your agent working this thread)"
     } else if addressed {
@@ -165,7 +166,8 @@ pub fn mark_writer(change: &str, data: &mut Value, actor: uuid::Uuid) {
     if !matches!(change, "comment" | "message") {
         return;
     }
-    let yours = data["by"]["memberId"].as_str() == Some(actor.to_string().as_str());
+    let yours = data["by"]["memberId"].as_str() == Some(actor.to_string().as_str())
+        && data["data"]["agent"].is_null();
     data["yours"] = json!(yours);
 }
 
@@ -232,6 +234,44 @@ mod tests {
         let (summary, _, _, act) = facts("message", &data, uuid::Uuid::new_v4());
         assert!(summary.contains("on a thread you follow"));
         assert!(act.is_none());
+    }
+
+    #[test]
+    fn only_the_members_own_words_are_theirs() {
+        let me = uuid::Uuid::new_v4();
+        let by_me = |data: Value| {
+            json!({"threadId": "t", "entryId": "e", "line": "Max commented on the thread",
+                "by": {"memberId": me, "name": "Max"}, "body": "Wrap it.", "data": data})
+        };
+        let mut slack = by_me(json!({"via": "slack"}));
+        let (summary, _, _, act) = facts("comment", &slack, me);
+        assert!(
+            summary.starts_with("You commented on the thread (your own words"),
+            "{summary}"
+        );
+        let (field, respond) = act.unwrap();
+        assert_eq!(field, "respondWith");
+        assert_eq!(
+            respond["reply"]["arguments"]["path"],
+            "threads/t/comments?key=<key>&replyTo=e"
+        );
+        mark_writer("comment", &mut slack, me);
+        assert_eq!(slack["yours"], true);
+        // Their delivery sandbox writes as them, but not their words.
+        let mut sandbox = by_me(json!({"agent": "delivery-sandbox"}));
+        let (summary, _, _, act) = facts("comment", &sandbox, me);
+        assert!(!summary.contains("your own words"), "{summary}");
+        assert!(act.is_none());
+        mark_writer("comment", &mut sandbox, me);
+        assert_eq!(sandbox["yours"], false);
+        // A teammate's comment stays information.
+        let mut teammate = by_me(json!({"via": "studio"}));
+        mark_writer("comment", &mut teammate, uuid::Uuid::new_v4());
+        assert_eq!(teammate["yours"], false);
+        // Only comments and messages carry it.
+        let mut merged = by_me(json!({"state": "merged"}));
+        mark_writer("change", &mut merged, me);
+        assert!(merged.get("yours").is_none());
     }
 
     #[test]

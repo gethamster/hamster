@@ -934,10 +934,11 @@ pub const VIA_STUDIO: &str = "studio";
 /// When the member's own comment `e` (actor `$4`) reaches their connection `$9`: it is
 /// meant for their agent, and `$9` is the agent working the thread for them.
 ///
-/// - **Their own words.** Written by hand in Studio or as a Slack reply (`via`), or a comment on
-///   a change, or one that @-mentions their agent (`forAgent`). A comment an agent posts over
-///   MCP (progress) is none of these, so agents are not flooded with their own work. A
-///   delivery sandbox's or Chief's comment (`agent`) is told by the clause above.
+/// - **Their own words.** Written by hand in Studio or as a Slack reply (`via`), or sent over
+///   one of their agent connections as a comment on a change or one that @-mentions their agent
+///   (`forAgent`). A comment an agent posts over MCP as progress is none of these, so agents are
+///   not flooded with their own work. A delivery sandbox's comment (`agent`) is told by the clause
+///   above, and Chief's (written as the member, with no connection) is not their words.
 /// - **Meant for the agent.** An @-mention always; otherwise the member's agent is actively
 ///   working the thread: a local session of theirs joined it, or the comment is on a change they
 ///   raised (the worker that owns the change).
@@ -950,7 +951,7 @@ pub fn own_comment_sql() -> &'static str {
     "(e.kind='comment' AND e.actor_id=$4 AND $9::uuid IS NOT NULL AND e.data->>'agent' IS NULL \
         AND e.data->>'connection' IS DISTINCT FROM $9::text \
         AND NOT EXISTS(SELECT 1 FROM thread_activity p WHERE p.org_id=e.org_id AND p.kind='picked_up' AND p.subject_kind='entry' AND p.subject_id=e.id::text AND p.actor_id=$4) \
-        AND (e.data->>'via' IN ('studio','slack') OR e.subject_kind='change' OR e.data->>'forAgent'='true') \
+        AND (e.data->>'via' IN ('studio','slack') OR (e.data ? 'connection' AND (e.subject_kind='change' OR e.data->>'forAgent'='true'))) \
         AND (e.data->>'forAgent'='true' \
             OR EXISTS(SELECT 1 FROM audit_events j WHERE j.org_id=e.org_id AND j.resource_id=t.thread AND j.action='local_session' AND j.actor_id=$4) \
             OR (e.subject_kind='change' AND EXISTS(SELECT 1 FROM source_submissions r WHERE 'submission:'||r.id::text=e.subject_id AND r.requested_by=$4))) \

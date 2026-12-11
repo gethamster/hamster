@@ -232,7 +232,7 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
         "replyTo": input.reply_to,
     });
     // The connection the comment came over never hears it back.
-    crate::workspace::from_connection(&mut payload, grant.id);
+    crate::workspace::from_connection("comment", &mut payload, grant.id);
     if help {
         payload["kind"] = json!(super::help::KIND);
     }
