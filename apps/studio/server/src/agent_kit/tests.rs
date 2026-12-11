@@ -81,8 +81,9 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
         "abc123",
         Instance::from_mcp_url("http://127.0.0.1:17310/mcp"),
     );
-    // The address never changes the version; the same input builds the same bytes.
+    // The address never changes the version or the bytes: the bundle names no instance.
     assert_eq!(kit.version, other.version);
+    assert_eq!(kit.sha256, other.sha256);
     assert!(kit.version.starts_with("abc123+"), "{}", kit.version);
     assert_eq!(kit.version.len(), "abc123+".len() + 8);
     assert_eq!(Kit::build("abc123", acme).sha256, kit.sha256);
@@ -90,12 +91,10 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
 
     let files = unpack(&kit.bundle);
     assert_eq!(files, kit.files);
-    let instance: Value = serde_json::from_slice(&files["instance.json"]).expect("instance");
-    assert_eq!(
-        instance,
-        json!({"name": "acme", "mcpUrl": "https://acme.tryhamster.dev/mcp", "origin": "https://acme.tryhamster.dev"})
-    );
+    assert!(!files.contains_key("instance.json"));
+    assert!(!files.contains_key("capy/mcp.json"));
     let manifest: Value = serde_json::from_slice(&files["manifest.json"]).expect("manifest");
+    assert!(manifest.get("instance").is_none(), "{manifest}");
     assert_eq!(manifest["version"], kit.version.as_str());
     for (name, data) in &files {
         if name != "manifest.json" {
@@ -116,20 +115,17 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
     assert!(files.contains_key("claude/plugin/skills/hamster-oss/SKILL.md"));
     assert!(files.contains_key("capy/skills/hamster-oss/SKILL.md"));
     assert!(!files.contains_key("capy/skills/hamster-oss-coordinator/SKILL.md"));
-    let capy_plugin: Value = serde_json::from_slice(&files["capy/plugin.json"]).expect("capy plugin");
+    let capy_plugin: Value =
+        serde_json::from_slice(&files["capy/plugin.json"]).expect("capy plugin");
     assert_eq!(capy_plugin["version"], kit.version.as_str());
     assert_eq!(
         capy_plugin["extensions"]["ai.capy"]["hooks"],
         json!("./hooks.ts")
     );
-    assert_eq!(
-        capy_plugin["extensions"]["ai.capy"]["recipes"]["hamster-acme"]["connection"],
-        json!("member")
-    );
-    let capy_mcp: Value = serde_json::from_slice(&files["capy/mcp.json"]).expect("capy mcp");
-    assert_eq!(
-        capy_mcp["mcpServers"]["hamster-acme"]["url"],
-        json!("https://acme.tryhamster.dev/mcp")
+    assert!(
+        capy_plugin["extensions"]["ai.capy"]
+            .get("recipes")
+            .is_none()
     );
     assert!(files.contains_key("skills/hamster-oss/references/pre-raise-review.md"));
     assert!(files.contains_key("claude/plugin/skills/hamster-oss/references/pre-raise-review.md"));
@@ -261,7 +257,14 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         capy_install.contains("~/.capy/plugins/hamster-oss"),
         "{capy_install}"
     );
-    assert!(capy_install.contains("plugin_save"), "{capy_install}");
+    assert!(
+        capy_install.contains(studio_core::agent_connect::CAPY_PLUGIN_REPOSITORY),
+        "{capy_install}"
+    );
+    assert!(
+        capy_install.contains("install --client capy --url https://acme.tryhamster.dev/mcp"),
+        "{capy_install}"
+    );
     assert!(
         capy_install.contains("Settings → Devices → Plugin hooks"),
         "{capy_install}"
@@ -463,19 +466,15 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
     assert!(body.contains(&expected_kit.version), "{body}");
     assert!(body.contains(&expected_kit.bundle_url()), "{body}");
     assert!(body.contains(&expected_kit.sha256), "{body}");
-    for client_flag in ["claude", "codex", "cursor", "antigravity"] {
+    for client_flag in ["claude", "codex", "cursor", "antigravity", "capy"] {
         assert!(
             body.contains(&format!(
-                "python3 ~/.hamster-oss/agent-kit/{}/scripts/hooks.py install --client {client_flag}",
+                "python3 ~/.hamster-oss/agent-kit/{}/scripts/hooks.py install --client {client_flag} --url https://acme.tryhamster.dev/mcp",
                 expected_kit.version
             )),
             "missing install command for {client_flag}: {body}"
         );
     }
-    assert!(
-        !body.contains("install --client capy"),
-        "capy stays unlisted in /connect.md until live-verified: {body}"
-    );
     assert!(body.contains("Claude, ChatGPT, Grok, Grok Bot"), "{body}");
     assert!(body.contains("agent-kit?client=grok-bot"), "{body}");
     assert!(

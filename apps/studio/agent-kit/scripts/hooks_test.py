@@ -1512,12 +1512,14 @@ class PreEditHookConfigTest(unittest.TestCase):
 class KitTest(Base):
     def build(self):
         version_dir = hooks.kit_home(self.home) / "pending"
-        result = build_kit.main(["--mcp-url", URL, "--release", "r1", "--out", str(version_dir)])
+        result = build_kit.main(["--release", "r1", "--out", str(version_dir)])
         final = version_dir.parent / result["version"]
         version_dir.rename(final)
         return result["version"], final
 
     def kit_command(self, kit_dir, *args):
+        if args and args[0] == "install" and "--url" not in args:
+            args = (*args, "--url", URL)
         done = subprocess.run(
             [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), *args],
             capture_output=True, text=True, cwd=self.repo,
@@ -1526,23 +1528,88 @@ class KitTest(Base):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
-    def test_build_is_stable_and_fills_in_only_the_instance(self):
+    def test_build_is_stable_and_names_no_instance(self):
         files = build_kit.source_files()
-        one = build_kit.bundle(files, build_kit.kit_version(files, "r1"),
-                               build_kit.instance(URL))
-        two = build_kit.bundle(files, build_kit.kit_version(files, "r1"),
-                               build_kit.instance("https://acme.tryhamster.dev/mcp"))
-        self.assertEqual(json.loads(one["manifest.json"])["version"],
-                         json.loads(two["manifest.json"])["version"])
-        self.assertEqual(json.loads(two["instance.json"])["name"], "acme")
+        one = build_kit.bundle(files, build_kit.kit_version(files, "r1"))
+        two = build_kit.bundle(files, build_kit.kit_version(files, "r1"))
+        self.assertEqual(one, two)
+        self.assertNotIn("instance.json", one)
+        self.assertNotIn("capy/mcp.json", one)
+        self.assertNotIn("instance", json.loads(one["manifest.json"]))
+        for name, data in one.items():
+            self.assertNotIn(b"{{MCP_", data, name)
+            if name.endswith(".json"):
+                self.assertNotIn(b"mcpServers", data, name)
         plugin = json.loads(one["claude/plugin/.claude-plugin/plugin.json"])
         self.assertEqual(plugin["name"], "hamster-oss")
         self.assertIn("claude/plugin/skills/hamster-oss/SKILL.md", one)
         self.assertIn("claude/plugin/scripts/hooks.py", one)
         self.assertNotIn("scripts/hooks_test.py", one)
         self.assertNotIn("scripts/build_kit.py", one)
-        with self.assertRaises(SystemExit):
-            build_kit.instance("https://acme.tryhamster.dev")
+
+    def test_fast_register_with_client_matches_install_for_a_second_instance(self):
+        _, kit_dir = self.build()
+        burn = "https://theburn.tryhamster.dev/mcp"
+        self.kit_command(kit_dir, "install", "--client", "capy", "--url", URL)
+        # read / on a second instance: missing_instance, so the agent fast-registers.
+        source = json.dumps({"provider": "our_git", "repositories": [
+            {"fullName": "burn/app", "cloneUrl": "https://theburn.tryhamster.dev/git/burn/app.git"}]})
+        done = subprocess.run(
+            [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), "repos",
+             "--client", "capy", "--url", burn],
+            input=source, capture_output=True, text=True, cwd=self.repo,
+            env={**os.environ, "HOME": str(self.home)})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.kit_command(kit_dir, "signed-in", "--client", "capy", "--url", burn)
+        self.assertEqual(hooks.load_instances(self.home)[burn]["clients"], ["capy"])
+        self.assertEqual(
+            hooks.find_instance("capy", self.repo, self.home, burn), ("hamster-theburn", burn))
+        # Without --client (older guidance), nothing is claimed for a client.
+        hooks.main(["signed-in", "--url", "https://other.tryhamster.dev/mcp"], home=self.home)
+        self.assertNotIn("https://other.tryhamster.dev/mcp", hooks.load_instances(self.home))
+
+    def test_capy_plugin_repository_is_the_kits_capy_folder(self):
+        files = build_kit.source_files()
+        version = build_kit.kit_version(files, "r1")
+        repo = build_kit.capy_plugin(files, version)
+        built = build_kit.bundle(files, version)
+        for name, data in repo.items():
+            if name != "README.md":
+                self.assertEqual(data, built[f"capy/{name}"], name)
+        self.assertIn("skills/hamster-oss/SKILL.md", repo)
+        self.assertIn("hooks.ts", repo)
+        self.assertNotIn("mcp.json", repo)
+        self.assertIn(b"install --client capy --url", repo["README.md"])
+        hooks_ts = repo["hooks.ts"].decode()
+        self.assertIn('"agent-kit", "current", "scripts", "hooks.py"', hooks_ts)
+        self.assertNotIn("{{", hooks_ts)
+
+    def test_install_registers_the_instance_it_is_given(self):
+        _, kit_dir = self.build()
+        burn = "https://theburn.tryhamster.dev/mcp"
+        refused = self.kit_command(kit_dir, "install", "--client", "capy", "--url", "")
+        self.assertEqual(refused["reason"], "url_required", refused)
+        self.assertFalse(hooks.instances_path(self.home).exists())
+        bad = self.kit_command(kit_dir, "install", "--client", "capy", "--url", "theburn")
+        self.assertEqual(bad["reason"], "bad_url", bad)
+        first = self.kit_command(kit_dir, "install", "--client", "capy", "--url", burn + "/")
+        self.assertEqual(first["instance"], burn)
+        self.assertEqual(first["git"]["gitAddress"], "https://theburn.tryhamster.dev/git")
+        self.assertEqual(list(hooks.load_instances(self.home)), [burn])
+        # One known instance: an update without --url keeps it.
+        again = self.kit_command(kit_dir, "install", "--client", "codex", "--url", "")
+        self.assertEqual(again["instance"], burn)
+        self.kit_command(kit_dir, "install", "--client", "capy", "--url", URL)
+        self.assertEqual(sorted(hooks.load_instances(self.home)), [URL, burn])
+        self.assertEqual(hooks.load_instances(self.home)[burn]["clients"], ["capy", "codex"])
+        # Two known: refuse rather than guess.
+        two = self.kit_command(kit_dir, "install", "--client", "codex", "--url", "")
+        self.assertEqual(two["reason"], "url_required", two)
+        self.assertEqual(two["known"], [URL, burn])
+        self.assertEqual(
+            hooks.find_instance("capy", self.repo, self.home, burn), ("hamster-theburn", burn))
+        unknown = self.kit_command(kit_dir, "install", "--client", "windsurf")
+        self.assertEqual(unknown["reason"], "unsupported", unknown)
 
     def test_codex_install_doctor_and_uninstall_keep_the_persons_hooks(self):
         version, kit_dir = self.build()
@@ -1637,23 +1704,19 @@ class KitTest(Base):
         self.assertTrue(installed["git"]["ok"], installed)
         self.assertEqual(installed["plugin"], str(plugin))
         self.assertTrue((plugin / "plugin.json").is_file())
-        self.assertTrue((plugin / "mcp.json").is_file())
+        self.assertFalse((plugin / "mcp.json").exists())
         self.assertTrue((plugin / "hooks.ts").is_file())
+        self.assertIn("gethamster/hamster-oss-capy-plugin", installed["next"])
         self.assertTrue((plugin / "skills" / "hamster-oss" / "SKILL.md").is_file())
         self.assertFalse((plugin / "skills" / "hamster-oss-coordinator").exists())
 
         manifest = json.loads((plugin / "plugin.json").read_text())
         self.assertEqual(manifest["version"], version)
         self.assertEqual(manifest["extensions"]["ai.capy"]["hooks"], "./hooks.ts")
-        self.assertEqual(
-            manifest["extensions"]["ai.capy"]["recipes"]["hamster-foundry"]["connection"],
-            "member",
-        )
-        mcp = json.loads((plugin / "mcp.json").read_text())
-        self.assertEqual(mcp["mcpServers"]["hamster-foundry"]["url"], URL)
+        self.assertNotIn("recipes", manifest["extensions"]["ai.capy"])
         hooks_ts = (plugin / "hooks.ts").read_text()
-        self.assertNotIn("{{HOOKS_PY}}", hooks_ts)
-        self.assertIn(str(hooks.kit_home(self.home) / "current" / "scripts" / "hooks.py"), hooks_ts)
+        self.assertEqual(hooks_ts.encode(), (kit_dir / "capy" / "hooks.ts").read_bytes())
+        self.assertNotIn(str(self.home), hooks_ts)
         for event_name in ("sessionStart", "userPrompt", "beforeTool", "afterTool", "stop"):
             self.assertIn(f"{event_name}:", hooks_ts)
         self.assertNotIn('match: ["bash"]', hooks_ts)
@@ -1671,7 +1734,7 @@ class KitTest(Base):
         self.assertTrue(report["ok"], report)
         self.assertEqual(
             report["client_setup"],
-            {"plugin": True, "skill": True, "hooks": True, "mcp": True},
+            {"plugin": True, "skill": True, "hooks": True},
         )
         self.assertTrue(all(g["helper"] for g in report["git"]), report)
 
@@ -1700,7 +1763,7 @@ class KitTest(Base):
         dirs = []
         for release in ("r1", "r2", "r3"):
             out = base / "pending"
-            result = build_kit.main(["--mcp-url", URL, "--release", release, "--out", str(out)])
+            result = build_kit.main(["--release", release, "--out", str(out)])
             out.rename(base / result["version"])
             dirs.append(base / result["version"])
             # Once per client: a second client's install keeps the same version before.
@@ -1747,7 +1810,8 @@ class KitTest(Base):
         fake_claude.chmod(0o755)
         env = {**os.environ, "HOME": str(self.home), "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}
         done = subprocess.run(
-            [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), "install", "--client", "claude"],
+            [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), "install", "--client", "claude",
+             "--url", URL],
             capture_output=True, text=True, cwd=self.repo, env=env, check=True)
         result = json.loads(done.stdout)
         self.assertTrue(result["ok"], result)
@@ -1765,19 +1829,6 @@ class KitTest(Base):
         report = json.loads(doc.stdout)
         self.assertTrue(report["client_setup"]["plugin"], report)
         self.assertTrue(report["ok"], report)
-
-    def test_register_seeds_repositories_when_instance_json_provides_them(self):
-        version, kit_dir = self.build()
-        inst_path = kit_dir / "instance.json"
-        own = json.loads(inst_path.read_text())
-        own["provider"] = "our_git"
-        own["repositories"] = [{"fullName": "gethamster/oss-system", "cloneUrl": OUR_GIT}]
-        inst_path.write_text(json.dumps(own, indent=2) + "\n")
-        self.kit_command(kit_dir, "install", "--client", "codex")
-        entry = hooks.load_instances(self.home)[URL]
-        self.assertEqual([r["fullName"] for r in entry["repositories"]], ["gethamster/oss-system"])
-        self.assertTrue(entry.get("refreshedAt"))
-
 
 
 class FakeStudio(BaseHTTPRequestHandler):
@@ -2400,9 +2451,39 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         hooks._write_json(base / "installed.json", installed)
         hooks._write_json(hooks.instances_path(self.home), instances)
 
+    def check(self, argv):
+        """The check's state for the named client, without its rows and next step."""
+        res = hooks.main(argv, home=self.home)
+        self.assertEqual([r["client"] for r in res["clients"]],
+                         ["claude-code", "codex", "cursor", "antigravity", "capy"])
+        return {k: res[k] for k in ("ok", "version", "installedVersion", "reason")}
+
+    def test_check_has_a_row_per_shipped_client_and_refuses_an_unknown_one(self):
+        self._write_kit("1.0.0+aaaa", {"capy": "1.0.0+aaaa", "codex": "0.9.0+zzzz"},
+                        {self.url: {"name": "foundry", "repositories": ["acme/app"]}})
+        res = hooks.main(["check", "--client", "capy", "--url", self.url], home=self.home)
+        self.assertEqual(res["reason"], "ok", res)
+        rows = {r["client"]: r for r in res["clients"]}
+        self.assertEqual(rows["capy"]["state"], "installed")
+        self.assertEqual(rows["capy"]["installedVersion"], "1.0.0+aaaa")
+        self.assertIn(".capy/plugins/hamster-oss", rows["capy"]["location"])
+        self.assertEqual(rows["codex"]["state"], "outdated")
+        self.assertEqual(rows["cursor"]["state"], "not_installed")
+        self.assertIn(f"install --client cursor --url {self.url}", rows["cursor"]["next"])
+        missing = hooks.main(["check", "--client", "cursor", "--url", self.url], home=self.home)
+        self.assertEqual(missing["reason"], "missing_client")
+        self.assertIn(f"install --client cursor --url {self.url}", missing["next"])
+        unknown = hooks.main(["check", "--client", "windsurf"], home=self.home)
+        self.assertEqual((unknown["ok"], unknown["reason"]), (False, "unsupported"))
+        self.assertEqual(unknown["supported"],
+                         ["claude-code", "codex", "cursor", "antigravity", "capy"])
+        # A hook named with an unknown client stays quiet instead of failing.
+        self.assertIsNone(hooks.main(["start", "--client", "windsurf"], stdin=io.StringIO("{}"),
+                                     home=self.home))
+
     def test_check_covers_all_offline_states_without_subprocesses(self):
         # 1. missing_kit on empty HOME
-        res = hooks.main(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+aaaa"], home=self.home)
+        res = self.check(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+aaaa"])
         self.assertEqual(res, {
             "ok": False,
             "version": "1.0.0+aaaa",
@@ -2416,7 +2497,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
             {"codex": "1.0.0+aaaa"},
             {self.url: {"name": "foundry", "repositories": ["acme/app"]}},
         )
-        res = hooks.main(["check", "--client", "claude-code", "--url", self.url, "--version", "1.0.0+aaaa"], home=self.home)
+        res = self.check(["check", "--client", "claude-code", "--url", self.url, "--version", "1.0.0+aaaa"])
         self.assertEqual(res, {
             "ok": False,
             "version": "1.0.0+aaaa",
@@ -2430,7 +2511,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
             {"claude": "1.0.0+aaaa"},
             {self.url: {"name": "foundry", "repositories": ["acme/app"]}},
         )
-        res = hooks.main(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+bbbb"], home=self.home)
+        res = self.check(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+bbbb"])
         self.assertEqual(res, {
             "ok": False,
             "version": "1.0.0+bbbb",
@@ -2439,7 +2520,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         })
 
         # 4. missing_instance when checking a 2nd instance not in instances.json
-        res = hooks.main(["check", "--client", "claude", "--url", self.other_url, "--version", "1.0.0+aaaa"], home=self.home)
+        res = self.check(["check", "--client", "claude", "--url", self.other_url, "--version", "1.0.0+aaaa"])
         self.assertEqual(res, {
             "ok": False,
             "version": "1.0.0+aaaa",
@@ -2453,7 +2534,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
             {"claude": "1.0.0+aaaa"},
             {self.url: {"name": "foundry", "kit": {"installed": "1.0.0+aaaa"}}},
         )
-        res = hooks.main(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+aaaa"], home=self.home)
+        res = self.check(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+aaaa"])
         self.assertEqual(res, {
             "ok": False,
             "version": "1.0.0+aaaa",
@@ -2468,7 +2549,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
             self.home,
             self.now,
         )
-        res = hooks.main(["check", "--client", "claude", "--url", self.url + "/", "--version", "1.0.0+aaaa"], home=self.home)
+        res = self.check(["check", "--client", "claude", "--url", self.url + "/", "--version", "1.0.0+aaaa"])
         self.assertEqual(res, {
             "ok": True,
             "version": "1.0.0+aaaa",
