@@ -1129,6 +1129,7 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         clean,
         "the same inputs give the same commit"
     );
+    drop(checkout);
     // Only the three commits, without history or file contents, give that same commit when
     // their merge base is known.
     let merge_base = git(&repo, &["merge-base", &moved, &change])?;
@@ -1144,6 +1145,7 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?,
         clean
     );
+    drop(commits);
     let available = detail(format!("thread:{thread}")).await?.0;
     assert_eq!(available.state, "available");
     let files: Vec<_> = available
@@ -1305,7 +1307,7 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         ("pending", head.as_str())
     );
 
-    // Rejecting records who rejected which head, retires the branch, and is idempotent.
+    // Rejecting records who rejected which head, keeps the branch in Our Git, and is idempotent.
     let reject = |id: String, operation: Uuid, head: &str| {
         changes::reject(
             State(state.clone()),
@@ -1331,9 +1333,10 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         (refrozen.id.as_str(), "rejected")
     );
     assert!(!rejected.can_reject && !rejected.can_approve && !rejected.can_review);
-    assert!(
-        git(&repo, &["branch", "--list", &branch])?.is_empty(),
-        "the thread branch is retired"
+    assert_eq!(
+        git(&repo, &["rev-parse", &branch])?,
+        head,
+        "the thread branch stays in Our Git at the rejected head"
     );
     let retried = reject(refrozen.id.clone(), rejection, &head).await?.0;
     assert_eq!(
@@ -1369,6 +1372,30 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .unwrap()
             .iter()
             .all(|item| item["threadId"] != json!(thread) || item["state"] == "rejected")
+    );
+    // Pushing a new commit to the kept branch surfaces the new head as available again.
+    git(&repo, &["checkout", "-q", &branch])?;
+    let next_head = write(&repo, "FOLLOWUP.md", "new work after rejection")?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    studio_identity::auth::bump_our_git_refs(&pool, "fixture/repo").await;
+    changes::cache::invalidate_project(project);
+    let relisted = changes::list(
+        State(state.clone()),
+        user,
+        Path((org, project)),
+        Query(Default::default()),
+    )
+    .await?
+    .0;
+    assert!(
+        relisted["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["threadId"] == json!(thread)
+                && item["state"] == "available"
+                && item["headSha"] == json!(next_head)),
+        "a new commit on a kept rejected branch surfaces as available again"
     );
 
     // A live thread with nothing submitted is rejected by its operation; a merged one never is.
@@ -1601,6 +1628,7 @@ async fn finished_thread_resolves_its_conflict(
         .bind(project)
         .execute(pool)
         .await?;
+    changes::cache::invalidate_project(project);
     let with_verdict = detail(accepted.id.clone()).await?.0;
     assert!(with_verdict.can_approve && with_verdict.blockers.is_empty());
     let verdict = with_verdict

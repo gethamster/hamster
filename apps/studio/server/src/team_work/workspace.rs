@@ -754,18 +754,70 @@ pub(crate) async fn touch_conversation<'e>(
     Ok(())
 }
 
+/// Maximum interval between `last_activity_at` refreshes on workspace callbacks so parallel
+/// Chief tool calls do not contend on one `team_workspaces` row lock.
+const MAX_TOUCH_THROTTLE_SECONDS: i64 = 30;
+
+fn touch_throttle_seconds(idle: Option<Idle>) -> i64 {
+    match idle {
+        Some(rule) => (rule.seconds / 2).clamp(1, MAX_TOUCH_THROTTLE_SECONDS),
+        None => MAX_TOUCH_THROTTLE_SECONDS,
+    }
+}
+
 /// A verified workspace callback is activity for idle accounting.
+/// Throttled to `min(30s, idle_seconds / 2)` (at least 1s) so parallel Chief callbacks do not
+/// contend on one row lock while custom short idle TTLs cannot expire during active callbacks.
 pub(crate) async fn touch(state: &AppState, project: Uuid) -> AppResult<()> {
-    sqlx::query("UPDATE team_workspaces SET last_activity_at=now() WHERE project_id=$1 AND phase IN ('active','idle')")
-        .bind(project)
-        .execute(&state.pool)
-        .await?;
+    let throttle = touch_throttle_seconds(idle_after()) as f64;
+    sqlx::query(
+        "UPDATE team_workspaces SET last_activity_at=now() \
+         WHERE project_id=$1 AND phase IN ('active','idle') \
+         AND (last_activity_at IS NULL OR last_activity_at < now() - make_interval(secs=>$2))",
+    )
+    .bind(project)
+    .bind(throttle)
+    .execute(&state.pool)
+    .await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn touch_throttle_respects_short_idle_ttls_and_caps_at_30s() {
+        assert_eq!(touch_throttle_seconds(None), 30);
+        assert_eq!(
+            touch_throttle_seconds(Some(Idle {
+                seconds: BUDGETED_IDLE_SECONDS,
+                keep_latest: true,
+            })),
+            30
+        );
+        assert_eq!(
+            touch_throttle_seconds(Some(Idle {
+                seconds: 20,
+                keep_latest: false,
+            })),
+            10
+        );
+        assert_eq!(
+            touch_throttle_seconds(Some(Idle {
+                seconds: 5,
+                keep_latest: false,
+            })),
+            2
+        );
+        assert_eq!(
+            touch_throttle_seconds(Some(Idle {
+                seconds: 1,
+                keep_latest: false,
+            })),
+            1
+        );
+    }
 
     #[test]
     fn workspaces_sleep_by_default_only_under_a_sandbox_budget() {

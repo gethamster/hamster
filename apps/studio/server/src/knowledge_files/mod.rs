@@ -842,12 +842,11 @@ pub async fn execute_native(
             return Err(AppError::Forbidden);
         }
         let mut tx = state.pool.begin().await?;
-        crate::intelligence::knowledge::guard(
+        crate::intelligence::knowledge::guard_read(
             state,
             &mut tx,
             context,
             context.organization_id,
-            "read",
             true,
         )
         .await?;

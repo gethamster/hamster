@@ -204,6 +204,12 @@ def normal_url(url):
     return url.strip().rstrip("/")
 
 
+def mcp_url(url):
+    """`url` as an instance MCP address (`http(s)://host[:port]/mcp`), or None."""
+    url = normal_url(str(url or ""))
+    return url if re.match(r"^https?://[^/\s]+/mcp$", url, re.I) else None
+
+
 def instance_name(url):
     match = re.match(r"^https?://([^./:]+)", url)
     return match.group(1) if match else url
@@ -238,13 +244,9 @@ def instances_path(home):
 
 
 def load_instances(home):
-    """The cached instances, keyed by MCP address, plus the kit's own instance."""
-    found = {normal_url(k): v for k, v in _load_json(instances_path(home)).items()
-             if isinstance(v, dict)}
-    own = _load_json(KIT_ROOT / "instance.json").get("mcpUrl")
-    if isinstance(own, str) and own.strip():
-        found.setdefault(normal_url(own), {"name": instance_name(own)})
-    return found
+    """The instances the kit was installed for, keyed by MCP address (`install --url`)."""
+    return {normal_url(k): v for k, v in _load_json(instances_path(home)).items()
+            if isinstance(v, dict)}
 
 
 def installed_clients(home):
@@ -338,9 +340,19 @@ def client_servers(client, root, home):
                             Path(home) / ".gemini" / "antigravity" / "mcp_config.json",
                             Path(home) / ".gemini" / "settings.json")
     if client == "capy":
+        # Capy keeps the servers added in its settings to itself: an instance the kit was
+        # installed for with `--client capy` counts as connected, under its usual name.
+        registered = [(server_name(entry.get("name") or instance_name(url)), url)
+                      for url, entry in load_instances(home).items()
+                      if "capy" in (entry.get("clients") or [])]
         return json_servers(root / ".capy" / "mcp.json",
-                            Path(home) / ".capy" / "plugins" / SKILL / "mcp.json")
+                            Path(home) / ".capy" / "plugins" / SKILL / "mcp.json") + registered
     return claude_servers(root, home)
+
+
+def server_name(name):
+    """The MCP server name connect steps give an instance: `hamster-<name>`."""
+    return name if name.startswith("hamster-") else f"hamster-{name}"
 
 
 def instance_matcher(known):
@@ -908,6 +920,21 @@ def record_signin(url, home, now):
 
 
 # ------------------------------------------------------------- repositories
+
+
+def register_client(url, client, home):
+    """Record that `client` uses the instance at `url`, as `install --client --url` does, so
+    a fast-register (`repos` or `signed-in` with `--client`) and an install agree: Capy, whose
+    MCP servers live in its own settings, counts an instance as connected only from this."""
+    url = normal_url(url)
+    if client not in HOOK_CLIENTS or not url.startswith(("https://", "http://")):
+        return
+    path = instances_path(home)
+    cache = _load_json(path)
+    entry = dict(cache.get(url) or {})
+    entry.setdefault("name", instance_name(url))
+    entry["clients"] = sorted({*(entry.get("clients") or []), client})
+    _write_json(path, {**cache, url: entry})
 
 
 def save_repositories(url, source, home, now, add=False):
@@ -2172,27 +2199,37 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("event", choices=["start", "post", "pre", "pre-inv", "stop", "signed-in",
                                           "repos", "install", "uninstall", "doctor", "check"])
-    parser.add_argument("--client", choices=["claude", "claude-code", "codex", "cursor",
-                                             "antigravity", "capy"],
-                        default="claude")
-    parser.add_argument("--url", help="MCP address, for signed-in, repos and check")
+    # Not argparse choices: install, check and doctor answer an unknown client with the
+    # supported list, and a hook with an unknown client stays quiet.
+    parser.add_argument("--client", default=None,
+                        help="claude-code (or claude), codex, cursor, antigravity or capy")
+    parser.add_argument("--url", help="the instance's MCP address, for install, signed-in, "
+                                      "repos, check and doctor")
     parser.add_argument("--version", help="Expected kit version, for check")
     parser.add_argument("--add", action="store_true", help="repos: keep other projects' repositories")
     parser.add_argument("--project-hook", action="store_true",
                         help="the repository ships these hooks: it is switched on")
     args = parser.parse_args(argv)
-    if args.client == "claude-code":
+    named = args.client is not None
+    args.client = str(args.client or "claude").strip().lower()
+    if args.client in ("claude-code", "claude_code", "claudecode"):
         args.client = "claude"
     home = Path(home or Path.home())
     now = now or dt.datetime.now(dt.timezone.utc)
     if args.event == "signed-in":
-        return record_signin(args.url or "", home, now)
+        recorded = record_signin(args.url or "", home, now)
+        if named:
+            register_client(args.url or "", args.client, home)
+        return recorded
     if args.event == "repos":
         try:
             source = json.loads((stdin or sys.stdin).read())
         except ValueError:
             raise SystemExit("Pass the read source result as JSON on stdin.")
-        return save_repositories(args.url or "", source, home, now, args.add)
+        saved = save_repositories(args.url or "", source, home, now, args.add)
+        if named:
+            register_client(args.url or "", args.client, home)
+        return saved
     if args.event == "check":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import kit  # noqa: PLC0415 - only these commands need it
@@ -2202,7 +2239,9 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import kit  # noqa: PLC0415 - only these commands need it
 
-        return getattr(kit, args.event)(args.client, home, now, cwd=Path.cwd())
+        return getattr(kit, args.event)(args.client, home, now, cwd=Path.cwd(), url=args.url)
+    if args.client not in HOOK_CLIENTS:
+        return None
     if env("LOCAL_DEV").lower() in {"off", "0", "false"}:
         return None
     if in_delivery(os.environ, os.path.exists):
@@ -2284,6 +2323,7 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
     return blocked
 
 
+HOOK_CLIENTS = ("claude", "codex", "cursor", "antigravity", "capy")
 GIT_COMMANDS = ("git-credential", "git-logout")
 
 

@@ -54,7 +54,7 @@ pub(in crate::source::changes) async fn submission_status(
         "held" if !super::raised(&change) => {
             return submission(state, org, project, id, true).await;
         }
-        // A rejected change's thread branch is retired; its record stands without a diff.
+        // A rejected change's record stands without a diff.
         "rejected" => return Ok(change),
         _ => {}
     }

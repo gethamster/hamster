@@ -4813,9 +4813,17 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
         let url = item["url"].as_str().filter(|url| !url.is_empty());
         let video = item["kind"] == "video";
         // An HTML page shows only its picture inline, never the page itself, and keeps its
-        // link below so the page opens in full.
+        // link below so the page opens in full. An animated GIF uses its original URL so Slack
+        // preserves animation rather than rendering the static first-frame JPEG preview.
         let page = item["kind"] == "html";
-        let inline = if page { preview } else { preview.or(url) };
+        let gif = item["mediaType"].as_str() == Some("image/gif");
+        let inline = if page {
+            preview
+        } else if gif {
+            url.or(preview)
+        } else {
+            preview.or(url)
+        };
         if !video && let Some(shown) = inline {
             let media_id = item["id"]
                 .as_str()
@@ -4980,13 +4988,18 @@ pub(crate) async fn activity_images(
                 caption: caption.to_owned(),
             });
         }
-        if kind != "video"
-            && !page
-            && let Some(url) = link.preview_url.clone().or_else(|| {
+        let inline_url = if media_type == "image/gif" {
+            Some(link.url.clone())
+        } else {
+            link.preview_url.clone().or_else(|| {
                 inline_types
                     .contains(&media_type.as_str())
                     .then(|| link.url.clone())
             })
+        };
+        if kind != "video"
+            && !page
+            && let Some(url) = inline_url
         {
             images.push(super::media::Image {
                 media_id: Some(id),
@@ -5719,7 +5732,7 @@ pub(crate) async fn active_install(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::chat::{Install, Provider};
     use std::sync::Arc;
@@ -12960,9 +12973,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
         let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
 
         type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+        type BinUploads = Arc<Mutex<Vec<(String, Option<String>, Vec<u8>)>>>;
         let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
-        let bin_uploads: Arc<Mutex<Vec<(String, Option<String>, Vec<u8>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        let bin_uploads: BinUploads = Arc::new(Mutex::new(Vec::new()));
         let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
         let ts_seq = Arc::new(AtomicUsize::new(100));
         let file_seq = Arc::new(AtomicUsize::new(0));
@@ -14035,6 +14048,433 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
             match prev_project {
                 Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
                 None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn timeline_media_prefers_original_url_for_gif_and_preview_for_other_images() {
+        let (images, other) = timeline_media(&json!({
+            "media": [
+                {
+                    "kind": "image",
+                    "mediaType": "image/gif",
+                    "caption": "Spinning loader",
+                    "access": true,
+                    "url": "https://studio.example/m/gif/original",
+                    "previewUrl": "https://studio.example/m/gif/preview"
+                },
+                {
+                    "kind": "image",
+                    "mediaType": "image/gif",
+                    "caption": "GIF without original",
+                    "access": true,
+                    "url": "",
+                    "previewUrl": "https://studio.example/m/gif2/preview"
+                },
+                {
+                    "kind": "image",
+                    "mediaType": "image/gif",
+                    "caption": "GIF missing url",
+                    "access": true,
+                    "previewUrl": "https://studio.example/m/gif3/preview"
+                },
+                {
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Static PNG",
+                    "access": true,
+                    "url": "https://studio.example/m/png/original",
+                    "previewUrl": "https://studio.example/m/png/preview"
+                },
+                {
+                    "kind": "image",
+                    "caption": "Omitted mediaType",
+                    "access": true,
+                    "url": "https://studio.example/m/legacy/original",
+                    "previewUrl": "https://studio.example/m/legacy/preview"
+                },
+                {
+                    "kind": "html",
+                    "mediaType": "image/gif",
+                    "caption": "Page stays preview",
+                    "access": true,
+                    "url": "https://studio.example/m/page/original",
+                    "previewUrl": "https://studio.example/m/page/preview"
+                }
+            ]
+        }));
+        assert_eq!(images.len(), 6);
+        assert_eq!(images[0].url, "https://studio.example/m/gif/original");
+        assert_eq!(images[1].url, "https://studio.example/m/gif2/preview");
+        assert_eq!(images[2].url, "https://studio.example/m/gif3/preview");
+        assert_eq!(images[3].url, "https://studio.example/m/png/preview");
+        assert_eq!(images[4].url, "https://studio.example/m/legacy/preview");
+        assert_eq!(images[5].url, "https://studio.example/m/page/preview");
+        assert!(other.contains("https://studio.example/m/page/original"));
+    }
+
+    #[tokio::test]
+    async fn activity_images_and_native_slack_upload_preserve_animated_gif() -> anyhow::Result<()> {
+        use axum::{
+            Json, Router,
+            body::Bytes,
+            extract::Path,
+            http::{HeaderMap, StatusCode},
+            routing::{post, put},
+        };
+        use futures::TryStreamExt;
+        use std::collections::HashMap;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
+
+        // Valid 2-frame animated GIF89a (1x1 red -> blue, infinite loop).
+        const ANIMATED_GIF: &[u8] = &[
+            b'G', b'I', b'F', b'8', b'9', b'a', 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xFF,
+            0x00, 0x00, 0x00, 0x00, 0xFF, 0x21, 0xFF, 0x0B, b'N', b'E', b'T', b'S', b'C', b'A',
+            b'P', b'E', b'2', b'.', b'0', 0x03, 0x01, 0x00, 0x00, 0x00, 0x21, 0xF9, 0x04, 0x04,
+            0x0A, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+            0x02, 0x02, 0x44, 0x01, 0x00, 0x21, 0xF9, 0x04, 0x04, 0x0A, 0x00, 0x00, 0x00, 0x2C,
+            0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x4C, 0x01, 0x00,
+            0x3B,
+        ];
+        const STATIC_JPEG_PREVIEW: &[u8] = b"\xFF\xD8\xFF\xE0static-first-frame-jpeg-preview\xFF\xD9";
+
+        type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+        type BinUploads = Arc<Mutex<Vec<(String, Option<String>, Vec<u8>)>>>;
+        let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
+        let bin_uploads: BinUploads = Arc::new(Mutex::new(Vec::new()));
+        let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let file_seq = Arc::new(AtomicUsize::new(0));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        let app = Router::new()
+            .route(
+                "/test-bucket/{*key}",
+                put({
+                    let s3 = s3_objects.clone();
+                    move |Path(key): Path<String>, body: Bytes| {
+                        let s3 = s3.clone();
+                        async move {
+                            s3.lock().unwrap().insert(key, body.to_vec());
+                            (
+                                StatusCode::OK,
+                                [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                            )
+                        }
+                    }
+                })
+                .get({
+                    let s3 = s3_objects.clone();
+                    move |Path(key): Path<String>| {
+                        let s3 = s3.clone();
+                        async move {
+                            match s3.lock().unwrap().get(&key).cloned() {
+                                Some(bytes) => Ok((
+                                    StatusCode::OK,
+                                    [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                                    bytes,
+                                )),
+                                None => Err(StatusCode::NOT_FOUND),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/upload/v1/{fid}",
+                post({
+                    let bin_uploads = bin_uploads.clone();
+                    move |Path(fid): Path<String>, headers: HeaderMap, body: Bytes| {
+                        let bin_uploads = bin_uploads.clone();
+                        async move {
+                            let content_type = headers
+                                .get(axum::http::header::CONTENT_TYPE)
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_owned);
+                            bin_uploads
+                                .lock()
+                                .unwrap()
+                                .push((fid, content_type, body.to_vec()));
+                            (StatusCode::OK, "OK")
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/{method}",
+                post({
+                    let calls = calls.clone();
+                    let file_seq = file_seq.clone();
+                    move |Path(method): Path<String>, body: String| {
+                        let calls = calls.clone();
+                        let file_seq = file_seq.clone();
+                        async move {
+                            let fields: HashMap<String, String> =
+                                url::form_urlencoded::parse(body.as_bytes())
+                                    .into_owned()
+                                    .collect();
+                            calls.lock().unwrap().push((method.clone(), fields));
+                            match method.as_str() {
+                                "files.getUploadURLExternal" => {
+                                    let n = file_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                                    let fid = format!("F_GIF_{n}");
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "upload_url": format!("http://{addr}/upload/v1/{fid}"),
+                                            "file_id": fid
+                                        })),
+                                    )
+                                }
+                                _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                            }
+                        }
+                    }
+                }),
+            );
+
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+        let prev_s3_ep = std::env::var("SYSTEM_KNOWLEDGE_S3_ENDPOINT").ok();
+        let prev_s3_bucket = std::env::var("SYSTEM_KNOWLEDGE_S3_BUCKET").ok();
+        let prev_s3_key = std::env::var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY").ok();
+        let prev_s3_sec = std::env::var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "test-gif-media-signing-secret-0123456789",
+            );
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", format!("http://{addr}"));
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test-key");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", "test-secret");
+        }
+
+        let result = studio_db::test_util::isolated("slack_gif_preservation", |pool| {
+            let calls = calls.clone();
+            let bin_uploads = bin_uploads.clone();
+            async move {
+                let mut state = test_state(pool.clone()).await;
+                let mut config = (*state.config).clone();
+                config.harness_service_secret = Some("test-gif-media-signing-secret-0123456789".into());
+                state.config = Arc::new(config);
+                let owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Edwin Chow')")
+                    .bind(owner)
+                    .bind(format!("{owner}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                let project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sync',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(format!("sync-{project}"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let thread_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)",
+                )
+                .bind(thread_id)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let list_conn = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                     VALUES($1,$2,$3,$4,'slack','List Feed','h-gif',now() + interval '1 day')",
+                )
+                .bind(list_conn)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let install_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel,thread_list_connection) \
+                     VALUES($1,$2,'slack','T1','UBOT','tok-ref',9,$3,'C_SYNC',$4)",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(project)
+                .bind(list_conn)
+                .execute(&pool)
+                .await?;
+
+                let storage = crate::knowledge_files::Storage::configured()?;
+                let gif_id = Uuid::new_v4();
+                let gif_obj = storage
+                    .put(
+                        &format!("media/{org}/{project}/{gif_id}"),
+                        ANIMATED_GIF.to_vec(),
+                    )
+                    .await?;
+                let gif_preview_obj = storage
+                    .put(
+                        &format!("media/{org}/{project}/{gif_id}/preview.jpg"),
+                        STATIC_JPEG_PREVIEW.to_vec(),
+                    )
+                    .await?;
+                sqlx::query(
+                    "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,preview_object,state,ready_at) \
+                     VALUES($1,$2,$3,$4,'image','image/gif',$5,$6,'Animated demo',$7,$8,'ready',now())",
+                )
+                .bind(gif_id)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .bind(ANIMATED_GIF.len() as i64)
+                .bind(gif_obj.sha256())
+                .bind(serde_json::to_value(&gif_obj)?)
+                .bind(serde_json::to_value(&gif_preview_obj)?)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) \
+                     VALUES($1,$2,'thread',$3,'upload',$4)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(gif_id)
+                .bind(thread_id.to_string())
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let install = Install {
+                    id: install_id,
+                    provider: Provider::Slack,
+                    app_user_id: "UBOT".into(),
+                    token: "xoxb-gif-test".into(),
+                    project_id: Some(project),
+                    app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
+                };
+
+                // 1. activity_images DB expansion returns /original/ URL (not /preview/) for image/gif.
+                let (images, videos, other) = activity_images(
+                    &state,
+                    &install,
+                    &json!({ "mediaIds": [gif_id.to_string()] }),
+                )
+                .await;
+                assert!(videos.is_empty());
+                assert!(other.is_empty());
+                assert_eq!(images.len(), 1);
+                assert_eq!(images[0].media_id, Some(gif_id));
+                assert!(
+                    images[0].url.contains("/original/"),
+                    "GIF expansion must use /original/ URL, got: {}",
+                    images[0].url
+                );
+                assert!(
+                    !images[0].url.contains("/preview/"),
+                    "GIF expansion must not use /preview/ URL, got: {}",
+                    images[0].url
+                );
+
+                // 2. stream_slack_image returns MediaType::Gif and exact original animated GIF bytes.
+                let item = crate::media::item(&state, gif_id).await?;
+                let streamed = crate::media::stream_slack_image(&state, &item).await?;
+                assert_eq!(streamed.media_type, crate::media::MediaType::Gif);
+                assert_eq!(streamed.size, ANIMATED_GIF.len() as u64);
+                let mut streamed_bytes = Vec::new();
+                let mut s = streamed.stream;
+                while let Some(chunk) = s.try_next().await? {
+                    streamed_bytes.extend_from_slice(&chunk);
+                }
+                assert_eq!(
+                    streamed_bytes, ANIMATED_GIF,
+                    "stream_slack_image must stream exact animated GIF89a bytes, not JPEG preview"
+                );
+
+                // 3. Native Slack GIF upload path sends .gif filename, Content-Type: image/gif, and exact GIF bytes.
+                let staged = stage_image_for_slack(&state, &install, &images[0]).await?;
+                assert_eq!(staged.media_id, gif_id);
+                {
+                    let log = calls.lock().unwrap();
+                    let get_url = log
+                        .iter()
+                        .find(|(m, _)| m == "files.getUploadURLExternal")
+                        .expect("expected files.getUploadURLExternal call");
+                    let filename = get_url
+                        .1
+                        .get("filename")
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    assert!(
+                        filename.ends_with(".gif"),
+                        "expected .gif filename, got: {filename}"
+                    );
+                }
+                {
+                    let uploads = bin_uploads.lock().unwrap();
+                    assert_eq!(uploads.len(), 1);
+                    assert_eq!(
+                        uploads[0].1.as_deref(),
+                        Some("image/gif"),
+                        "expected Content-Type: image/gif"
+                    );
+                    assert_eq!(
+                        uploads[0].2, ANIMATED_GIF,
+                        "expected exact original animated GIF89a bytes in Slack upload"
+                    );
+                }
+
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_secret {
+                Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
+                None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+            match prev_s3_ep {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT"),
+            }
+            match prev_s3_bucket {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_BUCKET"),
+            }
+            match prev_s3_key {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY"),
+            }
+            match prev_s3_sec {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY"),
             }
         }
         result
