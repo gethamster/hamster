@@ -112,7 +112,7 @@ async fn authorized(state: &AppState, ctx: &ExecutionContext, source: &Source) -
         return Err(AppError::Forbidden);
     }
     let mut tx = state.pool.begin().await?;
-    knowledge::guard(state, &mut tx, ctx, source.resource_id, "read", true).await?;
+    knowledge::guard_read(state, &mut tx, ctx, source.resource_id, true).await?;
     tx.commit().await?;
     Ok(())
 }
