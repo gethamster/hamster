@@ -810,6 +810,7 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
         assert_eq!(details["repairs"].as_array().unwrap().len(), expected);
     }
     let reverted = app
+        .clone()
         .oneshot(http(
             "POST",
             &format!("{path}/{review}/undo"),
@@ -822,6 +823,100 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
     assert_eq!(undo["revision"], retry["revision"]);
     let original = w.agent(&w.a, "knowledge.get", json!({"id":b})).await?;
     assert_eq!(original["document"]["content"], bytes);
+
+    // Post-run cooldown refuses immediate manual re-triggers.
+    let run_path = format!("{path}/run");
+    let cooled = app
+        .clone()
+        .oneshot(http("POST", &run_path, String::new()))
+        .await?;
+    assert_eq!(cooled.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
+
+    // Clear cooldown, then fire 6 concurrent run-now calls: DB partial unique index ensures
+    // exactly one run is created and every caller receives the same active run record.
+    sqlx::query(
+        "UPDATE knowledge_maintenance_runs SET finished_at = now() - interval '10 minutes' WHERE project_id = $1",
+    )
+    .bind(w.project)
+    .execute(&w.state.pool)
+    .await?;
+    let concurrent = futures::future::join_all((0..6).map(|_| {
+        let app = app.clone();
+        let req = http("POST", &run_path, String::new());
+        async move {
+            let resp = app.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let body: Value =
+                serde_json::from_slice(&to_bytes(resp.into_body(), 1024 * 1024).await.unwrap())
+                    .unwrap();
+            (status, body)
+        }
+    }))
+    .await;
+    let first_id = concurrent[0].1["run"]["id"].clone();
+    let mut created_count = 0;
+    let mut already_active_count = 0;
+    for (status, body) in &concurrent {
+        assert!(status.is_success(), "{body}");
+        assert_eq!(body["run"]["id"], first_id, "{body}");
+        assert_eq!(body["run"]["state"], "queued", "{body}");
+        assert!(body["run"]["startedAt"].is_string(), "{body}");
+        if body["alreadyActive"] == false {
+            created_count += 1;
+        } else {
+            already_active_count += 1;
+        }
+    }
+    assert_eq!(created_count, 1, "exactly one run-now creates a run");
+    assert_eq!(already_active_count, 5, "all other concurrent calls see the active run");
+    let active_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM knowledge_maintenance_runs WHERE project_id = $1 AND state IN ('queued', 'running')",
+    )
+    .bind(w.project)
+    .fetch_one(&w.state.pool)
+    .await?;
+    assert_eq!(active_rows, 1);
+
+    // A saturated live pool makes dreaming back off; releasing it lets the queued manual run execute immediately.
+    let db_url = std::env::var("TEST_DATABASE_URL")?;
+    let live_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&db_url)
+        .await?;
+    let held_conn = live_pool.acquire().await?;
+    let backed = maintenance::tick_with_contention(&w.state, Some(&live_pool)).await?;
+    assert!(matches!(
+        backed,
+        maintenance::TickOutcome::BackedOff {
+            reason: "live_pool_saturated",
+            ..
+        }
+    ));
+    drop(held_conn);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let ran = maintenance::tick_with_contention(&w.state, Some(&live_pool)).await?;
+    match ran {
+        maintenance::TickOutcome::Ran {
+            project,
+            run_id,
+            trigger,
+            ..
+        } => {
+            assert_eq!(project, w.project);
+            assert_eq!(json!(run_id), first_id);
+            assert_eq!(trigger, "manual");
+        }
+        other => panic!("expected manual run after live pool cleared, got {other:?}"),
+    }
+    let after = app
+        .oneshot(http("GET", &format!("{path}?permissionOnly=true"), String::new()))
+        .await?;
+    assert!(after.status().is_success());
+    let after_json: Value = serde_json::from_slice(&to_bytes(after.into_body(), 1024 * 1024).await?)?;
+    assert!(after_json["activeRun"].is_null(), "{after_json}");
+    assert!(after_json["cooldownUntil"].is_string(), "{after_json}");
+    live_pool.close().await;
+
     println!(
         "MAINTENANCE_PROOF compared={} repaired={} model_calls={} search_hits={} undo_replayed={}",
         metrics["compared"],
@@ -2339,4 +2434,317 @@ async fn learning_loop(w: &World, relevant_scope: Uuid) -> anyhow::Result<()> {
     // Retiring what is already retired changes nothing instead of refusing.
     assert_eq!(again?["unchanged"], true);
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; measures high-load dreaming, contention backoff, and chat latency"]
+async fn postgres_knowledge_dreaming_high_load_and_chat_latency() -> anyhow::Result<()> {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    use tower::ServiceExt;
+
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("studio::knowledge_files::maintenance=info")
+        .with_test_writer()
+        .try_init();
+    let scratch = studio_db::test_util::TestSchema::create("dreaming_high_load", 12).await?;
+    let opts = scratch.options();
+    let pool_with = |max_conns: u32| {
+        let opts = opts.clone();
+        async move {
+            Ok::<_, anyhow::Error>(
+                sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(max_conns)
+                    .connect_with(opts)
+                    .await?,
+            )
+        }
+    };
+    let live_pool = pool_with(12).await?;
+    let bg_pool = pool_with(2).await?;
+    let load_pool = pool_with(6).await?;
+
+    let result: anyhow::Result<()> = async {
+        studio_db::migrate(&live_pool).await?;
+        let storage = Storage::configured()?;
+        let config = Arc::new(crate::config::Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse()?,
+            database_url: std::env::var("TEST_DATABASE_URL")?,
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "dreaming-high-load".into(),
+            smoke_token: Some("dreaming-smoke".into()),
+            local_container: false,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+        });
+        let authz = Arc::new(crate::authz::Authorization::new(live_pool.clone()).await?);
+        let live_state = AppState {
+            pool: live_pool.clone(),
+            config: config.clone(),
+            authz: authz.clone(),
+        };
+        let bg_state = AppState {
+            pool: bg_pool.clone(),
+            config: config.clone(),
+            authz: Arc::new(authz.on_pool(bg_pool.clone())),
+        };
+
+        // Seed org, project, owner, browser session, and duplicate OKF documents.
+        let project = Uuid::new_v4();
+        let owner = Uuid::new_v4();
+        let mut tx = live_pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner')")
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+        let org = live_state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Dream Project','dream')")
+            .bind(project)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+        let token = "d".repeat(43);
+        let csrf = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,$4,'smoke',now()+interval '1 hour')")
+            .bind(Uuid::new_v4())
+            .bind(owner)
+            .bind(digest(token.as_bytes()))
+            .bind(&csrf)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO knowledge_maintenance_projects(project_id,granted_by,enabled,comparisons,next_review) VALUES($1,$2,true,6,now())")
+            .bind(project)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        let dup_body = okf(
+            "reference",
+            "Foundry dreaming baseline",
+            "",
+            "Duplicate guidance used to verify high-load dreaming completes immediately.",
+        );
+        let seed_pair = |tag: &str, id_a: Uuid, id_b: Uuid| {
+            let live_state = live_state.clone();
+            let storage = storage.clone();
+            let dup_body = dup_body.clone();
+            let tag = tag.to_owned();
+            async move {
+                let mut tx = live_state.pool.begin().await?;
+                let head = head(&live_state, project).await?;
+                let updates = vec![
+                    (id_a, format!("documents/{tag}-a.md"), dup_body.clone()),
+                    (id_b, format!("documents/{tag}-b.md"), dup_body),
+                ];
+                apply_system_tx(
+                    &live_state,
+                    &mut tx,
+                    project,
+                    owner,
+                    &format!("seed-{tag}"),
+                    head,
+                    updates,
+                    &storage,
+                )
+                .await?;
+                tx.commit().await?;
+                Ok::<_, anyhow::Error>(())
+            }
+        };
+        seed_pair("fresh", Uuid::new_v4(), Uuid::new_v4()).await?;
+
+        // Start sustained 400+ tx/s background load against Postgres.
+        let stop_load = Arc::new(AtomicBool::new(false));
+        let mut load_tasks = Vec::new();
+        for _ in 0..6 {
+            let pool = load_pool.clone();
+            let stop = stop_load.clone();
+            load_tasks.push(tokio::spawn(async move {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = sqlx::query_scalar::<_, i32>("SELECT 1")
+                        .fetch_one(&pool)
+                        .await;
+                }
+            }));
+        }
+        // Measure actual Postgres tx/s over 1 second.
+        async fn xact(pool: &sqlx::PgPool) -> Result<i64, sqlx::Error> {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT xact_commit + xact_rollback FROM pg_stat_database WHERE datname = current_database()",
+            )
+            .fetch_one(pool)
+            .await
+        }
+        let t0 = Instant::now();
+        let x0 = xact(&live_pool).await?;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let x1 = xact(&live_pool).await?;
+        let measured_tps = (x1 - x0) as f64 / t0.elapsed().as_secs_f64();
+        assert!(
+            measured_tps >= 300.0,
+            "expected sustained load >= 300 tx/s, got {measured_tps:.1} tx/s"
+        );
+
+        // 1. Fresh start under 400+ tx/s: review completes on the first tick with zero warm-up.
+        let fresh_start = Instant::now();
+        let mut warmed = std::collections::HashSet::new();
+        let mut last_logged = None;
+        let backed = maintenance::step(&bg_state, Some(&live_pool), &mut warmed, &mut last_logged).await?;
+        let fresh_ms = fresh_start.elapsed().as_millis() as u64;
+        assert!(!backed, "steady high tx/s must not trigger contention backoff");
+        let completed_after_fresh: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM knowledge_maintenance_runs WHERE project_id = $1 AND state = 'completed'",
+        )
+        .bind(project)
+        .fetch_one(&live_pool)
+        .await?;
+        assert_eq!(completed_after_fresh, 1, "fresh start completed 1 review immediately");
+
+        // 2. Simulated Studio restart under 400+ tx/s: brand-new state still completes on first tick.
+        seed_pair("restart", Uuid::new_v4(), Uuid::new_v4()).await?;
+        sqlx::query("UPDATE knowledge_maintenance_projects SET next_review = now() WHERE project_id = $1")
+            .bind(project)
+            .execute(&live_pool)
+            .await?;
+        let restart_start = Instant::now();
+        let mut warmed_restart = std::collections::HashSet::new();
+        let mut last_logged_restart = None;
+        let backed_restart = maintenance::step(&bg_state, Some(&live_pool), &mut warmed_restart, &mut last_logged_restart).await?;
+        let restart_ms = restart_start.elapsed().as_millis() as u64;
+        assert!(!backed_restart);
+        let completed_after_restart: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM knowledge_maintenance_runs WHERE project_id = $1 AND state = 'completed'",
+        )
+        .bind(project)
+        .fetch_one(&live_pool)
+        .await?;
+        assert_eq!(completed_after_restart, 2);
+
+        // 3. Contention backoff when live pool is saturated (all 12 live connections busy).
+        sqlx::query("UPDATE knowledge_maintenance_projects SET next_review = now() WHERE project_id = $1")
+            .bind(project)
+            .execute(&live_pool)
+            .await?;
+        let mut held = Vec::new();
+        for _ in 0..12 {
+            held.push(live_pool.acquire().await?);
+        }
+        let backed_contended = maintenance::step(&bg_state, Some(&live_pool), &mut warmed_restart, &mut last_logged_restart).await?;
+        assert!(backed_contended, "saturated live pool must make dreaming back off");
+        drop(held);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let backed_recovered = maintenance::step(&bg_state, Some(&live_pool), &mut warmed_restart, &mut last_logged_restart).await?;
+        assert!(!backed_recovered, "dreaming resumes immediately once live contention clears");
+
+        // 4. Measure live request-path latency (dreaming idle vs dreaming active on 2-conn bg_pool).
+        let cookie = format!(
+            "studio-session-{}={token}",
+            &digest(b"http://localhost")[..12]
+        );
+        let app = studio::router().with_state(live_state.clone());
+        let doc_uri = format!("/api/v1/projects/{project}/knowledge/documents");
+        let measure_latencies = |app: axum::Router, count: usize| {
+            let cookie = cookie.clone();
+            let csrf = csrf.clone();
+            let doc_uri = doc_uri.clone();
+            async move {
+                let mut samples_ms = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let t = Instant::now();
+                    let req = Request::builder()
+                        .method("GET")
+                        .uri(&doc_uri)
+                        .header("cookie", &cookie)
+                        .header("origin", "http://localhost")
+                        .header("x-studio-csrf", &csrf)
+                        .body(Body::empty())
+                        .unwrap();
+                    let resp = app.clone().oneshot(req).await.unwrap();
+                    assert!(resp.status().is_success());
+                    let _ = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+                    samples_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+                }
+                samples_ms.sort_by(f64::total_cmp);
+                let pct = |p: f64| -> f64 {
+                    let idx = ((samples_ms.len() as f64 * p).floor() as usize)
+                        .min(samples_ms.len() - 1);
+                    (samples_ms[idx] * 100.0).round() / 100.0
+                };
+                (pct(0.50), pct(0.95), pct(0.99))
+            }
+        };
+
+        // Warm caches once before measuring.
+        let _ = measure_latencies(app.clone(), 10).await;
+        let (idle_p50, idle_p95, idle_p99) = measure_latencies(app.clone(), 120).await;
+
+        let stop_dream = Arc::new(AtomicBool::new(false));
+        let dream_handle = {
+            let bg_state = bg_state.clone();
+            let live_pool = live_pool.clone();
+            let stop = stop_dream.clone();
+            tokio::spawn(async move {
+                let mut runs = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = sqlx::query(
+                        "UPDATE knowledge_maintenance_projects SET next_review = now() WHERE project_id = $1",
+                    )
+                    .bind(project)
+                    .execute(&bg_state.pool)
+                    .await;
+                    if let Ok(maintenance::TickOutcome::Ran { .. }) =
+                        maintenance::tick_with_contention(&bg_state, Some(&live_pool)).await
+                    {
+                        runs += 1;
+                    }
+                }
+                runs
+            })
+        };
+        let (active_p50, active_p95, active_p99) = measure_latencies(app.clone(), 120).await;
+        stop_dream.store(true, Ordering::Relaxed);
+        let concurrent_dream_runs = dream_handle.await?;
+
+        stop_load.store(true, Ordering::Relaxed);
+        for task in load_tasks {
+            let _ = task.await;
+        }
+
+        let summary = json!({
+            "measuredTps": (measured_tps * 10.0).round() / 10.0,
+            "freshStartReviewMs": fresh_ms,
+            "restartReviewMs": restart_ms,
+            "backedOffWhenLivePoolSaturated": backed_contended,
+            "recoveredAfterContention": !backed_recovered,
+            "concurrentDreamRunsDuringLatencyTest": concurrent_dream_runs,
+            "chatLatencyWithoutDreamingMs": { "p50": idle_p50, "p95": idle_p95, "p99": idle_p99 },
+            "chatLatencyDuringDreamingMs": { "p50": active_p50, "p95": active_p95, "p99": active_p99 },
+        });
+        println!("DREAMING_BENCHMARK_JSON={summary}");
+        Ok(())
+    }
+    .await;
+
+    load_pool.close().await;
+    bg_pool.close().await;
+    live_pool.close().await;
+    scratch.drop().await?;
+    result
 }
