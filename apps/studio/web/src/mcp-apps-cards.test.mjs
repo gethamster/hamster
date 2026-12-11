@@ -1145,11 +1145,13 @@ test("source card shapes connected repositories, disconnected fallback, safe URL
 
 test("a card holds no text field: the host's own message box is the only place to type", () => {
   const folder = new URL("./mcp-apps/", import.meta.url);
+  const chief = new URL("./chief/cards/", import.meta.url);
   const sources = ["View.tsx", ...readdirSync(new URL("cards/", folder)).map(name => `cards/${name}`)].filter(name => /\.tsx$/.test(name));
   assert.ok(sources.length > 5);
-  for (const name of sources) {
-    const source = readFileSync(new URL(name, folder), "utf8");
-    assert.doesNotMatch(source, /<(input|textarea|select)\b|contentEditable|SubmitField|role="(textbox|searchbox|combobox)"/, name);
+  const files = [...sources.map(name => new URL(name, folder)), ...readdirSync(chief).filter(name => /\.tsx$/.test(name)).map(name => new URL(name, chief))];
+  for (const file of files) {
+    const source = readFileSync(file, "utf8");
+    assert.doesNotMatch(source, /<(input|textarea|select|Input|Textarea|Select)\b|contentEditable|SubmitField|role="(textbox|searchbox|combobox)"/, file.pathname);
   }
   // The full page's timeline draws Studio's own lines, which answer a question in a field only when given `answering`.
   const timeline = readFileSync(new URL("cards/ThreadTimeline.tsx", folder), "utf8");

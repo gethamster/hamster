@@ -12,7 +12,6 @@ import {
 import { ApiError, operationId, post } from "../../api";
 import { userMessage } from "../../api-errors.mjs";
 import { Button } from "../../components/ui/button";
-import { Input } from "../../components/ui/input";
 import {
   isSafeCardUrl,
   type InlineCard as Descriptor,
@@ -293,7 +292,6 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
   const [settled, setSettled] = useState<"accepted" | "rejected" | null>(null);
   const [stale, setStale] = useState(false);
   const [confirmingReject, setConfirmingReject] = useState(false);
-  const [rejectReason, setRejectReason] = useState("");
   const [error, setError] = useState("");
   const pendingOp = useRef<{ key: string; id: string } | null>(null);
   const mounted = useRef(true);
@@ -310,7 +308,6 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
     setSettled(null);
     setStale(false);
     setConfirmingReject(false);
-    setRejectReason("");
     setError("");
     pendingOp.current = null;
   }, [targetKey]);
@@ -337,11 +334,10 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
         ? { label: "Rejected", tone: "danger" }
         : card.status ?? (standing ? { label: standing, tone: standing } : undefined);
 
-  async function submitDecision(action: "accept" | "reject", rationaleText: string) {
+  async function submitDecision(action: "accept" | "reject") {
     const target = action === "accept" ? acceptTarget : rejectTarget;
     if (!effectiveProjectId || !target || busyAction || settled || stale) return;
-    const trimmedRationale = rationaleText.trim();
-    const opKey = `${target.documentId}:${target.revision}:${action}:${trimmedRationale}`;
+    const opKey = `${target.documentId}:${target.revision}:${action}`;
     if (pendingOp.current?.key !== opKey) {
       pendingOp.current = { key: opKey, id: operationId() };
     }
@@ -356,13 +352,12 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
           fileId: target.documentId,
           revision: target.revision,
           action,
-          rationale: trimmedRationale,
+          rationale: "",
         },
       );
       if (!mounted.current) return;
       pendingOp.current = null;
       setConfirmingReject(false);
-      setRejectReason("");
       const recorded = response?.action?.toLowerCase();
       setSettled(recorded === "reject" || action === "reject" ? "rejected" : "accepted");
     } catch (failure) {
@@ -398,7 +393,7 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
           size="sm"
           className="h-7 rounded-full px-2.5 text-xs"
           disabled={busyAction !== null}
-          onClick={() => void submitDecision("accept", "")}
+          onClick={() => void submitDecision("accept")}
         >
           {busyAction === "accept" ? "Accepting…" : acceptTarget.label}
         </Button>
@@ -440,19 +435,9 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
             className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-muted/40 p-2"
             onSubmit={(event) => {
               event.preventDefault();
-              void submitDecision("reject", rejectReason);
+              void submitDecision("reject");
             }}
           >
-            <Input
-              type="text"
-              value={rejectReason}
-              onChange={(event) => setRejectReason(event.target.value)}
-              placeholder="Optional reason for rejecting…"
-              maxLength={400}
-              disabled={busyAction !== null}
-              aria-label="Reason for rejecting"
-              className="h-7 min-w-44 flex-1 text-xs"
-            />
             <div className="flex shrink-0 items-center gap-1.5">
               <Button
                 type="submit"
@@ -469,10 +454,7 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
                 variant="ghost"
                 className="h-7 rounded-full px-2 text-xs"
                 disabled={busyAction !== null}
-                onClick={() => {
-                  setConfirmingReject(false);
-                  setRejectReason("");
-                }}
+                onClick={() => setConfirmingReject(false)}
               >
                 Cancel
               </Button>
