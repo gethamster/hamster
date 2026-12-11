@@ -1,15 +1,33 @@
-type Project = { id: string; name: string };
+import { useId } from "react";
 import { Checkbox } from "./ui/checkbox";
+import { Badge } from "./ui/badge";
+import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from "./ui/field";
 
-/** The further projects one agent connection also works in, beside its first project. */
-export function ProjectChecks({ projects, value, disabled, onChange }: {
-  projects: Project[]; value: string[]; disabled?: boolean; onChange: (value: string[]) => void;
+type Project = { id: string; name: string; orgId?: string };
+
+/** The projects one agent connection works in, in the order they were ticked: the first is its default. A connection
+ * stays in one organization, so once a project is ticked, other organizations' projects can't be. `home` is a saved
+ * connection's default, which can't change. */
+export function ProjectChecks({ projects, value, home, disabled, onChange }: {
+  projects: Project[]; value: string[]; home?: string; disabled?: boolean; onChange: (value: string[]) => void;
 }) {
-  const toggle = (id: string) => onChange(value.includes(id) ? value.filter(item => item !== id) : [...value, id]);
-  return <fieldset className="m-0 grid min-w-0 gap-2 border-0 p-0 text-sm">
-    <legend className="mb-1.5">Also work in</legend>
-    {projects.map(project => <label key={project.id} className="flex items-center gap-2">
-      <Checkbox checked={value.includes(project.id)} disabled={disabled} onCheckedChange={() => toggle(project.id)} />{project.name}
-    </label>)}
-  </fieldset>;
+  const ticked = home ? [home, ...value.filter(id => id !== home)] : value;
+  const homeOrg = projects.find(project => project.id === ticked[0])?.orgId;
+  const toggle = (id: string) => onChange(ticked.includes(id) ? ticked.filter(item => item !== id) : [...ticked, id]);
+  const several = projects.length > 1;
+  const id = useId();
+  return <FieldSet className="gap-3">
+    <FieldLegend variant="label">Projects</FieldLegend>
+    {projects.map(project => {
+      const fixed = disabled || project.id === home || (!!homeOrg && !!project.orgId && project.orgId !== homeOrg);
+      return <Field key={project.id} orientation="horizontal" data-disabled={fixed}>
+        <Checkbox id={`${id}-${project.id}`} checked={ticked.includes(project.id)} disabled={fixed} onCheckedChange={() => toggle(project.id)} />
+        <FieldLabel htmlFor={`${id}-${project.id}`} className="font-normal">
+          {project.name}
+          {several && project.id === ticked[0] && <Badge variant="secondary">Default</Badge>}
+        </FieldLabel>
+      </Field>;
+    })}
+    {several && <FieldDescription>Calls that name no project go to Default.</FieldDescription>}
+  </FieldSet>;
 }
