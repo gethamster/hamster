@@ -1468,6 +1468,8 @@ mod tests {
             sqlx::query("UPDATE member_github_accounts SET reach='{\"1\":[3]}',login='reader',github_user_id=$2 WHERE user_id=$1")
                 .bind(member).bind(system_github_authority::fake::user_id("reader") as i64)
                 .execute(&pool).await?;
+            // Studio drops a member's cached listings whenever it records their reach.
+            crate::github::cache::invalidate_member(member);
             let two = || vec![Selected { installation_id: 1, repository_id: 2, base_branch: None }];
             let stale = save_with(&state, &app, member, org, project, two()).await;
             let result = selection_refusal(stale);
@@ -1479,6 +1481,7 @@ mod tests {
             sqlx::query("UPDATE member_github_accounts SET login='writer',github_user_id=$2 WHERE user_id=$1")
                 .bind(member).bind(system_github_authority::fake::USER_ID as i64)
                 .execute(&pool).await?;
+            crate::github::cache::invalidate_member(member);
             save_with(&state, &app, member, org, project, two()).await?;
             let bound = crate::github::repositories::selected(&pool, Some(&app), org, Some(project)).await?;
             assert_eq!(bound.repositories.len(), 1);

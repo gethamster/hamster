@@ -344,18 +344,28 @@ pub(crate) async fn save_with(
                     if !connected {
                         return Err(AppError::NotFound);
                     }
-                    // New choices and explicit claims come only from what the actor reaches.
-                    reach = Some(
-                        app.authority
-                            .repositories(&state.pool, id as u64, actor)
-                            .await
-                            .map_err(|error| match error {
-                                AppError::MustLinkGitHub => {
-                                    AppError::SourceGitHubReach(NOT_AUTHORIZED.into())
-                                }
-                                error => error,
-                            })?,
-                    );
+                    // New choices and explicit claims come only from what the actor reaches:
+                    // the listing the picker just read, cached as the overview caches it. The
+                    // write check below still asks GitHub live before anything is bound.
+                    let (app_api, app_slug) = app.cache_scope();
+                    let key = RepoCacheKey {
+                        app_api,
+                        app_slug,
+                        org,
+                        installation: id as u64,
+                        member: actor,
+                    };
+                    let listed = crate::github::cache::repositories(key, false, || {
+                        app.authority.repositories(&state.pool, id as u64, actor)
+                    })
+                    .await
+                    .map_err(|error| match error {
+                        AppError::MustLinkGitHub => {
+                            AppError::SourceGitHubReach(NOT_AUTHORIZED.into())
+                        }
+                        error => error,
+                    })?;
+                    reach = Some(listed.as_ref().clone());
                 }
                 let repository = reach
                     .iter()
@@ -519,7 +529,8 @@ pub(crate) async fn save_with(
     )
     .await?;
     tx.commit().await?;
-    crate::github::cache::invalidate_org(org);
+    // What the member reaches is unchanged by choosing among it: the cached listings stay,
+    // so the picker reads again at once after a save.
     for id in deselected_our_git {
         super::export_cache::remove(id).await;
     }
@@ -535,9 +546,14 @@ pub(crate) async fn save_with(
         outcome = "ok",
         "GitHub project repositories saved"
     );
-    if let Err(error) = tokens::rotate_project(state, org, project).await {
-        tracing::warn!(%project, %error, "the project's GitHub token will be written on the next rotation");
-    }
+    // Minting and storing the project's token takes GitHub round trips the person need not
+    // wait for; a failure is retried by the next rotation either way.
+    let rotating = state.clone();
+    tokio::spawn(async move {
+        if let Err(error) = tokens::rotate_project(&rotating, org, project).await {
+            tracing::warn!(%project, %error, "the project's GitHub token will be written on the next rotation");
+        }
+    });
     Ok(json!({"projectId": project, "repositories": names}))
 }
 
