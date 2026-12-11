@@ -10,9 +10,11 @@
 mod scanners;
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 pub use scanners::default_scanners;
 
@@ -365,6 +367,73 @@ impl Inventory {
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
         scored.into_iter().take(limit).map(|(_, a)| a).collect()
     }
+
+    /// Builds a reusable inverted index for repeated candidate lookups against this
+    /// inventory without rescanning every anchor per phrase.
+    pub fn candidate_index(&self) -> CandidateIndex {
+        CandidateIndex::build(self)
+    }
+}
+
+/// Inverted stem index over an [`Inventory`]'s anchors for fast repeated candidate lookups.
+/// Produces the exact same results and tie-breaking order as [`Inventory::candidates`].
+#[derive(Clone, Debug)]
+pub struct CandidateIndex {
+    anchors: Vec<Anchor>,
+    postings: HashMap<String, Vec<usize>>,
+}
+
+impl CandidateIndex {
+    pub fn build(inventory: &Inventory) -> Self {
+        let anchors: Vec<Anchor> = inventory.anchors.iter().cloned().collect();
+        let mut postings: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, anchor) in anchors.iter().enumerate() {
+            let Some(raw) = anchor_name(anchor) else {
+                continue;
+            };
+            let Some(name) = identifier_phrase(&raw) else {
+                continue;
+            };
+            for word in name.split(' ') {
+                let stem = word.trim_end_matches('s').to_owned();
+                postings.entry(stem).or_default().push(idx);
+            }
+        }
+        Self { anchors, postings }
+    }
+
+    /// Anchors whose declared name shares a word with `phrase`, best first.
+    pub fn candidates(&self, phrase: &str, limit: usize) -> Vec<&Anchor> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let Some(wanted) = identifier_phrase(phrase) else {
+            return Vec::new();
+        };
+        let wanted: BTreeSet<String> = wanted
+            .split(' ')
+            .map(|w| w.trim_end_matches('s').to_owned())
+            .collect();
+        let mut counts: HashMap<usize, usize> = HashMap::new();
+        for stem in &wanted {
+            if let Some(list) = self.postings.get(stem) {
+                for &idx in list {
+                    *counts.entry(idx).or_default() += 1;
+                }
+            }
+        }
+        let mut scored: Vec<(usize, usize)> = counts
+            .into_iter()
+            .map(|(idx, shared)| (shared, idx))
+            .collect();
+        // `self.anchors` is already in `BTreeSet<Anchor>` order, so `idx` matches `Anchor::cmp`.
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored
+            .into_iter()
+            .take(limit)
+            .map(|(_, idx)| &self.anchors[idx])
+            .collect()
+    }
 }
 
 /// A scanner reads the tree and records what it finds.
@@ -387,6 +456,56 @@ const SKIPPED_DIRECTORIES: &[&str] = &[
 
 /// Scans one repository snapshot.
 pub fn scan(repo: &str, commit: &str, tree: &dyn Tree, scanners: &[Box<dyn Scanner>]) -> Inventory {
+    scan_inner(repo, commit, tree, scanners, None)
+}
+
+/// Scans one repository snapshot with brief cooperative sleeps every `pause_every` file reads
+/// and between scanners, so background scans do not exhaust CFS CPU quota on small pods.
+pub fn scan_paced(
+    repo: &str,
+    commit: &str,
+    tree: &dyn Tree,
+    scanners: &[Box<dyn Scanner>],
+    pause_every: usize,
+    pause: Duration,
+) -> Inventory {
+    let paced = PacedTree {
+        inner: tree,
+        pause_every: pause_every.max(1),
+        pause,
+        reads: Cell::new(0),
+    };
+    scan_inner(repo, commit, &paced, scanners, Some(pause))
+}
+
+struct PacedTree<'a> {
+    inner: &'a dyn Tree,
+    pause_every: usize,
+    pause: Duration,
+    reads: Cell<usize>,
+}
+
+impl Tree for PacedTree<'_> {
+    fn files(&self) -> Vec<String> {
+        self.inner.files()
+    }
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        let count = self.reads.get().wrapping_add(1);
+        self.reads.set(count);
+        if count.is_multiple_of(self.pause_every) && !self.pause.is_zero() {
+            std::thread::sleep(self.pause);
+        }
+        self.inner.read(path)
+    }
+}
+
+fn scan_inner(
+    repo: &str,
+    commit: &str,
+    tree: &dyn Tree,
+    scanners: &[Box<dyn Scanner>],
+    between_scanners: Option<Duration>,
+) -> Inventory {
     let mut builder = InventoryBuilder::default();
     let mut files: Vec<String> = tree
         .files()
@@ -404,6 +523,11 @@ pub fn scan(repo: &str, commit: &str, tree: &dyn Tree, scanners: &[Box<dyn Scann
     }
     for scanner in scanners {
         scanner.scan(tree, &files, &mut builder);
+        if let Some(pause) = between_scanners
+            && !pause.is_zero()
+        {
+            std::thread::sleep(pause);
+        }
     }
     let mut identifiers: Vec<(String, u32)> = builder.identifiers.into_iter().collect();
     if identifiers.len() > MAX_IDENTIFIERS {
@@ -478,5 +602,46 @@ mod tests {
             Some("http server")
         );
         assert_eq!(identifier_phrase("x_2024").as_deref(), None);
+    }
+
+    #[test]
+    fn candidate_index_matches_linear_candidates_including_repeated_stems() {
+        let mut tree = MemoryTree::default();
+        tree.files.insert(
+            "src/brief.rs".into(),
+            b"pub struct Brief {}\npub struct BriefBriefs {}\npub struct ReleaseBrief {}\npub fn other() {}\n"
+                .to_vec(),
+        );
+        tree.files.insert(
+            "migrations/001.sql".into(),
+            b"CREATE TABLE briefs (id uuid); CREATE TABLE release_cohorts (id uuid);".to_vec(),
+        );
+        let inv = scan("acme/app", "abc", &tree, &default_scanners());
+        let paced = scan_paced(
+            "acme/app",
+            "abc",
+            &tree,
+            &default_scanners(),
+            1,
+            Duration::ZERO,
+        );
+        assert_eq!(inv, paced);
+
+        let index = inv.candidate_index();
+        for phrase in ["brief", "briefs", "release brief", "cohort", "unmatched", ""] {
+            for limit in [0, 1, 2, 6, 50] {
+                assert_eq!(
+                    index.candidates(phrase, limit),
+                    inv.candidates(phrase, limit),
+                    "mismatch for phrase={phrase:?} limit={limit}"
+                );
+            }
+        }
+        // Repeated stem in `BriefBriefs` scores 2 against "brief", beating single-match anchors.
+        let top = index.candidates("brief", 1);
+        assert_eq!(
+            top[0].to_string(),
+            "code:src/brief.rs#BriefBriefs"
+        );
     }
 }

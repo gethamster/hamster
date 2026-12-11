@@ -61,7 +61,7 @@ impl Viewer<'_> {
             }
             Self::Native(c) => {
                 let mut tx = state.pool.begin().await?;
-                crate::intelligence::knowledge::guard(state, &mut tx, c, project, "read", true)
+                crate::intelligence::knowledge::guard_read(state, &mut tx, c, project, true)
                     .await?;
                 tx.commit().await?;
                 Ok(())

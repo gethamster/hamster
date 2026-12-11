@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 pub const LEASE_SECONDS: i32 = 900;
@@ -188,7 +189,12 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
         tx.commit().await?;
         return Ok(None);
     };
-    let head = knowledge_files::head(state, project).await?;
+    let head: Option<Uuid> =
+        sqlx::query_scalar("SELECT revision FROM knowledge_file_heads WHERE project_id=$1")
+            .bind(project)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
     let mode = if area.is_some() || reason == "bootstrap" {
         "bootstrap"
     } else if leased.is_empty() {
@@ -430,13 +436,26 @@ struct Run {
     outcome: Option<Value>,
 }
 
-async fn load_run(
-    tx: &mut Transaction<'_, Postgres>,
+async fn load_run_with<'e, E>(
+    executor: E,
     ctx: &crate::intelligence::ExecutionContext,
     run: Uuid,
-) -> AppResult<Run> {
-    let row = sqlx::query("SELECT org_id,project_id,state,lease_until>now() AS live,conversation_id,snapshot_revision,review_ids,proposal_sha256,outcome FROM vocabulary_runs WHERE id=$1 AND org_id=$2 FOR UPDATE")
-        .bind(run).bind(ctx.organization_id).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
+    for_update: bool,
+) -> AppResult<Run>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let sql = if for_update {
+        "SELECT org_id,project_id,state,lease_until>now() AS live,conversation_id,snapshot_revision,review_ids,proposal_sha256,outcome FROM vocabulary_runs WHERE id=$1 AND org_id=$2 FOR UPDATE"
+    } else {
+        "SELECT org_id,project_id,state,lease_until>now() AS live,conversation_id,snapshot_revision,review_ids,proposal_sha256,outcome FROM vocabulary_runs WHERE id=$1 AND org_id=$2"
+    };
+    let row = sqlx::query(sql)
+        .bind(run)
+        .bind(ctx.organization_id)
+        .fetch_optional(executor)
+        .await?
+        .ok_or(AppError::NotFound)?;
     let loaded = Run {
         org: row.get("org_id"),
         project: row.get("project_id"),
@@ -456,6 +475,22 @@ async fn load_run(
     }
 }
 
+async fn load_run_read(
+    pool: &sqlx::PgPool,
+    ctx: &crate::intelligence::ExecutionContext,
+    run: Uuid,
+) -> AppResult<Run> {
+    load_run_with(pool, ctx, run, false).await
+}
+
+async fn load_run_for_update(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &crate::intelligence::ExecutionContext,
+    run: Uuid,
+) -> AppResult<Run> {
+    load_run_with(&mut **tx, ctx, run, true).await
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RunRef {
@@ -466,15 +501,18 @@ fn sha(content: &str) -> String {
     hex::encode(Sha256::digest(content.as_bytes()))
 }
 
-/// Everything the verifier needs, read once.
+/// Recent shared excerpts read for 90-day quiet-term detection.
+const RECENT_EXCERPTS: i64 = 1_000;
+
+/// Everything the verifier needs, read once without holding a Postgres transaction open
+/// across object-storage reads or CPU-bound indexing/matching.
 async fn context(
     state: &AppState,
-    tx: &mut Transaction<'_, Postgres>,
     run: &Run,
     run_id: Uuid,
-) -> AppResult<RunContext> {
+) -> AppResult<(RunContext, Arc<knowledge_files::graph::Graph>)> {
     let rows = sqlx::query("SELECT id,source,reference,private,author_id,excerpt FROM vocabulary_evidence WHERE run_id=$1 AND state='claimed' AND excerpt IS NOT NULL ORDER BY captured_at,id")
-        .bind(run_id).fetch_all(&mut **tx).await?;
+        .bind(run_id).fetch_all(&state.pool).await?;
     let evidence: Vec<Evidence> = rows
         .iter()
         .map(|r| {
@@ -493,141 +531,234 @@ async fn context(
         })
         .collect();
     let graph = knowledge_files::system_graph(state, run.project).await?;
-    let index = graph.vocabulary();
-    let terms: BTreeMap<Uuid, Current> = index
-        .entries
-        .values()
-        .map(|e| {
-            let node = &graph.nodes[&e.id];
-            (
-                e.id,
-                Current {
-                    id: e.id,
-                    path: e.path.clone(),
-                    sha: sha(&node.content),
-                    spec: e.spec.clone(),
-                    sources: node
-                        .concept
-                        .as_ref()
-                        .map(|c| c.sources.clone())
-                        .unwrap_or_default(),
-                },
-            )
-        })
-        .collect();
-    let inventories = inventory::latest(state, run.project).await?;
-    let mut candidates = BTreeSet::new();
-    let text = evidence
-        .iter()
-        .map(|e| e.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let phrases: BTreeSet<String> = text
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() > 2)
-        .map(str::to_lowercase)
-        .chain(
-            terms
-                .values()
-                .flat_map(|t| t.spec.names().map(str::to_owned).collect::<Vec<_>>()),
-        )
-        .collect();
-    for inv in &inventories {
-        for phrase in &phrases {
-            if candidates.len() >= CANDIDATES {
-                break;
-            }
-            for anchor in inv.candidates(phrase, 6) {
-                candidates.insert(anchor.to_string());
-            }
-        }
+    let cached_inventories = inventory::latest(state, run.project).await?;
+    let mut previous_inventories = Vec::with_capacity(cached_inventories.len());
+    for inv in &cached_inventories {
+        previous_inventories
+            .push(inventory::previous(state, run.project, &inv.repo, &inv.commit).await?);
     }
-    let mut dangling_twice: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
-    for inv in &inventories {
-        let previous = inventory::previous(state, run.project, &inv.repo, &inv.commit).await?;
-        for term in terms.values() {
-            for written in &term.spec.represents {
-                let Ok(anchor) = written.parse() else {
-                    continue;
-                };
-                let dangling = |i: &system_product_inventory::Inventory| {
-                    i.resolve(&anchor) == system_product_inventory::Resolution::Dangling
-                };
-                if dangling(inv) && previous.as_ref().is_some_and(dangling) {
-                    dangling_twice
-                        .entry(term.id)
-                        .or_default()
-                        .insert(written.clone());
-                }
-            }
-        }
-    }
-    // Unused for 90 days: no change in that time and no mention in evidence still holding
-    // its text (settled evidence keeps no excerpt, so a recent change is the proof of use).
-    let quiet: BTreeSet<Uuid> = {
-        let changed: BTreeSet<Uuid> = sqlx::query_scalar::<_, Uuid>("SELECT DISTINCT term_id FROM vocabulary_changes WHERE project_id=$1 AND created_at>now()-interval '90 days'")
-            .bind(run.project).fetch_all(&mut **tx).await?.into_iter().collect();
-        let recent: Vec<String> = sqlx::query_scalar("SELECT excerpt FROM vocabulary_evidence WHERE project_id=$1 AND NOT private AND captured_at>now()-interval '90 days' AND excerpt IS NOT NULL")
-            .bind(run.project).fetch_all(&mut **tx).await?;
-        let mentioned: BTreeSet<Uuid> = recent
-            .iter()
-            .flat_map(|t| index.terms_in(t, true))
-            .collect();
-        terms
-            .keys()
-            .filter(|id| !mentioned.contains(id) && !changed.contains(id))
-            .copied()
-            .collect()
-    };
+    let changed: BTreeSet<Uuid> = sqlx::query_scalar::<_, Uuid>(
+        "SELECT DISTINCT term_id FROM vocabulary_changes WHERE project_id=$1 AND created_at>now()-interval '90 days'",
+    )
+    .bind(run.project)
+    .fetch_all(&state.pool)
+    .await?
+    .into_iter()
+    .collect();
+    let recent: Vec<String> = sqlx::query_scalar(
+        "SELECT excerpt FROM vocabulary_evidence WHERE project_id=$1 AND NOT private AND captured_at>now()-interval '90 days' AND excerpt IS NOT NULL ORDER BY captured_at DESC LIMIT $2",
+    )
+    .bind(run.project)
+    .bind(RECENT_EXCERPTS)
+    .fetch_all(&state.pool)
+    .await?;
     let revoked: BTreeSet<String> = sqlx::query_scalar(
         "SELECT reference FROM vocabulary_evidence WHERE project_id=$1 AND state='revoked'",
     )
     .bind(run.project)
-    .fetch_all(&mut **tx)
+    .fetch_all(&state.pool)
     .await?
     .into_iter()
     .collect();
-    // A term whose recorded evidence (messages, comments, documents) was all withdrawn and
-    // whose code anchors no longer resolve rests on nothing a person still stands behind.
-    let withdrawn: BTreeSet<Uuid> = terms
-        .values()
-        .filter(|t| {
-            let messages: Vec<&String> = t
-                .sources
-                .iter()
-                .filter(|s| WITHDRAWABLE.iter().any(|p| s.starts_with(p)))
-                .collect();
-            let anchored = t.spec.represents.iter().any(|a| {
-                a.parse::<system_product_inventory::Anchor>()
-                    .is_ok_and(|a| {
-                        inventories.iter().any(|i| {
-                            i.resolve(&a) == system_product_inventory::Resolution::Resolved
+    let suppressions: Vec<Suppression> = terms::suppressions(&state.pool, run.project).await?;
+    let shared_corroborating: Vec<String> = sqlx::query_scalar(&format!(
+        "SELECT excerpt FROM vocabulary_evidence WHERE project_id=$1 AND NOT private AND excerpt IS NOT NULL AND {}='person' AND run_id IS DISTINCT FROM $2 ORDER BY captured_at DESC LIMIT $3",
+        evidence::WRITTEN_SQL
+    ))
+    .bind(run.project)
+    .bind(run_id)
+    .bind(CORROBORATING)
+    .fetch_all(&state.pool)
+    .await?;
+    let neighbour_projects: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT p.id,p.name FROM projects p JOIN vocabulary_settings v ON v.project_id=p.id WHERE p.org_id=$1 AND p.id<>$2 AND p.archived_at IS NULL ORDER BY p.id LIMIT $3",
+    )
+    .bind(run.org)
+    .bind(run.project)
+    .bind(NEIGHBOUR_PROJECTS)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut neighbour_graphs: Vec<(Uuid, String, Arc<knowledge_files::graph::Graph>)> =
+        Vec::with_capacity(neighbour_projects.len());
+    for (project, project_name) in neighbour_projects {
+        if knowledge_files::head(state, project).await?.is_none() {
+            continue;
+        }
+        let neighbour_graph = knowledge_files::system_graph(state, project).await?;
+        neighbour_graphs.push((project, project_name, neighbour_graph));
+    }
+
+    let project = run.project;
+    let review: BTreeSet<Uuid> = run.review.iter().copied().collect();
+    let graph_for_build = Arc::clone(&graph);
+    let run_ctx = tokio::task::spawn_blocking(move || {
+        let index = graph_for_build.vocabulary();
+        let terms: BTreeMap<Uuid, Current> = index
+            .entries
+            .values()
+            .map(|e| {
+                let node = &graph_for_build.nodes[&e.id];
+                (
+                    e.id,
+                    Current {
+                        id: e.id,
+                        path: e.path.clone(),
+                        sha: sha(&node.content),
+                        spec: e.spec.clone(),
+                        sources: node
+                            .concept
+                            .as_ref()
+                            .map(|c| c.sources.clone())
+                            .unwrap_or_default(),
+                    },
+                )
+            })
+            .collect();
+        let mut candidates = BTreeSet::new();
+        let text = evidence
+            .iter()
+            .map(|e| e.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let phrases: BTreeSet<String> = text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() > 2)
+            .map(str::to_lowercase)
+            .chain(
+                terms
+                    .values()
+                    .flat_map(|t| t.spec.names().map(str::to_owned).collect::<Vec<_>>()),
+            )
+            .collect();
+        for inv in &cached_inventories {
+            for phrase in &phrases {
+                if candidates.len() >= CANDIDATES {
+                    break;
+                }
+                for anchor in inv.index.candidates(phrase, 6) {
+                    candidates.insert(anchor.to_string());
+                }
+            }
+        }
+        let mut dangling_twice: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
+        for (inv, previous) in cached_inventories.iter().zip(previous_inventories.iter()) {
+            for term in terms.values() {
+                for written in &term.spec.represents {
+                    let Ok(anchor) = written.parse() else {
+                        continue;
+                    };
+                    let dangling = |i: &system_product_inventory::Inventory| {
+                        i.resolve(&anchor) == system_product_inventory::Resolution::Dangling
+                    };
+                    if dangling(&inv.inventory)
+                        && previous
+                            .as_deref()
+                            .is_some_and(|prev| dangling(&prev.inventory))
+                    {
+                        dangling_twice
+                            .entry(term.id)
+                            .or_default()
+                            .insert(written.clone());
+                    }
+                }
+            }
+        }
+        // Unused for 90 days: no change in that time and no mention in evidence still holding
+        // its text (settled evidence keeps no excerpt, so a recent change is the proof of use).
+        let mentioned: BTreeSet<Uuid> = recent
+            .iter()
+            .flat_map(|t| index.terms_in(t, true))
+            .collect();
+        let quiet: BTreeSet<Uuid> = terms
+            .keys()
+            .filter(|id| !mentioned.contains(id) && !changed.contains(id))
+            .copied()
+            .collect();
+        // A term whose recorded evidence (messages, comments, documents) was all withdrawn and
+        // whose code anchors no longer resolve rests on nothing a person still stands behind.
+        let withdrawn: BTreeSet<Uuid> = terms
+            .values()
+            .filter(|t| {
+                let messages: Vec<&String> = t
+                    .sources
+                    .iter()
+                    .filter(|s| WITHDRAWABLE.iter().any(|p| s.starts_with(p)))
+                    .collect();
+                let anchored = t.spec.represents.iter().any(|a| {
+                    a.parse::<system_product_inventory::Anchor>()
+                        .is_ok_and(|a| {
+                            cached_inventories.iter().any(|i| {
+                                i.resolve(&a) == system_product_inventory::Resolution::Resolved
+                            })
                         })
-                    })
-            });
-            !messages.is_empty() && messages.iter().all(|s| revoked.contains(*s)) && !anchored
-        })
-        .map(|t| t.id)
-        .collect();
-    let suppressions: Vec<Suppression> = terms::suppressions(tx, run.project).await?;
-    let corroborating = corroborating(tx, &graph, run.project, run_id).await?;
-    let folders = inventories.iter().flat_map(folder_phrases).collect();
-    let neighbours = neighbours(state, tx, run, &text).await?;
-    Ok(RunContext {
-        project: run.project,
-        evidence,
-        terms,
-        inventories,
-        candidates,
-        suppressions,
-        review: run.review.iter().copied().collect(),
-        dangling_twice,
-        quiet,
-        withdrawn,
-        corroborating,
-        folders,
-        neighbours,
+                });
+                !messages.is_empty()
+                    && messages.iter().all(|s| revoked.contains(*s))
+                    && !anchored
+            })
+            .map(|t| t.id)
+            .collect();
+        let mut corroborating: Vec<String> = graph_for_build
+            .nodes
+            .values()
+            .filter(|n| {
+                n.concept.as_ref().is_some_and(|c| {
+                    !knowledge_files::okf::is_term(&c.kind) && c.status == Some(Status::Accepted)
+                })
+            })
+            .map(|n| n.content.clone())
+            .collect();
+        corroborating.extend(shared_corroborating);
+        let folders = cached_inventories
+            .iter()
+            .flat_map(|inv| folder_phrases(&inv.inventory))
+            .collect();
+        let evidence_tokens = knowledge_files::graph::tokens(&text);
+        let mut neighbours = Vec::new();
+        for (neighbour_project, project_name, neighbour_graph) in &neighbour_graphs {
+            for entry in neighbour_graph
+                .vocabulary()
+                .entries
+                .values()
+                .filter(|e| e.accepted())
+            {
+                let names: Vec<String> = entry.spec.names().map(str::to_owned).collect();
+                let named = names
+                    .iter()
+                    .any(|n| verify::phrase_in_tokens(&evidence_tokens, n));
+                if named && neighbours.len() < NEIGHBOUR_TERMS {
+                    neighbours.push(Neighbour {
+                        project: *neighbour_project,
+                        project_name: project_name.clone(),
+                        id: entry.id,
+                        names,
+                    });
+                }
+            }
+        }
+        let inventories = cached_inventories
+            .into_iter()
+            .map(|inv| Arc::clone(&inv.inventory))
+            .collect();
+        RunContext {
+            project,
+            evidence,
+            terms,
+            inventories,
+            candidates,
+            suppressions,
+            review,
+            dangling_twice,
+            quiet,
+            withdrawn,
+            corroborating,
+            folders,
+            neighbours,
+        }
     })
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok((run_ctx, graph))
 }
 
 /// Other projects of the organization a run looks at for `same_as_in`.
@@ -635,67 +766,10 @@ const NEIGHBOUR_PROJECTS: i64 = 10;
 /// Terms of other projects one run sees.
 const NEIGHBOUR_TERMS: usize = 50;
 
-/// Accepted terms of the organization's other projects that the run's evidence names, by id
-/// and names only: no definitions, instructions or evidence. A relation to one still needs a
-/// sentence of evidence naming both terms.
-async fn neighbours(
-    state: &AppState,
-    tx: &mut Transaction<'_, Postgres>,
-    run: &Run,
-    evidence: &str,
-) -> AppResult<Vec<Neighbour>> {
-    let projects: Vec<(Uuid, String)> = sqlx::query_as("SELECT p.id,p.name FROM projects p JOIN vocabulary_settings v ON v.project_id=p.id WHERE p.org_id=$1 AND p.id<>$2 AND p.archived_at IS NULL ORDER BY p.id LIMIT $3")
-        .bind(run.org).bind(run.project).bind(NEIGHBOUR_PROJECTS).fetch_all(&mut **tx).await?;
-    let mut found = Vec::new();
-    for (project, project_name) in projects {
-        if knowledge_files::head(state, project).await?.is_none() {
-            continue;
-        }
-        let graph = knowledge_files::system_graph(state, project).await?;
-        for entry in graph.vocabulary().entries.values().filter(|e| e.accepted()) {
-            let names: Vec<String> = entry.spec.names().map(str::to_owned).collect();
-            let named = names.iter().any(|n| verify::phrase_in(evidence, n));
-            if named && found.len() < NEIGHBOUR_TERMS {
-                found.push(Neighbour {
-                    project,
-                    project_name: project_name.clone(),
-                    id: entry.id,
-                    names,
-                });
-            }
-        }
-    }
-    Ok(found)
-}
-
 /// Evidence references a person or the record can withdraw (code anchors cannot).
 const WITHDRAWABLE: [&str; 5] = ["message:", "comment:", "document:", "thread:", "change:"];
 /// Shared person-written excerpts read as corroboration beyond the leased batch.
 const CORROBORATING: i64 = 500;
-
-/// People's own words beyond the run's batch: accepted documents, and shared evidence a
-/// person wrote that still holds its text.
-async fn corroborating(
-    tx: &mut Transaction<'_, Postgres>,
-    graph: &knowledge_files::graph::Graph,
-    project: Uuid,
-    run: Uuid,
-) -> AppResult<Vec<String>> {
-    let mut texts: Vec<String> = graph
-        .nodes
-        .values()
-        .filter(|n| {
-            n.concept.as_ref().is_some_and(|c| {
-                !knowledge_files::okf::is_term(&c.kind) && c.status == Some(Status::Accepted)
-            })
-        })
-        .map(|n| n.content.clone())
-        .collect();
-    let shared: Vec<String> = sqlx::query_scalar(&format!("SELECT excerpt FROM vocabulary_evidence WHERE project_id=$1 AND NOT private AND excerpt IS NOT NULL AND {}='person' AND run_id IS DISTINCT FROM $2 ORDER BY captured_at DESC LIMIT $3", evidence::WRITTEN_SQL))
-        .bind(project).bind(run).bind(CORROBORATING).fetch_all(&mut **tx).await?;
-    texts.extend(shared);
-    Ok(texts)
-}
 
 /// Identifier phrases of every folder on the inventory's scanned paths.
 fn folder_phrases(inventory: &system_product_inventory::Inventory) -> BTreeSet<String> {
@@ -718,71 +792,77 @@ pub async fn snapshot(
 ) -> AppResult<Value> {
     let input: RunRef = serde_json::from_value(args.clone())
         .map_err(|_| AppError::Invalid("Provide runId.".into()))?;
-    let mut tx = state.pool.begin().await?;
-    let run = load_run(&mut tx, ctx, input.run_id).await?;
+    let run = load_run_read(&state.pool, ctx, input.run_id).await?;
     if run.state != "proposing" || !run.live {
         return Err(AppError::Conflict(
             "This vocabulary run is no longer active.".into(),
         ));
     }
-    let context = context(state, &mut tx, &run, input.run_id).await?;
+    let (context, _graph) = context(state, &run, input.run_id).await?;
     // What an earlier run over this same evidence had refused, so a resubmission can drop it
     // (suppressions keep only digests, so the wording itself is not otherwise visible). A run
     // over other evidence never sees it: it would read as "do not try".
     let leased: Vec<Uuid> = context.evidence.iter().map(|e| e.id).collect();
     let refused: Option<Value> = sqlx::query_scalar("SELECT COALESCE(outcome->'reasons',outcome->'dropped') FROM vocabulary_runs WHERE project_id=$1 AND id<>$2 AND evidence_ids && $3 AND (state='rejected' OR outcome ? 'dropped') AND created_at>now()-interval '1 day' ORDER BY created_at DESC LIMIT 1")
-        .bind(run.project).bind(input.run_id).bind(&leased).fetch_optional(&mut *tx).await?.flatten();
-    tx.commit().await?;
-    let identifiers: Vec<&String> = {
-        let text = context
-            .evidence
-            .iter()
-            .map(|e| e.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-            .to_lowercase();
-        context
-            .inventories
-            .iter()
-            .flat_map(|i| i.identifiers.keys())
-            .filter(|p| {
-                text.contains(p.as_str()) || p.split(' ').any(|w| w.len() > 3 && text.contains(w))
-            })
-            .take(200)
-            .collect()
-    };
-    // The whole snapshot must fit one tool result: documents make evidence long, so each item
-    // is shown in an equal share of a fixed budget (the verifier still checks the full text).
-    let per_item = SNAPSHOT_EVIDENCE_CHARS / context.evidence.len().max(1);
-    Ok(json!({
-        "runId": input.run_id,
-        "revision": run.revision,
-        "terms": context.terms.values().map(|t| json!({"id":t.id,"expectedSha":t.sha,"path":t.path,"origin":t.spec.origin.as_str(),
-            "preferred":t.spec.preferred,"aliases":t.spec.aliases,"avoid":t.spec.avoid.iter().map(|a| &a.name).collect::<Vec<_>>(),
-            "definition":shown(&t.spec.definition, TERM_DEFINITION_SHOWN),"represents":t.spec.represents,
-            "relations":t.spec.relations,
-            "danglingTwice":context.dangling_twice.get(&t.id),"quiet":context.quiet.contains(&t.id),"withdrawnOnly":context.withdrawn.contains(&t.id)})).collect::<Vec<_>>(),
-        "otherProjects": context.neighbours.iter().map(|n| json!({"project":n.project,"projectName":n.project_name,"id":n.id,"names":n.names})).collect::<Vec<_>>(),
-        "review": context.review,
-        "evidence": context.evidence.iter().map(|e| json!({"evidenceId":e.id,"private":e.private,"written":e.written.as_str(),"text":shown(&e.text, per_item)})).collect::<Vec<_>>(),
-        "codeIdentifiers": identifiers,
-        "candidateAnchors": context.candidates,
-        "suppressions": context.suppressions.len(),
-        "lastRefusal": refused,
-        "limits": {"maxOperations":verify::MAX_OPERATIONS,"maxAliases":crate::knowledge_files::okf::MAX_ALIASES,"maxName":crate::knowledge_files::okf::MAX_NAME,"maxDefinition":crate::knowledge_files::okf::MAX_DEFINITION},
-        "proposalShape": {
-            "operations":[
-                {"op":"createTerm","term":{"preferred":"name","aliases":["other name"],"avoid":[{"name":"wrong name","reason":"why"}],"definition":"business identity and population","represents":["candidate anchor"]},"evidence":["evidenceId"]},
-                {"op":"reviseTerm","target":"termId","expectedSha":"…","patch":{"preferred":"…","addAliases":[],"removeAliases":[],"addAvoid":[],"definition":"…","addRepresents":[]},"evidence":["evidenceId"]},
-                {"op":"mergeTerms","keep":"termId","retire":"termId","evidence":["evidenceId"]},
-                {"op":"dropAnchor","target":"termId","expectedSha":"…","anchor":"anchor dangling twice"},
-                {"op":"retireTerm","target":"termId","expectedSha":"…","reason":"…"},
-                {"op":"resolveClash","keep":"termId","other":"termId","phrase":"shared alias","evidence":["evidenceId"]},
-                {"op":"relateTerms","term":"termId","expectedSha":"…","rel":"kind_of | part_of | same_as_in","target":"termId","project":"otherProjects project, for same_as_in only","evidence":["evidenceId"]},
-                {"op":"reviewed","term":"termId"}],
-            "noChange":{"reason":"why nothing changes"}
-        },
-    }))
+        .bind(run.project).bind(input.run_id).bind(&leased).fetch_optional(&state.pool).await?.flatten();
+    let run_id = input.run_id;
+    let revision = run.revision;
+    let payload = tokio::task::spawn_blocking(move || {
+        let identifiers: Vec<&String> = {
+            let text = context
+                .evidence
+                .iter()
+                .map(|e| e.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .to_lowercase();
+            context
+                .inventories
+                .iter()
+                .flat_map(|i| i.identifiers.keys())
+                .filter(|p| {
+                    text.contains(p.as_str())
+                        || p.split(' ').any(|w| w.len() > 3 && text.contains(w))
+                })
+                .take(200)
+                .collect()
+        };
+        // The whole snapshot must fit one tool result: documents make evidence long, so each item
+        // is shown in an equal share of a fixed budget (the verifier still checks the full text).
+        let per_item = SNAPSHOT_EVIDENCE_CHARS / context.evidence.len().max(1);
+        json!({
+            "runId": run_id,
+            "revision": revision,
+            "terms": context.terms.values().map(|t| json!({"id":t.id,"expectedSha":t.sha,"path":t.path,"origin":t.spec.origin.as_str(),
+                "preferred":t.spec.preferred,"aliases":t.spec.aliases,"avoid":t.spec.avoid.iter().map(|a| &a.name).collect::<Vec<_>>(),
+                "definition":shown(&t.spec.definition, TERM_DEFINITION_SHOWN),"represents":t.spec.represents,
+                "relations":t.spec.relations,
+                "danglingTwice":context.dangling_twice.get(&t.id),"quiet":context.quiet.contains(&t.id),"withdrawnOnly":context.withdrawn.contains(&t.id)})).collect::<Vec<_>>(),
+            "otherProjects": context.neighbours.iter().map(|n| json!({"project":n.project,"projectName":n.project_name,"id":n.id,"names":n.names})).collect::<Vec<_>>(),
+            "review": context.review,
+            "evidence": context.evidence.iter().map(|e| json!({"evidenceId":e.id,"private":e.private,"written":e.written.as_str(),"text":shown(&e.text, per_item)})).collect::<Vec<_>>(),
+            "codeIdentifiers": identifiers,
+            "candidateAnchors": context.candidates,
+            "suppressions": context.suppressions.len(),
+            "lastRefusal": refused,
+            "limits": {"maxOperations":verify::MAX_OPERATIONS,"maxAliases":crate::knowledge_files::okf::MAX_ALIASES,"maxName":crate::knowledge_files::okf::MAX_NAME,"maxDefinition":crate::knowledge_files::okf::MAX_DEFINITION},
+            "proposalShape": {
+                "operations":[
+                    {"op":"createTerm","term":{"preferred":"name","aliases":["other name"],"avoid":[{"name":"wrong name","reason":"why"}],"definition":"business identity and population","represents":["candidate anchor"]},"evidence":["evidenceId"]},
+                    {"op":"reviseTerm","target":"termId","expectedSha":"…","patch":{"preferred":"…","addAliases":[],"removeAliases":[],"addAvoid":[],"definition":"…","addRepresents":[]},"evidence":["evidenceId"]},
+                    {"op":"mergeTerms","keep":"termId","retire":"termId","evidence":["evidenceId"]},
+                    {"op":"dropAnchor","target":"termId","expectedSha":"…","anchor":"anchor dangling twice"},
+                    {"op":"retireTerm","target":"termId","expectedSha":"…","reason":"…"},
+                    {"op":"resolveClash","keep":"termId","other":"termId","phrase":"shared alias","evidence":["evidenceId"]},
+                    {"op":"relateTerms","term":"termId","expectedSha":"…","rel":"kind_of | part_of | same_as_in","target":"termId","project":"otherProjects project, for same_as_in only","evidence":["evidenceId"]},
+                    {"op":"reviewed","term":"termId"}],
+                "noChange":{"reason":"why nothing changes"}
+            },
+        })
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok(payload)
 }
 
 pub async fn propose(
@@ -793,8 +873,46 @@ pub async fn propose(
     let proposal: Proposal = serde_json::from_value(args.clone())
         .map_err(|error| AppError::Invalid(format!("Invalid vocabulary proposal: {error}")))?;
     let fingerprint = sha(&serde_json::to_string(&proposal).map_err(anyhow::Error::from)?);
+    // Phase 1 (outside any DB transaction): check run state, load context (storage + graph +
+    // inventories), and run CPU-bound verification off Tokio workers without holding row locks.
+    let preflight = load_run_read(&state.pool, ctx, proposal.run_id).await?;
+    if let Some(settled) = preflight
+        .outcome
+        .as_ref()
+        .filter(|_| preflight.state != "proposing")
+    {
+        if preflight.proposal.as_deref() == Some(fingerprint.as_str()) {
+            return Ok(settled.clone());
+        }
+        return Err(AppError::Conflict(format!(
+            "This vocabulary run already ended as {}.",
+            preflight.state
+        )));
+    }
+    if preflight.state != "proposing" || !preflight.live {
+        return Err(AppError::Conflict(
+            "This vocabulary run expired; a later run will reconsider its evidence.".into(),
+        ));
+    }
+    let run_id = proposal.run_id;
+    let preflight_head = knowledge_files::head(state, preflight.project).await?;
+    let prepared = if preflight_head != preflight.revision {
+        None
+    } else {
+        let (context, graph) = context(state, &preflight, run_id).await?;
+        let (context, proposal_back, verification) = tokio::task::spawn_blocking(move || {
+            let verification = verify::verify(&context, &proposal);
+            (context, proposal, verification)
+        })
+        .await
+        .map_err(anyhow::Error::from)?;
+        Some((context, graph, proposal_back, verification))
+    };
+
+    // Phase 2 (short atomic DB transaction): lock the run row, re-check settled/active/head
+    // invariants on `&mut *tx`, then apply and settle.
     let mut tx = state.pool.begin().await?;
-    let run = load_run(&mut tx, ctx, proposal.run_id).await?;
+    let run = load_run_for_update(&mut tx, ctx, run_id).await?;
     if let Some(settled) = run.outcome.as_ref().filter(|_| run.state != "proposing") {
         if run.proposal.as_deref() == Some(fingerprint.as_str()) {
             tx.commit().await?;
@@ -810,22 +928,40 @@ pub async fn propose(
             "This vocabulary run expired; a later run will reconsider its evidence.".into(),
         ));
     }
-    let head = knowledge_files::head(state, run.project).await?;
+    let head: Option<Uuid> =
+        sqlx::query_scalar("SELECT revision FROM knowledge_file_heads WHERE project_id=$1")
+            .bind(run.project)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
     if head != run.revision {
         // Knowledge changed since the snapshot: yield and re-snapshot soon.
-        release(&mut tx, proposal.run_id, false).await?;
+        release(&mut tx, run_id, false).await?;
         sqlx::query("UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id=$1")
             .bind(run.project)
             .execute(&mut *tx)
             .await?;
-        let outcome =
-            json!({"runId":proposal.run_id,"outcome":"stale","summary":{"outcome":"stale"}});
-        settle_run(&mut tx, proposal.run_id, &fingerprint, "stale", &outcome).await?;
+        let outcome = json!({"runId":run_id,"outcome":"stale","summary":{"outcome":"stale"}});
+        settle_run(&mut tx, run_id, &fingerprint, "stale", &outcome).await?;
         tx.commit().await?;
         return Ok(outcome);
     }
-    let context = context(state, &mut tx, &run, proposal.run_id).await?;
-    let outcome = match verify::verify(&context, &proposal) {
+    let (context, graph, proposal, verification) = match prepared {
+        Some(p) => p,
+        None => {
+            // Knowledge head moved away in Phase 1 and somehow reverted; treat as stale.
+            release(&mut tx, run_id, false).await?;
+            sqlx::query("UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id=$1")
+                .bind(run.project)
+                .execute(&mut *tx)
+                .await?;
+            let outcome = json!({"runId":run_id,"outcome":"stale","summary":{"outcome":"stale"}});
+            settle_run(&mut tx, run_id, &fingerprint, "stale", &outcome).await?;
+            tx.commit().await?;
+            return Ok(outcome);
+        }
+    };
+    let outcome = match verification {
         Err(refusals) => {
             let reasons: Vec<Value> = refusals.iter().map(verify::Refusal::json).collect();
             let outcome = json!({"runId":proposal.run_id,"outcome":"rejected","reasons":reasons,"summary":{"outcome":"rejected","reasons":reasons}});
@@ -841,6 +977,7 @@ pub async fn propose(
                 &mut tx,
                 &run,
                 proposal.run_id,
+                &graph,
                 &context,
                 &verified,
                 head,
@@ -956,11 +1093,13 @@ async fn mark_reviewed(
 }
 
 /// Applies verified outcomes as System-accepted term files with feed entries.
+#[allow(clippy::too_many_arguments)]
 async fn apply(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
     run: &Run,
     run_id: Uuid,
+    graph: &knowledge_files::graph::Graph,
     context: &RunContext,
     verified: &verify::Verified,
     head: Option<Uuid>,
@@ -968,7 +1107,6 @@ async fn apply(
     if verified.outcomes.is_empty() {
         return Ok(Vec::new());
     }
-    let graph = knowledge_files::system_graph(state, run.project).await?;
     let mut taken: Vec<String> = graph.nodes.values().map(|n| n.path.clone()).collect();
     let note = format!("Learned by vocabulary run {run_id}.");
     let mut files = Vec::new();

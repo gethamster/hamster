@@ -33,11 +33,15 @@ use uuid::Uuid;
 
 /// How often Studio checks project repositories for a new commit to scan.
 const WATCH_SECONDS: u64 = 300;
+/// Delay before the first background watch pass so pod startup and rolling deploys
+/// prioritize live requests before running repository scans.
+const WATCH_STARTUP_DELAY_SECONDS: u64 = 30;
 
 /// Background loop: when a project's code moves, scan the new commit, and read what is new
 /// in each project's shared record. Each scan is keyed by commit and each record item by its
 /// source and digest, so concurrent replicas at worst repeat idempotent work.
 pub async fn watch(state: AppState) {
+    tokio::time::sleep(std::time::Duration::from_secs(WATCH_STARTUP_DELAY_SECONDS)).await;
     loop {
         // Boxed: the sweep loads the knowledge graph, a large future for a worker's stack.
         if let Err(error) = Box::pin(record::sweep_all(&state)).await {
@@ -67,19 +71,35 @@ pub async fn rescan_and_learn(
     let scanned = inventory::scan_project(state, org, project).await?;
     for change in scanned.iter().filter(|s| s.changed) {
         let previous = inventory::previous(state, project, &change.repo, &change.commit).await?;
-        let current = inventory::latest(state, project)
-            .await?
-            .into_iter()
-            .find(|i| i.repo == change.repo);
-        let Some(current) = current else { continue };
+        let current = match change.inventory.clone() {
+            Some(inv) => inv,
+            None => match inventory::latest(state, project)
+                .await?
+                .into_iter()
+                .find(|i| i.repo == change.repo)
+            {
+                Some(inv) => inv,
+                None => continue,
+            },
+        };
         let first = previous.is_none();
         if first {
             // First connection: learn the vocabulary area by area, plus any glossary the
             // operator approved as a research source for this project (ontology as code).
-            seed::bootstrap(state, org, project, &current).await?;
+            seed::bootstrap_arc(state, org, project, std::sync::Arc::clone(&current.inventory))
+                .await?;
             seed::research_glossaries(state, org, project).await?;
         } else {
-            let excerpt = inventory_delta(&current, previous.as_ref());
+            let current_for_delta = std::sync::Arc::clone(&current);
+            let previous_for_delta = previous.clone();
+            let excerpt = tokio::task::spawn_blocking(move || {
+                inventory_delta(
+                    &current_for_delta.inventory,
+                    previous_for_delta.as_deref().map(|p| &*p.inventory),
+                )
+            })
+            .await
+            .map_err(anyhow::Error::from)?;
             evidence::record(
                 state,
                 org,

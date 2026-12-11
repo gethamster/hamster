@@ -76,8 +76,14 @@ async fn authorize(
     project: Uuid,
     source: &ProjectSource,
 ) -> AppResult<()> {
+    // Pure read authorization: take `FOR SHARE` on `organizations` so concurrent
+    // research callbacks and `prepare_ms` revalidations do not serialize on the org row.
+    let read_state = AppState {
+        authz: Arc::new(state.authz.for_callback_reads()),
+        ..state.clone()
+    };
     require_repository_access_in(
-        state,
+        &read_state,
         tx,
         ctx.actor_id,
         ctx.organization_id,
@@ -93,7 +99,7 @@ async fn authorize(
         .filter(|id| *id != ctx.actor_id)
     {
         require_repository_access_in(
-            state,
+            &read_state,
             tx,
             actor,
             ctx.organization_id,
@@ -115,7 +121,7 @@ pub(super) async fn list(
         return Ok(Vec::new());
     };
     let mut tx = state.pool.begin().await?;
-    match knowledge::guard(state, &mut tx, ctx, project, "read", true).await {
+    match knowledge::guard_read(state, &mut tx, ctx, project, true).await {
         Ok(()) => {}
         Err(AppError::Forbidden | AppError::NotFound) => return Ok(Vec::new()),
         Err(error) => return Err(error),
@@ -169,7 +175,7 @@ async fn resolve(
     project: Uuid,
     id: &str,
 ) -> AppResult<ProjectSource> {
-    knowledge::guard(state, tx, ctx, project, "read", true).await?;
+    knowledge::guard_read(state, tx, ctx, project, true).await?;
     let source = project_sources_in(tx, project, ctx.organization_id)
         .await?
         .into_iter()
@@ -333,7 +339,7 @@ pub(in super::super) async fn revalidate(
         return Ok(());
     }
     let project = ctx.project_id.ok_or(AppError::Forbidden)?;
-    knowledge::guard(state, tx, ctx, project, "read", true).await?;
+    knowledge::guard_read(state, tx, ctx, project, true).await?;
     let archived: bool = sqlx::query_scalar(
         "SELECT archived_at IS NOT NULL FROM projects WHERE id = $1 AND org_id = $2",
     )
@@ -394,7 +400,7 @@ pub(in super::super) async fn revalidate(
                             && provider_slug(source.binding.provider) == provider
                             && source.access_project_id == access_project
                     }) {
-                        knowledge::guard(proj_state, tx, proj_ctx, *proj_id, "read", true).await?;
+                        knowledge::guard_read(proj_state, tx, proj_ctx, *proj_id, true).await?;
                         if allowed.fallback()
                             && source.access_project_id != project
                             && !crate::intelligence::projects::permitted_by_all_active_members(

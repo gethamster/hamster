@@ -8530,10 +8530,34 @@ CREATE INDEX thread_subscriptions_member ON public.thread_subscriptions USING bt
 CREATE INDEX vocabulary_changes_feed ON public.vocabulary_changes USING btree (project_id, created_at DESC);
 
 --
+-- Name: vocabulary_evidence_digest; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_evidence_digest ON public.vocabulary_evidence USING btree (project_id, digest);
+
+--
+-- Name: vocabulary_evidence_expires; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_evidence_expires ON public.vocabulary_evidence USING btree (expires_at) WHERE (state = ANY (ARRAY['pending'::text, 'held'::text]));
+
+--
 -- Name: vocabulary_evidence_pending; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX vocabulary_evidence_pending ON public.vocabulary_evidence USING btree (project_id, captured_at) WHERE (state = 'pending'::text);
+
+--
+-- Name: vocabulary_evidence_recent_shared; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_evidence_recent_shared ON public.vocabulary_evidence USING btree (project_id, captured_at DESC) WHERE ((NOT private) AND (excerpt IS NOT NULL));
+
+--
+-- Name: vocabulary_evidence_revoked; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_evidence_revoked ON public.vocabulary_evidence USING btree (project_id) WHERE (state = 'revoked'::text);
 
 --
 -- Name: vocabulary_evidence_run; Type: INDEX; Schema: public; Owner: -
