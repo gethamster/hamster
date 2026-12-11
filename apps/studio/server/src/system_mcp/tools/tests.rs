@@ -355,6 +355,7 @@ fn effect(operation: &str) -> Effect {
         | "memory.search"
         | "help.get"
         | "agent_kit.get"
+        | "agent_kit.setup"
         | "invitations.help"
         | "source.get"
         | "source.repositories"
@@ -1754,6 +1755,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "agent_kit.get",
             json!({"client":"codex"}),
+        ),
+        (
+            Verb::Read,
+            "setup?client=capy&kit=none&remote=git@github.com:a/b.git,https://x.dev/git/a/b".into(),
+            None,
+            "agent_kit.setup",
+            json!({"client":"capy","kit":"none","remote":["git@github.com:a/b.git","https://x.dev/git/a/b"]}),
         ),
         (
             Verb::Update,

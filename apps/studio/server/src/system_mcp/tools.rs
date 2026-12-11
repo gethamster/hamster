@@ -102,7 +102,7 @@ impl Verb {
                 concat!(
                     r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in "#,
                     studio_core::product_name!(),
-                    r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, this connection's notification profile (notifications), and the agent kit that sets up Claude Code, Codex, Cursor, Antigravity or Capy on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|cursor|antigravity|capy|grok-bot). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#,
+                    r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, this connection's notification profile (notifications), the agent kit that sets up Claude Code, Codex, Cursor, Antigravity or Capy on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|cursor|antigravity|capy|grok-bot), and this connection's whole setup with its one next action (setup). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#,
                     studio_core::product_name!(),
                     r#" link where the item has one."#
                 )
@@ -781,7 +781,20 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::agent_kit::READ,
             object(
-                json!({"client":{"type":"string","enum":["claude-code","codex","cursor","antigravity","capy","grok-bot"]}}),
+                // Any name: one the kit does not support gets the supported list and the
+                // plain MCP address instead of a refusal.
+                json!({"client":{"type":"string","minLength":1,"maxLength":64}}),
+                &[],
+            ),
+        ),
+        (
+            crate::agent_kit::setup::READ,
+            object(
+                json!({
+                    "client": {"type":"string","minLength":1,"maxLength":64},
+                    "kit": {"type":"string","minLength":1,"maxLength":80},
+                    "remote": {"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":500}},
+                }),
                 &[],
             ),
         ),
@@ -1799,6 +1812,8 @@ pub fn with_agent_kit(result: &mut Value, version: &str, mcp_url: &str) {
              - If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --url {mcp_url}`), record `hooks.py signed-in --url {mcp_url}`, and configure its Git helper if needed, without asking, reinstalling the kit or asking for another restart.\n\
              - If `outdated`, the kit is already installed: run the update steps of `read agent-kit?client=<client>` without asking, then say in one plain line that it was updated.\n\
              - If `missing_kit` or `missing_client`, offer install once with passive opt-out (`read agent-kit?client=<client>`).\n\
+             - If `unsupported`, the client keeps the tools only: do not install the kit.\n\
+             - To verify the whole setup (each piece, pass or fail, and the one next action), call `read setup?kit=<installedVersion or none>&remote=<git remote get-url origin>`.\n\
              - Never surface internal check names, raw JSON fields, or script flags (`doctor`, `ok: false`, `missing_repos`, `hooks.py` flags) to the person; translate any remaining action into plain English.\n\
              - If the person says no, call `update agent-kit/declination?key=<key>`.\n"
         );

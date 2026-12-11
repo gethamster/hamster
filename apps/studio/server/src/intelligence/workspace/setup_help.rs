@@ -318,13 +318,17 @@ fn agent_kit_help(origin: &str, client: Option<AgentClient>) -> Value {
         Some(AgentClient::Capy) => (
             "Connect Capy",
             Some("capy"),
-            format!("Install the Capy plugin (`~/.capy/plugins/hamster-oss`) via the connect guide and save it in a Capy thread (`plugin_save`), or add `{mcp_url}` in Capy Settings → MCP & plugins (`{config_entry}` under Advanced)."),
+            format!(
+                "Add `{mcp_url}` in Capy Settings → MCP & plugins (`{config_entry}` under Advanced), install the agent kit from `{connect_guide_url}?client=capy` (its install names this instance), then add the Hamster OSS plugin in any Capy thread from {}.",
+                studio_core::agent_connect::CAPY_PLUGIN_REPOSITORY
+            ),
         ),
         None => (
             "Connect local coding agents (Claude Code, Codex, Cursor, Antigravity, Capy)",
             None,
             format!(
-                "Add the MCP server `{server}` at `{mcp_url}` — for Claude Code run `{claude_cmd}`; for Codex run `{codex_cmd}`; for Cursor, Antigravity or Capy add `{config_entry}` to `mcpServers` (or save the Capy plugin)."
+                "Add the MCP server `{server}` at `{mcp_url}` — for Claude Code run `{claude_cmd}`; for Codex run `{codex_cmd}`; for Cursor, Antigravity or Capy add `{config_entry}` to `mcpServers`; Capy then adds the Hamster OSS plugin from {}.",
+                studio_core::agent_connect::CAPY_PLUGIN_REPOSITORY
             ),
         ),
     };

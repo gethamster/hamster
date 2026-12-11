@@ -10,10 +10,7 @@
 use serde_json::{Value, json};
 
 use super::Kit;
-use crate::{
-    AppState,
-    error::{AppError, AppResult},
-};
+use crate::{AppState, error::AppResult};
 
 pub const READ: &str = "agent_kit.get";
 pub const DECLINE: &str = "agent_kit.decline";
@@ -44,15 +41,34 @@ pub fn read(state: &AppState, args: &Value) -> AppResult<Value> {
         Some(client @ ("claude-code" | "codex" | "cursor" | "antigravity" | "capy" | GROK_BOT)) => {
             Some(client)
         }
-        Some(_) => {
-            return Err(AppError::Invalid(
-                "Use client claude-code, codex, cursor, antigravity, capy or grok-bot, as in read agent-kit?client=claude-code.".into(),
-            ));
-        }
+        Some(other) => return Ok(unsupported(kit, other)),
     };
     Ok(match client {
         Some(GROK_BOT) => super::coordinator::result(kit),
         client => result(kit, client),
+    })
+}
+
+/// A client the kit does not know: the supported list and the plain MCP address, which any
+/// MCP client can use with the tools only.
+fn unsupported(kit: &Kit, client: &str) -> Value {
+    let client: String = client
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(40)
+        .collect();
+    let supported = studio_core::agent_connect::CODING_CLIENTS;
+    json!({
+        "client": client,
+        "supported": supported,
+        "coordinators": [GROK_BOT],
+        "mcpUrl": kit.instance.mcp_url,
+        "requirements": requirements(),
+        "guidance": format!(
+            "The agent kit has no client named {client:?}. It supports {} (and grok-bot as a coordinator): read agent-kit?client=<one of them>. Any other MCP client still has every Hamster tool at {} with the tools only; it just has no skill or session hooks.",
+            supported.join(", "),
+            kit.instance.mcp_url
+        ),
     })
 }
 
@@ -75,6 +91,8 @@ pub(super) fn result(kit: &Kit, client: Option<&str>) -> Value {
         );
     }
     out["folder"] = json!(format!("{HOME}/{}", kit.version));
+    out["requirements"] = requirements();
+    out["supported"] = json!(studio_core::agent_connect::CODING_CLIENTS);
     out["steps"] = steps;
     out["guidance"] = json!(format!(
         "Run one step at a time and tell the person what each step does in plain words. \
@@ -132,7 +150,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     let hooks = format!("python3 {HOME}/current/scripts/hooks.py");
     let fetch =
         studio_core::agent_connect::kit_fetch_command(&kit.bundle_url(), &kit.sha256, &folder);
-    let install = format!("python3 {folder}/scripts/hooks.py install --client {flag}");
+    let install = studio_core::agent_connect::kit_install_command(&folder, flag, mcp_url);
     let writes = match flag {
         "codex" => format!(
             "{HOME}, ~/.agents/skills/hamster-oss and the four Hamster OSS hooks in ~/.codex/hooks.json"
@@ -144,7 +162,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             "{HOME}, ~/.gemini/config/skills/hamster-oss and the five Hamster OSS hooks in ~/.gemini/config/hooks.json"
         ),
         "capy" => format!(
-            "{HOME} and the Capy plugin (skill, native TypeScript hooks, and MCP config) in ~/.capy/plugins/hamster-oss"
+            "{HOME} and the Capy plugin (skill and native TypeScript hooks) in ~/.capy/plugins/hamster-oss"
         ),
         _ => format!("{HOME} and the Claude Code plugin hamster-oss"),
     };
@@ -166,8 +184,9 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             "When Antigravity's MCP servers (Manage MCP servers, ~/.gemini/config/mcp_config.json) have none with {mcp_url}, add {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under mcpServers; the person then signs in from Antigravity. A server already set up for {mcp_url} under any other name stays as it is."
         )
     } else if flag == "capy" {
+        let repository = studio_core::agent_connect::CAPY_PLUGIN_REPOSITORY;
         format!(
-            "Save ~/.capy/plugins/hamster-oss in a Capy thread (with plugin_save) and click Add plugin on the review link to register the skill, native TypeScript hooks, and the {server} MCP server ({mcp_url}, per-member OAuth). Alternatively, in Capy Settings → MCP & plugins, add a Streamable HTTP server for {mcp_url} (or paste {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under Advanced) and click Connect to sign in with OAuth. A server already set up for {mcp_url} under any other name stays as it is."
+            "When Capy has no MCP server with {mcp_url}, add one in Capy Settings → MCP & plugins: a Streamable HTTP server named {server} with the URL {mcp_url} (or paste {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under Advanced), then click Connect to sign in. A server already set up for {mcp_url} under any other name stays as it is. Then, in any Capy thread, add the Hamster OSS plugin from its repository {repository} (the skill and the native TypeScript hooks; it names no instance, and its hooks run the kit installed above)."
         )
     } else {
         let cmd = studio_core::agent_connect::claude_code_command(&server, mcp_url);
@@ -231,7 +250,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             step("Sign Git in", None, &format!(
                 "When read source gives a repository a cloneUrl (the project keeps its code in Our Git), tell the person a browser tab opens once to approve Git access, then run `git ls-remote <cloneUrl>` for one of them. The person approves on {origin}; the kit keeps the 30-day Git token in the system keychain. Never ask for a token in the chat and never put one in an address. Skip this step when no repository has a cloneUrl."
             )),
-            step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), "Its ok must be true. It also says whether the current checkout is switched on, and its git entry says whether Git is signed in (state ok). Never quote doctor, raw JSON fields (like ok: false or client_setup.plugin: false), or hooks.py flags to the person; translate any remaining action into plain English (for example, \"Start a new Claude Code session to load the plugin and sign in via /mcp.\")."),
+            step("Check the install", Some(&format!("{hooks} doctor --client {flag} --url {mcp_url}")), "Its ok must be true. It also says whether the current checkout is switched on, and its git entry says whether Git is signed in (state ok). Never quote doctor, raw JSON fields (like ok: false or client_setup.plugin: false), or hooks.py flags to the person; translate any remaining action into plain English (for example, \"Start a new Claude Code session to load the plugin and sign in via /mcp.\")."),
             step("Try one session", Some(session), &format!(
                 "Run it in a checkout of one of the project's repositories, with <server name> the name `claude mcp list` or `codex mcp list` gives this instance: a session without a person cannot approve its read. It passes when the answer gives the message count. {restart}"
             )),
@@ -250,7 +269,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             step("Install it", Some(&install), &format!(
                 "Moves {HOME}/current to {version} and updates the skill and hooks for {label}. It keeps the version before and removes older ones."
             )),
-            step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), &format!("Its kit version must be {version}. {reload}")),
+            step("Check the install", Some(&format!("{hooks} doctor --client {flag} --url {mcp_url}")), &format!("Its kit version must be {version}. {reload}")),
             step("Report", None, &format!(
                 "The kit was already installed, so the update runs without asking. Tell the person in one plain line that the Hamster OSS agent kit for {label} is now {version}."
             )),
@@ -264,11 +283,26 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             )),
         ],
         "doctor": [
-            step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), &format!(
+            step("Check the install", Some(&format!("{hooks} doctor --client {flag} --url {mcp_url}")), &format!(
                 "Reports the installed kit version, the {label} setup, the instances and repositories the hooks know, whether the current checkout is switched on, and for each instance under git: whether the Git helper is configured, whether a live Git token is stored (expiresAt), and whether `git ls-remote` of one repository works. It never opens the browser or pushes. Never surface internal check names, raw JSON fields, or script flags (such as doctor, ok: false, client_setup.plugin: false, or hooks.py flags) to the person: translate any remaining setup or Git action into plain English (for example, \"Start a new {label} session to load the plugin and sign in via /mcp.\"). When ok is false, or the kit version is older than {version}, follow update; when the kit is missing, follow install."
             )),
         ],
     })
+}
+
+/// Which pieces of a connect are required, and what the agent loses without each.
+pub(crate) fn requirements() -> Value {
+    studio_core::agent_connect::LAYERS
+        .iter()
+        .map(|layer| {
+            json!({
+                "id": layer.id,
+                "name": layer.name,
+                "required": layer.required,
+                "without": layer.without,
+            })
+        })
+        .collect()
 }
 
 pub(super) fn step(name: &str, run: Option<&str>, detail: &str) -> Value {

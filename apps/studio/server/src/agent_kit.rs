@@ -4,7 +4,8 @@
 //! public MCP address.
 //!
 //! - `GET /agent-kit/manifest.json` and `GET /agent-kit/<version>/agent-kit.tar.gz` serve it
-//!   without sign-in. The bundle holds no secret: only the public MCP address.
+//!   without sign-in. The bundle holds no secret and no instance: `hooks.py install --url`
+//!   names the instance, so every instance on a release serves the same bytes.
 //! - System MCP `read agent-kit` returns the same manifest with the steps each client runs
 //!   (`steps.rs`), and the `agent-kit` MCP prompt runs them.
 //!
@@ -13,6 +14,7 @@
 //! address does not change it.
 
 mod coordinator;
+pub mod setup;
 mod steps;
 #[cfg(test)]
 mod tests;
@@ -49,7 +51,6 @@ macro_rules! kit_files {
 pub(crate) static SOURCE: &[(&str, &[u8])] = kit_files![
     "antigravity/hooks.json",
     "capy/hooks.ts",
-    "capy/mcp.json",
     "capy/plugin.json",
     "claude/.claude-plugin/marketplace.json",
     "claude/plugin/.claude-plugin/plugin.json",
@@ -105,7 +106,7 @@ impl Instance {
         }
     }
 
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         json!({"name": self.name, "mcpUrl": self.mcp_url, "origin": self.origin})
     }
 }
@@ -123,7 +124,7 @@ pub struct Kit {
 impl Kit {
     pub fn build(release: &str, instance: Instance) -> Self {
         let version = version(release);
-        let files = files(&version, &instance);
+        let files = files(&version);
         // Writing into memory fails only for a name too long for a tarball, and the names are
         // the fixed list above (`tests.rs` builds it).
         let bundle = tarball(&files).unwrap_or_else(|error| {
@@ -193,8 +194,8 @@ pub fn release() -> String {
         .unwrap_or_else(|| "dev".to_owned())
 }
 
-/// Every file of the built kit, as `build_kit.py`'s `bundle` writes it.
-fn files(version: &str, instance: &Instance) -> BTreeMap<String, Vec<u8>> {
+/// Every file of the built kit, as `build_kit.py`'s `bundle` writes it. It names no instance.
+fn files(version: &str) -> BTreeMap<String, Vec<u8>> {
     let mut out: BTreeMap<String, Vec<u8>> = SOURCE
         .iter()
         .map(|(name, data)| ((*name).to_owned(), data.to_vec()))
@@ -222,25 +223,11 @@ fn files(version: &str, instance: &Instance) -> BTreeMap<String, Vec<u8>> {
             out.insert(format!("capy/{name}"), data.to_vec());
         }
     }
-    let server = studio_core::agent_connect::server_name(&instance.name);
     let capy_plugin_path = "capy/plugin.json";
-    if let Some(raw) = out.get(capy_plugin_path).cloned() {
-        let rendered = String::from_utf8_lossy(&raw).replace("{{MCP_SERVER}}", &server);
-        if let Ok(mut plugin) = serde_json::from_str::<Value>(&rendered) {
-            plugin["version"] = json!(version);
-            out.insert(capy_plugin_path.to_owned(), pretty(&plugin));
-        }
+    if let Some(mut plugin) = parse(&out, capy_plugin_path) {
+        plugin["version"] = json!(version);
+        out.insert(capy_plugin_path.to_owned(), pretty(&plugin));
     }
-    let capy_mcp_path = "capy/mcp.json";
-    if let Some(raw) = out.get(capy_mcp_path).cloned() {
-        let rendered = String::from_utf8_lossy(&raw)
-            .replace("{{MCP_SERVER}}", &server)
-            .replace("{{MCP_URL}}", &instance.mcp_url);
-        if let Ok(mcp) = serde_json::from_str::<Value>(&rendered) {
-            out.insert(capy_mcp_path.to_owned(), pretty(&mcp));
-        }
-    }
-    out.insert("instance.json".to_owned(), pretty(&instance.json()));
     let settings = settings();
     let hashes: BTreeMap<&String, String> = out
         .iter()
@@ -248,7 +235,6 @@ fn files(version: &str, instance: &Instance) -> BTreeMap<String, Vec<u8>> {
         .collect();
     let manifest = json!({
         "version": version,
-        "instance": instance.json(),
         "clients": settings["clients"],
         "coordinators": settings["coordinators"],
         "minimumClient": settings["minimumClient"],
@@ -309,7 +295,7 @@ pub fn router() -> Router<AppState> {
         .route("/agent-kit/{version}/agent-kit.tar.gz", get(bundle))
 }
 
-fn connect_guide_response(kit: &Kit) -> Response {
+fn connect_guide_response(kit: &Kit, client: Option<&str>) -> Response {
     let settings = settings();
     let min = &settings["minimumClient"];
     let bundle_url = kit.bundle_url();
@@ -321,9 +307,13 @@ fn connect_guide_response(kit: &Kit) -> Response {
         min_codex: min["codex"].as_str().unwrap_or("0.163.0"),
         min_cursor: min["cursor"].as_str().unwrap_or("2.0.0"),
         min_antigravity: min["antigravity"].as_str().unwrap_or("1.0.0"),
+        min_capy: min["capy"].as_str().unwrap_or("1.0.0"),
     };
-    let body =
-        studio_core::agent_connect::connect_guide_markdown(&kit.instance.mcp_url, &guide_kit);
+    let body = studio_core::agent_connect::connect_guide_markdown(
+        &kit.instance.mcp_url,
+        &guide_kit,
+        studio_core::agent_connect::GuideFor::from_query(client),
+    );
     (
         StatusCode::OK,
         [
@@ -336,8 +326,12 @@ fn connect_guide_response(kit: &Kit) -> Response {
         .into_response()
 }
 
-async fn connect_guide(State(state): State<AppState>) -> Response {
-    connect_guide_response(kit(&state))
+/// `GET /connect.md[?client=<client>]`: every client, or the one named (see `GuideFor`).
+async fn connect_guide(
+    State(state): State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<BTreeMap<String, String>>,
+) -> Response {
+    connect_guide_response(kit(&state), query.get("client").map(String::as_str))
 }
 
 fn sanitize_client(raw: Option<&str>) -> String {
