@@ -18,7 +18,7 @@ use serde_json::Value;
 use sqlx::Row;
 use uuid::Uuid;
 
-use super::thread_list::{self as list, VideoRef};
+use super::thread_list as list;
 use crate::AppState;
 use crate::error::AppResult;
 
@@ -39,6 +39,48 @@ pub(crate) fn origin_key(entry: &str) -> String {
     format!("origin:{entry}").chars().take(256).collect()
 }
 
+/// Post-once key recording that `media_id` was already mirrored into `(channel, thread_ts)`.
+pub(crate) fn origin_media_key(channel: &str, thread_ts: &str, media_id: Uuid) -> String {
+    format!("origin_media:{channel}:{thread_ts}:{media_id}")
+        .chars()
+        .take(256)
+        .collect()
+}
+
+async fn already_mirrored_origin_media(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    thread: Uuid,
+    origin: &Origin,
+    media_ids: &[Uuid],
+) -> AppResult<std::collections::HashSet<Uuid>> {
+    if media_ids.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let key_pairs: Vec<(String, Uuid)> = media_ids
+        .iter()
+        .copied()
+        .map(|id| (origin_media_key(&origin.channel, &origin.thread, id), id))
+        .collect();
+    let keys: Vec<String> = key_pairs.iter().map(|(k, _)| k.clone()).collect();
+    let existing: Vec<String> = sqlx::query_scalar(
+        "SELECT event_key FROM slack_thread_list_events \
+         WHERE install_id=$1 AND resource_id=$2 AND event_key=ANY($3)",
+    )
+    .bind(install)
+    .bind(thread)
+    .bind(&keys)
+    .fetch_all(pool)
+    .await?;
+    let mut mirrored = std::collections::HashSet::new();
+    for key in existing {
+        if let Some((_, id)) = key_pairs.iter().find(|(k, _)| k == &key) {
+            mirrored.insert(*id);
+        }
+    }
+    Ok(mirrored)
+}
+
 /// Whether an entry came from a Slack reply: such an entry is already in Slack.
 pub(crate) fn from_slack(data: &Value) -> bool {
     data["data"]["via"] == "slack"
@@ -46,7 +88,10 @@ pub(crate) fn from_slack(data: &Value) -> bool {
 
 fn has_media(data: &Value) -> bool {
     let listed = |value: &Value| value.as_array().is_some_and(|items| !items.is_empty());
-    listed(&data["media"]) || listed(&data["data"]["mediaIds"])
+    listed(&data["media"])
+        || listed(&data["mediaIds"])
+        || listed(&data["data"]["mediaIds"])
+        || !list::event_media_ids(data).is_empty()
 }
 
 /// The item an activity event's payload is, or `None` when it does not post to the origin.
@@ -128,6 +173,11 @@ pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
     }
     let project: Option<Uuid> = owner.get("project_id");
     let key = origin_key(entry);
+    let event_media = if item == Item::Media {
+        list::event_media_ids(data)
+    } else {
+        Vec::new()
+    };
     for origin in origins {
         let Some(install) = super::install(state, origin.install).await? else {
             continue;
@@ -136,20 +186,72 @@ pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
         if !super::origin_switch::enabled(&state.pool, install.id).await? {
             continue;
         }
+        let already_mirrored = if item == Item::Media && !event_media.is_empty() {
+            let mirrored =
+                already_mirrored_origin_media(&state.pool, install.id, thread, &origin, &event_media)
+                    .await?;
+            if data["change"].as_str() == Some("media") {
+                let covered = list::media_covered_by_comment(
+                    &state.pool,
+                    install.id,
+                    thread,
+                    &event_media,
+                    "origin:",
+                )
+                .await?;
+                if event_media
+                    .iter()
+                    .all(|id| mirrored.contains(id) || covered.contains(id))
+                {
+                    list::remember_event(&state.pool, install.id, thread, &key).await?;
+                    continue;
+                }
+            }
+            mirrored
+        } else {
+            std::collections::HashSet::new()
+        };
         if !list::remember_event(&state.pool, install.id, thread, &key).await? {
             continue;
         }
         // The person who started the thread in this conversation chose its audience, so
         // everyone there sees the content, unlinked and outside members included.
-        let posted = post_full(state, &install, &origin, item, thread, project, data).await;
-        if let Err(error) = posted {
-            if list::is_permanent_list_error(&error) || super::slack::api::lost_thread(&error) {
-                tracing::warn!(%error, install = %install.id, "origin conversation skipped a post");
-                continue;
+        let posted = post_full(
+            state,
+            &install,
+            &origin,
+            item,
+            thread,
+            project,
+            data,
+            &event_media,
+            &already_mirrored,
+        )
+        .await;
+        match posted {
+            Ok(true) => {
+                for media_id in &event_media {
+                    if !already_mirrored.contains(media_id) {
+                        list::remember_event(
+                            &state.pool,
+                            install.id,
+                            thread,
+                            &origin_media_key(&origin.channel, &origin.thread, *media_id),
+                        )
+                        .await?;
+                    }
+                }
             }
-            // Let the next sweep try again.
-            forget(&state.pool, install.id, thread, &key).await?;
-            return Err(error);
+            Ok(false) => {}
+            Err(error) => {
+                if list::is_permanent_list_error(&error) || super::slack::api::lost_thread(&error) {
+                    tracing::warn!(%error, install = %install.id, "origin conversation skipped a post");
+                    continue;
+                }
+                // Let the next sweep try again.
+                forget(&state.pool, install.id, thread, &key).await?;
+                return Err(error);
+            }
         }
     }
     Ok(())
@@ -200,6 +302,7 @@ pub(crate) fn media_text(data: &Value, images: usize, other: &str) -> String {
     list::reply_text(&text, other)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn post_full(
     state: &AppState,
     install: &super::Install,
@@ -208,25 +311,34 @@ async fn post_full(
     thread: Uuid,
     project: Option<Uuid>,
     data: &Value,
-) -> AppResult<()> {
+    event_media: &[Uuid],
+    already_mirrored: &std::collections::HashSet<Uuid>,
+) -> AppResult<bool> {
     let public = super::public_origin(state);
     match item {
         Item::Media => {
-            let (mut images, videos, other) = list::activity_images(state, install, data).await;
-            let videos: Vec<VideoRef> = videos;
+            let (mut images, mut videos, other) = list::activity_images(state, install, data).await;
+            if !already_mirrored.is_empty() {
+                images.retain(|img| img.media_id.is_none_or(|id| !already_mirrored.contains(&id)));
+                videos.retain(|video| !already_mirrored.contains(&video.id));
+            }
             for image in &mut images {
                 image.url = list::for_slack(&public, &image.url);
             }
             let mut other = list::slack_member_urls(&public, &other);
             // Videos go as links here: uploading them is the sync channel's job.
             other.push_str(&list::video_fallback_links(&public, &videos));
+            let all_media_already_mirrored = !event_media.is_empty()
+                && event_media.iter().all(|id| already_mirrored.contains(id));
             if let Some(body) = data["body"]
                 .as_str()
                 .map(str::trim)
                 .filter(|body| !body.is_empty())
             {
                 let name = actor_name(data);
-                let header = if images.is_empty() {
+                let header = if images.is_empty() && all_media_already_mirrored {
+                    format!("{name} commented on the thread")
+                } else if images.is_empty() {
                     format!("{name} shared media on the thread")
                 } else {
                     list::grouped_image_header(&name, images.len())
@@ -254,6 +366,12 @@ async fn post_full(
                 )
                 .await?;
             } else {
+                if images.is_empty()
+                    && videos.is_empty()
+                    && (other.is_empty() || all_media_already_mirrored)
+                {
+                    return Ok(false);
+                }
                 let text = media_text(data, images.len(), &other);
                 let fallback = list::fallback_reply_text(&public, &text, &images, "");
                 list::post_reply(
@@ -266,7 +384,7 @@ async fn post_full(
                 )
                 .await?;
             }
-            Ok(())
+            Ok(true)
         }
         Item::Change | Item::Proposal => {
             let linked = match item {
@@ -287,7 +405,8 @@ async fn post_full(
                 &origin.thread,
                 &text,
             )
-            .await
+            .await?;
+            Ok(true)
         }
     }
 }
