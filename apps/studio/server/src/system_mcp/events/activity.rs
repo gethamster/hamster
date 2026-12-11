@@ -1945,7 +1945,13 @@ mod own_comments {
             .unwrap()
             .to_owned();
         let thread: uuid::Uuid = thread_id.parse()?;
-        run(&state, &edwin, "threads.subscribe", json!({"threadId": thread, "operationId": "edwin-follows"})).await;
+        run(
+            &state,
+            &edwin,
+            "threads.subscribe",
+            json!({"threadId": thread, "operationId": "edwin-follows"}),
+        )
+        .await;
         let (coordinator_hears, session_hears, edwin_hears) = (
             hook(&state, &max).await?,
             hook(&state, &session).await?,
@@ -1954,7 +1960,14 @@ mod own_comments {
         run(&state, &session, "threads.join", json!({"threadId": thread, "operationId": "join", "repository": "oss-system", "branch": "max/headers"})).await;
 
         // 1. Max replies on the thread's Slack message while his worker builds it.
-        let slack = slack_reply(&state, max.actor_id, thread, "Ev1", "The header still clips on phones, wrap it.").await?;
+        let slack = slack_reply(
+            &state,
+            max.actor_id,
+            thread,
+            "Ev1",
+            "The header still clips on phones, wrap it.",
+        )
+        .await?;
         // 2. Edwin writes the same on the thread.
         run(&state, &edwin, "threads.comment", json!({"threadId": thread, "operationId": "edwin", "body": "The header still clips on phones, wrap it."})).await;
         // 3. The worker posts its own progress: it never comes back to Max's connections.
@@ -1963,13 +1976,20 @@ mod own_comments {
 
         let heard = comments(&session_hears);
         let own: Vec<&Value> = heard.iter().filter(|d| d["yours"] == true).collect();
-        assert_eq!(own.len(), 1, "the session hears Max's Slack reply once: {heard:?}");
+        assert_eq!(
+            own.len(),
+            1,
+            "the session hears Max's Slack reply once: {heard:?}"
+        );
         let own = own[0];
         assert_eq!(own["entryId"], slack.as_str());
         assert_eq!(own["data"]["via"], "slack");
         assert!(own["data"].get("connection").is_none(), "{own}");
         assert!(
-            own["summary"].as_str().unwrap().contains("your own words, for your agent"),
+            own["summary"]
+                .as_str()
+                .unwrap()
+                .contains("your own words, for your agent"),
             "{own}"
         );
         assert_eq!(
@@ -1978,44 +1998,84 @@ mod own_comments {
                 .unwrap(),
             format!("threads/{thread}/comments?key=<key>&replyTo={slack}")
         );
-        let teammate: Vec<&Value> = heard.iter().filter(|d| d["by"]["name"] == "Edwin").collect();
+        let teammate: Vec<&Value> = heard
+            .iter()
+            .filter(|d| d["by"]["name"] == "Edwin")
+            .collect();
         assert_eq!(teammate.len(), 1, "{heard:?}");
-        assert_eq!(teammate[0]["yours"], false, "a teammate's comment is information");
+        assert_eq!(
+            teammate[0]["yours"], false,
+            "a teammate's comment is information"
+        );
         assert!(teammate[0].get("respondWith").is_none());
         assert!(
-            !bodies(&session_hears).iter().any(|b| b.starts_with("Header wraps now")),
+            !bodies(&session_hears)
+                .iter()
+                .any(|b| b.starts_with("Header wraps now")),
             "the session never hears its own progress"
         );
         // While the session is live, Max's coordinator does not hear his own comment.
         let coordinator = comments(&coordinator_hears);
-        assert!(coordinator.iter().all(|d| d["yours"] != true), "{coordinator:?}");
         assert!(
-            !bodies(&coordinator_hears).iter().any(|b| b.starts_with("Header wraps now")),
+            coordinator.iter().all(|d| d["yours"] != true),
+            "{coordinator:?}"
+        );
+        assert!(
+            !bodies(&coordinator_hears)
+                .iter()
+                .any(|b| b.starts_with("Header wraps now")),
             "the coordinator is not flooded with the worker's progress"
         );
         // Edwin hears Max's reply as Max's, and the worker's progress.
         let edwin_heard = comments(&edwin_hears);
-        assert!(edwin_heard.iter().any(|d| d["entryId"] == slack.as_str() && d["yours"] == false));
-        assert!(bodies(&edwin_hears).iter().any(|b| b.starts_with("Header wraps now")));
+        assert!(
+            edwin_heard
+                .iter()
+                .any(|d| d["entryId"] == slack.as_str() && d["yours"] == false)
+        );
+        assert!(
+            bodies(&edwin_hears)
+                .iter()
+                .any(|b| b.starts_with("Header wraps now"))
+        );
 
         // 4. The worker picks it up and answers it as a reply: the answer names the Slack reply.
-        run(&state, &session, "threads.pickup", json!({"threadId": thread, "entryId": slack, "operationId": "picked"})).await;
+        run(
+            &state,
+            &session,
+            "threads.pickup",
+            json!({"threadId": thread, "entryId": slack, "operationId": "picked"}),
+        )
+        .await;
         let answered = run(&state, &session, "threads.comment", json!({"threadId": thread, "operationId": "answer", "body": "Wrapped the header; screenshot on the thread.", "replyTo": slack})).await;
-        let read = run(&state, &max, "threads.conversation", json!({"threadId": thread})).await;
+        let read = run(
+            &state,
+            &max,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
         let answer = read["conversation"]
             .as_array()
             .unwrap()
             .iter()
             .find(|e| e["entryId"] == answered["entryId"])
             .unwrap_or_else(|| panic!("{read}"));
-        assert_eq!(answer["data"]["replyTo"], json!({"entryId": slack, "via": "slack"}));
+        assert_eq!(
+            answer["data"]["replyTo"],
+            json!({"entryId": slack, "via": "slack"})
+        );
         let reply = read["conversation"]
             .as_array()
             .unwrap()
             .iter()
             .find(|e| e["entryId"] == slack.as_str())
             .unwrap();
-        assert_eq!(reply["pickedUp"].as_array().map(Vec::len), Some(1), "{reply}");
+        assert_eq!(
+            reply["pickedUp"].as_array().map(Vec::len),
+            Some(1),
+            "{reply}"
+        );
         // So the Slack origin posts it back into the Slack thread (`chat::origin_mirror`).
         let as_event = json!({"change": "comment", "body": answer["body"], "by": answer["by"], "data": answer["data"]});
         assert_eq!(
@@ -2054,7 +2114,9 @@ mod own_comments {
         assert_eq!(on_change.len(), 1, "{on_change:?}");
         assert_eq!(on_change[0]["yours"], true);
         assert!(
-            !comments(&coordinator_hears).iter().any(|d| d["about"]["kind"] == "change"),
+            !comments(&coordinator_hears)
+                .iter()
+                .any(|d| d["about"]["kind"] == "change"),
             "the connection that wrote it never hears it back"
         );
 

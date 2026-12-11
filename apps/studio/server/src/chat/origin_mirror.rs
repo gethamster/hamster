@@ -50,7 +50,9 @@ pub(crate) fn from_slack(data: &Value) -> bool {
 /// Whether a comment answers a comment that came from a Slack reply.
 fn answers_slack(data: &Value) -> bool {
     data["data"]["replyTo"]["via"] == "slack"
-        && data["body"].as_str().is_some_and(|body| !body.trim().is_empty())
+        && data["body"]
+            .as_str()
+            .is_some_and(|body| !body.trim().is_empty())
 }
 
 /// The line over an answer: a person's own answer, or the agent's that answered for them.
@@ -336,13 +338,16 @@ mod tests {
 
     #[test]
     fn only_review_worthy_entries_post() {
-        let with_media = json!({"change": "comment", "data": {"mediaIds": ["m"]}, "by": {"name": "Max"}});
+        let with_media =
+            json!({"change": "comment", "data": {"mediaIds": ["m"]}, "by": {"name": "Max"}});
         assert_eq!(item(&with_media), Some(Item::Media));
         let text_only = json!({"change": "comment", "body": "step done", "data": {"mediaIds": []}});
         assert_eq!(item(&text_only), None);
         assert_eq!(item(&json!({"change": "change"})), Some(Item::Change));
         assert_eq!(item(&json!({"change": "proposal"})), Some(Item::Proposal));
-        for quiet in ["joined", "revision", "nudge", "outcome", "decision", "shared"] {
+        for quiet in [
+            "joined", "revision", "nudge", "outcome", "decision", "shared",
+        ] {
             assert_eq!(item(&json!({"change": quiet})), None, "{quiet}");
         }
     }
@@ -365,7 +370,8 @@ mod tests {
 
     #[test]
     fn a_reply_from_slack_never_posts_back() {
-        let linked_reply = json!({"change": "comment", "data": {"mediaIds": ["m"], "via": "slack"}});
+        let linked_reply =
+            json!({"change": "comment", "data": {"mediaIds": ["m"], "via": "slack"}});
         assert_eq!(item(&linked_reply), None);
     }
 
@@ -376,6 +382,9 @@ mod tests {
             media_text(&data, 2, ""),
             "_Max shared 2 images_\n> Look at the header"
         );
-        assert_eq!(media_text(&json!({"by": {"name": "Max"}}), 1, ""), "Max shared an image");
+        assert_eq!(
+            media_text(&json!({"by": {"name": "Max"}}), 1, ""),
+            "Max shared an image"
+        );
     }
 }

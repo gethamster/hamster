@@ -1168,7 +1168,8 @@ async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -
     let help = super::help::requested(input.kind.as_deref())?;
     // The connection it came over never hears it back; the raiser's worker does
     // (`super::own_comment_sql`).
-    let mut data = json!({"title": change["title"], "headSha": change["headSha"], "connection": grant.id});
+    let mut data =
+        json!({"title": change["title"], "headSha": change["headSha"], "connection": grant.id});
     if crate::workspace::mentions_agent(&input.body) {
         data["forAgent"] = json!(true);
     }

@@ -174,10 +174,7 @@ fn by_hand(mut input: Command) -> Command {
         fields.remove("forAgent");
         fields.remove("via");
         if input.action == "comment" {
-            fields.insert(
-                "via".into(),
-                json!(crate::thread_conversation::VIA_STUDIO),
-            );
+            fields.insert("via".into(), json!(crate::thread_conversation::VIA_STUDIO));
         }
     }
     input
@@ -1125,7 +1122,9 @@ async fn reply_to(
     let entry = raw
         .as_str()
         .and_then(|id| Uuid::parse_str(id).ok())
-        .ok_or_else(|| AppError::Invalid("Give replyTo as the entryId of a comment on this thread.".into()))?;
+        .ok_or_else(|| {
+            AppError::Invalid("Give replyTo as the entryId of a comment on this thread.".into())
+        })?;
     let via: Option<Option<String>> = sqlx::query_scalar(
         "SELECT data->>'via' FROM thread_activity WHERE id=$1 AND org_id=$2 AND thread_id=$3 AND kind IN ('comment','message')",
     )
