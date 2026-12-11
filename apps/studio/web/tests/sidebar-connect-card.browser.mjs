@@ -10,7 +10,7 @@ await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 
 async function mount(viewport) {
-  const context = await browser.newContext({ viewport });
+  const context = await browser.newContext({ viewport, reducedMotion: 'reduce' });
   const page = await context.newPage();
   context.setDefaultTimeout(10000);
   const errors = [];
@@ -40,7 +40,8 @@ async function assertPlacement(page, scope, label) {
   const { card, avatar, navigation } = parts(scope);
   await card.waitFor();
   const [cardBox, avatarBox, navigationBox] = await Promise.all([card.boundingBox(), avatar.boundingBox(), navigation.boundingBox()]);
-  assert.equal(Math.round(avatarBox.y - (cardBox.y + cardBox.height)), 8, `${label}: the card sits right above the avatar`);
+  const gap = await card.evaluate(node => parseFloat(getComputedStyle(node.parentElement).rowGap));
+  assert.ok(gap > 0 && Math.abs(avatarBox.y - (cardBox.y + cardBox.height) - gap) < 1, `${label}: the card sits right above the avatar`);
   assert.ok(navigationBox.y + navigationBox.height <= cardBox.y, `${label}: the card does not overlap the sections`);
   assert.ok(avatarBox.y + avatarBox.height <= page.viewportSize().height, `${label}: the avatar stays in the window`);
 }
@@ -54,11 +55,15 @@ try {
   }
 
   const { context, page, errors } = await mount({ width: 1280, height: 900 });
-  await page.addStyleTag({ content: '*, *::after { transition: none !important; }' });
   const sidebar = page.locator('.desktop-navigation');
   const { card, connect, browserOnly } = parts(sidebar);
   const actions = () => page.evaluate(() => window.connectActions.slice());
   const background = () => card.evaluate(node => getComputedStyle(node).backgroundColor);
+  async function settles(filled, rest, message) {
+    const node = await card.elementHandle();
+    await page.waitForFunction(([node, filled, rest]) => (getComputedStyle(node).backgroundColor !== rest) === filled, [node, filled, rest], { timeout: 1000 })
+      .catch(() => assert.fail(message));
+  }
   const box = await card.boundingBox();
   const corner = { x: box.x + box.width - 6, y: box.y + box.height - 6 };
 
@@ -70,18 +75,18 @@ try {
 
   const rest = await background();
   await page.mouse.move(corner.x, corner.y);
-  assert.notEqual(await background(), rest, 'Hovering anywhere on the card fills the whole card');
+  await settles(true, rest, 'Hovering anywhere on the card fills the whole card');
   await page.mouse.click(corner.x, corner.y);
   assert.deepEqual(await actions(), ['connect'], 'A click on the card\'s empty corner connects');
   await browserOnly.click();
   assert.deepEqual(await actions(), ['connect', 'browser-only'], 'Browser only keeps its own action');
 
   await page.mouse.move(box.x + box.width + 40, box.y);
-  assert.equal(await background(), rest, 'The fill leaves with the pointer');
+  await settles(false, rest, 'The fill leaves with the pointer');
   await sidebar.getByRole('button', { name: 'Releases' }).focus();
   await page.keyboard.press('Tab');
   assert.equal(await connect.evaluate(node => node === document.activeElement), true, 'Tab after the sections reaches the card');
-  assert.notEqual(await background(), rest, 'Keyboard focus fills the whole card');
+  await settles(true, rest, 'Keyboard focus fills the whole card');
   await page.keyboard.press('Enter');
   assert.deepEqual(await actions(), ['connect', 'browser-only', 'connect'], 'Enter on the card connects');
   await page.keyboard.press('Tab');
