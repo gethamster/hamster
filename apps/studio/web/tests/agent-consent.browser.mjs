@@ -98,18 +98,17 @@ try {
   assert.equal(decisions[0].projectId, null);
 
   await page.goto(url);
-  const picker = page.getByRole('combobox', { name: 'Project', exact: true });
-  await picker.click();
-  await page.getByRole('option', { name: 'Project B', exact: true }).click();
-  assert.equal(await picker.innerText(), 'Project B');
-  // The connection may also cover other projects of the first project's organization, and only those.
-  const also = page.getByRole('group', { name: 'Also work in', exact: true });
-  assert.deepEqual(await also.getByRole('checkbox').evaluateAll(boxes => boxes.map(box => box.parentElement.innerText.trim())), ['Project A']);
-  await also.getByRole('checkbox', { name: 'Project A', exact: true }).check();
+  // One list of projects; the first ticked is the default, and the connection stays in that project's organization.
+  const projects = page.getByRole('group', { name: 'Projects', exact: true });
+  const box = name => projects.getByRole('checkbox', { name });
+  await box('Project B').check();
+  assert.equal(await box('Project C').isDisabled(), true);
+  await box('Project A').check();
+  assert.match(await projects.locator('label').filter({ hasText: 'Default' }).innerText(), /^Project B/);
   if (process.env.AGENT_CONSENT_SCREENSHOT) await page.screenshot({ path: process.env.AGENT_CONSENT_SCREENSHOT });
   await page.getByRole('button', { name: 'Connect agent', exact: true }).click();
   await page.getByRole('alert').filter({ hasText: 'Your access changed. Reload this request.' }).waitFor();
-  assert.equal(await picker.isEnabled(), true);
+  assert.equal(await box('Project A').isEnabled(), true);
   await page.getByRole('button', { name: 'Connect agent', exact: true }).click();
   await page.waitForURL('**/callback?result=approved');
   assert.equal(decisions.at(-1).approve, true);
@@ -156,7 +155,8 @@ try {
   release();
   held = null;
   await page.getByRole('heading', { name: 'Connect Example agent', exact: true }).waitFor();
-  assert.equal(await page.getByRole('combobox', { name: 'Project', exact: true }).innerText(), 'Project A');
+  assert.equal(await page.getByRole('checkbox', { name: 'Project A' }).isChecked(), true);
+  assert.equal(await page.getByText('Default', { exact: true }).count(), 0, 'One project needs no default.');
   assert.equal(await page.getByRole('button', { name: 'Connect agent', exact: true }).isEnabled(), true);
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.waitForURL('**/callback?result=denied');
