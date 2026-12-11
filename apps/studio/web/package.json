@@ -60,6 +60,7 @@
     "test:thread-composer-stop": "node tests/thread-composer-stop.browser.mjs",
     "test:thread-composer-send": "node tests/thread-composer-send.browser.mjs",
     "test:project-switcher": "node tests/project-switcher.browser.mjs",
+    "test:sidebar-create-project": "node tests/sidebar-create-project.browser.mjs",
     "test:thread-artifact-list": "node tests/thread-artifact-list.browser.mjs",
     "test:thread-artifacts": "node tests/thread-artifacts.browser.mjs",
     "test:thread-timeline": "node tests/thread-timeline.browser.mjs",

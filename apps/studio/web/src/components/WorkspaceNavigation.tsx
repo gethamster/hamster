@@ -55,6 +55,7 @@ export function WorkspaceNavigation({
   projects,
   projectId,
   onProjectChange,
+  onCreateProject,
   onPrefetchSection,
   connectPrompt,
 }: {
@@ -78,6 +79,7 @@ export function WorkspaceNavigation({
   projects: { id: string; name: string }[];
   projectId: string;
   onProjectChange: (id: string) => void;
+  onCreateProject?: () => void;
   onSystem: () => void;
   onThreads: () => void;
   onOpenPin: (target: PinTarget) => void;
@@ -257,7 +259,15 @@ export function WorkspaceNavigation({
       </div>
     );
   };
-  const projectPicker = (compact = false) => <ProjectPicker projects={projects} value={projectId} onChange={onProjectChange} compact={compact} />;
+  const projectPicker = (compact = false) => (
+    <ProjectPicker
+      projects={projects}
+      value={projectId}
+      onChange={onProjectChange}
+      onCreateProject={onCreateProject ? () => navigate(onCreateProject) : undefined}
+      compact={compact}
+    />
+  );
   return (
     <aside
       ref={navigation}
