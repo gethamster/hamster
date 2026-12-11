@@ -751,19 +751,21 @@ pub async fn media_links(
         return Ok(json!([]));
     }
     let links = crate::media::issue_member_links(state, grant.id, ids).await?;
-    let described: Vec<(Uuid, String, String)> =
-        sqlx::query_as("SELECT id,kind,caption FROM media WHERE id=ANY($1) AND state='ready'")
-            .bind(ids)
-            .fetch_all(&state.pool)
-            .await?;
+    let described: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT id,kind,media_type,caption FROM media WHERE id=ANY($1) AND state='ready'",
+    )
+    .bind(ids)
+    .fetch_all(&state.pool)
+    .await?;
     Ok(json!(
         ids.iter()
             .filter_map(|id| {
-                let (_, kind, caption) = described.iter().find(|(d, _, _)| d == id)?;
+                let (_, kind, media_type, caption) =
+                    described.iter().find(|(d, _, _, _)| d == id)?;
                 Some(match links.iter().find(|link| link.media_id == *id) {
-                    Some(link) => json!({"id": id, "kind": kind, "caption": caption, "access": true,
+                    Some(link) => json!({"id": id, "kind": kind, "mediaType": media_type, "caption": caption, "access": true,
                         "url": link.url, "previewUrl": link.preview_url, "linksExpireAt": link.expires_at}),
-                    None => json!({"id": id, "kind": kind, "caption": caption, "access": false,
+                    None => json!({"id": id, "kind": kind, "mediaType": media_type, "caption": caption, "access": false,
                         "note": "You don't have access to this image. Ask the sender to add you to the thread it is on, or ask an admin of this instance for access to that project."}),
                 })
             })
@@ -2278,5 +2280,138 @@ mod tests {
                 "hold",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn media_links_emits_media_type_for_gif_and_other_media() -> anyhow::Result<()> {
+        use uuid::Uuid;
+
+        let _env_guard = crate::chat::slack::api::SLACK_API_URL_LOCK.lock().await;
+        let prev_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+        unsafe {
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "test-media-links-signing-secret-0123456789",
+            );
+        }
+
+        let result = studio_db::test_util::isolated("thread_conversation_media_links_media_type", |pool| async move {
+            let mut state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+            let mut config = (*state.config).clone();
+            config.harness_service_secret = Some("test-media-links-signing-secret-0123456789".into());
+            state.config = std::sync::Arc::new(config);
+            let owner = Uuid::new_v4();
+            let outsider = Uuid::new_v4();
+            for (uid, name) in [(owner, "Owner"), (outsider, "Outsider")] {
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,$3)")
+                    .bind(uid)
+                    .bind(format!("{uid}@example.test"))
+                    .bind(name)
+                    .execute(&pool)
+                    .await?;
+            }
+            let org = state.authz.bootstrap_org(owner).await?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Media',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(format!("media-{project}"))
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            let thread_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
+                .bind(thread_id)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+            let gif_id = Uuid::new_v4();
+            let sha = "a".repeat(64);
+            sqlx::query(
+                "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) \
+                 VALUES($1,$2,$3,$4,'image','image/gif',42,$5,'Animated demo',$6,'ready',now())",
+            )
+            .bind(gif_id)
+            .bind(org)
+            .bind(project)
+            .bind(owner)
+            .bind(&sha)
+            .bind(json!({"store": "s3", "key": format!("media/{org}/{project}/{gif_id}"), "version": "v1", "sha256": sha}))
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) \
+                 VALUES($1,$2,'thread',$3,'upload',$4)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(gif_id)
+            .bind(thread_id.to_string())
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+
+            let owner_conn = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                 VALUES($1,$2,$3,$4,'mcp','Owner','h-own',now() + interval '1 day')",
+            )
+            .bind(owner_conn)
+            .bind(org)
+            .bind(project)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+            let owner_grant = crate::agent_access::home_grant(&state, owner_conn).await?;
+
+            let allowed = super::media_links(&state, &owner_grant, &[gif_id]).await?;
+            let allowed_items = allowed.as_array().expect("media_links array");
+            assert_eq!(allowed_items.len(), 1);
+            assert_eq!(allowed_items[0]["access"], json!(true));
+            assert_eq!(allowed_items[0]["mediaType"], json!("image/gif"));
+
+            let outsider_conn = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                 VALUES($1,$2,$3,$4,'mcp','Outsider','h-out',now() + interval '1 day')",
+            )
+            .bind(outsider_conn)
+            .bind(org)
+            .bind(project)
+            .bind(outsider)
+            .execute(&pool)
+            .await?;
+            let outsider_grant = crate::agent_access::Grant {
+                id: outsider_conn,
+                actor_id: outsider,
+                org_id: org,
+                project_id: project,
+                client_id: "mcp".into(),
+            };
+
+            let denied = super::media_links(&state, &outsider_grant, &[gif_id]).await?;
+            let denied_items = denied.as_array().expect("media_links array");
+            assert_eq!(denied_items.len(), 1);
+            assert_eq!(denied_items[0]["access"], json!(false));
+            assert_eq!(denied_items[0]["mediaType"], json!("image/gif"));
+
+            Ok(())
+        })
+        .await;
+
+        unsafe {
+            match prev_secret {
+                Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
+                None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+        }
+        result
     }
 }
