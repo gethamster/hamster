@@ -1,5 +1,5 @@
 //! Compact metadata from the owning workspace projection, never a new delivery engine.
-use super::{ExecutionContext, audience_read, projected_thread};
+use super::{ExecutionContext, audience_read_checked, projected_thread_checked};
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -12,24 +12,25 @@ use uuid::Uuid;
 #[path = "delivery_smoke.rs"]
 mod smoke;
 
-pub(super) async fn inspect(
+pub(super) async fn inspect_checked(
     state: &AppState,
     context: &ExecutionContext,
     thread: Uuid,
+    require_org_wide: bool,
 ) -> AppResult<Value> {
     live_context(state, context).await?;
-    let owning = projected_thread(state, context, thread).await?;
+    let owning = projected_thread_checked(state, context, thread, require_org_wide).await?;
     let compact = compact(&owning);
     // The owning refresh may have performed I/O. Recheck current policy and every
     // source we return, using read-only checks under the caller's organization guard.
-    audience_read(state, context, thread).await?;
+    audience_read_checked(state, context, thread, require_org_wide).await?;
     for document in documents(&compact)? {
-        audience_read(state, context, document).await?;
+        audience_read_checked(state, context, document, require_org_wide).await?;
     }
     let mut result = compact;
     if let Some(project) = owning["projectId"].as_str() {
         let project: Uuid = project.parse().map_err(|_| AppError::Forbidden)?;
-        audience_read(state, context, project).await?;
+        audience_read_checked(state, context, project, require_org_wide).await?;
         let binding = sqlx::query(
             "SELECT backend_tenant_id,backend_project_id FROM projects WHERE id=$1 AND org_id=$2",
         )
