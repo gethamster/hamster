@@ -95,6 +95,604 @@ pub(crate) fn gfm_to_slack_mrkdwn(input: &str) -> String {
     out
 }
 
+/// Converts untrusted user/agent GFM Markdown into Slack `mrkdwn`: escapes `&`, `<`, `>` and
+/// neutralizes broadcast mentions (`@channel`, `@here`, `@everyone`) outside code spans and valid
+/// Markdown links, while converting `**bold**`, `__bold__`, `~~strike~~`, `[label](url)`, and GFM
+/// pipe tables cleanly.
+pub(crate) fn gfm_to_slack_mrkdwn_untrusted(input: &str) -> String {
+    let segments = parse_gfm_segments(input);
+    let mut out = String::with_capacity(input.len());
+    for (idx, segment) in segments.iter().enumerate() {
+        if idx > 0 && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        match segment {
+            MdSegment::Prose(text) => {
+                out.push_str(&convert_comment_prose(text));
+            }
+            MdSegment::Table(table) => {
+                out.push_str(&format_table_as_bullets(table, true));
+            }
+        }
+    }
+    out
+}
+
+/// Truncates Slack `mrkdwn` to at most `max_chars` Unicode scalar values without cutting inside
+/// inline code spans (`` `...` ``), fenced code blocks (```` ```...``` ````), Slack tokens
+/// (`<url|label>`, `<@U...>`, `<!date^...>`), HTML entities (`&amp;`, `&lt;`, `&gt;`), or leaving
+/// unmatched emphasis delimiters (`*`, `_`, `~`).
+///
+/// When a cut falls inside an atomic token (`<...>`, HTML entity) or an inline code span / code
+/// fence with preceding content, backs out before the opening delimiter. When a cut falls inside
+/// an open emphasis span (`*...*`, `_..._`, `~...~`), closes the open delimiters in reverse order
+/// before appending `…` (or backs out if the span had no inner content).
+pub(crate) fn truncate_mrkdwn(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    if max_chars == 1 {
+        return "…".to_owned();
+    }
+
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut chars_so_far = 0usize;
+    // Open emphasis stack: (byte_offset_of_opening_delim, delimiter_char)
+    let mut emphasis: Vec<(usize, char)> = Vec::new();
+    let mut cut_byte = 0usize;
+    let mut cut_emphasis: Vec<(usize, char)> = Vec::new();
+
+    while i < bytes.len() {
+        // Reserve 1 char for `…` plus 1 char per currently open emphasis delimiter.
+        let overhead = emphasis.len() + 1;
+        if chars_so_far + overhead >= max_chars {
+            break;
+        }
+
+        // Newline resets Slack inline emphasis (emphasis never crosses lines).
+        if bytes[i] == b'\n' {
+            emphasis.clear();
+            let next_chars = chars_so_far + 1;
+            if next_chars + 1 <= max_chars {
+                i += 1;
+                chars_so_far = next_chars;
+                cut_byte = i;
+                cut_emphasis.clear();
+                continue;
+            }
+            break;
+        }
+
+        // Fenced code block: ```...```
+        if bytes[i..].starts_with(b"```") {
+            let after_open = &text[i + 3..];
+            if let Some(rel_close) = after_open.find("```") {
+                let end = i + 3 + rel_close + 3;
+                let span_chars = text[i..end].chars().count();
+                if chars_so_far + span_chars + overhead <= max_chars {
+                    i = end;
+                    chars_so_far += span_chars;
+                    cut_byte = i;
+                    cut_emphasis = emphasis.clone();
+                    continue;
+                }
+            }
+            // Fence does not fit: back out before ``` if we already have content.
+            if cut_byte > 0 {
+                break;
+            }
+            // Fence starts at index 0: take what fits and close with ``` + ….
+            if max_chars < 7 {
+                return "…".to_owned();
+            }
+            let budget = max_chars - 7; // ``` + inner + ``` + …
+            let inner: String = text[i + 3..].chars().take(budget).collect();
+            let trimmed = inner.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}');
+            if trimmed.is_empty() {
+                return "…".to_owned();
+            }
+            return format!("```{trimmed}```…");
+        }
+
+        // Inline code span: `...` (same line only).
+        if bytes[i] == b'`' {
+            let line_end = text[i + 1..].find('\n').map_or(bytes.len(), |n| i + 1 + n);
+            if let Some(rel_close) = text[i + 1..line_end].find('`')
+                && rel_close > 0
+            {
+                let end = i + 1 + rel_close + 1;
+                let span_chars = text[i..end].chars().count();
+                if chars_so_far + span_chars + overhead <= max_chars {
+                    i = end;
+                    chars_so_far += span_chars;
+                    cut_byte = i;
+                    cut_emphasis = emphasis.clone();
+                    continue;
+                }
+                // Does not fit: back out before ` if we have preceding content.
+                if cut_byte > 0 {
+                    break;
+                }
+                // Starts at index 0: truncate inside code span and close ` before ….
+                let budget = max_chars.saturating_sub(3); // ` + inner + ` + …
+                let inner: String = text[i + 1..i + 1 + rel_close]
+                    .chars()
+                    .take(budget)
+                    .collect();
+                let trimmed =
+                    inner.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}');
+                if trimmed.is_empty() {
+                    return "…".to_owned();
+                }
+                return format!("`{trimmed}`…");
+            }
+            // Unclosed backtick: if we have preceding content and the rest won't fit, stop before
+            // the stray backtick so we never emit a dangling `….
+            if cut_byte > 0 {
+                break;
+            }
+        }
+
+        // Slack `<...>` token (`<url|label>`, `<@U...>`, `<!date^...>`, `<#C...>`).
+        if bytes[i] == b'<' {
+            let line_end = text[i + 1..].find('\n').map_or(bytes.len(), |n| i + 1 + n);
+            if let Some(rel_close) = text[i + 1..line_end].find('>') {
+                let end = i + 1 + rel_close + 1;
+                let token_chars = text[i..end].chars().count();
+                if chars_so_far + token_chars + overhead <= max_chars {
+                    i = end;
+                    chars_so_far += token_chars;
+                    cut_byte = i;
+                    cut_emphasis = emphasis.clone();
+                    continue;
+                }
+                // Never slice inside a Slack token: back out before `<`.
+                break;
+            }
+        }
+
+        // HTML entities (`&amp;`, `&lt;`, `&gt;`) treated atomically.
+        if bytes[i] == b'&'
+            && let Some(entity_len) = ["&amp;", "&lt;", "&gt;"]
+                .iter()
+                .find(|e| text[i..].starts_with(**e))
+                .map(|e| e.len())
+        {
+            if chars_so_far + entity_len + overhead <= max_chars {
+                i += entity_len;
+                chars_so_far += entity_len;
+                cut_byte = i;
+                cut_emphasis = emphasis.clone();
+                continue;
+            }
+            break;
+        }
+
+        // Slack inline emphasis delimiters: `*`, `_`, `~`.
+        if matches!(bytes[i], b'*' | b'_' | b'~') {
+            let delim = bytes[i] as char;
+            let prev = text[..i].chars().next_back();
+            let next = text[i + 1..].chars().next();
+
+            // Check if this closes the top-most open emphasis delimiter.
+            if emphasis.last().is_some_and(|&(_, d)| d == delim)
+                && prev.is_some_and(|c| !c.is_whitespace() && c != delim)
+                && next.is_none_or(|c| !c.is_alphanumeric())
+            {
+                // Closing reduces overhead by 1, so it fits whenever `chars_so_far + overhead <= max_chars`.
+                if chars_so_far + 1 + (emphasis.len() - 1) + 1 <= max_chars {
+                    emphasis.pop();
+                    i += 1;
+                    chars_so_far += 1;
+                    cut_byte = i;
+                    cut_emphasis = emphasis.clone();
+                    continue;
+                }
+                break;
+            }
+
+            // Check if this opens a real emphasis span (must have a matching closer on the same
+            // line so stray `*` in `2 * 3` or `_` in `snake_case` is never treated as emphasis).
+            let valid_open_before = prev.is_none_or(|c| !c.is_alphanumeric() && c != '\\');
+            let valid_open_after = next.is_some_and(|c| !c.is_whitespace() && c != delim);
+            if valid_open_before
+                && valid_open_after
+                && !emphasis.iter().any(|&(_, d)| d == delim)
+                && has_matching_emphasis_closer(text, i + 1, delim)
+            {
+                // Need room for opening delim + at least 1 inner char + closing delim + ….
+                if chars_so_far + 1 + (emphasis.len() + 1) + 1 < max_chars {
+                    emphasis.push((i, delim));
+                    i += 1;
+                    chars_so_far += 1;
+                    // Do not update `cut_byte` yet — wait until at least one inner char is emitted.
+                    continue;
+                }
+                break;
+            }
+        }
+
+        let ch = text[i..].chars().next().unwrap();
+        let next_chars = chars_so_far + 1;
+        if next_chars + emphasis.len() + 1 <= max_chars {
+            i += ch.len_utf8();
+            chars_so_far = next_chars;
+            cut_byte = i;
+            cut_emphasis = emphasis.clone();
+        } else {
+            break;
+        }
+    }
+
+    finalize_truncated_mrkdwn(text, cut_byte, cut_emphasis)
+}
+
+/// Returns whether `delim` (`*`, `_`, `~`) has a valid Slack closing delimiter later on the same
+/// line (outside inline code spans and `<...>` tokens).
+fn has_matching_emphasis_closer(text: &str, start: usize, delim: char) -> bool {
+    let bytes = text.as_bytes();
+    let line_end = text[start..].find('\n').map_or(bytes.len(), |n| start + n);
+    let mut i = start;
+    while i < line_end {
+        if bytes[i] == b'`'
+            && let Some(rel) = text[i + 1..line_end].find('`')
+            && rel > 0
+        {
+            i = i + 1 + rel + 1;
+            continue;
+        }
+        if bytes[i] == b'<'
+            && let Some(rel) = text[i + 1..line_end].find('>')
+        {
+            i = i + 1 + rel + 1;
+            continue;
+        }
+        if bytes[i] == delim as u8 {
+            let prev = text[..i].chars().next_back();
+            let next = text[i + 1..line_end].chars().next();
+            if prev.is_some_and(|c| !c.is_whitespace() && c != delim)
+                && next.is_none_or(|c| !c.is_alphanumeric())
+            {
+                return true;
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+    false
+}
+
+/// Trims trailing whitespace/zero-width spaces, drops any empty open emphasis spans, closes
+/// remaining open emphasis spans in reverse order, and appends `…`.
+fn finalize_truncated_mrkdwn(
+    text: &str,
+    mut cut_byte: usize,
+    mut open: Vec<(usize, char)>,
+) -> String {
+    loop {
+        let trimmed = text[..cut_byte]
+            .trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}');
+        cut_byte = trimmed.len();
+        if let Some(&(open_pos, delim)) = open.last()
+            && cut_byte <= open_pos + delim.len_utf8()
+        {
+            cut_byte = open_pos;
+            open.pop();
+            continue;
+        }
+        break;
+    }
+
+    let mut out = String::with_capacity(cut_byte + open.len() + 3);
+    out.push_str(&text[..cut_byte]);
+    for &(_, delim) in open.iter().rev() {
+        out.push(delim);
+    }
+    out.push('…');
+    out
+}
+
+/// Truncates GFM Markdown (as sent to Slack `markdown` blocks or `bounded_answer` previews) to at
+/// most `max_utf16` UTF-16 code units (matching Slack's `js_length` limit) without cutting inside
+/// Markdown links `[label](url)`, Slack `<url|label>` tokens, fenced code blocks, inline code
+/// spans, HTML entities, or leaving unmatched `**`/`__`/`~~`/`*`/`_`/`~` spans.
+pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
+    if max_utf16 == 0 {
+        return String::new();
+    }
+    if text.encode_utf16().count() <= max_utf16 {
+        return text.to_owned();
+    }
+    if max_utf16 == 1 {
+        return "…".to_owned();
+    }
+
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut utf16_so_far = 0usize;
+    // Open emphasis stack: (byte_offset_of_opening_delim, delimiter_str)
+    let mut emphasis: Vec<(usize, &'static str)> = Vec::new();
+    let mut cut_byte = 0usize;
+    let mut cut_emphasis: Vec<(usize, &'static str)> = Vec::new();
+
+    let closing_utf16 = |stack: &[(usize, &'static str)]| -> usize {
+        stack.iter().map(|(_, d)| d.len()).sum()
+    };
+
+    while i < bytes.len() {
+        let overhead = closing_utf16(&emphasis) + 1; // closing delims + `…`
+        if utf16_so_far + overhead >= max_utf16 {
+            break;
+        }
+
+        // Newline resets inline emphasis.
+        if bytes[i] == b'\n' {
+            emphasis.clear();
+            if utf16_so_far + 1 + 1 <= max_utf16 {
+                i += 1;
+                utf16_so_far += 1;
+                cut_byte = i;
+                cut_emphasis.clear();
+                continue;
+            }
+            break;
+        }
+
+        // Fenced code block: ```...```
+        if bytes[i..].starts_with(b"```") {
+            let after_open = &text[i + 3..];
+            if let Some(rel_close) = after_open.find("```") {
+                let end = i + 3 + rel_close + 3;
+                let span_u16 = text[i..end].encode_utf16().count();
+                if utf16_so_far + span_u16 + overhead <= max_utf16 {
+                    i = end;
+                    utf16_so_far += span_u16;
+                    cut_byte = i;
+                    cut_emphasis = emphasis.clone();
+                    continue;
+                }
+            }
+            if cut_byte > 0 {
+                break;
+            }
+            if max_utf16 < 7 {
+                return "…".to_owned();
+            }
+            let budget = max_utf16 - 7;
+            let mut inner = String::new();
+            let mut used = 0usize;
+            for ch in text[i + 3..].chars() {
+                let w = ch.len_utf16();
+                if used + w > budget {
+                    break;
+                }
+                inner.push(ch);
+                used += w;
+            }
+            let trimmed = inner.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}');
+            return if trimmed.is_empty() {
+                "…".to_owned()
+            } else {
+                format!("```{trimmed}```…")
+            };
+        }
+
+        // Inline code span: `...` (same line only).
+        if bytes[i] == b'`' {
+            let line_end = text[i + 1..].find('\n').map_or(bytes.len(), |n| i + 1 + n);
+            if let Some(rel_close) = text[i + 1..line_end].find('`')
+                && rel_close > 0
+            {
+                let end = i + 1 + rel_close + 1;
+                let span_u16 = text[i..end].encode_utf16().count();
+                if utf16_so_far + span_u16 + overhead <= max_utf16 {
+                    i = end;
+                    utf16_so_far += span_u16;
+                    cut_byte = i;
+                    cut_emphasis = emphasis.clone();
+                    continue;
+                }
+                if cut_byte > 0 {
+                    break;
+                }
+                let budget = max_utf16.saturating_sub(3);
+                let mut inner = String::new();
+                let mut used = 0usize;
+                for ch in text[i + 1..i + 1 + rel_close].chars() {
+                    let w = ch.len_utf16();
+                    if used + w > budget {
+                        break;
+                    }
+                    inner.push(ch);
+                    used += w;
+                }
+                let trimmed =
+                    inner.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}');
+                return if trimmed.is_empty() {
+                    "…".to_owned()
+                } else {
+                    format!("`{trimmed}`…")
+                };
+            }
+            if cut_byte > 0 {
+                break;
+            }
+        }
+
+        // Markdown link: `[label](url)` — atomic so we never slice mid-URL.
+        if bytes[i] == b'['
+            && let Some((_, _, consumed)) = parse_markdown_link_at(&text[i..])
+        {
+            let end = i + consumed;
+            let link_u16 = text[i..end].encode_utf16().count();
+            if utf16_so_far + link_u16 + overhead <= max_utf16 {
+                i = end;
+                utf16_so_far += link_u16;
+                cut_byte = i;
+                cut_emphasis = emphasis.clone();
+                continue;
+            }
+            // Never slice mid-link or mid-URL: back out before `[`.
+            break;
+        }
+
+        // Slack `<...>` token (`<url|label>`, `<@U...>`, `<!date^...>`).
+        if bytes[i] == b'<' {
+            let line_end = text[i + 1..].find('\n').map_or(bytes.len(), |n| i + 1 + n);
+            if let Some(rel_close) = text[i + 1..line_end].find('>') {
+                let end = i + 1 + rel_close + 1;
+                let token_u16 = text[i..end].encode_utf16().count();
+                if utf16_so_far + token_u16 + overhead <= max_utf16 {
+                    i = end;
+                    utf16_so_far += token_u16;
+                    cut_byte = i;
+                    cut_emphasis = emphasis.clone();
+                    continue;
+                }
+                break;
+            }
+        }
+
+        // HTML entities (`&amp;`, `&lt;`, `&gt;`) treated atomically.
+        if bytes[i] == b'&'
+            && let Some(entity_len) = ["&amp;", "&lt;", "&gt;"]
+                .iter()
+                .find(|e| text[i..].starts_with(**e))
+                .map(|e| e.len())
+        {
+            if utf16_so_far + entity_len + overhead <= max_utf16 {
+                i += entity_len;
+                utf16_so_far += entity_len;
+                cut_byte = i;
+                cut_emphasis = emphasis.clone();
+                continue;
+            }
+            break;
+        }
+
+        // Double-char Markdown emphasis (`**`, `__`, `~~`).
+        if let Some(delim) = ["**", "__", "~~"]
+            .into_iter()
+            .find(|d| text[i..].starts_with(d))
+        {
+            let dlen = delim.len();
+            if emphasis.last().is_some_and(|&(_, d)| d == delim) {
+                let next_overhead = closing_utf16(&emphasis) - dlen + 1;
+                if utf16_so_far + dlen + next_overhead <= max_utf16 {
+                    emphasis.pop();
+                    i += dlen;
+                    utf16_so_far += dlen;
+                    cut_byte = i;
+                    cut_emphasis = emphasis.clone();
+                    continue;
+                }
+                break;
+            }
+            let next = text[i + dlen..].chars().next();
+            let line_end = text[i + dlen..]
+                .find('\n')
+                .map_or(bytes.len(), |n| i + dlen + n);
+            let has_closer =
+                find_closing_delim(&text[i + dlen..line_end], delim).is_some_and(|c| c > 0);
+            if next.is_some_and(|c| !c.is_whitespace())
+                && !emphasis.iter().any(|&(_, d)| d == delim)
+                && has_closer
+            {
+                let next_overhead = closing_utf16(&emphasis) + dlen + 1;
+                if utf16_so_far + dlen + 1 + next_overhead <= max_utf16 {
+                    emphasis.push((i, delim));
+                    i += dlen;
+                    utf16_so_far += dlen;
+                    continue;
+                }
+                break;
+            }
+        }
+
+        // Single-char emphasis (`*`, `_`, `~`).
+        if matches!(bytes[i], b'*' | b'_' | b'~') {
+            let delim_ch = bytes[i] as char;
+            let delim = match bytes[i] {
+                b'*' => "*",
+                b'_' => "_",
+                _ => "~",
+            };
+            let prev = text[..i].chars().next_back();
+            let next = text[i + 1..].chars().next();
+
+            if emphasis.last().is_some_and(|&(_, d)| d == delim)
+                && prev.is_some_and(|c| !c.is_whitespace() && c != delim_ch)
+                && next.is_none_or(|c| !c.is_alphanumeric())
+            {
+                let next_overhead = closing_utf16(&emphasis) - 1 + 1;
+                if utf16_so_far + 1 + next_overhead <= max_utf16 {
+                    emphasis.pop();
+                    i += 1;
+                    utf16_so_far += 1;
+                    cut_byte = i;
+                    cut_emphasis = emphasis.clone();
+                    continue;
+                }
+                break;
+            }
+
+            let valid_open_before = prev.is_none_or(|c| !c.is_alphanumeric() && c != '\\');
+            let valid_open_after = next.is_some_and(|c| !c.is_whitespace() && c != delim_ch);
+            if valid_open_before
+                && valid_open_after
+                && !emphasis.iter().any(|&(_, d)| d == delim)
+                && has_matching_emphasis_closer(text, i + 1, delim_ch)
+            {
+                let next_overhead = closing_utf16(&emphasis) + 1 + 1;
+                if utf16_so_far + 1 + 1 + next_overhead <= max_utf16 {
+                    emphasis.push((i, delim));
+                    i += 1;
+                    utf16_so_far += 1;
+                    continue;
+                }
+                break;
+            }
+        }
+
+        let ch = text[i..].chars().next().unwrap();
+        let w = ch.len_utf16();
+        if utf16_so_far + w + overhead <= max_utf16 {
+            i += ch.len_utf8();
+            utf16_so_far += w;
+            cut_byte = i;
+            cut_emphasis = emphasis.clone();
+        } else {
+            break;
+        }
+    }
+
+    loop {
+        let trimmed = text[..cut_byte]
+            .trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}');
+        cut_byte = trimmed.len();
+        if let Some(&(open_pos, delim)) = cut_emphasis.last()
+            && cut_byte <= open_pos + delim.len()
+        {
+            cut_byte = open_pos;
+            cut_emphasis.pop();
+            continue;
+        }
+        break;
+    }
+
+    let mut out = String::with_capacity(cut_byte + closing_utf16(&cut_emphasis) + 3);
+    out.push_str(&text[..cut_byte]);
+    for &(_, delim) in cut_emphasis.iter().rev() {
+        out.push_str(delim);
+    }
+    out.push('…');
+    out
+}
+
 /// Formats a Hamster thread comment (optional italic attribution line, Markdown `body`,
 /// optional inline `images`, and optional `other` attachment Markdown links) into Slack
 /// Block Kit blocks (using native `table` blocks where eligible) plus a clean Slack `mrkdwn`
@@ -941,15 +1539,40 @@ fn convert_prose_to_mrkdwn(input: &str) -> String {
 }
 
 /// Converts untrusted comment prose (sanitizing Slack mentions/entities outside code/links,
-/// while preserving Markdown links, inline code, and bold/strike formatting).
+/// escaping `<`/`>`/`&` inside closed code fences, and sanitizing unclosed code fences so
+/// untrusted input cannot bypass mention/link neutralization).
 fn convert_comment_prose(input: &str) -> String {
-    map_outside_code_fences(input, |segment| {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    let convert_segment = |segment: &str| {
         segment
             .split('\n')
             .map(convert_comment_prose_line)
             .collect::<Vec<_>>()
             .join("\n")
-    })
+    };
+    while let Some(start) = rest.find("```") {
+        if start > 0 {
+            out.push_str(&convert_segment(&rest[..start]));
+        }
+        let after_open = &rest[start + 3..];
+        if let Some(end) = after_open.find("```") {
+            let fence_end = start + 3 + end + 3;
+            out.push_str(&escape_mrkdwn_control_preserving_entities(
+                &rest[start..fence_end],
+            ));
+            rest = &rest[fence_end..];
+        } else {
+            // Unclosed code fence in untrusted input: Slack does not treat it as a code block,
+            // so sanitize it normally instead of passing raw tokens through.
+            out.push_str(&convert_segment(&rest[start..]));
+            return out;
+        }
+    }
+    if !rest.is_empty() {
+        out.push_str(&convert_segment(rest));
+    }
+    out
 }
 
 /// Runs `f` on every non-fenced region while keeping ` ```...``` ` fenced code blocks verbatim.
@@ -963,7 +1586,7 @@ fn map_outside_code_fences(input: &str, f: impl Fn(&str) -> String) -> String {
         let after_open = &rest[start + 3..];
         if let Some(end) = after_open.find("```") {
             let fence_end = start + 3 + end + 3;
-            out.push_str(&rest[..fence_end]);
+            out.push_str(&rest[start..fence_end]);
             rest = &rest[fence_end..];
         } else {
             // Unclosed code fence: leave the rest verbatim.
@@ -1629,5 +2252,93 @@ Second table:
         assert!(!text.contains("@here"));
         assert!(text.contains("<https://foundry.tryhamster.dev/d/1|doc>"));
         assert!(text.contains("&lt;\u{200b}x&gt;"));
+    }
+
+    #[test]
+    fn gfm_to_slack_mrkdwn_untrusted_converts_bold_lists_and_does_not_duplicate_prose_before_fence() {
+        let input = "**What was broken**\n1. **Long ask:** timed out\n- **The bug:** missed `<!channel>`\n```rust\nlet x = **raw**;\n```\nAfter **fence**";
+        let out = gfm_to_slack_mrkdwn_untrusted(input);
+        assert!(out.contains("*What was broken*"), "{out}");
+        assert!(out.contains("1. *Long ask:* timed out"), "{out}");
+        assert!(out.contains("- *The bug:* missed"), "{out}");
+        assert!(out.contains("After *fence*"), "{out}");
+        // Prose before the fence must appear exactly once and never raw.
+        assert_eq!(out.matches("What was broken").count(), 1, "{out}");
+        assert!(!out.contains("**What was broken**"), "{out}");
+        assert!(!out.contains("**Long ask:**"), "{out}");
+        assert!(!out.contains("**The bug:**"), "{out}");
+        // Fenced code block stays verbatim.
+        assert!(out.contains("```rust\nlet x = **raw**;\n```"), "{out}");
+
+        // Unclosed fence in untrusted input must still neutralize Slack mentions/links.
+        let unclosed = "``` <!channel> <https://evil.example|click>";
+        let safe_unclosed = gfm_to_slack_mrkdwn_untrusted(unclosed);
+        assert!(!safe_unclosed.contains("<!channel>"), "{safe_unclosed}");
+        assert!(!safe_unclosed.contains("<https://evil.example|click>"), "{safe_unclosed}");
+
+        // Leading code fence with tiny budget must still honor max_chars / max_utf16.
+        assert!(truncate_mrkdwn("```abcdef```", 5).chars().count() <= 5);
+        assert!(truncate_markdown_utf16("```abcdef```", 5).encode_utf16().count() <= 5);
+    }
+
+    #[test]
+    fn truncate_mrkdwn_backs_out_of_inline_code_links_and_entities_and_closes_emphasis() {
+        // Inline code span at the boundary: backs out before ` instead of leaving `` `read… ``.
+        let code = "Reads the setup state from `read /` and caches it";
+        let cut_code = truncate_mrkdwn(code, 33);
+        assert_eq!(cut_code, "Reads the setup state from…");
+        assert!(cut_code.chars().count() <= 33);
+
+        // Inline code starting at index 0 closes cleanly before ….
+        let leading_code = "`very_long_identifier_name`";
+        let cut_leading = truncate_mrkdwn(leading_code, 12);
+        assert_eq!(cut_leading, "`very_long`…");
+        assert!(cut_leading.chars().count() <= 12);
+
+        // Open bold span closes before ….
+        let bold = "*This is bold text that gets cut mid sentence*";
+        let cut_bold = truncate_mrkdwn(bold, 25);
+        assert_eq!(cut_bold, "*This is bold text that*…");
+        assert!(cut_bold.chars().count() <= 25);
+
+        // Slack `<url|label>` token backs out before `<`.
+        let link = "See <https://foundry.tryhamster.dev/threads/123|this thread> for details";
+        let cut_link = truncate_mrkdwn(link, 15);
+        assert_eq!(cut_link, "See…");
+        assert!(!cut_link.contains('<'));
+
+        // Identifiers with underscores and math `*` are NOT treated as emphasis spans.
+        let snake = "snake_case_identifier_name_here";
+        let cut_snake = truncate_mrkdwn(snake, 15);
+        assert_eq!(cut_snake, "snake_case_ide…");
+        assert!(!cut_snake.ends_with("_…"));
+
+        let math = "compute 2 * 3 + 4 + 5 + 6";
+        let cut_math = truncate_mrkdwn(math, 14);
+        assert!(!cut_math.ends_with("*…"), "{cut_math}");
+
+        // HTML entities are atomic and never sliced mid-entity.
+        let entity = "foo &lt;bar&gt;";
+        let cut_entity = truncate_mrkdwn(entity, 7);
+        assert_eq!(cut_entity, "foo…");
+    }
+
+    #[test]
+    fn truncate_markdown_utf16_never_cuts_mid_markdown_link_or_url() {
+        let input = "Evidence: the cached lesson index stays out of git in a fresh checkout · [your link](https://foundry.tryhamster.dev/threads/3b48d328-c317-4647-8d10-0bb227283b91) and more text";
+        // Cut right in the middle of the URL.
+        let cut = truncate_markdown_utf16(input, 102);
+        assert!(
+            !cut.contains("[your link](") && !cut.contains("https://foundry.try"),
+            "must back out before `[label](url)` instead of leaking broken markdown: {cut}"
+        );
+        assert!(cut.ends_with('…'), "{cut}");
+        assert!(cut.encode_utf16().count() <= 102, "{cut}");
+
+        // Cut inside `**bold**` closes `**` cleanly.
+        let bold = "Summary: **important rollout detail that gets truncated here**";
+        let cut_bold = truncate_markdown_utf16(bold, 30);
+        assert!(cut_bold.ends_with("**…"), "{cut_bold}");
+        assert!(cut_bold.encode_utf16().count() <= 30, "{cut_bold}");
     }
 }

@@ -439,10 +439,7 @@ pub(crate) fn plain(text: &str) -> String {
 /// Slack's section text holds at most 3000 characters.
 pub(crate) fn bounded_section(text: &str) -> String {
     let text = super::markdown::gfm_to_slack_mrkdwn(text);
-    if text.chars().count() <= 3000 {
-        return text;
-    }
-    text.chars().take(2999).collect::<String>() + "…"
+    super::markdown::truncate_mrkdwn(&text, 3000)
 }
 
 /// The thread a `chat.postMessage` response landed in. Slack puts it on `message`.
