@@ -50,7 +50,9 @@ pub async fn watch(state: AppState) {
         match inventory::watched_projects(&state).await {
             Ok(projects) => {
                 for (org, project) in projects {
-                    if let Err(error) = rescan_and_learn(&state, org, project).await {
+                    if let Err(error) =
+                        rescan_and_learn(&state, org, project, inventory::ScanMode::Watch).await
+                    {
                         tracing::warn!(%project, %error, "Vocabulary inventory scan pending");
                     }
                 }
@@ -67,8 +69,9 @@ pub async fn rescan_and_learn(
     state: &AppState,
     org: Uuid,
     project: Uuid,
+    mode: inventory::ScanMode,
 ) -> AppResult<Vec<inventory::Scanned>> {
-    let scanned = inventory::scan_project(state, org, project).await?;
+    let scanned = inventory::scan_project(state, org, project, mode).await?;
     for change in scanned.iter().filter(|s| s.changed) {
         let previous = inventory::previous(state, project, &change.repo, &change.commit).await?;
         let current = match change.inventory.clone() {
@@ -86,8 +89,13 @@ pub async fn rescan_and_learn(
         if first {
             // First connection: learn the vocabulary area by area, plus any glossary the
             // operator approved as a research source for this project (ontology as code).
-            seed::bootstrap_arc(state, org, project, std::sync::Arc::clone(&current.inventory))
-                .await?;
+            seed::bootstrap_arc(
+                state,
+                org,
+                project,
+                std::sync::Arc::clone(&current.inventory),
+            )
+            .await?;
             seed::research_glossaries(state, org, project).await?;
         } else {
             let current_for_delta = std::sync::Arc::clone(&current);
@@ -247,7 +255,7 @@ async fn rescan(
     Path(project): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     let org = project_org(&state, user.user_id, project, "edit").await?;
-    let scanned = rescan_and_learn(&state, org, project).await?;
+    let scanned = rescan_and_learn(&state, org, project, inventory::ScanMode::Manual).await?;
     Ok(Json(json!({
         "scanned": scanned.iter().map(|s| json!({"repo":s.repo,"commit":s.commit,"changed":s.changed,"anchors":s.anchors,"incomplete":s.incomplete})).collect::<Vec<_>>(),
     })))
