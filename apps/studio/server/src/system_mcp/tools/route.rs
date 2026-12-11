@@ -403,7 +403,10 @@ pub(super) static ROUTES: [Route; 155] = [
             Query::Text("role", "role"),
             Query::Text("note", "note"),
         ],
-        ..base(&[Seg::Lit("invitations"), INVITATION], people::EDIT_INVITATION)
+        ..base(
+            &[Seg::Lit("invitations"), INVITATION],
+            people::EDIT_INVITATION,
+        )
     },
     base(&[Seg::Lit("members")], people::MEMBERS),
     Route {

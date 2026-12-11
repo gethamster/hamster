@@ -2275,6 +2275,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"invitationId":D}),
         ),
         (
+            Verb::Update,
+            format!("invitations/{D}?projects=Descubre,Atlas&role=Read%20only&note=Hola"),
+            None,
+            "invitations.update",
+            json!({"invitationId":D,"projects":["Descubre","Atlas"],"role":"Read only","note":"Hola"}),
+        ),
+        (
             Verb::Create,
             format!("grants?role={D}&member={T}&resource={Q}"),
             None,

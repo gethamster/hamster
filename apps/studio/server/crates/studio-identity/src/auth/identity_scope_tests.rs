@@ -156,7 +156,16 @@ async fn postgres_project_invitation_admits_to_its_projects_only() -> anyhow::Re
         hold(&state, &ada_subject, &token).await?;
         let joined = password_sign_in(&state, ada).await?;
         assert_eq!(joined.status(), StatusCode::OK);
+        let ada_cookie = private_invitation_cookie(&state, &joined);
         let ada_id = user_id(&pool, ada).await?;
+        // Once in, Ada reads her inviter's note; the owner, who sent it, has none of their own.
+        let welcome = private_invitation_request(&state, "GET", "/api/v1/identity/me/welcome",
+            Some(&ada_cookie), Value::Null).await?;
+        let welcome = private_invitation_json(welcome).await?;
+        assert_eq!(welcome["welcome"]["note"], "Bienvenida al equipo", "{welcome}");
+        let theirs = private_invitation_request(&state, "GET", "/api/v1/identity/me/welcome",
+            Some(&cookie), Value::Null).await?;
+        assert_eq!(private_invitation_json(theirs).await?["welcome"], Value::Null);
         assert_eq!(
             grants(&pool, org, ada_id).await?,
             [(descubre, "Contributor".to_string(), "role".to_string())],

@@ -2114,7 +2114,7 @@ async fn complete_session_at(
     let recovery = known.as_ref().is_some_and(|r| r.get::<bool, _>("recovery"));
     let bootstrap = z.config.bootstrap_subject.as_deref() == Some(sub);
     let invitations = format!(
-        "SELECT id,org_id,invited_by,projects,tier FROM identity_invitations WHERE {ADMITTING}"
+        "SELECT id,org_id,invited_by,projects,tier,note FROM identity_invitations WHERE {ADMITTING}"
     );
     let invitations = sqlx::query(&invitations)
         .bind(&z.config.issuer)
@@ -2290,6 +2290,21 @@ async fn admit_invited(
     s.authz
         .grant_invited_access_in_tx(tx, org, user, &access)
         .await?;
+    // The inviter's note reaches the person once they are in (`welcome`): the invitation email's
+    // text is per message type, not per send, so it cannot carry it.
+    let note = invitation.get::<Option<String>, _>("note");
+    sqlx::query(
+        "INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) \
+         VALUES($1,$2,$1,'identity.invitation.accepted',$3)",
+    )
+    .bind(org)
+    .bind(user)
+    .bind(json!({
+        "invitationId": id, "invitedBy": sender, "note": note,
+        "projects": access.stored_projects(), "role": access.role_name(),
+    }))
+    .execute(&mut *tx)
+    .await?;
     let active = "SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2";
     Ok(sqlx::query_scalar(active)
         .bind(org)

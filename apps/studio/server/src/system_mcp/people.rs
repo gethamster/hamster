@@ -146,16 +146,21 @@ const JOIN_LINK_GUIDANCE: &str = concat!(
     Do not open the link."
 );
 
+/// Most addresses one `create invitations` takes.
+const MAX_EMAILS: usize = 50;
+
 /// `create invitations?email=`: People's invitation by email (`invite_by_email_as`), with the
 /// teammate's name if given (`member_name`). Only an invitation that needs the person's own
-/// step comes back as more than `Created`.
+/// step comes back as more than `Created`. Several addresses, separated by commas, are each
+/// invited with the same access; the result lists each, and one refused address does not stop
+/// the others.
 pub(super) async fn invite(
     state: &AppState,
     grant: &Grant,
     args: &Value,
 ) -> AppResult<crate::auth::identity_admin::Invitation> {
     use crate::auth::identity_admin::Invitation;
-    let email = text(args, "email")?;
+    let emails = addresses(text(args, "email")?)?;
     if !can_invite(state, grant).await? {
         return Err(AppError::Forbidden);
     }
@@ -167,8 +172,7 @@ pub(super) async fn invite(
                 .into(),
         ));
     }
-    let name = crate::auth::identity::member_name(given, email);
-    let (actor, org) = (grant.actor_id, grant.org_id);
+    let org = grant.org_id;
     let terms = crate::auth::identity_admin::InviteTerms::resolve(
         state,
         org,
@@ -177,17 +181,60 @@ pub(super) async fn invite(
         args["note"].as_str(),
     )
     .await?;
-    let invited =
-        crate::auth::identity_admin::invite_by_email_as(state, actor, org, email, name, &terms)
-            .await?;
-    let invited = match invited {
-        Invitation::Created(mut result) => {
-            let mut conn = state.pool.acquire().await?;
-            result["access"] = terms.access.describe(&mut conn, org).await?;
-            Invitation::Created(result)
-        }
-        other => other,
+    let access = {
+        let mut conn = state.pool.acquire().await?;
+        terms.access.describe(&mut conn, org).await?
     };
+    if let [email] = emails.as_slice() {
+        let name = crate::auth::identity::member_name(given, email);
+        return Ok(match invite_one(state, grant, email, name, &terms).await? {
+            Invitation::Created(mut result) => {
+                result["access"] = access;
+                Invitation::Created(result)
+            }
+            other => other,
+        });
+    }
+    // A name names one person: several addresses are each named from their address.
+    let mut listed = Vec::with_capacity(emails.len());
+    let mut invited = 0;
+    for email in &emails {
+        let name = crate::auth::identity::member_name(None, email);
+        let entry = match invite_one(state, grant, email, name, &terms).await {
+            Ok(Invitation::Created(result)) => {
+                invited += 1;
+                result
+            }
+            Ok(Invitation::NeedsPrivateLink | Invitation::NeedsLocalPasswords) => json!({
+                "email": email,
+                "sent": false,
+                "error": "This address has no account, and this instance cannot email a new one. An admin invites it from Settings > People with a private link.",
+            }),
+            Err(error) => json!({"email": email, "sent": false, "error": error.to_string()}),
+        };
+        listed.push(entry);
+    }
+    Ok(Invitation::Created(json!({
+        "invitations": listed,
+        "invited": invited,
+        "access": access,
+        "guidance": "Each address is listed with its own result. Tell the person which were invited and which were not, and why.",
+    })))
+}
+
+/// One invitation by email, with the join link guidance when the result carries one.
+async fn invite_one(
+    state: &AppState,
+    grant: &Grant,
+    email: &str,
+    name: &str,
+    terms: &crate::auth::identity_admin::InviteTerms,
+) -> AppResult<crate::auth::identity_admin::Invitation> {
+    use crate::auth::identity_admin::Invitation;
+    let (actor, org) = (grant.actor_id, grant.org_id);
+    let invited =
+        crate::auth::identity_admin::invite_by_email_as(state, actor, org, email, name, terms)
+            .await?;
     Ok(match invited {
         Invitation::Created(mut result) if result.get("joinUrl").is_some() => {
             result["guidance"] = json!(JOIN_LINK_GUIDANCE);
@@ -195,6 +242,29 @@ pub(super) async fn invite(
         }
         other => other,
     })
+}
+
+/// The addresses in `value`, separated by commas, semicolons or white space, each once.
+pub(super) fn addresses(value: &str) -> AppResult<Vec<String>> {
+    let mut emails: Vec<String> = Vec::new();
+    for email in value
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|email| !email.is_empty())
+    {
+        if !emails.iter().any(|known| known.eq_ignore_ascii_case(email)) {
+            emails.push(email.to_owned());
+        }
+    }
+    if emails.is_empty() {
+        return Err(AppError::Invalid("Give ?email=.".into()));
+    }
+    if emails.len() > MAX_EMAILS {
+        return Err(AppError::Invalid(format!(
+            "One call invites at most {MAX_EMAILS} addresses. Split the list."
+        )));
+    }
+    Ok(emails)
 }
 
 /// Whether this caller can create an invitation by email here: an admin of this instance, with

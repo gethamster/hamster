@@ -24,6 +24,7 @@ pub fn router() -> Router<AppState> {
             post(set_active),
         )
         .route("/api/v1/identity/{org}/providers", post(create_provider))
+        .route("/api/v1/identity/me/welcome", get(welcome))
         .route(
             "/api/v1/identity/me/passkeys",
             get(list_passkeys).post(register_passkey),
@@ -1217,6 +1218,25 @@ async fn revoke_invitation(
     revoke_invitation_as(&s, u.user_id, org, id).await?;
     Ok(Json(json!({"ok":true})))
 }
+/// `GET /api/v1/identity/me/welcome`: the note from the invitation the signed-in person
+/// accepted most recently, in the last seven days, with who sent it and where; `null` without
+/// one. Only the person who joined reads it.
+async fn welcome(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
+    let welcome: Option<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('note',a.data->>'note','inviter',inviter.name,\
+         'workspace',o.name,'organizationId',a.org_id,'acceptedAt',a.created_at) \
+         FROM audit_events a JOIN organizations o ON o.id=a.org_id \
+         JOIN memberships m ON m.org_id=a.org_id AND m.user_id=a.actor_id AND m.active \
+         LEFT JOIN users inviter ON inviter.id=(a.data->>'invitedBy')::uuid \
+         WHERE a.actor_id=$1 AND a.action='identity.invitation.accepted' \
+         AND COALESCE(a.data->>'note','')<>'' AND a.created_at>now()-interval '7 days' \
+         ORDER BY a.created_at DESC LIMIT 1",
+    )
+    .bind(u.user_id)
+    .fetch_optional(&s.pool)
+    .await?;
+    Ok(Json(json!({"welcome": welcome})))
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct InvitationEdit {
@@ -1236,7 +1256,9 @@ async fn edit_invitation(
 ) -> AppResult<Json<Value>> {
     let terms =
         InviteTerms::resolve(&s, org, &i.projects, i.role.as_deref(), i.note.as_deref()).await?;
-    edit_invitation_as(&s, u.user_id, org, id, &terms).await.map(Json)
+    edit_invitation_as(&s, u.user_id, org, id, &terms)
+        .await
+        .map(Json)
 }
 /// Change what a pending invitation grants, as `actor`, an organization admin: its projects,
 /// role and note. People and the actor's agent both use it. The invitation keeps its link and

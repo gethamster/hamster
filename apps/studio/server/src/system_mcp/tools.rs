@@ -796,7 +796,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({
                     "name": {"type":"string"},
-                    "email": {"type":"string","minLength":3,"maxLength":200},
+                    "email": {"type":"string","minLength":3,"maxLength":10000},
                     "projects": {"type":"array","items":{"type":"string","minLength":1,"maxLength":200},"maxItems":50},
                     "role": {"type":"string","maxLength":40},
                     "note": {"type":"string","maxLength":1000},

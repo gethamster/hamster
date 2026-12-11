@@ -7,6 +7,7 @@ import { userMessage } from '@/api-errors.mjs';
 import { useAuth } from '@/auth/AuthBoundary';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PageTabs } from '@/components/PageTabs';
 import { SettingsActions, SettingsRow, SettingsSection, SettingsStatus } from '@/components/SettingsSection';
@@ -22,6 +23,7 @@ import { revokeMemberGitConnections } from '@/git-connections';
 import { MemberRole, roleDetails, roleSummary } from './MemberRole';
 import type { PageProps } from './admin-types';
 import { PRODUCT_NAME } from '@/product-name.mjs';
+import { InvitationAccessEditor, InviteAccessFields, MAX_INVITE_EMAILS, accessSummary, parseEmails, type InviteTerms } from './InviteAccess';
 
 /** How regular members get in, beside the hosted recovery-account form. Where the instance's identity service can
  * send mail it emails new invitations, so there is nothing to add. */
@@ -67,6 +69,9 @@ export function PeopleSettings({
   const [tab, setTab] = useState<'members' | 'invitations' | 'accounts'>('members');
   const [confirmSuspend, setConfirmSuspend] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
+  const [editingInvitation, setEditingInvitation] = useState<string | null>(null);
+  const [terms, setTerms] = useState<InviteTerms>({ projects: [], role: 'Contributor', note: '' });
+  const inviteProjects = organization.projects.map(project => ({ id: project.id, name: project.name }));
   const [changingRole, setChangingRole] = useState<string | null>(null);
   const [confirmGit, setConfirmGit] = useState<string | null>(null);
   const tiers = organization.tiers ?? [];
@@ -85,7 +90,7 @@ export function PeopleSettings({
   const passwordPolicyId = `${recoveryId}-password-policy`;
 
   const [emailError, setEmailError] = useState('');
-  const emailInput = useRef<HTMLInputElement>(null);
+  const emailInput = useRef<HTMLTextAreaElement>(null);
   const emailErrorId = `${recoveryId}-email-error`;
 
   const manageIdentity = data?.capabilities?.manageIdentity === true;
@@ -142,12 +147,37 @@ export function PeopleSettings({
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
 
     setEmailError(''); setInvitationError('');
+    const emails = parseEmails(String(values.get('email') ?? ''));
+    if (!emails.length || emails.length > MAX_INVITE_EMAILS) {
+      setEmailError(emails.length ? `Invite at most ${MAX_INVITE_EMAILS} people at once.` : 'Enter an email address.');
+      return;
+    }
+    const body = (email: string, name?: string) => JSON.stringify({ email, name, projects: terms.projects, role: terms.role, note: terms.note });
+    if (emails.length > 1) {
+      setPrivateLink(null); void act(async () => {
+        const failed: string[] = [];
+        let sent = 0;
+        for (const email of emails) {
+          try {
+            const result = await request<Invited>(`${base}/invitations`, { method: 'POST', body: body(email) });
+            if ('sent' in result && result.sent) sent += 1; else failed.push(`${email}: this instance sends no email, so invite it alone for its link`);
+          } catch (failure) {
+            failed.push(`${email}: ${userMessage(failure)}`);
+          }
+        }
+        if (!failed.length) { form.reset(); setTerms({ projects: [], role: 'Contributor', note: '' }); }
+        if (!failed.length) return `Invited ${sent} people.`;
+        if (alive.current) setNotice(`Invited ${sent} of ${emails.length}. Not invited: ${failed.join('; ')}`);
+      }, { onFormError: setInvitationError });
+      return;
+    }
+    const [email] = emails;
     setPrivateLink(null); void act(async () => {
       const name = String(values.get('name') ?? '').trim();
       const result = await request<Invited>(`${base}/invitations`, {
-        method: 'POST', body: JSON.stringify({ name: values.get('name'), email: values.get('email') }),
+        method: 'POST', body: body(email, name || undefined),
       });
-      form.reset();
+      form.reset(); setTerms({ projects: [], role: 'Contributor', note: '' });
       if ('sent' in result && result.sent) {
         if (alive.current) setNotice(result.existingAccount ? existingAccountNotice(name) : 'Invitation sent.');
         return;
@@ -243,13 +273,16 @@ export function PeopleSettings({
       {canInvite && <FormSection label="Invite a member" onSubmit={invite} aria-describedby={invitationError ? invitationErrorId : undefined}>
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
           <Field label="Email">
-            <Input ref={emailInput} name="email" type="email" autoComplete="off"
+            <Textarea ref={emailInput} name="email" autoComplete="off" rows={2}
+              placeholder="ana@example.com, li@example.com"
               aria-invalid={!!emailError || undefined}
               aria-describedby={emailError ? emailErrorId : undefined}
               onChange={() => setEmailError('')} required />
           </Field>
           <p id={emailErrorId} role="alert" hidden={!emailError} className="text-sm text-destructive">{emailError}</p>
+          <p className="m-0 px-(--card-inset) text-sm text-muted-foreground">Paste one address or many. A name applies when you invite one person.</p>
           <Field label="Name (optional)"><Input name="name" autoComplete="off" maxLength={200} /></Field>
+          <InviteAccessFields value={terms} onChange={setTerms} projects={inviteProjects} disabled={busy} />
           {invitationError && <p id={invitationErrorId} role="alert" className="text-sm text-destructive">{invitationError}</p>}
           <SettingsActions busy={busy} submitLabel="Create" />
         </fieldset>
@@ -259,8 +292,19 @@ export function PeopleSettings({
         {!data.invitations?.length && <SettingsStatus label="No pending invitations" />}
         <DividedList card>{data.invitations?.map(invitation => { const person = invitation.name ?? invitation.subject; return <DetailRow key={invitation.id} icon={null} title={person}
           meta={<>{invitation.email && <span>{invitation.email} · </span>}{invitation.existingAccount && 'Existing account · '}{invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}</>}
-          actions={<Button variant="secondary" size="sm" disabled={busy} aria-label={`Revoke invitation for ${person}`} aria-expanded={confirmRevoke === invitation.id} onClick={() => setConfirmRevoke(confirmRevoke === invitation.id ? null : invitation.id)}>Revoke</Button>}
-          panel={confirmRevoke === invitation.id && <ConfirmInline label={`Revoke invitation for ${person}`} message={`Revoke the invitation for ${person}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
+          children={<p className="text-sm text-muted-foreground">{accessSummary(invitation.access)}{invitation.note && ' · With a note'}</p>}
+          actions={<>
+            <Button variant="secondary" size="sm" disabled={busy} aria-label={`Edit access for ${person}`} aria-expanded={editingInvitation === invitation.id} onClick={() => { setEditingInvitation(editingInvitation === invitation.id ? null : invitation.id); setConfirmRevoke(null); }}>Edit access</Button>
+            <Button variant="secondary" size="sm" disabled={busy} aria-label={`Revoke invitation for ${person}`} aria-expanded={confirmRevoke === invitation.id} onClick={() => { setConfirmRevoke(confirmRevoke === invitation.id ? null : invitation.id); setEditingInvitation(null); }}>Revoke</Button>
+          </>}
+          panel={editingInvitation === invitation.id ? <InvitationAccessEditor label={`Edit access for ${person}`} access={invitation.access} note={invitation.note} projects={inviteProjects} busy={busy}
+            onCancel={() => setEditingInvitation(null)}
+            onSave={edited => void act(async () => {
+              await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'PATCH', body: JSON.stringify(edited) });
+              if (alive.current) setEditingInvitation(null);
+              return `Access updated for ${person}.`;
+            }, { toastId: 'identity:edit-invitation' })} />
+          : confirmRevoke === invitation.id && <ConfirmInline label={`Revoke invitation for ${person}`} message={`Revoke the invitation for ${person}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
             onConfirm={() => void act(async () => {
               await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' });
               setPrivateLink(link => link?.invitationId === invitation.id ? null : link);

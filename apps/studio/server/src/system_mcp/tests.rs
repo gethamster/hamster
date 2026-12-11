@@ -1904,6 +1904,30 @@ async fn postgres_agent_invites_to_chosen_projects_in_one_call() -> anyhow::Resu
         let pending = &listed["structuredContent"]["invitations"][0];
         assert_eq!(pending["access"]["scope"], "projects", "{listed}");
         assert_eq!(pending["note"], "Hola", "{listed}");
+
+        // Several addresses in one call, each with the same access.
+        let bulk = json!({"path":"invitations?email=a@example.test,%20b@example.test;a@example.test&projects=Descubre"});
+        let bulk = tenant.call("create", bulk).await?;
+        assert_eq!(bulk["isError"], false, "{bulk}");
+        let result = &bulk["structuredContent"];
+        assert_eq!(result["invited"], 2, "each address once: {bulk}");
+        assert_eq!(result["invitations"].as_array().map(Vec::len), Some(2), "{bulk}");
+        assert_eq!(result["access"]["scope"], "projects", "{bulk}");
+
+        // A pending invitation is widened to the workspace before acceptance.
+        let id = invited["structuredContent"]["invitationId"].as_str().unwrap().to_owned();
+        let edited = tenant
+            .call("update", json!({"path": format!("invitations/{id}?role=Contributor")}))
+            .await?;
+        assert_eq!(edited["isError"], false, "{edited}");
+        assert_eq!(edited["structuredContent"]["access"]["scope"], "workspace", "{edited}");
+        let stored: (Option<Vec<uuid::Uuid>>, Option<i16>) = sqlx::query_as(
+            "SELECT projects,tier FROM identity_invitations WHERE id=$1::uuid",
+        )
+        .bind(&id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(stored, (None, None), "a workspace Contributor is stored as the default");
         Ok(())
     })
     .await
