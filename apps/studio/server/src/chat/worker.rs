@@ -208,6 +208,12 @@ fn spawn_prompts_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                 Err(error) => tracing::error!(%error, "chat prompt outcome stopped"),
             }
             let step = state.clone();
+            match tokio::spawn(async move { super::prompts::refresh_next(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat approval refresh pending"),
+                Err(error) => tracing::error!(%error, "chat approval refresh stopped"),
+            }
+            let step = state.clone();
             match tokio::spawn(async move { super::prompts::summary_next(&step).await }).await {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat summary pending"),
@@ -3410,7 +3416,7 @@ fn bounded_answer(text: &str, origin: &str, invocation: Uuid) -> String {
     if adam_channel_slack::limits::js_length(text) <= PREVIEW_MAX {
         return text.to_owned();
     }
-    let preview = adam_channel_slack::limits::truncate_with_ellipsis(text, PREVIEW_MAX);
+    let preview = super::slack::markdown::truncate_markdown_utf16(text, PREVIEW_MAX);
     format!(
         "{preview}\n\n[Read the full answer in Hamster]({}/#system&conversation={invocation})",
         origin.trim_end_matches('/')
@@ -5567,6 +5573,29 @@ pub(in crate::chat) mod tests {
         assert_eq!(blocks[0]["type"], "markdown");
         assert_eq!(blocks[1]["type"], "context");
         assert_eq!(blocks[1]["elements"][0]["text"], "Projects: System, Platform");
+    }
+
+    #[test]
+    fn bounded_answer_does_not_slice_mid_markdown_link_before_read_full_answer() {
+        let prefix = "a".repeat(5_910);
+        let tail = "Evidence: the cached lesson index stays out of git in a fresh checkout · [your link](https://foundry.tryhamster.dev/threads/3b48d328-c317-4647-8d10-0bb227283b91) trailing words";
+        let full = format!("{prefix}{tail}");
+        let invocation = Uuid::nil();
+        let out = super::bounded_answer(&full, "https://foundry.tryhamster.dev", invocation);
+        assert!(
+            out.contains("[Read the full answer in Hamster](https://foundry.tryhamster.dev/#system&conversation=00000000-0000-0000-0000-000000000000)"),
+            "{out}"
+        );
+        let (preview, _) = out
+            .split_once("\n\n[Read the full answer in Hamster]")
+            .expect("read-full-answer footer");
+        assert!(
+            !preview.contains("[your link](") && !preview.contains("https://foundry.try"),
+            "preview must not cut mid-URL/mid-link: {}",
+            &preview[preview.len().saturating_sub(140)..]
+        );
+        assert!(preview.ends_with('…'));
+        assert!(adam_channel_slack::limits::js_length(preview) <= 6_000);
     }
 }
 

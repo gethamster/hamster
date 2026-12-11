@@ -1458,7 +1458,7 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
     let all = texts(&blocks);
     assert!(all.contains("Andrew · on “Slack DMs both ways”"), "{all}");
     assert!(
-        all.contains(">one\\n>two\\n>\\n>three\\n>four &lt;!channel&gt;"),
+        all.contains(">one\\n>two\\n>\\n>three\\n>four &lt;\u{200b}!channel&gt;"),
         "{all}"
     );
     assert!(
@@ -3067,8 +3067,13 @@ async fn mock_slack_server() -> (
         post(move |Path(method): Path<String>, body: String| {
             let recorded = recorded.clone();
             async move {
+                let is_open = method == "conversations.open";
                 recorded.lock().await.push((method, body));
-                axum::Json(json!({"ok": true, "channel": "DUBOB", "ts": "1.0"}))
+                if is_open {
+                    axum::Json(json!({"ok": true, "channel": {"id": "DUBOB"}}))
+                } else {
+                    axum::Json(json!({"ok": true, "channel": "DUBOB", "ts": "1.0"}))
+                }
             }
         }),
     );
@@ -3145,8 +3150,20 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
         assert_eq!(updates.len(), 2, "expected progress + outcome updates: {updates:?}");
         assert!(updates[0].contains("Recording *Accept*…"), "{}", updates[0]);
         assert!(!updates[0].contains("\"type\":\"actions\""), "{}", updates[0]);
-        assert!(updates[1].contains("*Accepted*"), "{}", updates[1]);
-        assert!(updates[1].contains("<@UBOB>"), "{}", updates[1]);
+        let bob_name: String = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+            .bind(bob.actor_id)
+            .fetch_one(&pool)
+            .await?;
+        assert!(
+            updates[1].contains(&format!("*Accepted* by {bob_name}")),
+            "expected consistent display name in Decision footer: {}",
+            updates[1]
+        );
+        assert!(
+            !updates[1].contains("<@UBOB>"),
+            "Decision footer must not mix @mention when display name is known: {}",
+            updates[1]
+        );
         assert!(!updates[1].contains("\"type\":\"actions\""), "{}", updates[1]);
 
         // Already marked shown so Step 6 show_next does not double-edit.
@@ -5496,6 +5513,237 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
             }
             other => panic!("expected Asked::Text fallback for old app version, got {other:?}"),
         }
+        Ok(())
+    })
+    .await
+}
+
+#[test]
+fn teammate_relay_dm_converts_markdown_bold_to_slack_mrkdwn() {
+    let read = json!({
+        "from": {"name": "Max Tuzzolino"},
+        "sentAt": "2026-12-11T15:00:00Z",
+        "thread": {"threadId": "t1", "title": "Slack DM audit"},
+        "messageId": "m1",
+        "body": "**What was broken**\n1. **Long ask:** dropped timeout\n- **The bug:** raw stars in relay DMs",
+    });
+    let card = message_card(&json!({"from": "Max Tuzzolino"}), &read);
+    let blocks = super::super::slack::prompt_card_blocks(&card, Uuid::nil(), &[], "");
+    let all = texts(&blocks);
+    assert!(all.contains(">*What was broken*"), "{all}");
+    assert!(all.contains(">1. *Long ask:* dropped timeout"), "{all}");
+    assert!(all.contains(">- *The bug:* raw stars in relay DMs"), "{all}");
+    assert!(
+        !all.contains("**What was broken**")
+            && !all.contains("**Long ask:**")
+            && !all.contains("**The bug:**"),
+        "raw markdown ** must not leak into teammate relay DM: {all}"
+    );
+}
+
+#[test]
+fn decision_card_truncation_is_span_aware_and_bold_title_never_leaves_trailing_star() {
+    use super::super::slack::prompt_card_blocks;
+    // Long rationale with inline code span straddling the 200-char boundary.
+    let prefix = "Keep the onboarding check fast by reading ".repeat(4); // 168 chars
+    let excerpt = format!(
+        "Proposed by Edwin from local work on oss-system branch main. {prefix}the setup state from `read /` before launching."
+    );
+    let title = "Cleanup job *always* deletes sandbox threads/ branches\nwhen idle";
+    let item = &items(&decision(title, &excerpt))[0];
+    let blocks = prompt_card_blocks(&item.detail["card"], Uuid::nil(), &[], "https://s/#doc");
+    let section_text = blocks[2]["text"]["text"].as_str().unwrap();
+    let (lead_line, why_line) = section_text.split_once('\n').expect("lead and why lines");
+
+    // Bold lead line: single line, starts and ends with `*`, no interior `*` that breaks bold.
+    assert!(lead_line.starts_with('*') && lead_line.ends_with('*'), "{lead_line}");
+    let inner = &lead_line[1..lead_line.len() - 1];
+    assert!(
+        !inner.contains('*') && !inner.contains('\n'),
+        "bold lead must not contain interior `*` or newlines: {lead_line}"
+    );
+    assert!(lead_line.contains("deletes sandbox threads/ branches"), "{lead_line}");
+
+    // Why line: backs out cleanly before unclosed backtick span instead of `` `read… ``.
+    assert!(why_line.starts_with(">Why: "), "{why_line}");
+    assert!(!why_line.contains("`read"), "must not cut inside inline code span: {why_line}");
+    assert_eq!(
+        why_line.matches('`').count() % 2,
+        0,
+        "backticks in truncated why must stay balanced: {why_line}"
+    );
+    assert!(why_line.ends_with('…'), "{why_line}");
+}
+
+#[test]
+fn decision_footer_prefers_display_name_consistently_across_slack_and_studio() {
+    use super::super::slack::outcome_blocks;
+    let item = &items(&decision("Use one queue", "Quiet DMs matter."))[0];
+    let mut detail = item.detail.clone();
+    // Settled in Slack: both `by` and `name` present -> uses `name`, not `<@U1>`.
+    detail["outcome"] = json!({
+        "answer": "Accept",
+        "by": "UEDWIN",
+        "name": "Edwin Chow",
+        "at": 1_700_000_000
+    });
+    let (_, blocks_slack) = outcome_blocks(&lead(&detail), &detail);
+    let footer_slack = blocks_slack.last().unwrap()["elements"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(footer_slack.contains("*Accepted* by Edwin Chow"), "{footer_slack}");
+    assert!(!footer_slack.contains("<@UEDWIN>"), "{footer_slack}");
+
+    // Settled in Studio: only `name` present -> identical format.
+    detail["outcome"] = elsewhere(&json!({"name": "decision.requested", "data": {
+        "change": "accepted", "decidedBy": {"actor": "Edwin Chow"}}}));
+    let (_, blocks_studio) = outcome_blocks(&lead(&detail), &detail);
+    let footer_studio = blocks_studio.last().unwrap()["elements"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(footer_studio.contains("*Accepted* by Edwin Chow"), "{footer_studio}");
+}
+
+#[test]
+fn approval_merge_preserves_richer_fields_and_ignores_timestamp_only_updates() {
+    let thread = Uuid::new_v4();
+    let submitted_ev = json!({"name": "thread.updated", "timestamp": "2026-12-11T15:52:00Z", "data": {
+        "change": "submitted", "threadId": thread, "title": "Project invites",
+        "summary": "A change waits.",
+        "sourceChange": {
+            "id": "submission:chg-1", "forReviewer": true, "headSha": "sha1",
+            "title": "Invites carry their project access, applied when the person accepts",
+            "studioUrl": "https://foundry.tryhamster.dev/#change-1",
+            "fileCount": 3, "additions": 40, "deletions": 5
+        },
+    }});
+    let first = &items(&submitted_ev)[0];
+    assert_eq!(first.request, "submission:chg-1");
+    assert_eq!(first.detail["headSha"], "sha1");
+
+    // Sparser review_requested for same head at a later timestamp: no semantic change, preserves
+    // thread-qualified context and diff size.
+    let sparse_ev = json!({"name": "thread.activity", "timestamp": "2026-12-11T16:05:00Z", "data": {
+        "change": "review_requested", "threadId": thread, "summary": "Asked to review.",
+        "about": {"kind": "change", "id": "submission:chg-1"},
+        "reviewWith": {"tool": "read"},
+        "data": {
+            "state": "pending", "headSha": "sha1",
+            "title": "Invites carry their project access, applied when the person accepts",
+            "studioUrl": "https://foundry.tryhamster.dev/#change-1"
+        }
+    }});
+    let sparse = &items(&sparse_ev)[0];
+    assert_eq!(sparse.request, "submission:chg-1");
+    let (merged, changed) = merge_approval_detail(&first.detail, &sparse.detail);
+    assert!(!changed, "identical head/content must not trigger spurious update");
+    assert_eq!(merged["card"]["context"], "Change to approve · on “Project invites”");
+    assert_eq!(merged["card"]["source"], "3 files, +40 −5");
+
+    // New commit pushed to the same change -> same stable request id, content changed.
+    let mut pushed_ev = submitted_ev;
+    pushed_ev["timestamp"] = json!("2026-12-11T16:44:00Z");
+    pushed_ev["data"]["sourceChange"]["headSha"] = json!("sha2");
+    pushed_ev["data"]["sourceChange"]["additions"] = json!(55);
+    let pushed = &items(&pushed_ev)[0];
+    assert_eq!(pushed.request, "submission:chg-1");
+    let (merged2, changed2) = merge_approval_detail(&first.detail, &pushed.detail);
+    assert!(changed2, "new headSha/diff size must mark card dirty for in-place update");
+    assert_eq!(merged2["headSha"], "sha2");
+    assert_eq!(merged2["card"]["source"], "3 files, +55 −5");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_approval_card_updates_in_place_across_pushes_instead_of_posting_duplicates()
+-> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        std::env::set_var(
+            "STUDIO_SECRETS_KEYS",
+            "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+    }
+    studio_db::test_util::isolated("chat_prompt_approval_dedup", |pool| async move {
+        crate::variables::sealed::register(&pool);
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, _olga) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        let token_ref =
+            crate::variables::secret_store::store(install_id, Uuid::new_v4(), "xoxb-test").await?;
+        sqlx::query("UPDATE chat_installs SET token_reference=$2 WHERE id=$1")
+            .bind(install_id)
+            .bind(&token_ref)
+            .execute(&pool)
+            .await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let thread = Uuid::new_v4();
+
+        let make_submitted = |sha: &str, additions: u64, ts: &str| {
+            json!({
+                "name": "thread.updated",
+                "timestamp": ts,
+                "data": {
+                    "change": "submitted",
+                    "threadId": thread,
+                    "title": "Project invites",
+                    "summary": "A change waits.",
+                    "sourceChange": {
+                        "id": "submission:inv-1",
+                        "forReviewer": true,
+                        "headSha": sha,
+                        "title": "Invites carry their project access, applied when the person accepts",
+                        "studioUrl": "https://foundry.tryhamster.dev/#inv-1",
+                        "fileCount": 3,
+                        "additions": additions,
+                        "deletions": 2
+                    }
+                }
+            })
+        };
+
+        // 1. First push (3:52 PM) -> inserts 1 row and posts 1 DM card.
+        let item1 = items(&make_submitted("sha1", 40, "2026-12-11T15:52:00Z")).remove(0);
+        assert_eq!(insert(&pool, install_id, "UBOB", &item1).await?, Inserted::New);
+        assert!(post_next(&state).await?);
+
+        // 2. Second push (4:05 PM) -> updates existing row in place, marks dirty, NO new row.
+        let item2 = items(&make_submitted("sha2", 65, "2026-12-11T16:05:00Z")).remove(0);
+        assert_eq!(insert(&pool, install_id, "UBOB", &item2).await?, Inserted::Again);
+        assert!(!post_next(&state).await?, "must not post a second DM card");
+        assert!(refresh_next(&state).await?, "dirty approval card must refresh in place");
+
+        // 3. Duplicate event for same head (4:44 PM) -> no-op (no post, no extra update).
+        let item3 = items(&make_submitted("sha2", 65, "2026-12-11T16:44:00Z")).remove(0);
+        assert_eq!(insert(&pool, install_id, "UBOB", &item3).await?, Inserted::Again);
+        assert!(!post_next(&state).await?);
+        assert!(!refresh_next(&state).await?, "unchanged head must not trigger chat.update");
+
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM chat_prompts WHERE install_id=$1 AND external_user_id='UBOB' AND kind='approval'",
+        )
+        .bind(install_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(count, 1, "only one approval row should exist for the change");
+
+        let recorded = calls.lock().await;
+        let post_count = recorded.iter().filter(|(m, _)| m == "chat.postMessage").count();
+        let update_blocks: Vec<String> = recorded
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .map(|(_, b)| {
+                url::form_urlencoded::parse(b.as_bytes())
+                    .find(|(k, _)| k == "blocks")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(post_count, 1, "expected exactly 1 DM card post");
+        assert_eq!(update_blocks.len(), 1, "expected exactly 1 in-place chat.update");
+        assert!(update_blocks[0].contains("3 files, +65 −2"), "{}", update_blocks[0]);
         Ok(())
     })
     .await
