@@ -1340,6 +1340,57 @@ impl Drop for Running {
     }
 }
 
+/// A child running in its own process group so dropping the future kills helper
+/// grandchildren (`git-remote-https`, `fetch-pack`) before the child is reaped.
+struct ChildGroup {
+    child: tokio::process::Child,
+    #[cfg(unix)]
+    pgid: Option<u32>,
+    exited: bool,
+}
+
+impl ChildGroup {
+    fn spawn(command: &mut tokio::process::Command) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        command.process_group(0);
+        command.kill_on_drop(true);
+        let child = command.spawn()?;
+        #[cfg(unix)]
+        let pgid = child.id();
+        Ok(Self {
+            child,
+            #[cfg(unix)]
+            pgid,
+            exited: false,
+        })
+    }
+
+    async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        let status = self.child.wait().await?;
+        self.exited = true;
+        Ok(status)
+    }
+}
+
+impl Drop for ChildGroup {
+    fn drop(&mut self) {
+        if self.exited {
+            return;
+        }
+        #[cfg(unix)]
+        if let Some(pgid) = self.pgid.and_then(|id| libc::pid_t::try_from(id).ok()) {
+            // The child leads its own group, so this also stops helper grandchildren
+            // before the child is reaped and PID reuse is possible.
+            #[allow(unsafe_code)]
+            // SAFETY: killpg only sends a signal; it reads and writes no memory.
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+        }
+        let _ = self.child.start_kill();
+    }
+}
+
 /// Run git in `repo`. Only a command given `authorization` may reach the remote, so a command
 /// without it never downloads a file the mirror lacks.
 async fn git(
@@ -1352,20 +1403,19 @@ async fn git(
     if authorization.is_none() {
         command.env("GIT_NO_LAZY_FETCH", "1");
     }
-    let mut child = command
+    command
         .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .args(args)
-        .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| AppError::Internal(err.into()))?;
+        .stderr(Stdio::piped());
+    let mut group =
+        ChildGroup::spawn(&mut command).map_err(|err| AppError::Internal(err.into()))?;
     let mut running = Running {
         subcommand: args.first().copied().unwrap_or("?").to_owned(),
         started: Instant::now(),
         authorization: authorization.map(str::to_owned),
-        stderr: child.stderr.take().map(|mut pipe| {
+        stderr: group.child.stderr.take().map(|mut pipe| {
             tokio::spawn(async move {
                 let mut bytes = Vec::new();
                 let _ = (&mut pipe)
@@ -1379,7 +1429,8 @@ async fn git(
         }),
     };
     let mut bytes = Vec::new();
-    child
+    group
+        .child
         .stdout
         .take()
         .ok_or_else(unavailable)?
@@ -1393,7 +1444,7 @@ async fn git(
         bytes.truncate(MAX_OUTPUT);
         return Ok((bytes, true));
     }
-    let status = child
+    let status = group
         .wait()
         .await
         .map_err(|err| AppError::Internal(err.into()))?;
@@ -2054,5 +2105,44 @@ mod tests {
         assert_eq!(recent.phase(), Phase::Ready("abc".into()));
         assert!(recent.copy.read().await.is_some());
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn child_group_kills_grandchild_on_drop() -> anyhow::Result<()> {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let mut command = tokio::process::Command::new("sh");
+        command
+            .args(["-c", "sleep 60 & echo $!; wait"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut group = ChildGroup::spawn(&mut command)?;
+        let stdout = group.child.stdout.take().expect("piped stdout");
+        let mut line = String::new();
+        BufReader::new(stdout).read_line(&mut line).await?;
+        let grandchild_pid: libc::pid_t = line.trim().parse()?;
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(group);
+
+        let deadline = Instant::now() + Duration::from_millis(200);
+        loop {
+            #[allow(unsafe_code)]
+            // SAFETY: kill(..., 0) only probes whether the PID exists.
+            let rc = unsafe { libc::kill(grandchild_pid, 0) };
+            if rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                #[allow(unsafe_code)]
+                unsafe {
+                    libc::kill(grandchild_pid, libc::SIGKILL);
+                }
+                anyhow::bail!("grandchild pid {grandchild_pid} still alive after ChildGroup drop");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }

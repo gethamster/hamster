@@ -61,6 +61,32 @@ fn identifier(value: &str) -> String {
     }
 }
 
+fn allowlisted_wait_mode(query: &str) -> Option<&'static str> {
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        if key == "wait" {
+            match value {
+                "github" => Some("github"),
+                "export" => Some("export"),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    })
+}
+
+fn format_path_route(tool: &str, path: &str) -> (String, Option<&'static str>) {
+    let (base, query) = path.split_once('?').unwrap_or((path, ""));
+    let sanitized: String = base.chars().filter(|c| !c.is_control()).take(100).collect();
+    let wait_mode = allowlisted_wait_mode(query);
+    let route = match wait_mode {
+        Some(mode) => format!("{tool} {sanitized}?wait={mode}"),
+        None => format!("{tool} {sanitized}"),
+    };
+    (route, wait_mode)
+}
+
 pub(crate) fn current_context() -> Option<(String, String)> {
     let trace = Trace::current()?;
     let state = trace.0.lock().unwrap_or_else(|error| error.into_inner());
@@ -194,8 +220,12 @@ impl Trace {
         }
     }
 
-    pub(crate) fn set_route(&self, route: String) {
+    pub(crate) fn set_path_route(&self, tool: &str, path: &str) {
+        let (route, wait_mode) = format_path_route(tool, path);
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mode) = wait_mode {
+            state.attributes.insert("mcp.wait_mode", json!(mode));
+        }
         state.route = Some(route.chars().take(128).collect());
     }
 
@@ -235,9 +265,11 @@ impl Trace {
             state.tool.as_deref(),
             value["params"]["arguments"]["path"].as_str(),
         ) {
-            let base = path.split('?').next().unwrap_or(path);
-            let sanitized: String = base.chars().filter(|c| !c.is_control()).take(100).collect();
-            state.route = Some(format!("{tool} {sanitized}"));
+            let (route, wait_mode) = format_path_route(tool, path);
+            if let Some(mode) = wait_mode {
+                state.attributes.insert("mcp.wait_mode", json!(mode));
+            }
+            state.route = Some(route);
         }
         let version = value["params"]["protocolVersion"].as_str().or_else(|| {
             value["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"].as_str()
@@ -654,6 +686,64 @@ impl Drop for ObservedBody {
                 self.trace.response_message(&self.pending);
             }
             self.trace.finish(self.inner.is_end_stream());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call_tool_trace(path: &str) -> Trace {
+        let trace = Trace::new("inbound", "http");
+        let payload = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "read",
+                "arguments": { "path": path }
+            }
+        }))
+        .unwrap();
+        trace.request(&payload);
+        trace
+    }
+
+    #[test]
+    fn wait_mode_attribution_allowlists_known_modes() {
+        let github = call_tool_trace("source?wait=github");
+        {
+            let state = github.0.lock().unwrap();
+            assert_eq!(state.route.as_deref(), Some("read source?wait=github"));
+            assert_eq!(
+                state.attributes.get("mcp.wait_mode"),
+                Some(&json!("github"))
+            );
+        }
+
+        let export = call_tool_trace("source?wait=export&remote=https://gitlab.com/org/repo.git");
+        {
+            let state = export.0.lock().unwrap();
+            assert_eq!(state.route.as_deref(), Some("read source?wait=export"));
+            assert_eq!(
+                state.attributes.get("mcp.wait_mode"),
+                Some(&json!("export"))
+            );
+        }
+
+        let secret = call_tool_trace("source?wait=secret");
+        {
+            let state = secret.0.lock().unwrap();
+            assert_eq!(state.route.as_deref(), Some("read source"));
+            assert!(!state.attributes.contains_key("mcp.wait_mode"));
+        }
+
+        let plain = call_tool_trace("source");
+        {
+            let state = plain.0.lock().unwrap();
+            assert_eq!(state.route.as_deref(), Some("read source"));
+            assert!(!state.attributes.contains_key("mcp.wait_mode"));
         }
     }
 }
