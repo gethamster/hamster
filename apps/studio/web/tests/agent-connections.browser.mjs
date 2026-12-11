@@ -118,6 +118,8 @@ try {
   // Projects lists every project: the connection's default stays ticked and can't be changed; saving sends the rest.
   await agents.getByRole('button', { name: 'Projects', exact: true }).click();
   const rowProjects = agents.getByRole('group', { name: 'Projects', exact: true });
+  const sharing = 'The agent can share information between selected projects.';
+  assert.equal(await agents.getByText(sharing, { exact: true }).count(), 1, 'Editing projects says the agent can share information between them.');
   const home = rowProjects.getByRole('checkbox', { name: 'Example project' });
   assert.equal(await home.isChecked(), true);
   assert.equal(await home.isDisabled(), true);
@@ -236,6 +238,7 @@ try {
   await agents.getByLabel('Name', { exact: true }).fill('Bot');
   const newProjects = agents.getByRole('group', { name: 'Projects', exact: true });
   assert.equal(await agents.getByRole('button', { name: 'Create token', exact: true }).isEnabled(), false, 'No project is ticked yet.');
+  assert.equal(await agents.getByText(sharing, { exact: true }).count(), 1, 'A token that can cover several projects says so.');
   await newProjects.getByRole('checkbox', { name: 'Second project' }).check();
   await newProjects.getByRole('checkbox', { name: 'Example project' }).check();
   await agents.getByRole('button', { name: 'Create token', exact: true }).click();
