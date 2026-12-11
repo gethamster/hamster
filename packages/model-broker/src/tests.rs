@@ -2255,3 +2255,262 @@ async fn vertex_session_checks_credit_once_and_returns_expiring_credentials() {
         assert!(f.studio.received_requests().await.unwrap().is_empty());
     }
 }
+
+#[test]
+fn inline_base64_images_are_admitted_only_with_strict_mime_magic_and_structure() {
+    const PNG_B64: &str = "iVBORw0KGgo=";
+    const JPEG_B64: &str = "/9j/4AAQ";
+    const GIF_B64: &str = "R0lGODlh";
+    const WEBP_B64: &str = "UklGRgAAAABXRUJQ";
+    const SVG_B64: &str = "PHN2Zy8+";
+    const HTML_B64: &str = "PGh0bWw+";
+
+    let png_uri = format!("data:image/png;base64,{PNG_B64}");
+    let jpeg_uri = format!("data:image/jpeg;base64,{JPEG_B64}");
+    let gif_uri = format!("data:image/gif;base64,{GIF_B64}");
+    let webp_uri = format!("data:image/webp;base64,{WEBP_B64}");
+
+    // 1. Positive: Chat Completions routes (user + tool messages, all 4 safe raster MIME types, optional detail)
+    for route in ["openrouter.chat", "tuara.chat", "openai.chat"] {
+        for (uri, detail) in [
+            (&png_uri, None),
+            (&jpeg_uri, Some("low")),
+            (&gif_uri, Some("high")),
+            (&webp_uri, Some("auto")),
+        ] {
+            let mut image_url = json!({"url": uri});
+            if let Some(detail) = detail {
+                image_url["detail"] = json!(detail);
+            }
+            for role in ["user", "tool"] {
+                let body = json!({
+                    "model": "particle-ai/particle-1",
+                    "messages": [{
+                        "role": role,
+                        "content": [
+                            {"type": "text", "text": "describe this"},
+                            {"type": "image_url", "image_url": image_url}
+                        ]
+                    }],
+                    "stream": true,
+                    "stream_options": {"include_usage": true},
+                    "max_completion_tokens": 12
+                });
+                let bytes = serde_json::to_vec(&body).unwrap();
+                assert!(
+                    policy::inspect(route, &bytes).is_ok(),
+                    "expected {route} {role} to admit valid inline image"
+                );
+                assert!(
+                    policy::inspect_web(route, &bytes).is_ok(),
+                    "expected inspect_web {route} {role} to admit valid inline image"
+                );
+            }
+        }
+    }
+
+    // 2. Positive: OpenAI Responses (user message + function_call_output)
+    for input in [
+        json!([{"role":"user","content":[{"type":"input_text","text":"hi"},{"type":"input_image","image_url":png_uri,"detail":"high"}]}]),
+        json!([{"type":"message","role":"user","content":[{"type":"input_image","image_url":webp_uri}]}]),
+        json!([{"type":"function_call_output","call_id":"c1","output":[{"type":"input_image","image_url":jpeg_uri}]}]),
+    ] {
+        let body = json!({"model":"gpt-test","input":input,"stream":true,"store":false,"max_output_tokens":12});
+        assert!(
+            policy::inspect_web("openai.responses", &serde_json::to_vec(&body).unwrap()).is_ok(),
+            "{body}"
+        );
+    }
+
+    // 3. Positive: Anthropic Messages (user direct image + 1-level tool_result image)
+    for content in [
+        json!([{"type":"image","source":{"type":"base64","media_type":"image/png","data":PNG_B64}}]),
+        json!([{"type":"tool_result","tool_use_id":"t1","content":[{"type":"image","source":{"type":"base64","media_type":"image/webp","data":WEBP_B64}}]}]),
+    ] {
+        let body = json!({"model":"claude-test","messages":[{"role":"user","content":content}],"stream":true,"max_tokens":12});
+        assert!(
+            policy::inspect_web("anthropic.messages", &serde_json::to_vec(&body).unwrap()).is_ok(),
+            "{body}"
+        );
+    }
+
+    // 4. Negative: Chat Completions remote URLs, bad schemes, bad MIME, magic spoofing, bad base64, bad placement
+    let chat_base = |messages: serde_json::Value| {
+        json!({
+            "model": "particle-ai/particle-1",
+            "messages": messages,
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "max_completion_tokens": 12
+        })
+    };
+    for bad_messages in [
+        // Remote URLs & non-data schemes
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"http://169.254.169.254/latest/meta-data/"}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"file:///etc/passwd"}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"javascript:alert(1)"}}]}]),
+        // Disallowed MIME / uppercase scheme / extra data-URI params / non-base64
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:text/html;base64,{HTML_B64}")}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/svg+xml;base64,{SVG_B64}")}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/jpg;base64,{JPEG_B64}")}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/png;charset=utf-8;base64,{PNG_B64}")}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("DATA:image/png;base64,{PNG_B64}")}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png,rawbytes"}}]}]),
+        // Magic-byte spoofing
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{SVG_B64}")}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/jpeg;base64,{PNG_B64}")}}]}]),
+        // Malformed / non-canonical base64
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,"}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,===="}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgp="}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0K\nGgo="}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo"}}]}]),
+        // Structural / extra-field / role smuggling
+        json!([{"role":"assistant","content":[{"type":"image_url","image_url":{"url":png_uri}}]}]),
+        json!([{"role":"system","content":[{"type":"image_url","image_url":{"url":png_uri}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":png_uri}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":png_uri,"detail":"ultra"}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":png_uri,"detail":null}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":png_uri,"file_url":"https://evil"}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":png_uri},"url":"https://evil"}]}]),
+        json!([{"role":"user","content":[{"type":"text","text":"hi","url":"https://evil"}]}]),
+    ] {
+        let body = chat_base(bad_messages);
+        assert!(
+            policy::inspect_web("openrouter.chat", &serde_json::to_vec(&body).unwrap()).is_err(),
+            "expected refusal for {body}"
+        );
+    }
+
+    // 5. Negative: OpenAI Responses smuggling
+    for bad_input in [
+        json!([{"role":"user","content":[{"type":"input_image","image_url":"https://evil.com/a.png"}]}]),
+        json!([{"role":"user","content":[{"type":"input_image","file_id":"file-123"}]}]),
+        json!([{"role":"user","content":[{"type":"input_image","image_url":png_uri,"file_id":"file-123"}]}]),
+        json!([{"role":"assistant","content":[{"type":"input_image","image_url":png_uri}]}]),
+        json!([{"type":"other","role":"user","content":[{"type":"input_image","image_url":png_uri}]}]),
+        json!([{"role":"user","content":[{"type":"input_image","image_url":png_uri,"detail":"ultra"}]}]),
+    ] {
+        let body = json!({"model":"gpt-test","input":bad_input,"stream":true,"store":false,"max_output_tokens":12});
+        assert!(
+            policy::inspect_web("openai.responses", &serde_json::to_vec(&body).unwrap()).is_err(),
+            "expected refusal for {body}"
+        );
+    }
+
+    // 6. Negative: Anthropic Messages smuggling
+    for bad_messages in [
+        json!([{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://evil.com/a.png"}}]}]),
+        json!([{"role":"user","content":[{"type":"image","source":{"type":"file","file_id":"file-123"}}]}]),
+        json!([{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/svg+xml","data":SVG_B64}}]}]),
+        json!([{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":PNG_B64,"url":"https://evil"}}]}]),
+        json!([{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":PNG_B64},"cache_control":{"type":"ephemeral"}}]}]),
+        json!([{"role":"assistant","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":PNG_B64}}]}]),
+        // 2-level nested tool_result must not admit images
+        json!([{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"tool_result","tool_use_id":"t2","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":PNG_B64}}]}]}]}]),
+    ] {
+        let body =
+            json!({"model":"claude-test","messages":bad_messages,"stream":true,"max_tokens":12});
+        assert!(
+            policy::inspect_web("anthropic.messages", &serde_json::to_vec(&body).unwrap()).is_err(),
+            "expected refusal for {body}"
+        );
+    }
+
+    // 7. Negative: Duplicate JSON key smuggling (literal and unicode-escaped)
+    for raw in [
+        format!(
+            r#"{{"model":"particle-ai/particle-1","messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"url":"https://169.254.169.254/","url":"{png_uri}"}}}}]}}],"stream":true,"stream_options":{{"include_usage":true}},"max_completion_tokens":12}}"#
+        ),
+        format!(
+            r#"{{"model":"particle-ai/particle-1","messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"\u0075rl":"https://evil.example/","url":"{png_uri}"}}}}]}}],"stream":true,"stream_options":{{"include_usage":true}},"max_completion_tokens":12}}"#
+        ),
+        r#"{"model":"particle-ai/particle-1","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://evil"}}]}],"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":12}"#.to_owned(),
+    ] {
+        let err = policy::inspect_web("openrouter.chat", raw.as_bytes()).unwrap_err();
+        assert_eq!(err.to_string(), "duplicate JSON key");
+    }
+}
+
+#[tokio::test]
+async fn openrouter_inline_png_passes_proxy_while_remote_image_url_is_refused() {
+    let mut fixture = Fixture::new().await;
+    let tenant = only_tenant(&mut fixture.broker);
+    let connection = &mut tenant.binding.connections[0];
+    connection.route = "openrouter.chat";
+    connection.models = vec!["particle-ai/particle-1".into()];
+    tenant.sources[0] = Arc::new(config::CredentialSource::Selected(
+        contract::ProviderCredential("test-provider-token".into()),
+    ));
+    let mut lease = fixture.lease();
+    lease["provider"] = json!("openrouter.chat");
+    lease["model_id"] = json!("particle-ai/particle-1");
+    fixture.claim(lease).await;
+    fixture.completion().await;
+    let terminal = "data: {\"choices\":[{\"delta\":{\"content\":\"I see a PNG\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n";
+    fixture.upstream(terminal).await;
+
+    let valid_body = json!({
+        "model": "particle-ai/particle-1",
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "What is in this image?"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+            ]
+        }],
+        "stream": true,
+        "stream_options": {"include_usage": true},
+        "max_completion_tokens": 12
+    });
+    let request = Request::post("/openrouter/v1/chat/completions")
+        .header("authorization", "Bearer opaque-permit")
+        .header(
+            "x-model-service-authorization",
+            format!("Bearer {}", "a".repeat(64)),
+        )
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&valid_body).unwrap()))
+        .unwrap();
+    let response = fixture
+        .broker
+        .clone()
+        .router()
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body =
+        String::from_utf8(to_bytes(response.into_body(), 4096).await.unwrap().to_vec()).unwrap();
+    assert!(body.contains("I see a PNG"));
+
+    let remote_body = json!({
+        "model": "particle-ai/particle-1",
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": "https://169.254.169.254/secret.png"}}
+            ]
+        }],
+        "stream": true,
+        "stream_options": {"include_usage": true},
+        "max_completion_tokens": 12
+    });
+    let refused_request = Request::post("/openrouter/v1/chat/completions")
+        .header("authorization", "Bearer opaque-permit")
+        .header(
+            "x-model-service-authorization",
+            format!("Bearer {}", "a".repeat(64)),
+        )
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&remote_body).unwrap()))
+        .unwrap();
+    let refused_response = fixture
+        .broker
+        .router()
+        .oneshot(refused_request)
+        .await
+        .unwrap();
+    assert_eq!(refused_response.status(), StatusCode::BAD_REQUEST);
+}
