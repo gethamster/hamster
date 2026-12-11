@@ -268,8 +268,9 @@ async fn serve() -> anyhow::Result<()> {
             .connect_lazy_with(connect.clone()),
     );
     // Background dreaming and vocabulary loops run on their own small pool so sweeps and
-    // scans cannot take connections from live HTTP or Chief callback traffic.
-    let background_pool = crate::db_watch::pool_options(3).connect_lazy_with(connect.clone());
+    // scans cannot take connections from live HTTP or Chief callback traffic, while keeping
+    // total per-pod connections under the tiny native install ceiling (12 + 4 + 2 + 1 = 19 < 20).
+    let background_pool = crate::db_watch::pool_options(2).connect_lazy_with(connect.clone());
     crate::db_watch::start(connect, pool.clone());
     studio_db::prepare(&pool, mode).await?;
     let sealed =

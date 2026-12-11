@@ -115,7 +115,12 @@ pub async fn seed(state: &AppState, org: Uuid, project: Uuid) -> AppResult<()> {
         });
     }
     if !files.is_empty() {
-        let head = knowledge_files::head(state, project).await?;
+        let head: Option<Uuid> =
+            sqlx::query_scalar("SELECT revision FROM knowledge_file_heads WHERE project_id=$1")
+                .bind(project)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
         terms::apply(
             state,
             &mut tx,
