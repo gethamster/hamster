@@ -8,8 +8,8 @@ type Project = { id: string; name: string; orgId?: string };
 /** The projects one agent connection works in, in the order they were ticked: the first is its default. A connection
  * stays in one organization, so once a project is ticked, other organizations' projects can't be. `home` is a saved
  * connection's default, which can't change. */
-export function ProjectChecks({ projects, value, home, disabled, onChange }: {
-  projects: Project[]; value: string[]; home?: string; disabled?: boolean; onChange: (value: string[]) => void;
+export function ProjectChecks({ projects, value, home, disabled, hideLegend, onChange }: {
+  projects: Project[]; value: string[]; home?: string; disabled?: boolean; hideLegend?: boolean; onChange: (value: string[]) => void;
 }) {
   const ticked = home ? [home, ...value.filter(id => id !== home)] : value;
   const homeOrg = projects.find(project => project.id === ticked[0])?.orgId;
@@ -17,7 +17,7 @@ export function ProjectChecks({ projects, value, home, disabled, onChange }: {
   const several = projects.length > 1;
   const id = useId();
   return <FieldSet className="gap-3">
-    <FieldLegend variant="label">Projects</FieldLegend>
+    <FieldLegend variant="label" className={hideLegend ? "sr-only" : undefined}>Projects</FieldLegend>
     {projects.map(project => {
       const fixed = disabled || project.id === home || (!!homeOrg && !!project.orgId && project.orgId !== homeOrg);
       return <Field key={project.id} orientation="horizontal" data-disabled={fixed}>

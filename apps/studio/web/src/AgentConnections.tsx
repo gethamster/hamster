@@ -250,7 +250,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       const chosen = alsoRow.filter(id => id !== connection.projectId && projects.some(item => item.id === id));
       return <section aria-label="Projects" aria-describedby={formError ? errorId : undefined} className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
         <p className="text-muted-foreground">{PROJECT_SHARING}</p>
-        <ProjectChecks projects={projects} value={chosen} home={connection.projectId} disabled={busy} onChange={setAlsoRow} />
+        <ProjectChecks projects={projects} value={chosen} home={connection.projectId} disabled={busy} hideLegend onChange={setAlsoRow} />
         {formFeedback}
         <SettingsActions>
           <Button size="sm" variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
