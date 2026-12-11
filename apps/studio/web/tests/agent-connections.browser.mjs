@@ -43,10 +43,17 @@ await page.route('**/api/v1/git-connections', route => {
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: true,
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }],
-  projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project', canManageAccess: true }],
+  projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project', canManageAccess: true }, { id: 'project-2', orgId: 'org-1', name: 'Second project', canManageAccess: true }],
 }));
+const projectSaves = [];
+const createdTokens = [];
+await page.route('**/api/v1/agent-connections/agent-1/projects', route => {
+  projectSaves.push(route.request().postDataJSON());
+  return reply(route, { connection: { ...connection, alsoProjects: [{ id: 'project-2', name: 'Second project' }] } });
+});
 await page.route('**/api/v1/agent-connections', route => {
   if (route.request().method() !== 'POST') return reply(route, list.body, list.status);
+  createdTokens.push(route.request().postDataJSON());
   list = { status: 403, body: { error: 'You no longer have access to these agent connections.' } };
   return reply(route, { connection: { ...connection, id: 'agent-2', label: 'Bot', status: 'pending' }, token: 'agent-token-1' });
 });
@@ -107,6 +114,20 @@ try {
   await actions.getByRole('menuitem', { name: 'Replace token', exact: true }).waitFor();
   assert.deepEqual(await actions.getByRole('menuitem').allTextContents(), ['Replace token', 'Revoke']);
   await page.keyboard.press('Escape');
+
+  // Projects lists every project: the connection's default stays ticked and can't be changed; saving sends the rest.
+  await agents.getByRole('button', { name: 'Projects', exact: true }).click();
+  const rowProjects = agents.getByRole('group', { name: 'Projects', exact: true });
+  const sharing = 'The agent can share information between selected projects.';
+  assert.equal(await agents.getByText(sharing, { exact: true }).count(), 1, 'Editing projects says the agent can share information between them.');
+  const home = rowProjects.getByRole('checkbox', { name: 'Example project' });
+  assert.equal(await home.isChecked(), true);
+  assert.equal(await home.isDisabled(), true);
+  assert.match(await rowProjects.locator('label').filter({ hasText: 'Default' }).innerText(), /^Example project/);
+  await rowProjects.getByRole('checkbox', { name: 'Second project' }).check();
+  await agents.getByRole('button', { name: 'Save projects', exact: true }).click();
+  await rowProjects.waitFor({ state: 'detached' });
+  assert.deepEqual(projectSaves, [{ alsoProjectIds: ['project-2'] }]);
 
   // A revoke that succeeds removes the row even when the reload after it fails; one warning says both halves.
   list = { status: 500, body: { error: 'Fixture list reload failure' } };
@@ -215,8 +236,14 @@ try {
   await row.waitFor();
   await agents.getByRole('button', { name: 'Need a bearer token instead?', exact: true }).click();
   await agents.getByLabel('Name', { exact: true }).fill('Bot');
+  const newProjects = agents.getByRole('group', { name: 'Projects', exact: true });
+  assert.equal(await agents.getByRole('button', { name: 'Create token', exact: true }).isEnabled(), false, 'No project is ticked yet.');
+  assert.equal(await agents.getByText(sharing, { exact: true }).count(), 1, 'A token that can cover several projects says so.');
+  await newProjects.getByRole('checkbox', { name: 'Second project' }).check();
+  await newProjects.getByRole('checkbox', { name: 'Example project' }).check();
   await agents.getByRole('button', { name: 'Create token', exact: true }).click();
   await agents.getByRole('alert').filter({ hasText: 'You no longer have access to these agent connections.' }).waitFor();
+  assert.deepEqual([createdTokens[0].projectId, createdTokens[0].alsoProjectIds], ['project-2', ['project-1']], 'The first ticked project is the default.');
   const token = agents.getByRole('group', { name: 'New access token', exact: true });
   assert.equal(await token.isVisible(), true, 'The token stays beside the refusal.');
   assert.equal(await token.getByText(listed.mcpUrl, { exact: true }).isVisible(), true, 'Its address stays with it.');
