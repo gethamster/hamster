@@ -134,8 +134,8 @@ pub(crate) async fn project_name(pool: &PgPool, project_id: Uuid) -> AppResult<O
 /// Returns every non-archived org project whose effective thread-list channel on `install_id` is
 /// `conversation_id` (explicit per-project override to `conversation_id`, or no override row and
 /// inherited `chat_installs.thread_list_channel = conversation_id`).
-pub(crate) async fn mapped_projects_for_channel(
-    pool: &PgPool,
+pub(crate) async fn mapped_projects_for_channel<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     install_id: Uuid,
     org_id: Uuid,
     conversation_id: &str,
@@ -157,7 +157,7 @@ pub(crate) async fn mapped_projects_for_channel(
     .bind(install_id)
     .bind(org_id)
     .bind(conversation_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await?)
 }
 

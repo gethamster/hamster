@@ -400,6 +400,7 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
         "Question answers still require the exact reviewed source versions"
     );
     tx.rollback().await?;
+    Box::pin(exercise_mid_run_drift(state, actor, org, &origin)).await?;
     unsafe {
         match prior {
             Some(value) => std::env::set_var("STUDIO_HARNESS_URL", value),
@@ -407,6 +408,275 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
         }
     };
     serving.abort();
+    Ok(())
+}
+
+async fn exercise_mid_run_drift(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    origin: &str,
+) -> anyhow::Result<()> {
+    // Mid-run version drift on a cited cross-project resource:
+    // - Pending `ask_question` captures cleanly (no Forbidden), records `source_gone` in
+    //   `conversation_question_endings`, retains observed `sourceVersion = 1`, and fails
+    //   `snapshot_valid`.
+    // - `tool-approval` and direct `capture_source_snapshot` still return `Err(AppError::Forbidden)`.
+    let home_proj = Uuid::new_v4();
+    let other_proj = Uuid::new_v4();
+    for (proj, name, slug) in [
+        (home_proj, "Drift Home", "drift-home"),
+        (other_proj, "Drift Other", "drift-other"),
+    ] {
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+            .bind(proj)
+            .bind(org)
+            .bind(name)
+            .bind(slug)
+            .execute(&state.pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)",
+        )
+        .bind(proj)
+        .bind(org)
+        .bind(actor)
+        .execute(&state.pool)
+        .await?;
+    }
+    let drift_conv = Uuid::new_v4();
+    let drift_source = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)",
+    )
+    .bind(drift_conv)
+    .bind(org)
+    .bind(home_proj)
+    .bind(actor)
+    .execute(&state.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)",
+    )
+    .bind(drift_source)
+    .bind(org)
+    .bind(other_proj)
+    .bind(actor)
+    .execute(&state.pool)
+    .await?;
+    let drift_session = "wrun_mid_run_drift_smoke";
+    sqlx::query(
+        "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,harness_session_id,application_id,runtime_url,application_revision,execution_tenant,execution_project) \
+         VALUES($1,$2,$3,$4,'drift-smoke',$5,'system-agent',$6,'smoke-revision','broker-smoke','chief')",
+    )
+    .bind(drift_conv)
+    .bind(org)
+    .bind(home_proj)
+    .bind(actor)
+    .bind(drift_session)
+    .bind(origin)
+    .execute(&state.pool)
+    .await?;
+    let drift_conn = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+         VALUES($1,$2,$3,$4,'slack','drift-slack',$5,now() + interval '1 day')",
+    )
+    .bind(drift_conn)
+    .bind(org)
+    .bind(home_proj)
+    .bind(actor)
+    .bind(format!("hash-{drift_conn}"))
+    .execute(&state.pool)
+    .await?;
+    let drift_install = Uuid::new_v4();
+    let drift_link = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO chat_installs(id,org_id,project_id,provider,workspace_id,app_user_id,token_reference) \
+         VALUES($1,$2,$3,'slack',$4,'UBOT','secret:drift-smoke-token')",
+    )
+    .bind(drift_install)
+    .bind(org)
+    .bind(home_proj)
+    .bind(format!("T_{drift_install}"))
+    .execute(&state.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+         VALUES($1,$2,$3,$4,$5)",
+    )
+    .bind(drift_link)
+    .bind(drift_install)
+    .bind(format!("U_{drift_link}"))
+    .bind(actor)
+    .bind(drift_conn)
+    .execute(&state.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id) \
+         VALUES($1,'D_DRIFT','1700000000.000100',$2,$3,$4)",
+    )
+    .bind(drift_install)
+    .bind(drift_link)
+    .bind(drift_conv)
+    .bind(format!("ev-{drift_conv}"))
+    .execute(&state.pool)
+    .await?;
+
+    let drift_fenced = AppState {
+        authz: std::sync::Arc::new(state.authz.within_project(org, home_proj, drift_conn)),
+        ..state.clone()
+    };
+    let mut drift_ctx = browser_context(&drift_fenced, actor, org, Some(drift_conv)).await?;
+    drift_ctx.conversation_id = Some(drift_conv);
+    sqlx::query(
+        "INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision) \
+         VALUES($1,$2,$3,1,$4,$5)",
+    )
+    .bind(org)
+    .bind(drift_conv)
+    .bind(drift_source)
+    .bind(actor)
+    .bind(drift_ctx.policy_revision)
+    .execute(&state.pool)
+    .await?;
+    // Bump the cross-project cited resource's version mid-run (1 -> 2).
+    sqlx::query("UPDATE resources SET version = 2 WHERE id = $1")
+        .bind(drift_source)
+        .execute(&state.pool)
+        .await?;
+
+    let drift_q_req = json!({
+        "requestId": "drift-q-1",
+        "kind": "question",
+        "prompt": "Continue after drift?",
+        "action": {"kind": "tool-call", "toolName": "ask_question", "callId": "drift-q-1", "input": {}},
+        "allowFreeform": true
+    });
+    let drift_q_event = json!({
+        "type": "input.requested",
+        "meta": {"at": "2026-12-01T00:00:00Z", "id": "drift-q-event-1"},
+        "data": {"requests": [drift_q_req.clone()]}
+    });
+    let drift_conv_ver: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id = $1")
+        .bind(drift_conv)
+        .fetch_one(&state.pool)
+        .await?;
+    let drift_q_proof = json!({
+        "authority": "emitting-step",
+        "scope": {"organizationId": org, "conversationId": drift_conv, "sessionId": drift_session},
+        "eventId": "drift-q-event-1",
+        "inputRequestIds": ["drift-q-1"],
+        "respondentId": actor,
+        "targetId": drift_conv,
+        "targetVersion": drift_conv_ver,
+        "policyRevision": drift_ctx.policy_revision,
+        "audience": drift_ctx.audience
+    });
+    sqlx::query(
+        "INSERT INTO intelligence_events(id,org_id,resource_id,producer,operation_id,direction,kind,payload_hash,payload,state,context) \
+         VALUES($1,$2,$3,'system-agent:committed-runtime','drift-q-event-1','observe','input.requested','fixture','{}','complete',$4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(org)
+    .bind(drift_conv)
+    .bind(&drift_q_proof)
+    .execute(&state.pool)
+    .await?;
+
+    let drift_history = json!({"events": [drift_q_event]});
+    let open_after_drift =
+        channel_requests_from_history(&drift_fenced, actor, drift_conv, &drift_history).await?;
+    assert!(
+        open_after_drift.is_empty(),
+        "drifted ask_question must not be returned as an open answerable request"
+    );
+    let ending_reason: Option<String> = sqlx::query_scalar(
+        "SELECT reason FROM conversation_question_endings WHERE conversation_id = $1 AND input_request_id = 'drift-q-1'",
+    )
+    .bind(drift_conv)
+    .fetch_optional(&state.pool)
+    .await?;
+    assert_eq!(ending_reason.as_deref(), Some("source_gone"));
+    let stored_snap: Value = sqlx::query_scalar(
+        "SELECT source_snapshot FROM intelligence_native_inputs WHERE conversation_id = $1 AND input_request_id = 'drift-q-1'",
+    )
+    .bind(drift_conv)
+    .fetch_one(&state.pool)
+    .await?;
+    assert!(
+        stored_snap
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["sourceId"] == drift_source.to_string() && e["sourceVersion"] == 1),
+        "drifted snapshot must retain observed sourceVersion=1, never stamp unseen version 2"
+    );
+    {
+        let mut tx = state.pool.begin().await?;
+        assert!(
+            !snapshot_valid(&drift_fenced, &mut tx, &drift_ctx, &stored_snap).await?,
+            "snapshot_valid must remain false after version drift"
+        );
+        assert!(
+            matches!(
+                super::super::capture_source_snapshot(
+                    &drift_fenced,
+                    &mut tx,
+                    &drift_ctx,
+                    &json!({}),
+                )
+                .await,
+                Err(AppError::Forbidden)
+            ),
+            "direct capture_source_snapshot must still return Forbidden on version drift"
+        );
+        tx.commit().await?;
+    }
+
+    // tool-approval on drifted resource must STILL return Err(AppError::Forbidden).
+    let drift_approval_req = json!({
+        "requestId": "drift-approval-1",
+        "kind": "tool-approval",
+        "prompt": "Approve drifted tool?",
+        "action": {"kind": "tool-call", "toolName": "external_write", "callId": "drift-approval-1", "input": {}},
+        "allowFreeform": false
+    });
+    let drift_approval_event = json!({
+        "type": "input.requested",
+        "meta": {"at": "2026-12-01T00:00:01Z", "id": "drift-approval-event-1"},
+        "data": {"requests": [drift_approval_req.clone()]}
+    });
+    let drift_approval_proof = json!({
+        "authority": "emitting-step",
+        "scope": {"organizationId": org, "conversationId": drift_conv, "sessionId": drift_session},
+        "eventId": "drift-approval-event-1",
+        "inputRequestIds": ["drift-approval-1"],
+        "respondentId": actor,
+        "targetId": drift_conv,
+        "targetVersion": drift_conv_ver,
+        "policyRevision": drift_ctx.policy_revision,
+        "audience": drift_ctx.audience
+    });
+    sqlx::query(
+        "INSERT INTO intelligence_events(id,org_id,resource_id,producer,operation_id,direction,kind,payload_hash,payload,state,context) \
+         VALUES($1,$2,$3,'system-agent:committed-runtime','drift-approval-event-1','observe','input.requested','fixture','{}','complete',$4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(org)
+    .bind(drift_conv)
+    .bind(&drift_approval_proof)
+    .execute(&state.pool)
+    .await?;
+    let drift_approval_history = json!({"events": [drift_approval_event]});
+    assert!(
+        matches!(
+            channel_requests_from_history(&drift_fenced, actor, drift_conv, &drift_approval_history)
+                .await,
+            Err(AppError::Forbidden)
+        ),
+        "tool-approval must still return Forbidden on version drift"
+    );
     Ok(())
 }
 

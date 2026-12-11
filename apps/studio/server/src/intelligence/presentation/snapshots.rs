@@ -2,12 +2,92 @@
 use crate::{
     AppState,
     error::{AppError, AppResult},
-    intelligence::{ExecutionContext, knowledge},
+    intelligence::{
+        ExecutionContext, knowledge,
+        projects::{AllowedProjects, permitted_by_all_active_members},
+    },
 };
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
+
+/// Outcome of capturing a source snapshot against already-observed conversation versions.
+pub(in crate::intelligence) enum CapturedSnapshot {
+    /// Every cited resource still matches its observed version (or was not yet observed).
+    Current(Value),
+    /// At least one already-observed resource's version advanced mid-run; the snapshot retains
+    /// the observed versions (never stamping unseen newer versions).
+    Drifted(Value),
+}
+
+/// Lazy cross-project source validator that stays strictly on the caller's open connection so
+/// callers holding `FOR SHARE` / `FOR UPDATE` locks never acquire a second pool connection.
+pub(super) struct SourceScope {
+    allowed: Option<AllowedProjects>,
+    states: BTreeMap<Uuid, (AppState, ExecutionContext)>,
+}
+
+impl SourceScope {
+    pub(super) fn new() -> Self {
+        Self {
+            allowed: None,
+            states: BTreeMap::new(),
+        }
+    }
+
+    pub(super) async fn valid_source(
+        &mut self,
+        state: &AppState,
+        conn: &mut PgConnection,
+        ctx: &ExecutionContext,
+        id: Uuid,
+    ) -> AppResult<bool> {
+        if knowledge::valid_source(state, conn, ctx, id).await? {
+            return Ok(true);
+        }
+        if state.authz.external_grant_id().is_none() {
+            return Ok(false);
+        }
+        let project: Option<Uuid> =
+            sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1 AND org_id=$2")
+                .bind(id)
+                .bind(ctx.organization_id)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+        let Some(proj) = project else {
+            return Ok(false);
+        };
+        if Some(proj) == ctx.project_id {
+            return Ok(false);
+        }
+        if self.allowed.is_none() {
+            self.allowed = Some(AllowedProjects::load_in_conn(conn, state, ctx).await?);
+        }
+        let allowed = self.allowed.as_ref().expect("allowed projects loaded");
+        if !allowed.contains(proj) {
+            return Ok(false);
+        }
+        if allowed.fallback() && Some(proj) != allowed.home() {
+            let permitted =
+                permitted_by_all_active_members(&mut *conn, ctx.organization_id, &[id], "read")
+                    .await?;
+            if !permitted.contains(&id) {
+                return Ok(false);
+            }
+        }
+        let (proj_state, proj_ctx) = match self.states.entry(proj) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => entry.insert((
+                allowed.state_for(state, proj)?,
+                allowed.context_for(ctx, proj)?,
+            )),
+        };
+        knowledge::valid_source(proj_state, conn, proj_ctx, id).await
+    }
+}
+
 pub(crate) async fn snapshot_valid(
     state: &AppState,
     conn: &mut PgConnection,
@@ -17,6 +97,7 @@ pub(crate) async fn snapshot_valid(
     let Some(entries) = snapshot.as_array().filter(|entries| entries.len() <= 250) else {
         return Ok(false);
     };
+    let mut scope = SourceScope::new();
     for entry in entries {
         let Some(id) = entry["sourceId"]
             .as_str()
@@ -27,7 +108,7 @@ pub(crate) async fn snapshot_valid(
         let Some(version) = entry["sourceVersion"].as_i64() else {
             return Ok(false);
         };
-        if !knowledge::valid_source(state, conn, context, id).await? {
+        if !scope.valid_source(state, conn, context, id).await? {
             return Ok(false);
         }
         let current: Option<i64> =
@@ -52,24 +133,27 @@ pub(crate) async fn snapshot_readable(
     let Some(entries) = snapshot.as_array().filter(|entries| entries.len() <= 250) else {
         return Ok(false);
     };
+    let mut scope = SourceScope::new();
     for entry in entries {
         let Some(id) = entry["sourceId"].as_str().and_then(|id| id.parse().ok()) else {
             return Ok(false);
         };
-        if !knowledge::valid_source(state, tx, context, id).await? {
+        if !scope.valid_source(state, tx, context, id).await? {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
-/// Freeze source identities from the invocation and its already-observed conversation ceiling.
-pub(crate) async fn capture_source_snapshot(
+/// Freeze source identities from the invocation and its already-observed conversation ceiling,
+/// distinguishing mid-run version drift from authorization failure while never stamping an
+/// unseen newer version.
+pub(super) async fn capture_source_snapshot_checked(
     state: &AppState,
     conn: &mut PgConnection,
     context: &ExecutionContext,
     arguments: &Value,
-) -> AppResult<Value> {
+) -> AppResult<CapturedSnapshot> {
     let mut ids = BTreeSet::new();
     source_ids(arguments, &mut ids);
     let mut expected = BTreeMap::new();
@@ -86,6 +170,8 @@ pub(crate) async fn capture_source_snapshot(
             "Narrow the continuation source context.".into(),
         ));
     }
+    let mut scope = SourceScope::new();
+    let mut drifted = false;
     let mut result = vec![];
     for id in ids {
         let source = sqlx::query("SELECT version,org_id FROM resources WHERE id=$1 FOR SHARE")
@@ -94,16 +180,39 @@ pub(crate) async fn capture_source_snapshot(
             .await?;
         let Some(source) = source else { continue };
         if source.get::<Uuid, _>("org_id") != context.organization_id
-            || expected
-                .get(&id)
-                .is_some_and(|version| *version != source.get::<i64, _>("version"))
-            || !knowledge::valid_source(state, conn, context, id).await?
+            || !scope.valid_source(state, conn, context, id).await?
         {
             return Err(AppError::Forbidden);
         }
-        result.push(json!({"sourceId":id,"sourceVersion":source.get::<i64,_>("version")}));
+        let current_version: i64 = source.get("version");
+        let recorded_version = match expected.get(&id) {
+            Some(&observed) if observed != current_version => {
+                drifted = true;
+                observed
+            }
+            _ => current_version,
+        };
+        result.push(json!({"sourceId":id,"sourceVersion":recorded_version}));
     }
-    Ok(json!(result))
+    let snapshot = json!(result);
+    Ok(if drifted {
+        CapturedSnapshot::Drifted(snapshot)
+    } else {
+        CapturedSnapshot::Current(snapshot)
+    })
+}
+
+/// Freeze source identities from the invocation and its already-observed conversation ceiling.
+pub(crate) async fn capture_source_snapshot(
+    state: &AppState,
+    conn: &mut PgConnection,
+    context: &ExecutionContext,
+    arguments: &Value,
+) -> AppResult<Value> {
+    match capture_source_snapshot_checked(state, conn, context, arguments).await? {
+        CapturedSnapshot::Current(snapshot) => Ok(snapshot),
+        CapturedSnapshot::Drifted(_) => Err(AppError::Forbidden),
+    }
 }
 
 fn source_ids(value: &Value, ids: &mut BTreeSet<Uuid>) {
