@@ -1043,7 +1043,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         ),
         "{merged}"
     );
-    // Rejecting needs Write Git, and deletes the thread's branch at that head.
+    // Rejecting needs Write Git, and keeps the thread's branch in Our Git at that head.
     let head = advance("third change")?;
     let refused = path(&reader, "update", step(&live, "rejection", "path-4", &head)).await?;
     assert_eq!(code(&refused), "forbidden", "{refused}");
@@ -1053,9 +1053,10 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         (&json!("rejected"), &json!(head)),
         "{rejected}"
     );
-    assert!(
-        git(&bare, &["rev-parse", "--verify", "--quiet", &branch]).is_err(),
-        "the rejected branch is gone"
+    assert_eq!(
+        git(&bare, &["rev-parse", &branch])?,
+        head,
+        "the rejected branch stays in Our Git"
     );
     assert_eq!(audited("changes.reject").await?, 1);
     let reject_trail = trail("changes.reject", true).await?;
