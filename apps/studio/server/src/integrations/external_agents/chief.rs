@@ -799,7 +799,7 @@ pub(crate) async fn observed_threads(
 /// or a safe link fallback. Carries only non-secret state fields (never OAuth URLs, tokens, or
 /// widget-only `_meta` keys).
 fn inline_card(turn: &[Value]) -> Option<Value> {
-    let mut latest: Option<Value> = None;
+    let mut latest: Option<(crate::cards::CardKind, Value)> = None;
     for result in turn
         .iter()
         .filter(|e| e["type"] == "action.result")
@@ -818,7 +818,16 @@ fn inline_card(turn: &[Value]) -> Option<Value> {
             | "source_repositories_new" => Some("github"),
             _ => None,
         });
-        let Some(parsed_kind) = raw_kind.and_then(crate::cards::CardKind::parse) else {
+        let parsed_kind = raw_kind.and_then(crate::cards::CardKind::parse);
+        // A `threads` list card is a transient read-list lookup: if any subsequent non-housekeeping
+        // tool call runs after it in the same turn (including another empty `threads` lookup), that
+        // earlier thread list was an intermediate research step and must not trail the reply.
+        if latest.as_ref().is_some_and(|(kind, _)| *kind == crate::cards::CardKind::Threads)
+            && !matches!(tool_name, "clock" | "load_skill")
+        {
+            latest = None;
+        }
+        let Some(parsed_kind) = parsed_kind else {
             continue;
         };
         if parsed_kind == crate::cards::CardKind::Source {
@@ -863,14 +872,14 @@ fn inline_card(turn: &[Value]) -> Option<Value> {
             if declared["newRepository"].is_object() {
                 card.insert("newRepository".into(), json!(true));
             }
-            latest = Some(Value::Object(card));
+            latest = Some((parsed_kind, Value::Object(card)));
         } else if let Some(projected) =
             crate::cards::chief::sanitize_projected_card(parsed_kind, declared)
         {
-            latest = Some(projected);
+            latest = Some((parsed_kind, projected));
         }
     }
-    latest
+    latest.map(|(_, card)| card)
 }
 
 /// Documents a turn published, from the results of its `knowledge_files` calls that published.
@@ -2022,6 +2031,83 @@ mod tests {
         assert!(inline_card(&[empty_threads_legacy_card]).is_none());
         assert!(inline_card(&[empty_guidance_legacy_card]).is_none());
         assert!(inline_card(&[empty_decisions_legacy_card]).is_none());
+    }
+
+    #[test]
+    fn inline_card_drops_intermediate_threads_list_card_when_later_tool_runs() {
+        let threads_lookup = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "list_threads",
+                    "output": {
+                        "threads": [{"id": "t1", "title": "Unrelated thread"}],
+                        "card": {
+                            "kind": "threads",
+                            "title": "Threads",
+                            "status": {"label": "3 threads", "tone": "neutral"},
+                            "summary": "3 thread(s) in this project.",
+                            "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+                            "data": {"items": [{"id": "t1", "title": "Unrelated thread"}], "total": 3, "truncated": false}
+                        }
+                    }
+                }
+            }
+        });
+        let later_project_read = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "projects_read",
+                    "output": {"ok": true}
+                }
+            }
+        });
+        let housekeeping_clock = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "clock",
+                    "output": {"now": "2026-12-12T00:00:00Z"}
+                }
+            }
+        });
+
+        // Standalone threads lookup (or followed only by housekeeping) still projects the card.
+        let kept = inline_card(&[threads_lookup.clone(), housekeeping_clock])
+            .expect("terminal threads lookup keeps its card");
+        assert_eq!(kept["kind"], "threads");
+
+        // Intermediate threads lookup followed by another real tool call must not leak onto the reply.
+        assert!(
+            inline_card(&[threads_lookup.clone(), later_project_read]).is_none(),
+            "intermediate list_threads card must be cleared by subsequent tool calls"
+        );
+
+        // An empty subsequent threads lookup (e.g. second project with 0 threads) also clears the earlier one.
+        let empty_threads_lookup = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "list_threads",
+                    "output": {
+                        "threads": [],
+                        "card": {
+                            "kind": "threads",
+                            "title": "Threads",
+                            "status": {"label": "0 threads", "tone": "neutral"},
+                            "summary": "No threads found.",
+                            "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+                            "data": {"items": [], "total": 0, "truncated": false}
+                        }
+                    }
+                }
+            }
+        });
+        assert!(
+            inline_card(&[threads_lookup, empty_threads_lookup]).is_none(),
+            "subsequent empty list_threads lookup must clear earlier Threads card"
+        );
     }
 
     /// A `knowledge_files` publication receipt changing the given documents.

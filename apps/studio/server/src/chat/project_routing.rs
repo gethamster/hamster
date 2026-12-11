@@ -832,9 +832,105 @@ pub(crate) fn format_project_cue(
     }
 }
 
+/// Computed Slack reply footer cue alongside whether the turn spanned multiple projects.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct ProjectCue {
+    pub(crate) label: Option<String>,
+    pub(crate) multi_project: bool,
+}
+
+/// Studio resource and project UUIDs referenced by a Chief reply.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct ReplyLinkIds {
+    pub(crate) resources: Vec<Uuid>,
+    pub(crate) projects: Vec<Uuid>,
+}
+
+fn push_unique_uuid(target: &mut Vec<Uuid>, id: Uuid) {
+    if !target.contains(&id) {
+        target.push(id);
+    }
+}
+
+fn extract_uuids_after_marker(text: &str, marker: &str, out: &mut Vec<Uuid>) {
+    for (at, _) in text.match_indices(marker) {
+        let rest = &text[at + marker.len()..];
+        if let Some(id) = rest.get(..36).and_then(|s| Uuid::parse_str(s).ok()) {
+            push_unique_uuid(out, id);
+        }
+    }
+}
+
+/// Extracts Studio thread, knowledge document, and project UUIDs referenced by `result`
+/// (`startedThreads` and Studio URLs in `result["result"]["text"]`).
+pub(crate) fn extract_reply_link_ids(result: &Value, origin: &str) -> ReplyLinkIds {
+    let mut ids = ReplyLinkIds::default();
+    for id in result["startedThreads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|thread| thread["threadId"].as_str()?.parse().ok())
+    {
+        push_unique_uuid(&mut ids.resources, id);
+    }
+    let base = origin.trim().trim_end_matches('/');
+    let Some(text) = result["result"]["text"].as_str() else {
+        return ids;
+    };
+    if base.is_empty() {
+        return ids;
+    }
+    for suffix in ["/threads/", "/#thread=", "/knowledge/", "/#knowledge&doc="] {
+        let marker = format!("{base}{suffix}");
+        extract_uuids_after_marker(text, &marker, &mut ids.resources);
+    }
+    for suffix in ["/projects/", "/#settings/projects/"] {
+        let marker = format!("{base}{suffix}");
+        extract_uuids_after_marker(text, &marker, &mut ids.projects);
+    }
+    ids
+}
+
+fn contains_whole_word_case_insensitive(haystack_lower: &str, needle_lower: &str) -> bool {
+    if needle_lower.len() < 2 {
+        return false;
+    }
+    for (at, _) in haystack_lower.match_indices(needle_lower) {
+        let before_ok = haystack_lower[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = haystack_lower[at + needle_lower.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns the subset of `candidates` whose names appear as whole words (case-insensitive) in
+/// `text`. Callers must pass only projects already cited in the conversation so ordinary English
+/// words cannot trigger false positives against unrelated organization projects.
+pub(crate) fn mentioned_projects(text: &str, candidates: &[(Uuid, String)]) -> Vec<(Uuid, String)> {
+    let lower = text.to_lowercase();
+    candidates
+        .iter()
+        .filter(|(_, name)| {
+            let trimmed = name.trim();
+            !trimmed.is_empty()
+                && contains_whole_word_case_insensitive(&lower, &trimmed.to_lowercase())
+        })
+        .cloned()
+        .collect()
+}
+
 /// Computes the Slack reply footer cue for a completed turn in a multi-project organization:
 /// distinct projects from `intelligence_context_sources` observed at or after `turn_started_at`.
 /// Returns `Ok(None)` for single-project organizations.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn cited_project_cue(
     pool: &PgPool,
     org_id: Uuid,
@@ -863,6 +959,127 @@ pub(crate) async fn cited_project_cue(
         None
     };
     Ok(format_project_cue(home_project_id, &cited, home_name.as_deref()))
+}
+
+/// Computes the Slack reply footer cue for a completed Chief reply in a multi-project organization,
+/// enforcing zero existence leakage (`readable_rows` for `actor_id`):
+/// 1. Unions current-turn `intelligence_context_sources` (`observed_at >= turn_started_at`) with
+///    projects of any Studio threads, knowledge docs, or projects linked in `result`.
+/// 2. When both are empty (e.g. a zero-tool-call follow-up summarizing an earlier turn), checks
+///    earlier `intelligence_context_sources` on the same `conversation_id`: if that conversation
+///    spanned multiple readable projects, labels the subset mentioned in the reply (or the full
+///    earlier-cited set) instead of falsely falling back to `Project: <home>`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn cited_project_cue_for_reply(
+    state: &AppState,
+    actor_id: Uuid,
+    org_id: Uuid,
+    conversation_id: Uuid,
+    home_project_id: Uuid,
+    turn_started_at: DateTime<Utc>,
+    result: &Value,
+    origin: &str,
+) -> AppResult<ProjectCue> {
+    if !multi_project_org(&state.pool, org_id).await? {
+        return Ok(ProjectCue::default());
+    }
+    let readable = readable_rows(state, actor_id, org_id, None).await?;
+    let readable_map: HashMap<Uuid, String> = readable
+        .into_iter()
+        .map(|c| (c.id, c.name))
+        .collect();
+
+    let mut cited: Vec<(Uuid, String)> = Vec::new();
+    let push_readable = |id: Uuid, out: &mut Vec<(Uuid, String)>| {
+        if let Some(name) = readable_map.get(&id)
+            && !out.iter().any(|(seen, _)| *seen == id)
+        {
+            out.push((id, name.clone()));
+        }
+    };
+
+    let current_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT r.project_id \
+         FROM intelligence_context_sources s \
+         JOIN resources r ON r.id = s.source_id \
+         WHERE s.org_id = $1 \
+           AND r.org_id = $1 \
+           AND r.project_id IS NOT NULL \
+           AND s.conversation_id = $2 \
+           AND s.observed_at >= $3",
+    )
+    .bind(org_id)
+    .bind(conversation_id)
+    .bind(turn_started_at)
+    .fetch_all(&state.pool)
+    .await?;
+    for id in current_ids {
+        push_readable(id, &mut cited);
+    }
+
+    let link_ids = extract_reply_link_ids(result, origin);
+    for id in link_ids.projects {
+        push_readable(id, &mut cited);
+    }
+    if !link_ids.resources.is_empty() {
+        let linked_project_ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT r.project_id \
+             FROM resources r \
+             WHERE r.org_id = $1 \
+               AND r.project_id IS NOT NULL \
+               AND r.id = ANY($2)",
+        )
+        .bind(org_id)
+        .bind(&link_ids.resources)
+        .fetch_all(&state.pool)
+        .await?;
+        for id in linked_project_ids {
+            push_readable(id, &mut cited);
+        }
+    }
+
+    if cited.is_empty() {
+        let earlier_ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT r.project_id \
+             FROM intelligence_context_sources s \
+             JOIN resources r ON r.id = s.source_id \
+             WHERE s.org_id = $1 \
+               AND r.org_id = $1 \
+               AND r.project_id IS NOT NULL \
+               AND s.conversation_id = $2",
+        )
+        .bind(org_id)
+        .bind(conversation_id)
+        .fetch_all(&state.pool)
+        .await?;
+        let mut earlier: Vec<(Uuid, String)> = Vec::new();
+        for id in earlier_ids {
+            push_readable(id, &mut earlier);
+        }
+        if earlier.len() >= 2 {
+            let reply_text = result["result"]["text"].as_str().unwrap_or_default();
+            let mentioned = mentioned_projects(reply_text, &earlier);
+            cited = if mentioned.is_empty() {
+                earlier
+            } else {
+                mentioned
+            };
+        } else if earlier.len() == 1 {
+            cited = earlier;
+        }
+    }
+
+    let home_name = if cited.is_empty() {
+        readable_map.get(&home_project_id).cloned()
+    } else {
+        None
+    };
+    let multi_project = cited.len() > 1;
+    let label = format_project_cue(home_project_id, &cited, home_name.as_deref());
+    Ok(ProjectCue {
+        label,
+        multi_project,
+    })
 }
 
 /// Resolves the target project for an ambient channel burst:
@@ -1652,8 +1869,124 @@ mod tests {
                 Some("Projects: System, Platform".into())
             );
 
+            // 8. cited_project_cue_for_reply on a zero-tool-call follow-up summarizing both Platform
+            //    and System (observed_at < followup_start) must NOT fall back to "Project: System".
+            let followup_start = turn_start + chrono::Duration::seconds(30);
+            let table_reply = json!({
+                "result": {
+                    "text": "| Project | Item |\n|---|---|\n| Platform | API cleanup |\n| System | Slack DM polish |"
+                }
+            });
+            let followup_cue = cited_project_cue_for_reply(
+                &state,
+                member,
+                org,
+                conv_id,
+                system,
+                followup_start,
+                &table_reply,
+                "https://foundry.tryhamster.dev",
+            )
+            .await?;
+            assert_eq!(
+                followup_cue,
+                ProjectCue {
+                    label: Some("Projects: System, Platform".into()),
+                    multi_project: true,
+                }
+            );
+
+            // Follow-up linking resources in both Platform and System resolves both projects
+            // directly from the reply links even with zero new tool calls.
+            let linked_reply = json!({
+                "result": {
+                    "text": format!(
+                        "Top 2: https://foundry.tryhamster.dev/threads/{plat_res} and https://foundry.tryhamster.dev/threads/{sys_res}"
+                    )
+                }
+            });
+            let linked_cue = cited_project_cue_for_reply(
+                &state,
+                member,
+                org,
+                conv_id,
+                system,
+                followup_start,
+                &linked_reply,
+                "https://foundry.tryhamster.dev",
+            )
+            .await?;
+            assert_eq!(
+                linked_cue,
+                ProjectCue {
+                    label: Some("Projects: System, Platform".into()),
+                    multi_project: true,
+                }
+            );
+
+            // Zero existence leakage: an unreadable Secret resource linked in the reply is ignored.
+            let secret_linked = json!({
+                "result": {
+                    "text": format!(
+                        "See https://foundry.tryhamster.dev/threads/{old_res} and https://foundry.tryhamster.dev/threads/{plat_res}"
+                    )
+                }
+            });
+            let secret_cue = cited_project_cue_for_reply(
+                &state,
+                member,
+                org,
+                conv_id,
+                system,
+                followup_start,
+                &secret_linked,
+                "https://foundry.tryhamster.dev",
+            )
+            .await?;
+            assert_eq!(
+                secret_cue,
+                ProjectCue {
+                    label: Some("Project: Platform".into()),
+                    multi_project: false,
+                }
+            );
+
             Ok(())
         })
         .await
+    }
+
+    #[test]
+    fn reply_link_extraction_and_project_mentions_are_precise() {
+        let (t1, doc1, proj1, other) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let res = json!({
+            "startedThreads": [{"threadId": t1.to_string()}],
+            "result": {
+                "text": format!(
+                    "Check https://s.example/threads/{t1}, https://s.example/knowledge/{doc1}, \
+                     https://s.example/#settings/projects/{proj1}, and https://other.example/threads/{other}."
+                )
+            }
+        });
+        let ids = extract_reply_link_ids(&res, "https://s.example/");
+        assert_eq!(ids.resources, vec![t1, doc1]);
+        assert_eq!(ids.projects, vec![proj1]);
+
+        let (sys_id, plat_id) = (Uuid::new_v4(), Uuid::new_v4());
+        let candidates = vec![
+            (sys_id, "System".to_owned()),
+            (plat_id, "Platform".to_owned()),
+        ];
+        // Whole-word match only: "ecosystem" does not match "System".
+        assert!(mentioned_projects("Our ecosystem works great.", &candidates).is_empty());
+        assert_eq!(
+            mentioned_projects("| Platform | A |\n| System | B |", &candidates),
+            candidates
+        );
     }
 }
