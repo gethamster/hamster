@@ -245,6 +245,7 @@ async fn backfill() -> anyhow::Result<()> {
 
 async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env()?);
+    let db_pool = crate::db_watch::PoolConfig::from_env()?;
     studio_core::column_seal::require_secret(config.harness_service_secret.as_deref())?;
     // The proxy also carries Studio's own token checks to the identity service, so it
     // starts before anything that makes them.
@@ -256,21 +257,33 @@ async fn serve() -> anyhow::Result<()> {
         Ok(value) => value.parse()?,
         Err(_) => MigrateMode::default(),
     };
-    let connect = crate::db_watch::connect_options(&config.database_url)?;
-    let pool = crate::db_watch::pool_options(crate::db_watch::MAX_CONNECTIONS)
+    let connect = crate::db_watch::connect_options_with(&config.database_url, &db_pool)?;
+    let pool = crate::db_watch::pool_options_with(db_pool.max_connections, &db_pool)
         .connect_with(connect.clone())
         .await?;
     studio_core::db_pool::register(&pool);
     // Model admission keeps its own few connections, so a full shared pool never fails an
     // agent's model call. Opened on first use.
     crate::model_access::admission_pool::register(
-        crate::db_watch::pool_options(crate::model_access::admission_pool::CONNECTIONS)
+        crate::db_watch::pool_options_with(db_pool.admission_max_connections, &db_pool)
             .connect_lazy_with(connect.clone()),
     );
     // Background dreaming and vocabulary loops run on their own small pool so sweeps and
     // scans cannot take connections from live HTTP or Chief callback traffic, while keeping
     // total per-pod connections under the tiny native install ceiling (12 + 4 + 2 + 1 = 19 < 20).
-    let background_pool = crate::db_watch::pool_options(2).connect_lazy_with(connect.clone());
+    let background_pool =
+        crate::db_watch::pool_options_with(db_pool.background_max_connections, &db_pool)
+            .connect_lazy_with(connect.clone());
+    tracing::info!(
+        target: LOG_TARGET,
+        max_connections = db_pool.max_connections,
+        admission_max_connections = db_pool.admission_max_connections,
+        background_max_connections = db_pool.background_max_connections,
+        statement_cache_capacity = db_pool.statement_cache_capacity,
+        idle_timeout_secs = db_pool.idle_timeout.as_secs(),
+        max_lifetime_secs = db_pool.max_lifetime.as_secs(),
+        "Configured Studio database pools"
+    );
     crate::db_watch::start(connect, pool.clone());
     studio_db::prepare(&pool, mode).await?;
     let sealed =
