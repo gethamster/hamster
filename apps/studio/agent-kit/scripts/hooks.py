@@ -922,6 +922,21 @@ def record_signin(url, home, now):
 # ------------------------------------------------------------- repositories
 
 
+def register_client(url, client, home):
+    """Record that `client` uses the instance at `url`, as `install --client --url` does, so
+    a fast-register (`repos` or `signed-in` with `--client`) and an install agree: Capy, whose
+    MCP servers live in its own settings, counts an instance as connected only from this."""
+    url = normal_url(url)
+    if client not in HOOK_CLIENTS or not url.startswith(("https://", "http://")):
+        return
+    path = instances_path(home)
+    cache = _load_json(path)
+    entry = dict(cache.get(url) or {})
+    entry.setdefault("name", instance_name(url))
+    entry["clients"] = sorted({*(entry.get("clients") or []), client})
+    _write_json(path, {**cache, url: entry})
+
+
 def save_repositories(url, source, home, now, add=False):
     """Save a `read source` result (or its `repositories` list) for `url`."""
     url = normal_url(url)
@@ -2186,7 +2201,7 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
                                           "repos", "install", "uninstall", "doctor", "check"])
     # Not argparse choices: install, check and doctor answer an unknown client with the
     # supported list, and a hook with an unknown client stays quiet.
-    parser.add_argument("--client", default="claude",
+    parser.add_argument("--client", default=None,
                         help="claude-code (or claude), codex, cursor, antigravity or capy")
     parser.add_argument("--url", help="the instance's MCP address, for install, signed-in, "
                                       "repos, check and doctor")
@@ -2195,19 +2210,26 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
     parser.add_argument("--project-hook", action="store_true",
                         help="the repository ships these hooks: it is switched on")
     args = parser.parse_args(argv)
-    args.client = str(args.client or "").strip().lower()
+    named = args.client is not None
+    args.client = str(args.client or "claude").strip().lower()
     if args.client in ("claude-code", "claude_code", "claudecode"):
         args.client = "claude"
     home = Path(home or Path.home())
     now = now or dt.datetime.now(dt.timezone.utc)
     if args.event == "signed-in":
-        return record_signin(args.url or "", home, now)
+        recorded = record_signin(args.url or "", home, now)
+        if named:
+            register_client(args.url or "", args.client, home)
+        return recorded
     if args.event == "repos":
         try:
             source = json.loads((stdin or sys.stdin).read())
         except ValueError:
             raise SystemExit("Pass the read source result as JSON on stdin.")
-        return save_repositories(args.url or "", source, home, now, args.add)
+        saved = save_repositories(args.url or "", source, home, now, args.add)
+        if named:
+            register_client(args.url or "", args.client, home)
+        return saved
     if args.event == "check":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import kit  # noqa: PLC0415 - only these commands need it

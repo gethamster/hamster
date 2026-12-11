@@ -144,8 +144,8 @@ def _register(url, home, version, client):
     entry = dict(cache.get(url) or {})
     entry.setdefault("name", hooks.instance_name(url))
     entry["kit"] = {**(entry.get("kit") or {}), "installed": version}
-    entry["clients"] = sorted({*(entry.get("clients") or []), client})
     hooks._write_json(path, {**cache, url: entry})
+    hooks.register_client(url, client, home)
     installed_path = hooks.kit_home(home) / "installed.json"
     hooks._write_json(installed_path, {**hooks._load_json(installed_path), client: version})
     return url

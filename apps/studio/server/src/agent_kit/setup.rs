@@ -340,7 +340,7 @@ pub fn result(kit: &Kit, inputs: &Inputs<'_>) -> Value {
             let next = if chat.is_some() {
                 String::new()
             } else {
-                format!("Save the list on this machine: read source, and pass that result as JSON on stdin to `{hooks} repos --url {mcp_url}`.")
+                format!("Save the list on this machine: read source, and pass that result as JSON on stdin to `{hooks} repos --client {client_arg} --url {mcp_url}`.")
             };
             row("repos", State::Pass, format!("The project's repositories: {}.", names.join(", ")), next)
         }
@@ -366,19 +366,26 @@ pub fn result(kit: &Kit, inputs: &Inputs<'_>) -> Value {
     } else {
         checkout(&inputs.remotes, repositories, mcp_url)
     };
+    // Failures first, then pieces of the setup itself, then the checkout, and the Git
+    // sign-in last: it is always unknown on an Our Git project (the first clone checks it),
+    // so it must not hide a dormant checkout or a missing remote.
+    let unknown = |git: bool| {
+        rows.iter()
+            .find(|r| {
+                r.state == State::Unknown && !r.next.is_empty() && (r.layer.id == "git") == git
+            })
+            .map(|r| r.next.clone())
+    };
+    let checkout_next = (here["hooks"] == "dormant" || here["hooks"] == "unknown")
+        .then(|| here["summary"].as_str().unwrap_or_default().to_owned());
     let next_action = rows
         .iter()
         .find(|r| r.state == State::Fail && r.layer.required)
         .or_else(|| rows.iter().find(|r| r.state == State::Fail))
-        .or_else(|| {
-            rows.iter()
-                .find(|r| r.state == State::Unknown && !r.next.is_empty())
-        })
         .map(|r| r.next.clone())
-        .or_else(|| {
-            (here["hooks"] == "dormant" || here["hooks"] == "unknown")
-                .then(|| here["summary"].as_str().unwrap_or_default().to_owned())
-        })
+        .or_else(|| unknown(false))
+        .or(checkout_next)
+        .or_else(|| unknown(true))
         .unwrap_or_else(|| "Nothing: every piece is set up.".to_owned());
     // A participant: the kit, skill and hooks are in place and the checkout is a project
     // repository. The Git sign-in is checked by the first clone or push, not here.
@@ -543,6 +550,48 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains(agent_connect::CAPY_PLUGIN_REPOSITORY)
+        );
+    }
+
+    #[test]
+    fn a_dormant_or_unnamed_checkout_comes_before_the_git_sign_in() {
+        let kit = kit();
+        let dormant = result(
+            &kit,
+            &inputs(
+                "claude-code",
+                Some(&kit.version),
+                &["git@github.com:someone/else.git"],
+            ),
+        );
+        assert_eq!(dormant["steps"][6]["state"], "unknown");
+        assert_eq!(
+            dormant["nextAction"], dormant["checkout"]["summary"],
+            "{dormant}"
+        );
+        assert!(dormant["nextAction"].as_str().unwrap().contains("dormant"));
+        let unnamed = result(&kit, &inputs("claude-code", Some(&kit.version), &[]));
+        assert!(
+            unnamed["nextAction"]
+                .as_str()
+                .unwrap()
+                .contains("read setup?remote="),
+            "{unnamed}"
+        );
+        // Only once the checkout is active does the Git sign-in come up.
+        let active = result(
+            &kit,
+            &inputs(
+                "claude-code",
+                Some(&kit.version),
+                &["https://theburn.tryhamster.dev/git/burn/app"],
+            ),
+        );
+        assert!(
+            active["nextAction"]
+                .as_str()
+                .unwrap()
+                .starts_with("Run `git ls-remote")
         );
     }
 

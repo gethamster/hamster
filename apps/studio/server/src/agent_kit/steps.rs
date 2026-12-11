@@ -244,8 +244,8 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
                 "Points {HOME}/current at this version, installs the skill and the session hooks for {label}, and points Git's credential helper for {origin}/git at the kit. The result is JSON; it must have no failed step, and its git.ok must be true."
             )),
             step("Connect this instance", None, &mcp),
-            step("Save the repository list", Some(&format!("{hooks} repos --url {mcp_url}")), &format!(
-                "Call read source, and pass that result as JSON on stdin to this command. Then run `{hooks} signed-in --url {mcp_url}`. The hooks speak only in these repositories. It keeps each Our Git repository's cloneUrl, where the person clones and pushes it."
+            step("Save the repository list", Some(&format!("{hooks} repos --client {flag} --url {mcp_url}")), &format!(
+                "Call read source, and pass that result as JSON on stdin to this command. Then run `{hooks} signed-in --client {flag} --url {mcp_url}`. The hooks speak only in these repositories. It keeps each Our Git repository's cloneUrl, where the person clones and pushes it."
             )),
             step("Sign Git in", None, &format!(
                 "When read source gives a repository a cloneUrl (the project keeps its code in Our Git), tell the person a browser tab opens once to approve Git access, then run `git ls-remote <cloneUrl>` for one of them. The person approves on {origin}; the kit keeps the 30-day Git token in the system keychain. Never ask for a token in the chat and never put one in an address. Skip this step when no repository has a cloneUrl."

@@ -1547,6 +1547,27 @@ class KitTest(Base):
         self.assertNotIn("scripts/hooks_test.py", one)
         self.assertNotIn("scripts/build_kit.py", one)
 
+    def test_fast_register_with_client_matches_install_for_a_second_instance(self):
+        _, kit_dir = self.build()
+        burn = "https://theburn.tryhamster.dev/mcp"
+        self.kit_command(kit_dir, "install", "--client", "capy", "--url", URL)
+        # read / on a second instance: missing_instance, so the agent fast-registers.
+        source = json.dumps({"provider": "our_git", "repositories": [
+            {"fullName": "burn/app", "cloneUrl": "https://theburn.tryhamster.dev/git/burn/app.git"}]})
+        done = subprocess.run(
+            [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), "repos",
+             "--client", "capy", "--url", burn],
+            input=source, capture_output=True, text=True, cwd=self.repo,
+            env={**os.environ, "HOME": str(self.home)})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.kit_command(kit_dir, "signed-in", "--client", "capy", "--url", burn)
+        self.assertEqual(hooks.load_instances(self.home)[burn]["clients"], ["capy"])
+        self.assertEqual(
+            hooks.find_instance("capy", self.repo, self.home, burn), ("hamster-theburn", burn))
+        # Without --client (older guidance), nothing is claimed for a client.
+        hooks.main(["signed-in", "--url", "https://other.tryhamster.dev/mcp"], home=self.home)
+        self.assertNotIn("https://other.tryhamster.dev/mcp", hooks.load_instances(self.home))
+
     def test_capy_plugin_repository_is_the_kits_capy_folder(self):
         files = build_kit.source_files()
         version = build_kit.kit_version(files, "r1")
