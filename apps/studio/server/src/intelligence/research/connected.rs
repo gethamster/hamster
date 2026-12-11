@@ -1,5 +1,8 @@
 //! Read an immutable Git tree without checking it out or running repository code.
-use super::{ExecutionContext, argument, knowledge, repository, unavailable, version};
+use super::{
+    ExecutionContext, MAX_READ_FILE_BYTES, MAX_READ_SLICE_BYTES, MAX_SEARCH_QUERY_BYTES,
+    WindowedUtf8Reader, knowledge, repository, unavailable,
+};
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -194,7 +197,19 @@ pub(super) async fn execute(
 ) -> AppResult<Value> {
     let request = match capability {
         "research.read" => {
-            let path = argument(args, "path", 2048)?;
+            let path = match args.get("path") {
+                Some(Value::String(raw)) => raw.trim_start_matches('/'),
+                _ => {
+                    return Err(AppError::Invalid(
+                        "File path is required and must be at most 2048 bytes. Pass a relative path such as src/main.rs.".into(),
+                    ));
+                }
+            };
+            if path.is_empty() || path.len() > 2048 {
+                return Err(AppError::Invalid(
+                    "File path is required and must be at most 2048 bytes. Pass a relative path such as src/main.rs.".into(),
+                ));
+            }
             repository::relative(path)?;
             Request::Read(path, super::read_window(args))
         }
@@ -455,41 +470,85 @@ struct Search<'a> {
 impl<'a> Search<'a> {
     /// A limit out of range is brought into range: the agent gets a bounded answer, not a refusal.
     fn parse(args: &'a Value) -> AppResult<Self> {
-        let mode = match args["mode"].as_str() {
-            None | Some("lines") => Mode::Lines,
-            Some("files") => Mode::Files,
-            Some("paths") => Mode::Paths,
+        let (mut mode, mode_explicit) = match args.get("mode") {
+            None | Some(Value::Null) => (Mode::Lines, false),
+            Some(Value::String(value)) => match value.as_str() {
+                "lines" => (Mode::Lines, true),
+                "files" => (Mode::Files, true),
+                "paths" => (Mode::Paths, true),
+                _ => {
+                    return Err(AppError::Invalid(
+                        "Search mode must be lines, files, or paths.".into(),
+                    ));
+                }
+            },
             Some(_) => {
                 return Err(AppError::Invalid(
-                    "Search mode must be lines, files or paths.".into(),
+                    "Search mode must be lines, files, or paths.".into(),
                 ));
             }
         };
-        let query = match args["query"].as_str() {
-            // A path listing needs no text: every file under `path` is listed.
-            None | Some("") if mode == Mode::Paths => "",
-            _ => argument(args, "query", 256)?,
-        };
-        if query.contains(['\0', '\n', '\r']) {
-            return Err(AppError::Invalid("Search for text on one line.".into()));
-        }
-        let within = match args["path"]
-            .as_str()
-            .map(|path| path.trim_start_matches('/'))
-        {
-            None | Some("") => None,
-            // A leading colon would select Git pathspec options.
-            Some(path)
-                if path.len() > 512
+        let within = match args.get("path") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(raw)) => {
+                let path = raw.trim_start_matches('/');
+                if path.is_empty() {
+                    None
+                } else if path.len() > 512
                     || path.starts_with(':')
-                    || path.contains(['\0', '\n', '\r']) =>
-            {
+                    || path.contains(['\0', '\n', '\r'])
+                {
+                    return Err(AppError::Invalid(
+                        "Search path must be a repository directory or glob, such as apps/studio or **/*.rs.".into(),
+                    ));
+                } else {
+                    Some(format!(":(glob){path}"))
+                }
+            }
+            Some(_) => {
                 return Err(AppError::Invalid(
                     "Search path must be a repository directory or glob, such as apps/studio or **/*.rs.".into(),
                 ));
             }
-            Some(path) => Some(format!(":(glob){path}")),
         };
+        let raw_query = match args.get("query") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) => {
+                let trimmed = value
+                    .strip_suffix("\r\n")
+                    .or_else(|| value.strip_suffix('\n'))
+                    .or_else(|| value.strip_suffix('\r'))
+                    .unwrap_or(value.as_str());
+                Some(trimmed)
+            }
+            Some(_) => {
+                return Err(AppError::Invalid("Search query must be a string.".into()));
+            }
+        };
+        if !mode_explicit && within.is_some() && raw_query.is_none_or(|q| q.trim().is_empty()) {
+            mode = Mode::Paths;
+        }
+        let query = match (mode, raw_query) {
+            // A path listing needs no text: every file under `path` is listed.
+            (Mode::Paths, None) => "",
+            (Mode::Paths, Some(q)) if q.trim().is_empty() => "",
+            (_, None) | (_, Some("")) => {
+                return Err(AppError::Invalid(
+                    "Search query is required for lines and files modes. Pass a non-empty query, or set mode to paths to list files.".into(),
+                ));
+            }
+            (_, Some(q)) if q.len() > MAX_SEARCH_QUERY_BYTES => {
+                return Err(AppError::Invalid(format!(
+                    "Search query exceeds {MAX_SEARCH_QUERY_BYTES} bytes. Shorten the query or split it into smaller searches."
+                )));
+            }
+            (_, Some(q)) => q,
+        };
+        if query.contains(['\0', '\n', '\r']) {
+            return Err(AppError::Invalid(
+                "Search query must be one line. Remove line breaks and retry.".into(),
+            ));
+        }
         let (default, most) = if mode == Mode::Lines {
             (10, 50)
         } else {
@@ -1040,17 +1099,7 @@ async fn read_tree(
             let (entries, _) =
                 git(repo, None, &["ls-tree", "-z", commit, "--", path], false).await?;
             let object = file_object(&entries, path).ok_or(AppError::NotFound)?;
-            let (content, truncated) =
-                git(repo, authorization, &["cat-file", "blob", &object], false).await?;
-            if truncated || content.contains(&0) {
-                return Err(AppError::Invalid(
-                    "Repository files must be bounded UTF-8 text.".into(),
-                ));
-            }
-            let hash = version(&content);
-            let content = String::from_utf8(content)
-                .map_err(|_| AppError::Invalid("Repository files must be UTF-8 text.".into()))?;
-            super::read_result(path, &content, &hash, window)
+            read_blob(repo, authorization, &object, path, window).await?
         }
         Request::Search(search) if search.mode == Mode::Paths => {
             // The folders name every file, so a listing downloads no file contents.
@@ -1279,6 +1328,18 @@ fn redact_stderr(stderr: &str, authorization: Option<&str>) -> String {
     }
 }
 
+/// Whether a failed `git grep` stderr reports a bad regular expression rather than an I/O fault.
+fn invalid_regex(stderr: &[u8]) -> bool {
+    let stderr = String::from_utf8_lossy(stderr).to_lowercase();
+    [
+        "fatal: -e option,",
+        "fatal: command line,",
+        "invalid regular expression",
+    ]
+    .iter()
+    .any(|sign| stderr.contains(sign))
+}
+
 /// Whether a failed fetch's stderr says the remote refused it, rather than failed to answer.
 fn refused(stderr: &[u8]) -> bool {
     let stderr = String::from_utf8_lossy(stderr).to_lowercase();
@@ -1452,6 +1513,11 @@ async fn git(
     if status.success() || (allow_no_matches && status.code() == Some(1)) {
         return Ok((bytes, false));
     }
+    if args.first() == Some(&"grep") && invalid_regex(&stderr) {
+        return Err(AppError::Invalid(
+            "Search pattern is not a POSIX extended regular expression. PCRE syntax like (?:...) or (?i) is unsupported; fix the pattern or set regex to false.".into(),
+        ));
+    }
     tracing::warn!(
         "{}",
         failure_note(args.first().copied(), &status, &stderr, authorization)
@@ -1460,6 +1526,76 @@ async fn git(
     Err(AppError::Unavailable(
         if refusal { REFUSED } else { COULD_NOT_READ }.into(),
     ))
+}
+
+/// Stream a Git blob into a bounded UTF-8 line window without buffering the full file in RAM.
+async fn read_blob(
+    repo: &Path,
+    authorization: Option<&str>,
+    object: &str,
+    path: &str,
+    window: (usize, usize),
+) -> AppResult<Value> {
+    let args = ["cat-file", "blob", object];
+    let mut command = hardened(repo, authorization);
+    if authorization.is_none() {
+        command.env("GIT_NO_LAZY_FETCH", "1");
+    }
+    command
+        .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut group =
+        ChildGroup::spawn(&mut command).map_err(|err| AppError::Internal(err.into()))?;
+    let mut running = Running {
+        subcommand: "cat-file".to_owned(),
+        started: Instant::now(),
+        authorization: authorization.map(str::to_owned),
+        stderr: group.child.stderr.take().map(|mut pipe| {
+            tokio::spawn(async move {
+                let mut bytes = Vec::new();
+                let _ = (&mut pipe)
+                    .take(MAX_STDERR_READ as u64)
+                    .read_to_end(&mut bytes)
+                    .await;
+                // Keep draining so git never blocks on a full pipe.
+                let _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await;
+                bytes
+            })
+        }),
+    };
+    let mut stdout = group.child.stdout.take().ok_or_else(unavailable)?;
+    let mut reader = WindowedUtf8Reader::new(window, MAX_READ_FILE_BYTES, MAX_READ_SLICE_BYTES);
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = stdout
+            .read(&mut buf)
+            .await
+            .map_err(|err| AppError::Internal(err.into()))?;
+        if n == 0 {
+            break;
+        }
+        if let Err(err) = reader.push(&buf[..n]) {
+            // Expected client-facing 400 (binary, non-UTF-8, or >16 MiB): stop git quietly.
+            running.stderr = None;
+            return Err(err);
+        }
+    }
+    let status = group
+        .wait()
+        .await
+        .map_err(|err| AppError::Internal(err.into()))?;
+    let stderr = running.stderr().await;
+    if !status.success() {
+        tracing::warn!(
+            "{}",
+            failure_note(Some("cat-file"), &status, &stderr, authorization)
+        );
+        return Err(AppError::Unavailable(COULD_NOT_READ.into()));
+    }
+    reader.finish(path)
 }
 
 #[cfg(test)]
@@ -2144,5 +2280,131 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn reads_large_utf8_source_files_by_line_window_and_rejects_binary_clearly()
+    -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let repo = directory.path();
+        git(repo, None, &["init", "--quiet"], false).await?;
+
+        // Build a ~250 KiB Rust source file (well above the old 128 KiB MAX_OUTPUT cap).
+        let large: String = (1..=6000)
+            .map(|n| format!("pub fn handler_{n:04}() -> &'static str {{ \"line_{n:04}\" }}\n"))
+            .collect();
+        assert!(large.len() > 240 * 1024);
+        let expected_version = super::super::version(large.as_bytes());
+        std::fs::write(repo.join("worker.rs"), &large)?;
+        std::fs::write(repo.join("blob.bin"), [0u8, 1, 2, 3, 255])?;
+        git(repo, None, &["add", "--all"], false).await?;
+        git(repo, None, &["commit", "--quiet", "-m", "large file fixture"], false).await?;
+
+        let (_, head_slice) =
+            read_tree(repo, None, "HEAD", Request::Read("worker.rs", (1, 50))).await?;
+        assert_eq!(head_slice["startLine"], 1);
+        assert_eq!(head_slice["endLine"], 50);
+        assert_eq!(head_slice["totalLines"], 6000);
+        assert_eq!(head_slice["truncated"], true);
+        assert_eq!(head_slice["version"], expected_version);
+        assert!(head_slice["content"].as_str().unwrap().contains("handler_0001"));
+        assert!(head_slice["content"].as_str().unwrap().contains("handler_0050"));
+
+        let (_, mid_slice) =
+            read_tree(repo, None, "HEAD", Request::Read("worker.rs", (4500, 100))).await?;
+        assert_eq!(mid_slice["startLine"], 4500);
+        assert_eq!(mid_slice["endLine"], 4599);
+        assert_eq!(mid_slice["totalLines"], 6000);
+        assert_eq!(mid_slice["truncated"], true);
+        assert_eq!(mid_slice["version"], expected_version);
+        assert!(mid_slice["content"].as_str().unwrap().contains("handler_4500"));
+        assert!(mid_slice["content"].as_str().unwrap().contains("handler_4599"));
+
+        let (_, tail_slice) =
+            read_tree(repo, None, "HEAD", Request::Read("worker.rs", (5995, 50))).await?;
+        assert_eq!(tail_slice["startLine"], 5995);
+        assert_eq!(tail_slice["endLine"], 6000);
+        assert_eq!(tail_slice["truncated"], false);
+
+        let bin_err = read_tree(repo, None, "HEAD", Request::Read("blob.bin", (1, 50)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&bin_err, AppError::Invalid(msg) if msg.contains("binary")),
+            "{bin_err:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn search_accepts_long_queries_infers_paths_and_returns_actionable_errors()
+    -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let repo = directory.path();
+        git(repo, None, &["init", "--quiet"], false).await?;
+        std::fs::create_dir_all(repo.join("apps/studio"))?;
+        std::fs::write(
+            repo.join("apps/studio/slack.rs"),
+            "pub fn handle_slack_dm_ingress() {}\npub fn dispatch_chief_turn() {}\n",
+        )?;
+        git(repo, None, &["add", "--all"], false).await?;
+        git(repo, None, &["commit", "--quiet", "-m", "search fixture"], false).await?;
+
+        // Long (>256 bytes, <=1024 bytes) regex alternation succeeds instead of 400.
+        let mut long_regex = String::from("(handle_slack_dm_ingress");
+        for i in 0..20 {
+            long_regex.push_str(&format!("|synthetic_symbol_name_{i:02}"));
+        }
+        long_regex.push(')');
+        assert!(long_regex.len() > 300 && long_regex.len() < 1024);
+        let args = json!({"query": long_regex, "regex": true});
+        let parsed = Search::parse(&args)?;
+        let (_, found) = read_tree(repo, None, "HEAD", Request::Search(parsed)).await?;
+        assert_eq!(found["results"][0]["path"], "apps/studio/slack.rs");
+        assert_eq!(found["results"][0]["line"], 1);
+
+        // Trailing newline/CRLF is stripped cleanly.
+        let args = json!({"query": "dispatch_chief_turn\r\n"});
+        let parsed = Search::parse(&args)?;
+        let (_, found) = read_tree(repo, None, "HEAD", Request::Search(parsed)).await?;
+        assert_eq!(found["results"][0]["line"], 2);
+
+        // Omitted mode + empty/missing query + path infers Mode::Paths.
+        let args = json!({"path": "apps/studio"});
+        let parsed = Search::parse(&args)?;
+        assert_eq!(parsed.mode, Mode::Paths);
+        let (_, listed) = read_tree(repo, None, "HEAD", Request::Search(parsed)).await?;
+        assert_eq!(listed["files"], json!(["apps/studio/slack.rs"]));
+
+        // Invalid POSIX ERE returns 400 Invalid with POSIX ERE guidance, NOT 503 Unavailable.
+        let args = json!({"query": "(unclosed_group", "regex": true});
+        let bad_regex = Search::parse(&args)?;
+        let err = read_tree(repo, None, "HEAD", Request::Search(bad_regex))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::Invalid(msg) if msg.contains("POSIX extended regular expression")),
+            "{err:?}"
+        );
+
+        // Actionable 400s for >1024-byte query, non-string query, and missing query in files mode.
+        let too_long = "a".repeat(MAX_SEARCH_QUERY_BYTES + 1);
+        assert!(matches!(
+            Search::parse(&json!({"query": too_long})),
+            Err(AppError::Invalid(msg)) if msg.contains("1024 bytes")
+        ));
+        assert!(matches!(
+            Search::parse(&json!({"query": 123})),
+            Err(AppError::Invalid(msg)) if msg.contains("string")
+        ));
+        assert!(matches!(
+            Search::parse(&json!({"mode": "files"})),
+            Err(AppError::Invalid(msg)) if msg.contains("mode to paths")
+        ));
+        assert!(matches!(
+            Search::parse(&json!({"query": "line1\nline2"})),
+            Err(AppError::Invalid(msg)) if msg.contains("one line")
+        ));
+        Ok(())
     }
 }
