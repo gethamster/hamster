@@ -431,7 +431,10 @@ async fn serve() -> anyhow::Result<()> {
     let source_merges = tokio::spawn(crate::source::run(state.clone()));
     let dependency_preparations = tokio::spawn(crate::dependency_preparations::run(state.clone()));
     // Product vocabulary: scan project code when it moves, for term anchors.
-    let knowledge_maintenance = tokio::spawn(crate::knowledge_files::maintenance::run(state.clone()));
+    let knowledge_maintenance = tokio::spawn(crate::knowledge_files::maintenance::run(
+        background_state.clone(),
+        state.pool.clone(),
+    ));
     let vocabulary_watch = tokio::spawn(crate::vocabulary::watch(background_state.clone()));
     // Continuations from before migration 0117 are linked to their recovery; the task
     // stops once none is left.

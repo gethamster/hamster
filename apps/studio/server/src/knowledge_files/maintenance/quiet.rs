@@ -1,120 +1,249 @@
-//! All Studio processes share the same database. Sample its transaction rate off the
-//! request path, so an idle replica cannot mistake another replica's peak for quiet.
+//! Schedule knowledge dreaming on the dedicated background pool and back off only
+//! when live work is actually contended (pool saturation or database lock waits).
 use super::*;
 use std::{
-    collections::VecDeque,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
+use tokio::sync::Notify;
 
-const INTERVAL: Duration = Duration::from_secs(60);
-const QUIET_MINUTES: usize = 5;
-const DAY: usize = 24 * 60;
+const DEFAULT_INTERVAL_SECS: u64 = 60;
+const CONTENTION_RETRY_SECS: u64 = 5;
 
-#[derive(Default)]
-pub(super) struct Demand {
-    previous: Option<(Instant, i64)>,
-    rates: VecDeque<f64>,
+fn wake_signal() -> &'static Notify {
+    static WAKE: OnceLock<Notify> = OnceLock::new();
+    WAKE.get_or_init(Notify::new)
 }
 
-impl Demand {
-    fn observe(&mut self, now: Instant, transactions: i64) -> bool {
-        let Some((then, before)) = self.previous.replace((now, transactions)) else {
-            return false;
-        };
-        let elapsed = now.duration_since(then);
-        if transactions < before || elapsed < INTERVAL / 2 || elapsed > INTERVAL * 2 {
-            self.rates.clear();
-            return false;
+/// Wake the background scheduler immediately after an admin queues a manual review.
+pub(super) fn wake() {
+    wake_signal().notify_one();
+}
+
+fn sample_interval() -> Duration {
+    std::env::var("STUDIO_KNOWLEDGE_DREAMING_INTERVAL_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|secs| (1..=300).contains(secs))
+        .map(Duration::from_secs)
+        .unwrap_or_else(|| Duration::from_secs(DEFAULT_INTERVAL_SECS))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::knowledge_files) struct DecisionKey {
+    decision: &'static str,
+    reason: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct PoolStats {
+    pub live_size: u32,
+    pub live_idle: usize,
+    pub live_max: u32,
+    pub bg_size: u32,
+    pub bg_idle: usize,
+    pub bg_max: u32,
+}
+
+impl PoolStats {
+    pub(super) fn capture(bg_pool: &sqlx::PgPool, live_pool: Option<&sqlx::PgPool>) -> Self {
+        let (live_size, live_idle, live_max) = live_pool
+            .map(|p| (p.size(), p.num_idle(), p.options().get_max_connections()))
+            .unwrap_or((0, 0, 0));
+        Self {
+            live_size,
+            live_idle,
+            live_max,
+            bg_size: bg_pool.size(),
+            bg_idle: bg_pool.num_idle(),
+            bg_max: bg_pool.options().get_max_connections(),
         }
-        let rate = (transactions - before) as f64 / elapsed.as_secs_f64();
-        self.rates.push_back(rate);
-        if self.rates.len() > DAY {
-            self.rates.pop_front();
-        }
-        if self.rates.len() < QUIET_MINUTES {
-            return false;
-        }
-        // Bootstrap only on a genuinely idle DB. Once a day's traffic is available,
-        // a busier installation can use a sustained trough relative to its own peak.
-        let mut ceiling: f64 = 1.0;
-        if self.rates.len() == DAY {
-            let mut history = self.rates.iter().copied().collect::<Vec<_>>();
-            history.sort_unstable_by(f64::total_cmp);
-            ceiling = ceiling.max(history[DAY / 4].min(history[DAY * 3 / 4] * 0.9));
-        }
-        self.rates
-            .iter()
-            .rev()
-            .take(QUIET_MINUTES)
-            .all(|r| *r <= ceiling)
     }
 }
 
-pub(super) async fn busy(pool: &sqlx::PgPool) -> AppResult<bool> {
-    // A burst can start between minute samples. Do not compete with active clients
-    // or with a transaction already waiting on a database lock.
-    Ok(sqlx::query_scalar(
-        "SELECT count(*) >= 2 OR coalesce(bool_or(wait_event_type='Lock'),false)
-         FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()
-           AND backend_type='client backend' AND state='active'",
-    )
-    .fetch_one(pool)
-    .await?)
+pub(super) fn pool_saturated(pool: &sqlx::PgPool) -> bool {
+    let max = pool.options().get_max_connections();
+    max > 0 && pool.size() >= max && pool.num_idle() == 0
 }
 
-pub(crate) async fn run(state: AppState) {
-    let mut demand = Demand::default();
+/// Real contention signal: live request pool saturated, background pool saturated,
+/// or another active client backend is waiting on a database lock/LWLock/BufferPin.
+/// Steady uncontended transaction throughput is not contention.
+pub(super) async fn contention(
+    bg_pool: &sqlx::PgPool,
+    live_pool: Option<&sqlx::PgPool>,
+) -> AppResult<Option<&'static str>> {
+    if live_pool.is_some_and(pool_saturated) {
+        return Ok(Some("live_pool_saturated"));
+    }
+    if pool_saturated(bg_pool) {
+        return Ok(Some("background_pool_saturated"));
+    }
+    let lock_wait: bool = sqlx::query_scalar(
+        "SELECT coalesce(bool_or(wait_event_type IN ('Lock', 'LWLock', 'BufferPin')), false)
+         FROM pg_stat_activity
+         WHERE datname = current_database()
+           AND pid <> pg_backend_pid()
+           AND backend_type = 'client backend'
+           AND state = 'active'",
+    )
+    .fetch_one(bg_pool)
+    .await?;
+    if lock_wait {
+        return Ok(Some("database_lock_contention"));
+    }
+    Ok(None)
+}
+
+/// Contention check when a review already holds a transaction on `bg_pool`.
+/// Avoids acquiring a second connection from `bg_pool` (safe even when `bg_max == 1`).
+pub(super) async fn publish_contention(
+    tx: &mut Transaction<'_, Postgres>,
+    live_pool: Option<&sqlx::PgPool>,
+) -> AppResult<Option<&'static str>> {
+    if live_pool.is_some_and(pool_saturated) {
+        return Ok(Some("live_pool_saturated"));
+    }
+    let lock_wait: bool = sqlx::query_scalar(
+        "SELECT coalesce(bool_or(wait_event_type IN ('Lock', 'LWLock', 'BufferPin')), false)
+         FROM pg_stat_activity
+         WHERE datname = current_database()
+           AND pid <> pg_backend_pid()
+           AND backend_type = 'client backend'
+           AND state = 'active'",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    if lock_wait {
+        return Ok(Some("database_lock_contention"));
+    }
+    Ok(None)
+}
+
+pub(crate) async fn run(state: AppState, live_pool: sqlx::PgPool) {
+    let interval = sample_interval();
     let mut warmed = HashSet::new();
-    let mut clock = tokio::time::interval(INTERVAL);
+    let mut last_logged: Option<DecisionKey> = None;
+    let mut clock = tokio::time::interval(interval);
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        clock.tick().await;
-        if let Err(error) = step(&state, &mut demand, &mut warmed).await {
-            tracing::warn!(%error, "Knowledge dreaming deferred");
+        tokio::select! {
+            _ = clock.tick() => {}
+            _ = wake_signal().notified() => {}
+        }
+        match step(&state, Some(&live_pool), &mut warmed, &mut last_logged).await {
+            Ok(true) => {
+                // Contended while a review was waiting: retry shortly instead of waiting a full interval.
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(CONTENTION_RETRY_SECS)) => {}
+                    _ = wake_signal().notified() => {}
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "Knowledge dreaming deferred");
+            }
         }
     }
 }
 
-async fn step(
+/// Run one scheduler pass. Returns `true` when work was waiting and backed off on contention.
+pub(in crate::knowledge_files) async fn step(
     state: &AppState,
-    demand: &mut Demand,
+    live_pool: Option<&sqlx::PgPool>,
     warmed: &mut HashSet<(Uuid, Uuid)>,
-) -> AppResult<()> {
-    let sample: Option<(i64, bool, bool)> = sqlx::query_as(
-        "SELECT xact_commit+xact_rollback,
-                EXISTS (SELECT FROM knowledge_maintenance_projects WHERE enabled AND next_review<=now()),
-                EXISTS (SELECT FROM knowledge_maintenance_projects WHERE last_review IS NOT NULL)
-         FROM pg_stat_database WHERE datname=current_database() AND current_setting('track_counts')::boolean"
-    ).fetch_optional(&state.pool).await?;
-    let Some((transactions, due, reviewed)) = sample else {
-        *demand = Demand::default();
-        return Ok(());
-    };
-    let quiet = demand.observe(Instant::now(), transactions);
-    if due {
-        tracing::debug!(
-            transactions,
-            transactions_per_second = demand.rates.back(),
-            samples = demand.rates.len(),
-            quiet,
-            "Sampled database demand for knowledge dreaming"
-        );
-    }
-    if quiet {
-        if due {
-            super::tick(state).await?;
+    last_logged: &mut Option<DecisionKey>,
+) -> AppResult<bool> {
+    let stats = PoolStats::capture(&state.pool, live_pool);
+    let started = Instant::now();
+    let outcome = super::tick_with_contention(state, live_pool).await?;
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let mut backed_off = false;
+    match outcome {
+        super::TickOutcome::Ran {
+            project,
+            run_id,
+            trigger,
+            compared,
+            repaired,
+            model_calls,
+        } => {
+            tracing::info!(
+                decision = "run",
+                reason = trigger,
+                %project,
+                %run_id,
+                compared,
+                repaired,
+                model_calls,
+                duration_ms,
+                live_pool_size = stats.live_size,
+                live_pool_idle = stats.live_idle,
+                live_pool_max = stats.live_max,
+                bg_pool_size = stats.bg_size,
+                bg_pool_idle = stats.bg_idle,
+                bg_pool_max = stats.bg_max,
+                "Knowledge dreaming decision"
+            );
+            *last_logged = Some(DecisionKey {
+                decision: "run",
+                reason: trigger,
+            });
         }
+        super::TickOutcome::BackedOff { project, reason } => {
+            backed_off = true;
+            let key = DecisionKey {
+                decision: "backoff",
+                reason,
+            };
+            if *last_logged != Some(key) || reason == "publish_contention" {
+                tracing::info!(
+                    decision = "backoff",
+                    reason,
+                    project = project.map(tracing::field::display),
+                    live_pool_size = stats.live_size,
+                    live_pool_idle = stats.live_idle,
+                    live_pool_max = stats.live_max,
+                    bg_pool_size = stats.bg_size,
+                    bg_pool_idle = stats.bg_idle,
+                    bg_pool_max = stats.bg_max,
+                    "Knowledge dreaming decision"
+                );
+                *last_logged = Some(key);
+            } else {
+                tracing::debug!(
+                    decision = "backoff",
+                    reason,
+                    live_pool_size = stats.live_size,
+                    live_pool_idle = stats.live_idle,
+                    bg_pool_size = stats.bg_size,
+                    bg_pool_idle = stats.bg_idle,
+                    "Knowledge dreaming still backed off"
+                );
+            }
+        }
+        super::TickOutcome::NoDueProject => {
+            *last_logged = None;
+        }
+    }
+    if !backed_off {
+        let reviewed: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM knowledge_maintenance_projects WHERE last_review IS NOT NULL)",
+        )
+        .fetch_one(&state.pool)
+        .await?;
         if reviewed {
-            warm_peer(state, warmed).await?;
+            warm_peer(state, live_pool, warmed).await?;
         }
     }
-    Ok(())
+    Ok(backed_off)
 }
 
 /// Each serving process owns its cache. Reconcile from committed heads, including
 /// after a restart or a missed poll. Warm at most one per minute on each process.
 pub(super) async fn warm_peer(
     state: &AppState,
+    live_pool: Option<&sqlx::PgPool>,
     warmed: &mut HashSet<(Uuid, Uuid)>,
 ) -> AppResult<()> {
     let heads: Vec<(Uuid, Uuid)> = sqlx::query_as(
@@ -137,7 +266,7 @@ pub(super) async fn warm_peer(
             warmed.insert(head);
             continue;
         }
-        if !busy(&state.pool).await? {
+        if contention(&state.pool, live_pool).await?.is_none() {
             retrieval::published_graph(state, head.0, Some(head.1), &storage).await?;
             warmed.insert(head);
         }
@@ -150,32 +279,11 @@ pub(super) async fn warm_peer(
 mod tests {
     use super::*;
 
-    #[test]
-    fn sustained_troughs_allow_reviews_and_bursts_reset_the_wait() {
-        let mut d = Demand::default();
-        let mut now = Instant::now();
-        let mut total = 0;
-        let mut sample = |rate: i64| {
-            total += rate * 60;
-            now += INTERVAL;
-            d.observe(now, total)
-        };
-        for _ in 0..5 {
-            assert!(!sample(1));
-        }
-        assert!(sample(1));
-        assert!(!sample(100));
-        for _ in 0..4 {
-            assert!(!sample(1));
-        }
-        assert!(sample(1));
-        for _ in 0..DAY {
-            assert!(!sample(100));
-        }
-        for _ in 0..4 {
-            assert!(!sample(10));
-        }
-        assert!(sample(10));
-        assert!(!d.observe(now + INTERVAL, 0));
+    #[tokio::test]
+    async fn pool_saturation_requires_full_pool_and_zero_idle() {
+        let opts = sqlx::postgres::PgPoolOptions::new().max_connections(2);
+        let pool = opts.connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/postgres").unwrap();
+        // Lazy pool with 0 open connections is not saturated.
+        assert!(!pool_saturated(&pool));
     }
 }
