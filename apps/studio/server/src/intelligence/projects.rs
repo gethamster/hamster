@@ -71,6 +71,13 @@ pub(crate) struct ChatAudienceFlags {
     pub(crate) fallback: bool,
 }
 
+fn effective_external_grant(state: &AppState, ctx: &ExecutionContext) -> AppResult<Option<Uuid>> {
+    match (ctx.external_grant_id, state.authz.external_grant_id()) {
+        (Some(a), Some(b)) if a != b => Err(AppError::Forbidden),
+        (a, b) => Ok(a.or(b)),
+    }
+}
+
 impl AllowedProjects {
     /// Computes the projects allowed for `ctx` under the unified audience rule:
     /// 1. Same organization and `archived_at IS NULL`.
@@ -83,14 +90,26 @@ impl AllowedProjects {
     /// 6. External channel (`chat_ask_audiences.external = true`): restricted to projects
     ///    mapped to that channel (or the home project only when unmapped).
     pub(crate) async fn load(state: &AppState, ctx: &ExecutionContext) -> AppResult<Self> {
-        let flags = load_chat_flags(state, ctx.conversation_id).await?;
+        let mut conn = state.pool.acquire().await?;
+        Self::load_in_conn(&mut conn, state, ctx).await
+    }
+
+    /// Computes [`AllowedProjects`] on an already-open PostgreSQL connection or transaction so
+    /// callers holding `FOR SHARE` / `FOR UPDATE` locks never acquire a second pool connection.
+    pub(crate) async fn load_in_conn(
+        conn: &mut sqlx::PgConnection,
+        state: &AppState,
+        ctx: &ExecutionContext,
+    ) -> AppResult<Self> {
+        let grant_id = effective_external_grant(state, ctx)?;
+        let flags = load_chat_flags_in(&mut *conn, ctx.conversation_id).await?;
         Self::load_inner(
-            state,
+            conn,
             ctx.organization_id,
             ctx.actor_id,
             ctx.project_id,
             ctx.conversation_id,
-            ctx.external_grant_id,
+            grant_id,
             &ctx.audience,
             flags,
         )
@@ -99,7 +118,7 @@ impl AllowedProjects {
 
     #[allow(clippy::too_many_arguments)]
     async fn load_inner(
-        state: &AppState,
+        conn: &mut sqlx::PgConnection,
         org_id: Uuid,
         actor_id: Uuid,
         home: Option<Uuid>,
@@ -123,7 +142,7 @@ impl AllowedProjects {
              ORDER BY name, id",
         )
         .bind(org_id)
-        .fetch_all(&state.pool)
+        .fetch_all(&mut *conn)
         .await?;
         if active_rows.is_empty() {
             return Ok(Self {
@@ -137,7 +156,7 @@ impl AllowedProjects {
 
         let active_ids: Vec<Uuid> = active_rows.iter().map(|(id, _, _)| *id).collect();
         let permitted_ids: HashSet<Uuid> = permitted_by_all_actors(
-            &state.pool,
+            &mut *conn,
             org_id,
             &active_ids,
             &recipients,
@@ -157,13 +176,13 @@ impl AllowedProjects {
         if let Some(grant) = external_grant_id {
             let is_chat = match conversation_id {
                 Some(conv) => {
-                    agent_access::is_verified_chat_link(&state.pool, conv, grant, actor_id, org_id)
+                    agent_access::is_verified_chat_link(&mut *conn, conv, grant, actor_id, org_id)
                         .await?
                 }
                 None => false,
             };
             if !is_chat {
-                let covered: HashSet<Uuid> = agent_access::covering(&state.pool, grant)
+                let covered: HashSet<Uuid> = agent_access::covering(&mut *conn, grant)
                     .await?
                     .into_iter()
                     .map(|p| p.id)
@@ -182,7 +201,7 @@ impl AllowedProjects {
                 .collect();
             if !non_home_ids.is_empty() {
                 let open_org_ids: HashSet<Uuid> =
-                    permitted_by_all_active_members(&state.pool, org_id, &non_home_ids, "read")
+                    permitted_by_all_active_members(&mut *conn, org_id, &non_home_ids, "read")
                         .await?
                         .into_iter()
                         .collect();
@@ -194,7 +213,7 @@ impl AllowedProjects {
         // or the home project only when unmapped.
         if flags.external {
             let mapped = match conversation_id {
-                Some(conv) => mapped_projects_for_conversation(&state.pool, org_id, conv).await?,
+                Some(conv) => mapped_projects_for_conversation(&mut *conn, org_id, conv).await?,
                 None => Vec::new(),
             };
             if mapped.is_empty() {
@@ -316,6 +335,13 @@ pub(crate) async fn load_chat_flags(
     state: &AppState,
     conversation_id: Option<Uuid>,
 ) -> AppResult<ChatAudienceFlags> {
+    load_chat_flags_in(&state.pool, conversation_id).await
+}
+
+async fn load_chat_flags_in<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    conversation_id: Option<Uuid>,
+) -> AppResult<ChatAudienceFlags> {
     let Some(conv) = conversation_id else {
         return Ok(ChatAudienceFlags::default());
     };
@@ -329,7 +355,7 @@ pub(crate) async fn load_chat_flags(
          WHERE c.id = $1",
     )
     .bind(conv)
-    .fetch_optional(&state.pool)
+    .fetch_optional(executor)
     .await?;
     Ok(match row {
         Some((external, fallback)) => ChatAudienceFlags { external, fallback },
@@ -338,7 +364,7 @@ pub(crate) async fn load_chat_flags(
 }
 
 async fn mapped_projects_for_conversation(
-    pool: &sqlx::PgPool,
+    conn: &mut sqlx::PgConnection,
     org_id: Uuid,
     conversation_id: Uuid,
 ) -> AppResult<Vec<Uuid>> {
@@ -346,19 +372,24 @@ async fn mapped_projects_for_conversation(
         "SELECT install_id, conversation_id FROM chat_asks WHERE invocation_id = $1 LIMIT 1",
     )
     .bind(conversation_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
     let Some((install_id, channel_id)) = ask else {
         return Ok(Vec::new());
     };
-    crate::chat::project_routing::mapped_projects_for_channel(pool, install_id, org_id, &channel_id)
-        .await
+    crate::chat::project_routing::mapped_projects_for_channel(
+        &mut *conn,
+        install_id,
+        org_id,
+        &channel_id,
+    )
+    .await
 }
 
 /// Set-based intersection: returns every id in `resource_ids` for which EVERY actor in
 /// `actors` holds `permission`, using `CROSS JOIN LATERAL authz_permitted_resources(...)`.
-pub(crate) async fn permitted_by_all_actors(
-    pool: &sqlx::PgPool,
+pub(crate) async fn permitted_by_all_actors<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     org_id: Uuid,
     resource_ids: &[Uuid],
     actors: &[Uuid],
@@ -390,14 +421,14 @@ pub(crate) async fn permitted_by_all_actors(
     .bind(actors)
     .bind(permission)
     .bind(needed)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await?)
 }
 
 /// Returns every resource in `resource_ids` on which EVERY active member of `org_id` holds
 /// `permission` (e.g. `"read"` or `"git_read"`).
-pub(crate) async fn permitted_by_all_active_members(
-    pool: &sqlx::PgPool,
+pub(crate) async fn permitted_by_all_active_members<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     org_id: Uuid,
     resource_ids: &[Uuid],
     permission: &str,
@@ -428,7 +459,7 @@ pub(crate) async fn permitted_by_all_active_members(
     .bind(org_id)
     .bind(resource_ids)
     .bind(permission)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await?)
 }
 
@@ -464,17 +495,20 @@ pub(crate) async fn directory_for_conversation(
         None => (Vec::new(), ChatAudienceFlags::default()),
     };
 
-    let allowed = AllowedProjects::load_inner(
-        state,
-        org_id,
-        actor_id,
-        home_project_id,
-        Some(conversation_id),
-        external_grant_id,
-        &audience,
-        flags,
-    )
-    .await?;
+    let allowed = {
+        let mut conn = state.pool.acquire().await?;
+        AllowedProjects::load_inner(
+            &mut conn,
+            org_id,
+            actor_id,
+            home_project_id,
+            Some(conversation_id),
+            external_grant_id,
+            &audience,
+            flags,
+        )
+        .await?
+    };
     if allowed.projects().is_empty() {
         return Ok(Vec::new());
     }
