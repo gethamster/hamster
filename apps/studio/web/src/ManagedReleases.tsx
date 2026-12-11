@@ -184,7 +184,8 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
 
   const changes = changesQuery.data?.changes ?? [];
   const warnings = changesQuery.data?.errors ?? [];
-  const loading = changesQuery.isPending && !changesQuery.data && !loadError;
+  const loading = changesQuery.data == null && !loadError;
+  const reviewLoading = Boolean(selected && !detail && !detailMissing && !detailError && !loadError);
 
   const refresh = useCallback(async (started: boolean | ChangeAction) => {
     startedRead.current = started;
@@ -362,7 +363,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           : detailError || loadError ? <ReleaseNotice action={<Button variant="outline" size="sm" onClick={() => { if (loadError) void refresh(true); setDetailCycle(value => value + 1); }}>Try again</Button>}>{detailError || loadError}</ReleaseNotice> : <LoadingPulse label="Loading review…" />}</>
       : null, reviewHost)}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <ChangeCollection changes={changes} loading={loading && !(selected && !detail && !detailMissing && !detailError && !loadError)} error={!!loadError} projectId={projectId} orgId={orgId} selectedId={selected} onPrefetch={prefetchChange}
+      <ChangeCollection changes={changes} loading={loading} hideLoadingIndicator={reviewLoading} error={!!loadError} projectId={projectId} orgId={orgId} selectedId={selected} onPrefetch={prefetchChange}
         actions={sourceProvider === 'our_git' ? <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { imported: true, change: null, file: null })}>Review imported source</Button> : undefined} />
     </div>
   </div>;
