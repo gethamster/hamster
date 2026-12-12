@@ -348,9 +348,6 @@ pub(crate) async fn send_dm_blocks(
     Ok(())
 }
 
-/// The longest wait a Slack 429 can set before the same write is tried again.
-const RETRY_AFTER_MAX_SECS: u32 = 3600;
-
 /// A 429 that names its wait in whole seconds; any other answer is an ordinary refusal.
 fn slack_rate_limited(method: &str, response: &reqwest::Response) -> Option<AppError> {
     if response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -363,8 +360,7 @@ fn slack_rate_limited(method: &str, response: &reqwest::Response) -> Option<AppE
         .ok()?
         .trim()
         .parse::<u32>()
-        .ok()?
-        .min(RETRY_AFTER_MAX_SECS);
+        .ok()?;
     Some(AppError::SlackRateLimited {
         message: refused_text(method, response.status()),
         seconds,
