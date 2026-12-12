@@ -818,3 +818,37 @@ test("same-turn follow-up source card preserves named newRepository, while a lat
   assert.equal(nextTurn.inlineCard?.newRepository,undefined);
   assert.equal(nextTurn.inlineCard?.openPicker,true);
 });
+
+test("create_prototype results project onto mediaAnchors and orphanMediaAnchors with strict UUID and URL checks",()=>{
+  const idA="11111111-1111-4111-8111-111111111111";
+  const idB="22222222-2222-4222-8222-222222222222";
+  const proto=(output,extra={})=>({
+    type:"action.result",
+    data:{turnId:extra.turnId??"turn_0",stepIndex:0,result:{toolName:"create_prototype",isError:extra.isError??false,output}},
+  });
+  const projected=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_0",message:"Make a mockup"}},
+    proto({mediaId:idA,kind:"html",caption:"Pricing calculator",url:`http://localhost:3000/api/v1/media/${idA}`,previewUrl:`http://localhost:3000/api/v1/media/${idA}/preview`}),
+    // Invalid UUID, wrong path, and error results are ignored.
+    proto({mediaId:"not-a-uuid",kind:"html",caption:"Bad",url:"/api/v1/media/not-a-uuid"}),
+    proto({mediaId:idB,kind:"html",caption:"Wrong path",url:`https://evil.example/other/${idB}`}),
+    proto({mediaId:idB,kind:"html",caption:"Errored",url:`/api/v1/media/${idB}`},{isError:true}),
+    reply("Here is the interactive Pricing calculator."),
+    // A second turn with a prototype and no text lands in orphanMediaAnchors and does not emit EMPTY_TURN_LABEL.
+    {type:"message.received",meta:{id:"u2"},data:{turnId:"turn_1",message:"Another"}},
+    proto({mediaId:idB,kind:"html",caption:"Timeline widget",url:`/api/v1/media/${idB}`},{turnId:"turn_1"}),
+    {type:"turn.completed",meta:{id:"t2"},data:{turnId:"turn_1"}},
+  ]);
+  const assistant=projected.messages.find(m=>m.role==="assistant");
+  assert.ok(assistant);
+  assert.deepEqual(projected.mediaAnchors.get(assistant.id),[
+    {mediaId:idA,kind:"html",caption:"Pricing calculator",url:`/api/v1/media/${idA}`,previewUrl:`/api/v1/media/${idA}/preview`},
+  ]);
+  const secondUser=projected.messages.find(m=>m.role==="user"&&m.text==="Another");
+  assert.ok(secondUser);
+  assert.deepEqual(projected.orphanMediaAnchors.get(secondUser.id),[
+    {mediaId:idB,kind:"html",caption:"Timeline widget",url:`/api/v1/media/${idB}`},
+  ]);
+  assert.equal(projected.messages.some(m=>m.text===EMPTY_TURN_LABEL),false);
+  assert.equal(toolProgressLabel("create_prototype"),"Building an interactive prototype…");
+});

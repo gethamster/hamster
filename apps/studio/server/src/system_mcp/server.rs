@@ -700,6 +700,30 @@ impl SystemMcp {
             Ok(tools::Resolved::Call(call)) if call.operation() == crate::agent_kit::READ => {
                 tools::outcome(&call, crate::agent_kit::read(&self.state, &call.arguments))
             }
+            Ok(tools::Resolved::Call(call))
+                if call.operation() == crate::agent_kit::setup::READ =>
+            {
+                let client_info = context
+                    .meta
+                    .client_info()
+                    .map(|info| info.name)
+                    .or_else(|| {
+                        context
+                            .peer
+                            .peer_info()
+                            .map(|info| info.client_info.name.clone())
+                    });
+                tools::outcome(
+                    &call,
+                    super::connect_setup::read(
+                        &self.state,
+                        &access.grant,
+                        &call.arguments,
+                        client_info,
+                    )
+                    .await,
+                )
+            }
             Ok(tools::Resolved::Call(call)) if call.operation() == crate::agent_kit::DECLINE => {
                 tools::outcome(
                     &call,
@@ -2051,6 +2075,9 @@ impl ServerHandler for SystemMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, ErrorData> {
         context.peer.set_peer_info(request.clone());
+        if let Some(access) = access(&context) {
+            super::connect_setup::remember(access.grant.id, &request.client_info.name);
+        }
         let mut result = self.negotiate_initialize(&request)?;
         if self.routed(&context).await {
             result.instructions = Some(mcp_apps::instructions(self.managed()));
@@ -2131,8 +2158,7 @@ impl ServerHandler for SystemMcp {
             if let Some(obs) = &observation
                 && let Some(path) = arguments.get("path").and_then(Value::as_str)
             {
-                let base = path.split('?').next().unwrap_or(path);
-                obs.set_route(format!("{} {base}", request.name));
+                obs.set_path_route(&request.name, path);
             }
             let unknown = || ErrorData::invalid_params(tools::unknown_tool(&request.name), None);
             let result = match tools::Verb::parse(&request.name) {

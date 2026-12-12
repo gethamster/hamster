@@ -1,11 +1,18 @@
 //! S3 versions are opaque. No caller-supplied key or version crosses this boundary.
 use super::*;
-use object_store::{GetOptions, ObjectStore, aws::AmazonS3Builder, path::Path};
-use std::sync::{Arc, Mutex, OnceLock};
+use object_store::{
+    BackoffConfig, ClientOptions, GetOptions, ObjectStore, RetryConfig, aws::AmazonS3Builder,
+    path::Path,
+};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::Duration;
+
+const LARGE_PUT_THRESHOLD: usize = 4 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Storage {
     store: Arc<dyn ObjectStore>,
+    stream_store: Arc<dyn ObjectStore>,
     identity: String,
     configuration: Arc<Configuration>,
 }
@@ -93,8 +100,10 @@ impl Storage {
     }
     #[cfg(test)]
     pub(crate) fn in_memory(identity: &str) -> Self {
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
         Self {
-            store: Arc::new(object_store::memory::InMemory::new()),
+            stream_store: store.clone(),
+            store,
             identity: identity.to_owned(),
             configuration: Arc::new(Configuration {
                 endpoint: format!("memory://{identity}"),
@@ -164,11 +173,20 @@ impl Storage {
 
     pub async fn put(&self, key: &str, bytes: Vec<u8>) -> AppResult<ObjectRef> {
         let sha256 = digest(&bytes);
-        let result = self
-            .store
+        let target = if bytes.len() > LARGE_PUT_THRESHOLD {
+            &self.stream_store
+        } else {
+            &self.store
+        };
+        let result = target
             .put(&Path::from(key), bytes.into())
             .await
-            .map_err(|_| {
+            .map_err(|error| {
+                tracing::warn!(
+                    operation = "put",
+                    error = %redact_store_error(&error),
+                    "Knowledge object store request failed"
+                );
                 AppError::Unavailable(
                     "Hamster could not save the knowledge file. Try again.".into(),
                 )
@@ -194,7 +212,12 @@ impl Storage {
         self.store
             .delete(&Path::from(reference.key.as_str()))
             .await
-            .map_err(|_| {
+            .map_err(|error| {
+                tracing::warn!(
+                    operation = "delete",
+                    error = %redact_store_error(&error),
+                    "Knowledge object store request failed"
+                );
                 AppError::Unavailable(
                     "Hamster could not delete the knowledge file. Try again.".into(),
                 )
@@ -298,7 +321,7 @@ impl Storage {
             ));
         }
         let result = self
-            .store
+            .stream_store
             .get_opts(
                 &Path::from(reference.key.as_str()),
                 GetOptions {
@@ -307,7 +330,12 @@ impl Storage {
                 },
             )
             .await
-            .map_err(|_| {
+            .map_err(|error| {
+                tracing::warn!(
+                    operation = "read_stream",
+                    error = %redact_store_error(&error),
+                    "Knowledge object store request failed"
+                );
                 AppError::Unavailable("Published knowledge version is unavailable.".into())
             })?;
         let size = result.meta.size;
@@ -329,10 +357,20 @@ impl Storage {
                 },
             )
             .await
-            .map_err(|_| {
+            .map_err(|error| {
+                tracing::warn!(
+                    operation = "read",
+                    error = %redact_store_error(&error),
+                    "Knowledge object store request failed"
+                );
                 AppError::Unavailable("Published knowledge version is unavailable.".into())
             })?;
-        let bytes = result.bytes().await.map_err(|_| {
+        let bytes = result.bytes().await.map_err(|error| {
+            tracing::warn!(
+                operation = "read",
+                error = %redact_store_error(&error),
+                "Knowledge object store body read failed"
+            );
             AppError::Unavailable("Hamster could not read published knowledge. Try again.".into())
         })?;
         if digest(&bytes) != reference.sha256 {
@@ -347,11 +385,22 @@ impl Storage {
 /// The SHA-256 of an empty request body.
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
+fn redact_store_error(error: &object_store::Error) -> String {
+    static URL: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)https?://[^\s\)\]\}\x22\x27,]+").expect("valid regex")
+    });
+    let text = error.to_string();
+    let text = URL.replace_all(&text, "[redacted-url]");
+    system_secret_redact::redact_secrets(&text).into_owned()
+}
+
 fn purge_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30))
+            .pool_idle_timeout(Duration::from_secs(30))
             .build()
             .unwrap_or_default()
     })
@@ -434,6 +483,27 @@ impl Configuration {
         })
     }
 
+    fn build_client(
+        &self,
+        client_options: ClientOptions,
+        retry: RetryConfig,
+    ) -> AppResult<Arc<dyn ObjectStore>> {
+        let store = AmazonS3Builder::new()
+            .with_endpoint(&self.endpoint)
+            .with_bucket_name(&self.bucket)
+            .with_region(&self.region)
+            .with_access_key_id(&self.access_key)
+            .with_secret_access_key(&self.secret_key)
+            .with_client_options(client_options)
+            .with_retry(retry)
+            .with_virtual_hosted_style_request(false)
+            .build()
+            .map_err(|_| {
+                AppError::Unavailable("Knowledge object storage configuration failed.".into())
+            })?;
+        Ok(Arc::new(store))
+    }
+
     fn build(&self) -> AppResult<Storage> {
         let url = url::Url::parse(&self.endpoint)
             .map_err(|_| AppError::Invalid("Invalid storage endpoint.".into()))?;
@@ -447,20 +517,38 @@ impl Configuration {
                 "Storage requires HTTPS or explicit local loopback.".into(),
             ));
         }
-        let store = AmazonS3Builder::new()
-            .with_endpoint(&self.endpoint)
-            .with_bucket_name(&self.bucket)
-            .with_region(&self.region)
-            .with_access_key_id(&self.access_key)
-            .with_secret_access_key(&self.secret_key)
-            .with_allow_http(local)
-            .with_virtual_hosted_style_request(false)
-            .build()
-            .map_err(|_| {
-                AppError::Unavailable("Knowledge object storage configuration failed.".into())
-            })?;
+        let backoff = BackoffConfig {
+            init_backoff: Duration::from_millis(200),
+            max_backoff: Duration::from_secs(3),
+            base: 2.0,
+        };
+        let store = self.build_client(
+            ClientOptions::new()
+                .with_connect_timeout(Duration::from_secs(5))
+                .with_timeout(Duration::from_secs(15))
+                .with_pool_idle_timeout(Duration::from_secs(30))
+                .with_allow_http(local),
+            RetryConfig {
+                max_retries: 3,
+                retry_timeout: Duration::from_secs(30),
+                backoff: backoff.clone(),
+            },
+        )?;
+        let stream_store = self.build_client(
+            ClientOptions::new()
+                .with_connect_timeout(Duration::from_secs(5))
+                .with_timeout(Duration::from_secs(120))
+                .with_pool_idle_timeout(Duration::from_secs(30))
+                .with_allow_http(local),
+            RetryConfig {
+                max_retries: 2,
+                retry_timeout: Duration::from_secs(120),
+                backoff,
+            },
+        )?;
         Ok(Storage {
-            store: Arc::new(store),
+            store,
+            stream_store,
             identity: format!("{}/{}", self.endpoint.trim_end_matches('/'), self.bucket),
             configuration: Arc::new(self.clone()),
         })
@@ -531,13 +619,14 @@ mod tests {
         use futures::TryStreamExt;
         use object_store::memory::InMemory;
 
-        let store = Arc::new(InMemory::new());
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let payload = b"streaming-video-bytes-0123456789".to_vec();
         let put = store
             .put(&Path::from("media/test/video.mp4"), payload.clone().into())
             .await
             .unwrap();
         let storage = Storage {
+            stream_store: store.clone(),
             store,
             identity: "http://127.0.0.1:19000/test-bucket".into(),
             configuration: Arc::new(configuration()),
@@ -562,5 +651,47 @@ mod tests {
             storage.read_stream(&wrong_store).await,
             Err(AppError::Unavailable(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn stream_store_is_distinct_and_reuses_config_cache() {
+        let config = configuration();
+        let first = Storage::from_configuration(config.clone()).unwrap();
+        let again = Storage::from_configuration(config).unwrap();
+        assert!(!Arc::ptr_eq(&first.store, &first.stream_store));
+        assert!(Arc::ptr_eq(&first.store, &again.store));
+        assert!(Arc::ptr_eq(&first.stream_store, &again.stream_store));
+    }
+
+    #[tokio::test]
+    async fn hanging_endpoint_times_out_boundedly() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        let config = Configuration {
+            endpoint: format!("http://{addr}"),
+            ..configuration()
+        };
+        let storage = Storage::from_configuration(config).unwrap();
+        let reference = ObjectRef {
+            store: storage.identity.clone(),
+            key: "docs/hanging.md".into(),
+            version: "v1".into(),
+            sha256: digest(b""),
+        };
+        let started = std::time::Instant::now();
+        let result = storage.read(&reference).await;
+        let elapsed = started.elapsed();
+        server.abort();
+        assert!(matches!(result, Err(AppError::Unavailable(_))));
+        assert!(
+            elapsed < Duration::from_secs(45),
+            "expected bounded timeout well below 180s, took {elapsed:?}"
+        );
     }
 }

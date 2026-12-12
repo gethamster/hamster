@@ -36,6 +36,7 @@ pub fn router() -> Router<AppState> {
             post(share),
         )
         .route("/api/v1/projects/{project}/knowledge/maintenance", get(maintenance::settings).put(maintenance::update))
+        .route("/api/v1/projects/{project}/knowledge/maintenance/run", post(maintenance::run_now))
         .route("/api/v1/projects/{project}/knowledge/maintenance/{review}/undo", post(maintenance::undo))
         .route(
             "/api/v1/projects/{project}/knowledge/decisions",

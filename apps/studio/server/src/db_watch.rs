@@ -18,6 +18,159 @@ pub const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Connections in Studio's pool. A larger pool does not cure a transaction held across a
 /// network call; raise it only with the database's `max_connections` and the host's CPUs.
 pub const MAX_CONNECTIONS: u32 = 12;
+/// Connections reserved for background dreaming and vocabulary loops.
+pub const BACKGROUND_MAX_CONNECTIONS: u32 = 2;
+/// Default per-connection prepared-statement cache capacity.
+pub const STATEMENT_CACHE_CAPACITY: usize = 100;
+/// Default idle timeout before an unused pooled connection is closed.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+/// Default maximum lifetime of any pooled connection.
+pub const MAX_LIFETIME: Duration = Duration::from_secs(1800);
+
+/// Hard floor for the main pool: nested checkouts in `delivery.rs` and `workspace/commands.rs`
+/// can deadlock if the main pool only allows a single connection.
+const MIN_MAIN_CONNECTIONS: u32 = 2;
+const MAX_MAIN_CONNECTIONS: u32 = 128;
+const MIN_ADMISSION_CONNECTIONS: u32 = 1;
+const MAX_ADMISSION_CONNECTIONS: u32 = 32;
+const MIN_BACKGROUND_CONNECTIONS: u32 = 1;
+const MAX_BACKGROUND_CONNECTIONS: u32 = 16;
+const MIN_STATEMENT_CACHE_CAPACITY: usize = 0;
+const MAX_STATEMENT_CACHE_CAPACITY: usize = 1000;
+const MIN_IDLE_TIMEOUT_SECONDS: u64 = 10;
+const MAX_IDLE_TIMEOUT_SECONDS: u64 = 3600;
+const MIN_MAX_LIFETIME_SECONDS: u64 = 60;
+const MAX_MAX_LIFETIME_SECONDS: u64 = 86_400;
+
+/// Database pool sizing, statement-cache, and connection-recycling settings for Studio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoolConfig {
+    /// Maximum connections in Studio's main shared pool (`STUDIO_DB_MAX_CONNECTIONS`).
+    pub max_connections: u32,
+    /// Maximum connections in Studio's model-admission pool (`STUDIO_DB_ADMISSION_MAX_CONNECTIONS`).
+    pub admission_max_connections: u32,
+    /// Maximum connections in Studio's background-loop pool (`STUDIO_DB_BACKGROUND_MAX_CONNECTIONS`).
+    pub background_max_connections: u32,
+    /// Per-connection prepared-statement cache capacity (`STUDIO_DB_STATEMENT_CACHE_CAPACITY`).
+    pub statement_cache_capacity: usize,
+    /// Maximum idle duration before a pooled connection is closed (`STUDIO_DB_IDLE_TIMEOUT_SECONDS`).
+    pub idle_timeout: Duration,
+    /// Maximum lifetime of a pooled connection (`STUDIO_DB_MAX_LIFETIME_SECONDS`).
+    pub max_lifetime: Duration,
+}
+
+impl Default for PoolConfig {
+    fn default() -> Self {
+        Self {
+            max_connections: MAX_CONNECTIONS,
+            admission_max_connections: crate::model_access::admission_pool::CONNECTIONS,
+            background_max_connections: BACKGROUND_MAX_CONNECTIONS,
+            statement_cache_capacity: STATEMENT_CACHE_CAPACITY,
+            idle_timeout: IDLE_TIMEOUT,
+            max_lifetime: MAX_LIFETIME,
+        }
+    }
+}
+
+impl PoolConfig {
+    /// Reads and validates Studio's database pool configuration from environment variables.
+    ///
+    /// Missing or empty values fall back to backward-compatible defaults.
+    pub fn from_env() -> anyhow::Result<Self> {
+        Self::from_lookup(|name| studio_core::env::var(name).ok())
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+        let defaults = Self::default();
+        let max_connections = parse_env_range(
+            &get,
+            "STUDIO_DB_MAX_CONNECTIONS",
+            defaults.max_connections,
+            MIN_MAIN_CONNECTIONS,
+            MAX_MAIN_CONNECTIONS,
+        )?;
+        let admission_max_connections = parse_env_range(
+            &get,
+            "STUDIO_DB_ADMISSION_MAX_CONNECTIONS",
+            defaults.admission_max_connections,
+            MIN_ADMISSION_CONNECTIONS,
+            MAX_ADMISSION_CONNECTIONS,
+        )?;
+        let background_max_connections = parse_env_range(
+            &get,
+            "STUDIO_DB_BACKGROUND_MAX_CONNECTIONS",
+            defaults.background_max_connections,
+            MIN_BACKGROUND_CONNECTIONS,
+            MAX_BACKGROUND_CONNECTIONS,
+        )?;
+        let statement_cache_capacity = parse_env_range(
+            &get,
+            "STUDIO_DB_STATEMENT_CACHE_CAPACITY",
+            defaults.statement_cache_capacity,
+            MIN_STATEMENT_CACHE_CAPACITY,
+            MAX_STATEMENT_CACHE_CAPACITY,
+        )?;
+        let idle_timeout_secs = parse_env_range(
+            &get,
+            "STUDIO_DB_IDLE_TIMEOUT_SECONDS",
+            defaults.idle_timeout.as_secs(),
+            MIN_IDLE_TIMEOUT_SECONDS,
+            MAX_IDLE_TIMEOUT_SECONDS,
+        )?;
+        let max_lifetime_secs = parse_env_range(
+            &get,
+            "STUDIO_DB_MAX_LIFETIME_SECONDS",
+            defaults.max_lifetime.as_secs(),
+            MIN_MAX_LIFETIME_SECONDS,
+            MAX_MAX_LIFETIME_SECONDS,
+        )?;
+
+        let idle_timeout = Duration::from_secs(idle_timeout_secs);
+        let max_lifetime = Duration::from_secs(max_lifetime_secs);
+        if idle_timeout > max_lifetime {
+            anyhow::bail!(
+                "STUDIO_DB_IDLE_TIMEOUT_SECONDS ({idle_timeout_secs}) must not exceed \
+                 STUDIO_DB_MAX_LIFETIME_SECONDS ({max_lifetime_secs})"
+            );
+        }
+
+        Ok(Self {
+            max_connections,
+            admission_max_connections,
+            background_max_connections,
+            statement_cache_capacity,
+            idle_timeout,
+            max_lifetime,
+        })
+    }
+}
+
+fn parse_env_range<T>(
+    get: &impl Fn(&str) -> Option<String>,
+    name: &str,
+    default: T,
+    min: T,
+    max: T,
+) -> anyhow::Result<T>
+where
+    T: FromStr + Ord + std::fmt::Display,
+    T::Err: std::fmt::Display,
+{
+    let Some(raw) = get(name) else {
+        return Ok(default);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(default);
+    }
+    let value = trimmed.parse::<T>().map_err(|error| {
+        anyhow::anyhow!("{name} must be an integer between {min} and {max} (got {raw:?}): {error}")
+    })?;
+    if value < min || value > max {
+        anyhow::bail!("{name} must be between {min} and {max} (got {value})");
+    }
+    Ok(value)
+}
 /// A transaction open longer than this is logged by the watcher.
 const LONG_TRANSACTION: Duration = Duration::from_secs(10);
 const WATCH_EVERY: Duration = Duration::from_secs(5);
@@ -30,16 +183,24 @@ pub const IDLE_PING_AFTER: Duration = Duration::from_secs(30);
 
 /// Connect options for Studio's pool, named so the watcher finds its connections.
 pub fn connect_options(database_url: &str) -> Result<PgConnectOptions, sqlx::Error> {
+    connect_options_with(database_url, &PoolConfig::default())
+}
+
+/// Connect options for Studio's pool with configured statement-cache capacity.
+pub fn connect_options_with(
+    database_url: &str,
+    config: &PoolConfig,
+) -> Result<PgConnectOptions, sqlx::Error> {
     let options = PgConnectOptions::from_str(database_url)?;
     let options = if options.get_application_name().is_none() {
         options.application_name(APPLICATION)
     } else {
         options
     };
-    Ok(options)
+    Ok(options.statement_cache_capacity(config.statement_cache_capacity))
 }
 
-/// Pool options shared by Studio's main and model-admission pools.
+/// Pool options shared by Studio's main, model-admission, and background pools.
 ///
 /// Transaction safety runs in `after_release` so a connection left inside an untracked or
 /// aborted transaction is discarded immediately on drop (before it re-enters the idle queue),
@@ -47,9 +208,19 @@ pub fn connect_options(database_url: &str) -> Result<PgConnectOptions, sqlx::Err
 /// round trip. `before_acquire` only sends a wire-level `ping()` when a connection has sat idle
 /// for at least [`IDLE_PING_AFTER`].
 pub fn pool_options(max_connections: u32) -> sqlx::postgres::PgPoolOptions {
+    pool_options_with(max_connections, &PoolConfig::default())
+}
+
+/// Pool options with configured idle timeout and maximum connection lifetime.
+pub fn pool_options_with(
+    max_connections: u32,
+    config: &PoolConfig,
+) -> sqlx::postgres::PgPoolOptions {
     sqlx::postgres::PgPoolOptions::new()
         .max_connections(max_connections)
         .acquire_timeout(ACQUIRE_TIMEOUT)
+        .idle_timeout(config.idle_timeout)
+        .max_lifetime(config.max_lifetime)
         .test_before_acquire(false)
         .before_acquire(|conn, meta| Box::pin(check_before_acquire(conn, meta)))
         .after_release(|conn, _| Box::pin(outside_transaction(conn)))
@@ -202,7 +373,263 @@ pub async fn long_transactions(
 #[cfg(test)]
 mod tests {
     use sqlx::{Acquire, Executor};
-    use std::time::Duration;
+    use std::{collections::HashMap, time::Duration};
+
+    fn lookup_from<'a>(entries: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        let map: HashMap<&str, &str> = entries.iter().copied().collect();
+        move |name| map.get(name).map(|v| (*v).to_owned())
+    }
+
+    #[test]
+    fn pool_config_defaults_match_backward_compatible_values() {
+        let cfg = super::PoolConfig::default();
+        assert_eq!(cfg.max_connections, super::MAX_CONNECTIONS);
+        assert_eq!(cfg.max_connections, 12);
+        assert_eq!(
+            cfg.admission_max_connections,
+            crate::model_access::admission_pool::CONNECTIONS
+        );
+        assert_eq!(cfg.admission_max_connections, 4);
+        assert_eq!(
+            cfg.background_max_connections,
+            super::BACKGROUND_MAX_CONNECTIONS
+        );
+        assert_eq!(cfg.background_max_connections, 2);
+        assert_eq!(
+            cfg.statement_cache_capacity,
+            super::STATEMENT_CACHE_CAPACITY
+        );
+        assert_eq!(cfg.statement_cache_capacity, 100);
+        assert_eq!(cfg.idle_timeout, super::IDLE_TIMEOUT);
+        assert_eq!(cfg.idle_timeout, Duration::from_secs(600));
+        assert_eq!(cfg.max_lifetime, super::MAX_LIFETIME);
+        assert_eq!(cfg.max_lifetime, Duration::from_secs(1800));
+
+        let from_empty = super::PoolConfig::from_lookup(|_| None).expect("default lookup");
+        assert_eq!(from_empty, cfg);
+    }
+
+    #[test]
+    fn pool_config_parses_micro_overrides_and_treats_empty_strings_as_unset() {
+        let micro = super::PoolConfig::from_lookup(lookup_from(&[
+            ("STUDIO_DB_MAX_CONNECTIONS", "5"),
+            ("STUDIO_DB_ADMISSION_MAX_CONNECTIONS", "2"),
+            ("STUDIO_DB_BACKGROUND_MAX_CONNECTIONS", "1"),
+            ("STUDIO_DB_STATEMENT_CACHE_CAPACITY", "16"),
+            ("STUDIO_DB_IDLE_TIMEOUT_SECONDS", "120"),
+            ("STUDIO_DB_MAX_LIFETIME_SECONDS", "900"),
+        ]))
+        .expect("valid micro overrides");
+        assert_eq!(micro.max_connections, 5);
+        assert_eq!(micro.admission_max_connections, 2);
+        assert_eq!(micro.background_max_connections, 1);
+        assert_eq!(micro.statement_cache_capacity, 16);
+        assert_eq!(micro.idle_timeout, Duration::from_secs(120));
+        assert_eq!(micro.max_lifetime, Duration::from_secs(900));
+
+        let fallback = super::PoolConfig::from_lookup(lookup_from(&[
+            ("STUDIO_DB_MAX_CONNECTIONS", ""),
+            ("STUDIO_DB_ADMISSION_MAX_CONNECTIONS", ""),
+            ("STUDIO_DB_BACKGROUND_MAX_CONNECTIONS", ""),
+            ("STUDIO_DB_STATEMENT_CACHE_CAPACITY", ""),
+            ("STUDIO_DB_IDLE_TIMEOUT_SECONDS", ""),
+            ("STUDIO_DB_MAX_LIFETIME_SECONDS", ""),
+        ]))
+        .expect("empty strings fall back to defaults");
+        assert_eq!(fallback, super::PoolConfig::default());
+    }
+
+    #[test]
+    fn pool_config_rejects_out_of_range_and_non_numeric_values() {
+        for bad in [
+            vec![("STUDIO_DB_MAX_CONNECTIONS", "1")],
+            vec![("STUDIO_DB_MAX_CONNECTIONS", "0")],
+            vec![("STUDIO_DB_MAX_CONNECTIONS", "129")],
+            vec![("STUDIO_DB_MAX_CONNECTIONS", "abc")],
+            vec![("STUDIO_DB_ADMISSION_MAX_CONNECTIONS", "0")],
+            vec![("STUDIO_DB_ADMISSION_MAX_CONNECTIONS", "33")],
+            vec![("STUDIO_DB_BACKGROUND_MAX_CONNECTIONS", "0")],
+            vec![("STUDIO_DB_BACKGROUND_MAX_CONNECTIONS", "17")],
+            vec![("STUDIO_DB_STATEMENT_CACHE_CAPACITY", "1001")],
+            vec![("STUDIO_DB_IDLE_TIMEOUT_SECONDS", "5")],
+            vec![("STUDIO_DB_IDLE_TIMEOUT_SECONDS", "3601")],
+            vec![("STUDIO_DB_MAX_LIFETIME_SECONDS", "30")],
+            vec![("STUDIO_DB_MAX_LIFETIME_SECONDS", "86401")],
+        ] {
+            let err = super::PoolConfig::from_lookup(lookup_from(&bad))
+                .expect_err(&format!("expected error for {bad:?}"));
+            assert!(
+                err.to_string().contains(bad[0].0),
+                "error should name env var {}: {err}",
+                bad[0].0
+            );
+        }
+
+        let zero_cache = super::PoolConfig::from_lookup(lookup_from(&[(
+            "STUDIO_DB_STATEMENT_CACHE_CAPACITY",
+            "0",
+        )]))
+        .expect("0 statement cache capacity is valid");
+        assert_eq!(zero_cache.statement_cache_capacity, 0);
+
+        let cross_err = super::PoolConfig::from_lookup(lookup_from(&[
+            ("STUDIO_DB_IDLE_TIMEOUT_SECONDS", "120"),
+            ("STUDIO_DB_MAX_LIFETIME_SECONDS", "60"),
+        ]))
+        .expect_err("idle_timeout > max_lifetime must fail");
+        let msg = cross_err.to_string();
+        assert!(
+            msg.contains("STUDIO_DB_IDLE_TIMEOUT_SECONDS")
+                && msg.contains("STUDIO_DB_MAX_LIFETIME_SECONDS"),
+            "cross-field error should name both env vars: {msg}"
+        );
+
+        let equal_bounds = super::PoolConfig::from_lookup(lookup_from(&[
+            ("STUDIO_DB_IDLE_TIMEOUT_SECONDS", "60"),
+            ("STUDIO_DB_MAX_LIFETIME_SECONDS", "60"),
+        ]))
+        .expect("idle_timeout == max_lifetime is valid");
+        assert_eq!(equal_bounds.idle_timeout, Duration::from_secs(60));
+        assert_eq!(equal_bounds.max_lifetime, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn connect_options_with_applies_statement_cache_capacity_and_app_name() {
+        let cfg = super::PoolConfig {
+            statement_cache_capacity: 16,
+            ..super::PoolConfig::default()
+        };
+        let opts = super::connect_options_with("postgres://localhost/studio", &cfg)
+            .expect("valid postgres url");
+        let debug = format!("{opts:?}");
+        assert!(
+            debug.contains("statement_cache_capacity: 16"),
+            "expected statement_cache_capacity: 16 in {debug}"
+        );
+        assert_eq!(opts.get_application_name(), Some(super::APPLICATION));
+
+        let custom_app = super::connect_options_with(
+            "postgres://localhost/studio?application_name=custom-studio",
+            &cfg,
+        )
+        .expect("valid postgres url with custom app name");
+        let custom_debug = format!("{custom_app:?}");
+        assert!(
+            custom_debug.contains("statement_cache_capacity: 16"),
+            "expected statement_cache_capacity: 16 in {custom_debug}"
+        );
+        assert_eq!(custom_app.get_application_name(), Some("custom-studio"));
+
+        let default_opts =
+            super::connect_options("postgres://localhost/studio").expect("default connect options");
+        let default_debug = format!("{default_opts:?}");
+        assert!(
+            default_debug.contains(&format!(
+                "statement_cache_capacity: {}",
+                super::STATEMENT_CACHE_CAPACITY
+            )),
+            "expected default statement_cache_capacity in {default_debug}"
+        );
+        assert_eq!(
+            default_opts.get_application_name(),
+            Some(super::APPLICATION)
+        );
+    }
+
+    #[test]
+    fn pool_options_with_applies_limits_and_timeouts() {
+        let cfg = super::PoolConfig {
+            max_connections: 5,
+            idle_timeout: Duration::from_secs(120),
+            max_lifetime: Duration::from_secs(900),
+            ..super::PoolConfig::default()
+        };
+        let opts = super::pool_options_with(cfg.max_connections, &cfg);
+        assert_eq!(opts.get_max_connections(), 5);
+        assert_eq!(opts.get_acquire_timeout(), super::ACQUIRE_TIMEOUT);
+        assert_eq!(opts.get_idle_timeout(), Some(Duration::from_secs(120)));
+        assert_eq!(opts.get_max_lifetime(), Some(Duration::from_secs(900)));
+        assert!(!opts.get_test_before_acquire());
+
+        let default_opts = super::pool_options(super::MAX_CONNECTIONS);
+        assert_eq!(default_opts.get_max_connections(), super::MAX_CONNECTIONS);
+        assert_eq!(default_opts.get_idle_timeout(), Some(super::IDLE_TIMEOUT));
+        assert_eq!(default_opts.get_max_lifetime(), Some(super::MAX_LIFETIME));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn postgres_pool_options_with_recycles_idle_and_preserves_tx_safety() -> anyhow::Result<()>
+    {
+        let url = std::env::var("TEST_DATABASE_URL")?;
+        let micro_cfg = super::PoolConfig {
+            max_connections: 2,
+            admission_max_connections: 1,
+            background_max_connections: 1,
+            statement_cache_capacity: 16,
+            idle_timeout: Duration::from_millis(500),
+            max_lifetime: Duration::from_secs(60),
+        };
+        let connect = super::connect_options_with(&url, &micro_cfg)?;
+        let pool = super::pool_options_with(2, &micro_cfg)
+            .connect_with(connect)
+            .await?;
+
+        // 1. Concurrent queries succeed across the 2-connection pool.
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..4 {
+            let p = pool.clone();
+            tasks.spawn(async move {
+                let one: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&p).await?;
+                assert_eq!(one, 1);
+                anyhow::Ok(())
+            });
+        }
+        while let Some(res) = tasks.join_next().await {
+            res??;
+        }
+
+        // 2. Idle connections are recycled after short idle_timeout.
+        let mut c1 = pool.acquire().await?;
+        let mut c2 = pool.acquire().await?;
+        let pid1: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *c1)
+            .await?;
+        let pid2: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *c2)
+            .await?;
+        assert_ne!(pid1, pid2, "pool serves 2 concurrent connections");
+        drop(c1);
+        drop(c2);
+
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let mut after_idle = pool.acquire().await?;
+        let recycled_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *after_idle)
+            .await?;
+        assert!(
+            recycled_pid != pid1 && recycled_pid != pid2,
+            "idle connections should be recycled after idle_timeout (old: {pid1}, {pid2}; new: {recycled_pid})"
+        );
+
+        // 3. after_release transaction safety is preserved.
+        after_idle.execute("BEGIN").await?;
+        after_idle.execute("SELECT 1").await?;
+        drop(after_idle);
+
+        let mut fresh = pool.acquire().await?;
+        let fresh_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *fresh)
+            .await?;
+        assert_ne!(
+            recycled_pid, fresh_pid,
+            "connection left in untracked transaction must be discarded on release"
+        );
+        drop(fresh);
+
+        pool.close().await;
+        Ok(())
+    }
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]

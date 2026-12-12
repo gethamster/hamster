@@ -1597,6 +1597,26 @@ fn card_context(card: &Value) -> Option<Value> {
     (!line.is_empty()).then(|| context(line))
 }
 
+/// Formats a card's lead statement as a single-line Slack bold span (`*...*`), bounded to at most
+/// `cap` characters (including the wrapping `*` delimiters). Collapses newlines/whitespace so
+/// Slack bold never breaks across lines, strips redundant Markdown `**` markers, replaces any
+/// remaining literal `*` with `∗` (U+2217) so outer `*...*` never leaves an unmatched trailing `*`,
+/// and truncates span-aware so inline code spans are never cut mid-span.
+fn format_bold_statement(statement: &str, cap: usize) -> Option<String> {
+    let collapsed = statement.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let esc = escaped(&collapsed);
+    // Strip Markdown `**` bold wrappers (the entire statement is already bold) and neutralize any
+    // remaining literal `*` so outer `*...*` always pairs cleanly in Slack mrkdwn.
+    let no_stars = esc.replace("**", "").replace('*', "∗");
+    let inner_cap = cap.saturating_sub(2);
+    let bounded = markdown::truncate_mrkdwn(&no_stars, inner_cap);
+    let bounded = bounded.trim();
+    (!bounded.is_empty()).then(|| format!("*{bounded}*"))
+}
+
 /// Shared top blocks for any prompt card (pending, in-progress, and resolved): divider, context
 /// header (with clickable thread link and timestamp when present), full bold statement (preferring
 /// `body` over truncated `title` so it is shown once without truncation), optional quoted message
@@ -1618,13 +1638,13 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
             (false, true) => 2400,
             (false, false) => 2900,
         };
-        let esc = escaped(&cut(statement, cap));
-        // Keep closing `*` intact even if `&`/`<`/`>` escaping expanded the string.
-        let bounded = cut(&esc, cap);
-        lines.push(format!("*{bounded}*"));
+        if let Some(bold) = format_bold_statement(statement, cap) {
+            lines.push(bold);
+        }
     }
     if let Some(quote) = quote {
-        let quote_lines: Vec<String> = escaped(quote)
+        let converted = markdown::gfm_to_slack_mrkdwn_untrusted(quote);
+        let quote_lines: Vec<String> = converted
             .lines()
             .map(|line| format!(">{line}"))
             .collect();
@@ -1632,13 +1652,14 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
         let reserve = if why.is_some() { 470 } else { 0 };
         let remaining = 3000usize.saturating_sub(used).saturating_sub(reserve);
         if remaining > 0 {
-            lines.push(cut(&quote_lines.join("\n"), remaining));
+            lines.push(markdown::truncate_mrkdwn(&quote_lines.join("\n"), remaining));
         }
     }
     if let Some(why) = why {
-        let why_text = why.replace('\n', " ");
-        let esc = escaped(&cut(&why_text, 450));
-        lines.push(format!(">Why: {}", cut(&esc, 450)));
+        let why_text = why.split_whitespace().collect::<Vec<_>>().join(" ");
+        let converted = markdown::gfm_to_slack_mrkdwn_untrusted(&why_text);
+        let why_cap = if card["kind"] == "decision" { 200 } else { 450 };
+        lines.push(format!(">Why: {}", markdown::truncate_mrkdwn(&converted, why_cap)));
     }
     if !lines.is_empty() {
         blocks
@@ -2331,14 +2352,26 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
     } else {
         format!(" · <{link}|Open in {PRODUCT_NAME}>")
     };
-    // `by` is the chat user who answered here; `name` is who decided in Supabuild.
-    let who = match (outcome["by"].as_str(), outcome["name"].as_str()) {
-        (Some(user), _) => format!(" by <@{user}>"),
-        (None, Some(name)) => format!(" by {}", escaped(name)),
-        (None, None) => String::new(),
-    };
     let said = outcome["answer"].as_str().map(str::trim);
     let line = if detail["decide"] == true {
+        // Normalize Decision footer actor display consistently across Slack and Studio outcomes:
+        // prefer the member's display name (`name`, matching Studio-settled decisions and the
+        // card header's `proposed by <name>`), falling back to `<@user>` only for legacy rows
+        // recorded without `name`.
+        let who = match (
+            outcome["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty()),
+            outcome["by"]
+                .as_str()
+                .map(str::trim)
+                .filter(|user| !user.is_empty()),
+        ) {
+            (Some(name), _) => format!(" by {}", escaped(name)),
+            (None, Some(user)) => format!(" by <@{user}>"),
+            (None, None) => String::new(),
+        };
         // "Reject: two queues are clearer" reads as "Rejected by … — two queues are clearer".
         let (action, reason) = said
             .unwrap_or_default()

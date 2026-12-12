@@ -78,7 +78,7 @@ try {
   assert.equal(await page.getByRole('button',{name:'Approve and merge',exact:true}).count(),0,'a stale submission cannot be approved');
   await page.getByRole('button',{name:'Review latest revision',exact:true}).click();
   await page.getByRole('button',{name:'Accept',exact:true}).waitFor();
-  assert.equal(await page.getByRole('link',{name:'View thread',exact:true}).getAttribute('href'),'#thread=thread-1','The source thread remains reachable when its title is omitted');
+  assert.match(await page.getByRole('link',{name:'View thread',exact:true}).getAttribute('href'),/#thread=thread-1$/,'The source thread remains reachable when its title is omitted');
   assert.match(page.url(),/change=thread%3Athread-1/);
   assert.equal(submitted.length,0,'opening the current diff does not submit a moving branch');
   assert.equal(await page.getByLabel('Commit to review',{exact:true}).count(),0,'normal review requires no copied SHA');
@@ -114,7 +114,7 @@ try {
   assert.equal(await page.getByRole('button',{name:'Accept',exact:true}).count(),0,'a held change is not accepted until it is current');
   await page.getByRole('button',{name:'Reject',exact:true}).click();
   const confirmation=page.getByRole('region',{name:'Reject Clarify the README',exact:true});
-  await confirmation.getByText('Reject Clarify the README? Hamster records the rejection and deletes threads/thread-2. Its unmerged commits are discarded.',{exact:true}).waitFor();
+  await confirmation.getByText('Reject Clarify the README? Hamster closes this change without merging.',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'Cancel','Cancel takes focus');
   await page.keyboard.press('Escape');
   assert.equal(await confirmation.count(),0);
@@ -132,11 +132,11 @@ try {
   await page.getByRole('region',{name:'Change review',exact:true}).getByText('Rejected',{exact:true}).waitFor();
   assert.equal(await uncertainReject.count(),0,'the retried rejection clears the uncertain outcome');
   assert.equal(await page.getByRole('button',{name:'Reject',exact:true}).count(),0);
-  assert.match(page.url(),/change=submission%3Arejected-1/);
+  await page.waitForURL(/change=submission%3Arejected-1/);
   assert.equal(rejections.length,2);
   assert.deepEqual(rejections[0],rejections[1],'an uncertain rejection retries the same operation');
   assert.equal(rejections[0].headSha,'f'.repeat(40));
-  await page.getByText('Rejected. Hamster retired threads/thread-2.',{exact:true}).waitFor();
+  await page.getByText('Rejected.',{exact:true}).waitFor();
   await page.screenshot({path:'/tmp/source-review-rejected.png',fullPage:true,animations:'disabled'});
   await page.getByRole('button',{name:'Close review',exact:true}).click();
   await page.getByRole('button',{name:'Review imported source',exact:true}).click();

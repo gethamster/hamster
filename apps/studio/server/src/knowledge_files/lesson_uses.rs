@@ -4,18 +4,27 @@
 //! from the changes, deliveries and retries Studio already keeps.
 //!
 //! - **served**: `binding` when a delivery is bound to the lesson ([`served`] from
-//!   `team_work`), `guidance` when a local session reads the thread's guidance over MCP.
+//!   `team_work`), `guidance` when a local session reads the thread's guidance over MCP, or
+//!   `trigger:error` / `trigger:path` when a session hook injects it just in time
+//!   ([`record_triggers`], stored in the additive `thread_lesson_triggers` table).
 //! - **opened**: `delivery` from the delivery fetch log: a file opened or a command that names
 //!   it ([`opened_in_copy`]), or an on-demand read ([`opened`]),
-//!   `local` when the member a thread's guidance served it to reads the lesson over MCP
-//!   ([`read_locally`]).
+//!   `local` when the member a thread's guidance or trigger served it to reads the lesson over
+//!   MCP ([`read_locally`]).
 //! - **cited**: a comment, message or change description on the thread names a lesson served
 //!   there ([`cite`]).
+//! - **recovered**: a failing command passed within 2 runs after an error-triggered lesson was
+//!   injected (`delivery` or `local`, stored in `thread_lesson_triggers`).
 //!
-//! The counts are a prompt for a person ([`measure`]); nothing retires or reorders a lesson.
-use crate::{AppState, error::AppResult};
+//! The counts are a prompt for a person ([`measure`]) and a review priority for knowledge
+//! dreaming ([`noisy_trigger_lessons`]); nothing retires or reorders a lesson on its own.
+use crate::{
+    AppState,
+    error::{AppError, AppResult},
+};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// The knowledge type a lesson carries.
@@ -56,6 +65,231 @@ const UPSERT: &str = "ON CONFLICT (thread_id,document_id,kind,via) DO UPDATE SET
     actor_id=COALESCE(EXCLUDED.actor_id,thread_lesson_uses.actor_id),\
     path=CASE WHEN EXCLUDED.path='' THEN thread_lesson_uses.path ELSE EXCLUDED.path END,\
     title=CASE WHEN EXCLUDED.title='' THEN thread_lesson_uses.title ELSE EXCLUDED.title END";
+
+/// Union of front-loaded (`thread_lesson_uses`) and triggered (`thread_lesson_triggers`) rows.
+const ALL_USES: &str = "(SELECT thread_id,project_id,document_id,kind,via,path,title,actor_id,last_at \
+    FROM thread_lesson_uses \
+    UNION ALL \
+    SELECT thread_id,project_id,document_id,kind,via,path,title,actor_id,last_at \
+    FROM thread_lesson_triggers)";
+
+/// Most trigger events accepted in one local session flush.
+pub(crate) const MAX_TRIGGER_BATCH: usize = 200;
+
+/// One triggered lesson serve or post-trigger recovery event to record in `thread_lesson_triggers`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TriggerRecord {
+    pub document_id: Uuid,
+    pub kind: &'static str,
+    pub via: &'static str,
+    pub path: String,
+    pub title: String,
+}
+
+impl TriggerRecord {
+    /// Parses one event sent by a delivery sandbox (`team.knowledge.used`).
+    pub(crate) fn parse_delivery(
+        document_id: Uuid,
+        kind: &str,
+        via: &str,
+        path: &str,
+        title: &str,
+    ) -> AppResult<Self> {
+        let (kind, via) = match (kind, via) {
+            ("served", "trigger:error") => ("served", "trigger:error"),
+            ("served", "trigger:path") => ("served", "trigger:path"),
+            ("recovered", "delivery") => ("recovered", "delivery"),
+            _ => {
+                return Err(AppError::Invalid(format!(
+                    "A delivery trigger event is served (trigger:error or trigger:path) or recovered (delivery), not {kind} ({via})."
+                )));
+            }
+        };
+        Ok(Self {
+            document_id,
+            kind,
+            via,
+            path: cut(path, PATH_CHARS),
+            title: cut(title, TITLE_CHARS),
+        })
+    }
+
+    /// Parses the JSON body of `create threads/<threadId>/lesson-uses` from a local session's
+    /// `.hamster-oss/lessons-injected.json`.
+    pub(crate) fn parse_local_body(body: &str) -> AppResult<Vec<Self>> {
+        let trimmed = body.trim();
+        let parsed: Value = serde_json::from_str(trimmed).map_err(|_| {
+            AppError::Invalid(
+                "Give JSON with events (each with lessonId and via: trigger:error or trigger:path) and optional recovered (lessonId list or objects).".into(),
+            )
+        })?;
+        let mut records = Vec::new();
+        if let Some(events) = parsed.get("events").and_then(Value::as_array) {
+            for event in events {
+                let id = event["lessonId"]
+                    .as_str()
+                    .and_then(|s| s.parse::<Uuid>().ok())
+                    .ok_or_else(|| {
+                        AppError::Invalid("Each trigger event needs a UUID lessonId.".into())
+                    })?;
+                let via = match event["via"].as_str() {
+                    Some("trigger:error") => "trigger:error",
+                    Some("trigger:path") => "trigger:path",
+                    other => {
+                        return Err(AppError::Invalid(format!(
+                            "A local trigger serve via is trigger:error or trigger:path, not {}.",
+                            other.unwrap_or("missing")
+                        )));
+                    }
+                };
+                records.push(Self {
+                    document_id: id,
+                    kind: "served",
+                    via,
+                    path: cut(event["path"].as_str().unwrap_or_default(), PATH_CHARS),
+                    title: cut(event["title"].as_str().unwrap_or_default(), TITLE_CHARS),
+                });
+            }
+        }
+        let recovered = parsed
+            .get("recovered")
+            .or_else(|| parsed.get("recoveredEvents"))
+            .and_then(Value::as_array);
+        if let Some(items) = recovered {
+            for item in items {
+                let (id_str, path, title) = match item {
+                    Value::String(s) => (Some(s.as_str()), "", ""),
+                    Value::Object(map) => (
+                        map.get("lessonId").and_then(Value::as_str),
+                        map.get("path").and_then(Value::as_str).unwrap_or_default(),
+                        map.get("title").and_then(Value::as_str).unwrap_or_default(),
+                    ),
+                    _ => (None, "", ""),
+                };
+                let id = id_str
+                    .and_then(|s| s.parse::<Uuid>().ok())
+                    .ok_or_else(|| {
+                        AppError::Invalid("Each recovered entry needs a UUID lessonId.".into())
+                    })?;
+                records.push(Self {
+                    document_id: id,
+                    kind: "recovered",
+                    via: "local",
+                    path: cut(path, PATH_CHARS),
+                    title: cut(title, TITLE_CHARS),
+                });
+            }
+        }
+        if records.len() > MAX_TRIGGER_BATCH {
+            return Err(AppError::Invalid(format!(
+                "Send at most {MAX_TRIGGER_BATCH} lesson trigger events in one call."
+            )));
+        }
+        Ok(records)
+    }
+}
+
+/// Records triggered lesson serves and post-trigger recoveries on `thread`.
+/// When `idempotent` is true (local session snapshot), repeats keep `GREATEST(times, EXCLUDED.times)`;
+/// when false (incremental delivery stream), repeats add to `times`.
+pub(crate) async fn record_triggers(
+    state: &AppState,
+    thread: Uuid,
+    actor: Option<Uuid>,
+    records: &[TriggerRecord],
+    idempotent: bool,
+) -> AppResult<usize> {
+    if records.is_empty() {
+        return Ok(0);
+    }
+    let mut grouped: BTreeMap<(Uuid, &'static str, &'static str), (String, String, i64)> =
+        BTreeMap::new();
+    for rec in records {
+        let entry = grouped
+            .entry((rec.document_id, rec.kind, rec.via))
+            .or_insert_with(|| (rec.path.clone(), rec.title.clone(), 0));
+        if entry.0.is_empty() && !rec.path.is_empty() {
+            entry.0 = rec.path.clone();
+        }
+        if entry.1.is_empty() && !rec.title.is_empty() {
+            entry.1 = rec.title.clone();
+        }
+        entry.2 += 1;
+    }
+    let count = grouped.len();
+    let mut ids = Vec::with_capacity(count);
+    let mut kinds = Vec::with_capacity(count);
+    let mut vias = Vec::with_capacity(count);
+    let mut paths = Vec::with_capacity(count);
+    let mut titles = Vec::with_capacity(count);
+    let mut times = Vec::with_capacity(count);
+    for ((id, kind, via), (path, title, n)) in grouped {
+        ids.push(id);
+        kinds.push(kind);
+        vias.push(via);
+        paths.push(path);
+        titles.push(title);
+        times.push(n);
+    }
+    let times_expr = if idempotent {
+        "GREATEST(thread_lesson_triggers.times,EXCLUDED.times)"
+    } else {
+        "thread_lesson_triggers.times+EXCLUDED.times"
+    };
+    sqlx::query(&format!(
+        "INSERT INTO thread_lesson_triggers(thread_id,project_id,document_id,kind,via,path,title,actor_id,times) \
+         SELECT t.id,r.project_id,u.d,u.k,u.v,u.p,u.t,$2,u.n \
+         FROM workspace_threads t JOIN resources r ON r.id=t.id, \
+         unnest($3::uuid[],$4::text[],$5::text[],$6::text[],$7::text[],$8::bigint[]) AS u(d,k,v,p,t,n) \
+         WHERE t.id=$1 AND r.project_id IS NOT NULL \
+         ON CONFLICT (thread_id,document_id,kind,via) DO UPDATE SET \
+         times={times_expr},last_at=now(),\
+         actor_id=COALESCE(EXCLUDED.actor_id,thread_lesson_triggers.actor_id),\
+         path=CASE WHEN EXCLUDED.path='' THEN thread_lesson_triggers.path ELSE EXCLUDED.path END,\
+         title=CASE WHEN EXCLUDED.title='' THEN thread_lesson_triggers.title ELSE EXCLUDED.title END"
+    ))
+    .bind(thread)
+    .bind(actor)
+    .bind(&ids)
+    .bind(&kinds)
+    .bind(&vias)
+    .bind(&paths)
+    .bind(&titles)
+    .bind(&times)
+    .execute(&state.pool)
+    .await?;
+    Ok(count)
+}
+
+/// Lessons injected by hooks on at least [`UNUSED_AFTER`] threads with zero opens, citations, or
+/// post-trigger recoveries: candidates for knowledge dreaming to review and narrow.
+pub(crate) async fn noisy_trigger_lessons(
+    conn: &mut PgConnection,
+    project: Uuid,
+) -> AppResult<Vec<Uuid>> {
+    let rows: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT t.document_id \
+         FROM thread_lesson_triggers t \
+         WHERE t.project_id=$1 AND t.kind='served' AND t.via IN ('trigger:error','trigger:path') \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM thread_lesson_uses u \
+               WHERE u.project_id=$1 AND u.document_id=t.document_id AND u.kind IN ('opened','cited') \
+           ) \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM thread_lesson_triggers r \
+               WHERE r.project_id=$1 AND r.document_id=t.document_id AND r.kind='recovered' \
+           ) \
+         GROUP BY t.document_id \
+         HAVING count(DISTINCT t.thread_id) >= $2 \
+         ORDER BY count(DISTINCT t.thread_id) DESC, t.document_id ASC \
+         LIMIT 20",
+    )
+    .bind(project)
+    .bind(UNUSED_AFTER)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows)
+}
 
 fn cut(text: &str, limit: usize) -> String {
     text.trim().chars().take(limit).collect()
@@ -146,7 +380,7 @@ pub(crate) async fn opened_in_copy(
     let recorded = sqlx::query(&format!(
         "INSERT INTO thread_lesson_uses(thread_id,project_id,document_id,kind,via,path,title) \
          SELECT DISTINCT ON (s.document_id) s.thread_id,s.project_id,s.document_id,'opened','delivery',s.path,s.title \
-         FROM thread_lesson_uses s WHERE s.thread_id=$1 AND s.kind='served' AND s.path<>'' \
+         FROM {ALL_USES} s WHERE s.thread_id=$1 AND s.kind='served' AND s.path<>'' \
          AND (s.path=ANY($2) OR EXISTS(SELECT 1 FROM unnest($3::text[]) c \
               WHERE strpos(c,'/'||s.path)>0 OR strpos(c,' '||s.path)>0)) {UPSERT}"
     ))
@@ -191,8 +425,9 @@ pub(crate) async fn read_locally(state: &AppState, actor: Uuid, project: Uuid, d
     let recorded = sqlx::query(&format!(
         "INSERT INTO thread_lesson_uses(thread_id,project_id,document_id,kind,via,path,title,actor_id) \
          SELECT s.thread_id,s.project_id,s.document_id,'opened','local',s.path,s.title,s.actor_id \
-         FROM thread_lesson_uses s WHERE s.actor_id=$1 AND s.project_id=$2 AND s.document_id=$3 \
-         AND s.kind='served' AND s.via='guidance' AND s.last_at > now()-make_interval(hours => $4) \
+         FROM {ALL_USES} s WHERE s.actor_id=$1 AND s.project_id=$2 AND s.document_id=$3 \
+         AND s.kind='served' AND s.via IN ('guidance','trigger:error','trigger:path') \
+         AND s.last_at > now()-make_interval(hours => $4) \
          ORDER BY s.last_at DESC LIMIT 1 {UPSERT}"
     ))
     .bind(actor)
@@ -231,10 +466,10 @@ pub(crate) async fn cite(conn: &mut PgConnection, thread: Uuid, text: &str) -> A
     if text.trim().is_empty() {
         return Ok(());
     }
-    let served: Vec<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT DISTINCT ON (document_id) document_id,path,title FROM thread_lesson_uses \
-         WHERE thread_id=$1 AND kind='served' ORDER BY document_id,last_at DESC",
-    )
+    let served: Vec<(Uuid, String, String)> = sqlx::query_as(&format!(
+        "SELECT DISTINCT ON (document_id) document_id,path,title FROM {ALL_USES} \
+         WHERE thread_id=$1 AND kind='served' ORDER BY document_id,last_at DESC"
+    ))
     .bind(thread)
     .fetch_all(&mut *conn)
     .await?;
@@ -249,7 +484,7 @@ pub(crate) async fn cite(conn: &mut PgConnection, thread: Uuid, text: &str) -> A
     sqlx::query(&format!(
         "INSERT INTO thread_lesson_uses(thread_id,project_id,document_id,kind,via,path,title) \
          SELECT DISTINCT ON (s.document_id) s.thread_id,s.project_id,s.document_id,'cited','thread',s.path,s.title \
-         FROM thread_lesson_uses s WHERE s.thread_id=$1 AND s.kind='served' AND s.document_id=ANY($2) {UPSERT}"
+         FROM {ALL_USES} s WHERE s.thread_id=$1 AND s.kind='served' AND s.document_id=ANY($2) {UPSERT}"
     ))
     .bind(thread)
     .bind(&named)
@@ -259,14 +494,22 @@ pub(crate) async fn cite(conn: &mut PgConnection, thread: Uuid, text: &str) -> A
 }
 
 /// Per thread the lesson reached: what happened to the lesson there and how the work ended.
-const MEASURE: &str = "WITH t AS (\
+const MEASURE: &str = "WITH u AS (\
+    SELECT thread_id,project_id,document_id,kind,via FROM thread_lesson_uses \
+    UNION ALL \
+    SELECT thread_id,project_id,document_id,kind,via FROM thread_lesson_triggers), \
+  t AS (\
     SELECT u.thread_id,\
       bool_or(u.kind='served') AS served,\
       bool_or(u.kind='served' AND u.via='binding') AS by_delivery,\
       bool_or(u.kind='served' AND u.via='guidance') AS by_local,\
+      bool_or(u.kind='served' AND u.via IN ('trigger:error','trigger:path')) AS by_trigger,\
+      bool_or(u.kind='served' AND u.via='trigger:error') AS by_trigger_error,\
+      bool_or(u.kind='served' AND u.via='trigger:path') AS by_trigger_path,\
       bool_or(u.kind='opened') AS opened,\
-      bool_or(u.kind='cited') AS cited \
-    FROM thread_lesson_uses u WHERE u.project_id=$1 AND u.document_id=$2 GROUP BY u.thread_id), \
+      bool_or(u.kind='cited') AS cited,\
+      bool_or(u.kind='recovered') AS recovered \
+    FROM u WHERE u.project_id=$1 AND u.document_id=$2 GROUP BY u.thread_id), \
   o AS (\
     SELECT t.*,\
       EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=t.thread_id AND s.state='merged') AS merged,\
@@ -282,15 +525,19 @@ const MEASURE: &str = "WITH t AS (\
   SELECT count(*) FILTER (WHERE served),\
     count(*) FILTER (WHERE by_delivery),\
     count(*) FILTER (WHERE by_local),\
+    count(*) FILTER (WHERE by_trigger),\
+    count(*) FILTER (WHERE by_trigger_error),\
+    count(*) FILTER (WHERE by_trigger_path),\
     count(*) FILTER (WHERE opened),\
     count(*) FILTER (WHERE cited),\
+    count(*) FILTER (WHERE recovered),\
     count(*) FILTER (WHERE merged),\
     count(*) FILTER (WHERE rejected),\
     count(*) FILTER (WHERE reworked),\
     count(*) FILTER (WHERE failed),\
     count(*) FILTER (WHERE retried),\
     count(*) FILTER (WHERE served AND (rejected OR failed)),\
-    count(*) FILTER (WHERE served AND NOT (opened OR cited)) \
+    count(*) FILTER (WHERE served AND NOT (opened OR cited OR recovered)) \
   FROM o";
 
 /// The counts behind a lesson's measure, in [`MEASURE`]'s order.
@@ -299,8 +546,12 @@ pub(crate) struct Counts {
     pub served: i64,
     pub by_delivery: i64,
     pub by_local: i64,
+    pub by_trigger: i64,
+    pub by_trigger_error: i64,
+    pub by_trigger_path: i64,
     pub opened: i64,
     pub cited: i64,
+    pub recovered: i64,
     pub merged: i64,
     pub rejected: i64,
     pub reworked: i64,
@@ -308,17 +559,26 @@ pub(crate) struct Counts {
     pub retried: i64,
     /// Threads it was served to that had a rejected change or a failed delivery.
     pub served_failed: i64,
-    /// Threads it was served to that neither opened nor cited it.
+    /// Threads it was served to that neither opened, cited, nor recovered with it.
     pub served_unused: i64,
 }
 
 /// Why a lesson is worth a person's look, in plain words; none when the counts are unremarkable.
 pub(crate) fn worth_a_look(c: &Counts) -> Vec<Value> {
     let mut flags = Vec::new();
-    if c.served >= UNUSED_AFTER && c.opened == 0 && c.cited == 0 {
+    if c.served >= UNUSED_AFTER && c.opened == 0 && c.cited == 0 && c.recovered == 0 {
         flags.push(json!({
             "reason": "never_used",
             "text": format!("Served to {} threads, and none of them opened or cited it.", c.served),
+        }));
+    }
+    if c.by_trigger >= UNUSED_AFTER && c.opened == 0 && c.cited == 0 && c.recovered == 0 {
+        flags.push(json!({
+            "reason": "noisy_trigger",
+            "text": format!(
+                "Triggered on {} threads, and none of them opened, cited, or recovered with it. Narrow its triggers or revise it.",
+                c.by_trigger
+            ),
         }));
     }
     if c.served >= FAILING_AFTER && c.served_failed * 2 >= c.served {
@@ -340,8 +600,12 @@ pub(crate) fn shape(c: &Counts) -> Value {
             "served": c.served,
             "servedToDeliveries": c.by_delivery,
             "servedToLocalSessions": c.by_local,
+            "servedByTrigger": c.by_trigger,
+            "servedByTriggerError": c.by_trigger_error,
+            "servedByTriggerPath": c.by_trigger_path,
             "opened": c.opened,
             "cited": c.cited,
+            "recovered": c.recovered,
         },
         "ended": {
             "merged": c.merged,
@@ -357,7 +621,24 @@ pub(crate) fn shape(c: &Counts) -> Value {
 
 /// The counts for one lesson of `project`.
 pub(crate) async fn measure(state: &AppState, project: Uuid, document: Uuid) -> AppResult<Value> {
-    type Row = (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64);
+    type Row = (
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+    );
     let r: Row = sqlx::query_as(MEASURE)
         .bind(project)
         .bind(document)
@@ -367,15 +648,19 @@ pub(crate) async fn measure(state: &AppState, project: Uuid, document: Uuid) -> 
         served: r.0,
         by_delivery: r.1,
         by_local: r.2,
-        opened: r.3,
-        cited: r.4,
-        merged: r.5,
-        rejected: r.6,
-        reworked: r.7,
-        failed: r.8,
-        retried: r.9,
-        served_failed: r.10,
-        served_unused: r.11,
+        by_trigger: r.3,
+        by_trigger_error: r.4,
+        by_trigger_path: r.5,
+        opened: r.6,
+        cited: r.7,
+        recovered: r.8,
+        merged: r.9,
+        rejected: r.10,
+        reworked: r.11,
+        failed: r.12,
+        retried: r.13,
+        served_failed: r.14,
+        served_unused: r.15,
     }))
 }
 
@@ -486,5 +771,54 @@ mod tests {
             ..Counts::default()
         };
         assert!(worth_a_look(&fine).is_empty());
+
+        let noisy = Counts {
+            served: 5,
+            by_trigger: 5,
+            by_trigger_error: 3,
+            by_trigger_path: 2,
+            served_unused: 5,
+            ..Counts::default()
+        };
+        let noisy_flags = worth_a_look(&noisy);
+        assert!(noisy_flags.iter().any(|f| f["reason"] == "noisy_trigger"));
+        let recovered = Counts {
+            recovered: 1,
+            served_unused: 4,
+            ..noisy
+        };
+        assert!(
+            worth_a_look(&recovered).is_empty(),
+            "post-trigger recovery clears both never_used and noisy_trigger"
+        );
+        let shaped = shape(&recovered);
+        assert_eq!(shaped["threads"]["servedByTrigger"], 5);
+        assert_eq!(shaped["threads"]["servedByTriggerError"], 3);
+        assert_eq!(shaped["threads"]["servedByTriggerPath"], 2);
+        assert_eq!(shaped["threads"]["recovered"], 1);
+    }
+
+    #[test]
+    fn parses_local_trigger_flush_body() {
+        let id = Uuid::new_v4();
+        let body = json!({
+            "events": [
+                {"lessonId": id, "via": "trigger:error", "path": "lessons/a.md", "title": "Fix lock"},
+                {"lessonId": id, "via": "trigger:path"}
+            ],
+            "recovered": [id]
+        })
+        .to_string();
+        let parsed = TriggerRecord::parse_local_body(&body).unwrap();
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].via, "trigger:error");
+        assert_eq!(parsed[1].via, "trigger:path");
+        assert_eq!(parsed[2].kind, "recovered");
+        assert_eq!(parsed[2].via, "local");
+        assert!(TriggerRecord::parse_local_body("not json").is_err());
+        assert!(
+            TriggerRecord::parse_local_body(&json!({"events":[{"lessonId":id,"via":"bad"}]}).to_string())
+                .is_err()
+        );
     }
 }

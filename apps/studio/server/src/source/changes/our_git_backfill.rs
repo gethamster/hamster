@@ -13,8 +13,8 @@ const BATCH: i64 = 50;
 const PAUSE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The changes still to count: with no kept subject, or raised and named by an older rule.
-/// A rejected change of a thread's own branch is left out (its branch is retired); a rejected
-/// raised change still shows on its thread and its branch stays, so it is named again. A change
+/// A rejected change of a thread's own branch is left out; a rejected raised change still
+/// shows on its thread and is named again. A change
 /// marked `skipped` (`SKIPPED`) is left out for good. The most recently active threads come
 /// first, so the threads people open now are named first; within a thread its changes go
 /// oldest first, as they were raised: each is named apart from those raised before it. A change

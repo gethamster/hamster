@@ -1,46 +1,120 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { ChevronLeft, ChevronRight, X } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { ChevronLeft, ChevronRight, ExternalLink, X } from "lucide-react";
+import { cn } from "cn";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { leftItsPage, pageHeight } from "../html-frame.mjs";
+import { PRODUCT_NAME } from "../product-name.mjs";
 import "./message-attachments.css";
 
-type LightboxImage = { src: string; name: string };
+type LightboxImage = { src: string; name: string; kind?: string };
 
-/** One image full size with its caption, after v1's media lightbox; a click on the scrim or Escape closes it. With
- * `images` and `onChange`, Previous and Next (the arrow keys, or a swipe on a touch screen) move through the set, wrapping at either
- * end. */
+/** Studio's theme now: HTML frames follow it through `?theme=` (browsers do not pass it into the frame's
+ * `prefers-color-scheme`). */
+export function useStudioTheme() {
+  const read = () => (document.documentElement.classList.contains("dark") ? "dark" : "light");
+  const [theme, setTheme] = useState(read);
+  useEffect(() => {
+    const observer = new MutationObserver(() => setTheme(read()));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    return () => observer.disconnect();
+  }, []);
+  return theme;
+}
+
+/** An HTML media item inside the shared lightbox, under the same opaque-origin sandbox and second-load rules as
+ * inline `HtmlFrame` (decision 8ca7f39e). Mounted only while the modal is open, so closed cards make no extra
+ * requests. */
+function HtmlLightboxFrame({ src, title }: { src: string; title: string }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const loads = useRef(0);
+  const [shown, setShown] = useState(() => document.visibilityState !== "hidden");
+  const [height, setHeight] = useState<number | null>(null);
+  const [stopped, setStopped] = useState(false);
+  const theme = useStudioTheme();
+  const themed = `${src}${src.includes("?") ? "&" : "?"}theme=${theme}`;
+
+  useEffect(() => {
+    const changed = () => setShown(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", changed);
+    return () => document.removeEventListener("visibilitychange", changed);
+  }, []);
+
+  useEffect(() => {
+    setStopped(false);
+    setHeight(null);
+  }, [src]);
+
+  const running = shown && !stopped;
+  useEffect(() => {
+    if (!running) return;
+    loads.current = 0;
+    const message = (event: MessageEvent) => {
+      const next = pageHeight(event, frame.current?.contentWindow ?? null);
+      if (next !== null) setHeight(next);
+    };
+    window.addEventListener("message", message);
+    return () => window.removeEventListener("message", message);
+  }, [running, src, theme]);
+
+  return <div data-html-modal-frame={stopped ? "stopped" : running ? "running" : "paused"}
+    className="min-h-0 flex-1 overflow-auto rounded-lg border bg-background shadow-lg">
+    {running && <iframe key={`${src}:${theme}`} ref={frame} src={themed} title={title} sandbox="allow-scripts" referrerPolicy="no-referrer"
+      className="block w-full border-0 bg-background" style={height === null ? { height: "100%" } : { height, minHeight: "100%" }}
+      onLoad={() => {
+        loads.current += 1;
+        if (leftItsPage(loads.current)) setStopped(true);
+      }} />}
+    {stopped && <p className="m-0 p-4 text-sm text-muted-foreground" role="status">
+      “{title}” tried to open another address, so {PRODUCT_NAME} stopped it.{" "}
+      <a className="underline" href={src} target="_blank" rel="noopener noreferrer">Open in new tab</a>
+    </p>}
+  </div>;
+}
+
+/** One image or HTML media item near full size with its caption, after v1's media lightbox; a click on the scrim or
+ * Escape closes it. With `images` and `onChange`, Previous and Next (the arrow keys, or a swipe on a touch screen)
+ * move through the image set, wrapping at either end. */
 export function ImageLightbox<T extends LightboxImage>({ image, images = [], onChange, onClose }: {
   image: T | null; images?: T[]; onChange?: (image: T) => void; onClose: () => void;
 }) {
   const swipeFrom = useRef<number | null>(null);
-  const index = image ? images.findIndex(item => item.src === image.src) : -1;
+  const isHtml = image?.kind === "html";
+  const index = image && !isHtml ? images.findIndex(item => item.src === image.src) : -1;
   const step = onChange && index >= 0 && images.length > 1
     ? (by: number) => onChange(images[(index + by + images.length) % images.length])
     : null;
   return <Dialog.Root open={!!image} onOpenChange={value => { if (!value) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Backdrop className="attachment-lightbox-backdrop" />
-      <Dialog.Popup className="attachment-lightbox flex flex-col gap-2" aria-label={image?.name}
+      <Dialog.Popup className={cn("attachment-lightbox flex flex-col gap-2", isHtml && "h-[90dvh] w-[94vw] max-w-7xl sm:h-[88vh] sm:w-[92vw]")}
+        aria-label={image?.name}
         onKeyDown={event => {
           if (step && event.key === "ArrowLeft") step(-1);
           if (step && event.key === "ArrowRight") step(1);
         }}>
-        {image && <img className="touch-pan-y touch-pinch-zoom" src={image.src} alt={image.name}
-          onPointerDown={event => { swipeFrom.current = event.pointerType === "touch" ? event.clientX : null; }}
-          onPointerUp={event => {
-            const moved = swipeFrom.current === null ? 0 : event.clientX - swipeFrom.current;
-            swipeFrom.current = null;
-            if (step && Math.abs(moved) > 40) step(moved < 0 ? 1 : -1);
-          }} />}
+        {image && (isHtml
+          ? <HtmlLightboxFrame src={image.src} title={image.name} />
+          : <img className="touch-pan-y touch-pinch-zoom" src={image.src} alt={image.name}
+            onPointerDown={event => { swipeFrom.current = event.pointerType === "touch" ? event.clientX : null; }}
+            onPointerUp={event => {
+              const moved = swipeFrom.current === null ? 0 : event.clientX - swipeFrom.current;
+              swipeFrom.current = null;
+              if (step && Math.abs(moved) > 40) step(moved < 0 ? 1 : -1);
+            }} />)}
         {image && <div className="flex w-0 min-w-full items-center gap-1 rounded-md border bg-background py-1 pr-1 pl-3 text-sm text-foreground">
           <span className="min-w-0 flex-1 py-1 wrap-anywhere" dir="auto">{image.name}</span>
+          {isHtml && <a href={image.src} target="_blank" rel="noopener noreferrer"
+            className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "shrink-0 gap-1.5 text-xs text-muted-foreground hover:text-foreground")}>
+            <ExternalLink size={14} aria-hidden="true" />Open in new tab
+          </a>}
           {step && <>
             <Button variant="ghost" size="icon-sm" aria-label="Previous image" onClick={() => step(-1)}><ChevronLeft aria-hidden="true" /></Button>
             <span className="shrink-0 text-xs text-secondary-foreground tabular-nums">{index + 1} of {images.length}</span>
             <Button variant="ghost" size="icon-sm" aria-label="Next image" onClick={() => step(1)}><ChevronRight aria-hidden="true" /></Button>
           </>}
         </div>}
-        <Dialog.Close render={<Button variant="ghost" size="icon" className="attachment-lightbox-close" />} aria-label="Close image">
+        <Dialog.Close render={<Button variant="ghost" size="icon" className="attachment-lightbox-close" />} aria-label={isHtml ? "Close preview" : "Close image"}>
           <X size={20} aria-hidden="true" />
         </Dialog.Close>
       </Dialog.Popup>

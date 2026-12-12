@@ -355,6 +355,7 @@ fn effect(operation: &str) -> Effect {
         | "memory.search"
         | "help.get"
         | "agent_kit.get"
+        | "agent_kit.setup"
         | "invitations.help"
         | "source.get"
         | "source.repositories"
@@ -418,7 +419,7 @@ fn effect(operation: &str) -> Effect {
         // Hides a question whose session ended; it starts and changes no agent work.
         "chief.dismiss" => Effect::Records,
         // Lists the member on a thread they can read and records their local session.
-        "threads.join" | "threads.finish" => Effect::Records,
+        "threads.join" | "threads.finish" | "threads.lesson_uses" => Effect::Records,
         // Close, Reopen and follows-from: records on the thread; they start and stop no agent work.
         "threads.close" | "threads.reopen" | "threads.follow" => Effect::Records,
         // Adds a media item, shows it on another target, or removes it from one.
@@ -579,6 +580,7 @@ fn search_and_read_split_queries_from_lookups() {
             "threads.holds.place",
             "threads.subscribe",
             "threads.participants.add",
+            "threads.lesson_uses",
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::REPORT_OPERATION,
@@ -1489,6 +1491,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"threadId":T}),
         ),
         (
+            Verb::Create,
+            format!("threads/{T}/lesson-uses"),
+            Some(r#"{"events":[],"recovered":[]}"#),
+            "threads.lesson_uses",
+            json!({"threadId":T,"body":r#"{"events":[],"recovered":[]}"#}),
+        ),
+        (
             Verb::Read,
             format!("/threads/{T}/questions"),
             None,
@@ -1756,6 +1765,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "agent_kit.get",
             json!({"client":"codex"}),
+        ),
+        (
+            Verb::Read,
+            "setup?client=capy&kit=none&remote=git@github.com:a/b.git,https://x.dev/git/a/b".into(),
+            None,
+            "agent_kit.setup",
+            json!({"client":"capy","kit":"none","remote":["git@github.com:a/b.git","https://x.dev/git/a/b"]}),
         ),
         (
             Verb::Update,
@@ -4214,13 +4230,13 @@ fn agent_kit_declination_route_and_root_helper() {
         "{text}"
     );
     assert!(
-        text.contains("hooks.py repos --url https://acme.tryhamster.dev/mcp")
-            && text.contains("hooks.py signed-in --url https://acme.tryhamster.dev/mcp")
+        text.contains("hooks.py repos --client <client> --url https://acme.tryhamster.dev/mcp")
+            && text.contains("hooks.py signed-in --client <client> --url https://acme.tryhamster.dev/mcp")
             && text.contains("git ls-remote <cloneUrl>"),
         "{text}"
     );
     assert!(
-        text.contains("\n- If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --url https://acme.tryhamster.dev/mcp`), record `hooks.py signed-in --url https://acme.tryhamster.dev/mcp`, and configure its Git helper if needed, without asking, reinstalling the kit or asking for another restart.\n"),
+        text.contains("\n- If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --client <client> --url https://acme.tryhamster.dev/mcp`), record `hooks.py signed-in --client <client> --url https://acme.tryhamster.dev/mcp`, and configure its Git helper if needed, without asking, reinstalling the kit or asking for another restart.\n"),
         "{text}"
     );
     assert!(

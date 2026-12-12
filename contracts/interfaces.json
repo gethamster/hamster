@@ -22,7 +22,13 @@
       "consumers": {}
     },
     "studio-agent-kit": {
-      "summary": "Studio serves the agent kit without sign-in (GET /agent-kit/manifest.json, GET /agent-kit/<version>/agent-kit.tar.gz) and System MCP read agent-kit[?client=claude-code|codex] with install, update, uninstall and doctor steps. The account MCP's onboarding guide relies on read agent-kit; an instance without it answers not_found.",
+      "summary": "Studio serves the agent kit without sign-in (GET /agent-kit/manifest.json, /agent-kit/<version>/agent-kit.tar.gz, /connect.md[?client=]) and System MCP read agent-kit[?client=] with install, update, uninstall and doctor steps, plus read setup. The bundle names no instance. The account MCP's onboarding relies on read agent-kit; an instance without it or read setup answers not_found.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "studio-agent-kit-lesson-index": {
+      "summary": "Studio serves GET /agent-kit/lesson-index?repository=<owner/name>[&revision=] to a member's hog_ Git token: the lesson index of each project connecting that Our Git repository where the member has Read Git and knowledge read, or {revision, unchanged} when current. The kit's session-start hook caches it; without the route it answers 404 and the kit stays quiet.",
       "provider": "studio",
       "serves": {"min": 1, "max": 1},
       "consumers": {}
@@ -158,9 +164,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio native ops & model auth. L30: ES384 proofs; L31: team.pickup; L32: web.search/fetch; L33: endpointCapable transport; L34: web.search.report; L35: projects.search/read & optional projectId on research.list/team.delegate.",
+      "summary": "Studio native ops & model auth. L30: ES384 proofs; L31: team.pickup; L32: web.search/fetch; L33: endpointCapable transport; L34: web.search.report; L35: projects.search/read & optional projectId on research.list/team.delegate; L36: optional triggers on team.knowledge.used.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 35},
+      "serves": {"min": 30, "max": 36},
       "consumers": {
         "agent": {"speaks": 35}
       }

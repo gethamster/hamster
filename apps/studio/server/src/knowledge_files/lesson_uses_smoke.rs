@@ -215,7 +215,17 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     let measured = lesson_uses::measure(&state, project, hosts).await?;
     let expected = json!({
-        "threads": {"served": 4, "servedToDeliveries": 3, "servedToLocalSessions": 1, "opened": 4, "cited": 1},
+        "threads": {
+            "served": 4,
+            "servedToDeliveries": 3,
+            "servedToLocalSessions": 1,
+            "servedByTrigger": 0,
+            "servedByTriggerError": 0,
+            "servedByTriggerPath": 0,
+            "opened": 4,
+            "cited": 1,
+            "recovered": 0
+        },
         "ended": {"merged": 1, "rejected": 2, "reworked": 2, "deliveryFailed": 1, "retried": 1},
     });
     assert_eq!(measured["threads"], expected["threads"], "{measured}");
@@ -236,6 +246,49 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let quiet = lesson_uses::measure(&state, project, Uuid::new_v4()).await?;
     assert_eq!(quiet["threads"]["served"], 0);
     assert!(quiet["worthALook"].as_array().unwrap().is_empty());
+    // Triggered serves and recoveries: 5 threads with no opens/citations/recoveries flag
+    // `noisy_trigger` and surface in `noisy_trigger_lessons`; a recovery clears the flag.
+    let noisy_lesson = Uuid::new_v4();
+    let rec = lesson_uses::TriggerRecord::parse_delivery(
+        noisy_lesson,
+        "served",
+        "trigger:error",
+        "lessons/noisy.md",
+        "Noisy trigger lesson",
+    )?;
+    for thread in &threads[..5] {
+        lesson_uses::record_triggers(&state, *thread, None, &[rec.clone()], false).await?;
+    }
+    let measured_noisy = lesson_uses::measure(&state, project, noisy_lesson).await?;
+    assert_eq!(measured_noisy["threads"]["servedByTrigger"], 5, "{measured_noisy}");
+    assert_eq!(measured_noisy["threads"]["servedByTriggerError"], 5, "{measured_noisy}");
+    assert!(
+        measured_noisy["worthALook"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["reason"] == "noisy_trigger"),
+        "{measured_noisy}"
+    );
+    let mut conn = pool.acquire().await?;
+    let prioritized = lesson_uses::noisy_trigger_lessons(&mut conn, project).await?;
+    assert_eq!(prioritized, vec![noisy_lesson]);
+    let recovered = lesson_uses::TriggerRecord::parse_delivery(
+        noisy_lesson,
+        "recovered",
+        "delivery",
+        "lessons/noisy.md",
+        "Noisy trigger lesson",
+    )?;
+    lesson_uses::record_triggers(&state, threads[0], None, &[recovered], false).await?;
+    let after_recovery = lesson_uses::measure(&state, project, noisy_lesson).await?;
+    assert_eq!(after_recovery["threads"]["recovered"], 1, "{after_recovery}");
+    assert!(
+        lesson_uses::noisy_trigger_lessons(&mut conn, project)
+            .await?
+            .is_empty(),
+        "recovery removes the lesson from noisy_trigger_lessons"
+    );
     before_measurement(&pool, project, org, max, threads[7]).await
 }
 

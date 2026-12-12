@@ -1,13 +1,33 @@
 // hamster-oss-kit: native Capy plugin hooks delegating to hooks.py --client capy.
-import { statSync } from "node:fs";
+// The plugin holds no instance and no machine path: it runs the agent kit installed on this
+// device (`hooks.py install --client capy --url <instance>/mcp`), and stays quiet without it.
+import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { definePlugin } from "@capy/plugin-sdk";
 
-const HOOKS_PY = "{{HOOKS_PY}}";
+function hooksPy(): string | null {
+  const base = process.env.HAMSTER_OSS_HOME || join(homedir(), ".hamster-oss");
+  const path = join(base, "agent-kit", "current", "scripts", "hooks.py");
+  return existsSync(path) ? path : null;
+}
 const POST_TRIGGER =
   /git\s+(?:commit|push)\b|\.(?:png|jpe?g|webp|gif|mp4|webm|mov)\b|threads\/|thread[:=]|knowledge\/|discovery/i;
 const MEDIA_EXT = /\.(?:png|jpe?g|webp|gif|mp4|webm|mov)$/i;
 const MCP_WRITE_TOOL = /(?:^|__|[./:])(?:create|update|message)$/;
+const MCP_READ_TOOL = /(?:^|__|[./:])read$/;
+
+function hasInjectedLessons(repoDir: string): boolean {
+  for (const folder of [".hamster-oss", ".supabuild"]) {
+    try {
+      statSync(join(repoDir, folder, "lessons-injected.json"));
+      return true;
+    } catch {
+      // no lessons injected yet
+    }
+  }
+  return false;
+}
 
 function idleMarkerDue(repoDir: string): boolean {
   const raw = process.env.HAMSTER_OSS_IDLE_MINUTES || process.env.SUPABUILD_IDLE_MINUTES || "30";
@@ -35,7 +55,11 @@ async function runHook(
   event: string,
   payload: Record<string, unknown>
 ): Promise<Record<string, unknown> | null> {
-  const res = await ctx.exec("python3", [HOOKS_PY, event, "--client", "capy"], {
+  const script = hooksPy();
+  if (!script) {
+    return null;
+  }
+  const res = await ctx.exec("python3", [script, event, "--client", "capy"], {
     cwd: ctx.repoDir,
     input: JSON.stringify({ cwd: ctx.repoDir, ...payload }),
     timeoutMs: 10_000,
@@ -102,6 +126,9 @@ export default definePlugin({
           if (typeof out?.block === "string" && out.block) {
             return { block: out.block };
           }
+          if (typeof out?.context === "string" && out.context) {
+            return { context: out.context };
+          }
         },
       },
     ],
@@ -118,12 +145,25 @@ export default definePlugin({
           let shouldRun = false;
           if (tool === "bash") {
             const command = typeof input.command === "string" ? input.command : "";
-            shouldRun = POST_TRIGGER.test(command) || idleMarkerDue(ctx.repoDir);
+            const failed =
+              event.isError === true ||
+              (typeof event.exitCode === "number" && event.exitCode !== 0);
+            shouldRun =
+              POST_TRIGGER.test(command) ||
+              failed ||
+              hasInjectedLessons(ctx.repoDir) ||
+              idleMarkerDue(ctx.repoDir);
           } else if (tool === "write") {
             const filePath = typeof input.filePath === "string" ? input.filePath : "";
             shouldRun = MEDIA_EXT.test(filePath) || idleMarkerDue(ctx.repoDir);
           } else if (MCP_WRITE_TOOL.test(tool)) {
             shouldRun = true;
+          } else if (MCP_READ_TOOL.test(tool)) {
+            const path = typeof input.path === "string" ? input.path : "";
+            shouldRun =
+              path.includes("lesson-index") ||
+              path.includes("/guidance") ||
+              idleMarkerDue(ctx.repoDir);
           } else {
             shouldRun = idleMarkerDue(ctx.repoDir);
           }
