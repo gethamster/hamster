@@ -194,35 +194,63 @@ async fn confirm(
         provider.label(),
     )
     .await?;
-    let mut tx = state.pool.begin().await?;
-    // The offer is used once: a second confirm racing this one finds it used and stops here.
-    let row = live_offer(&mut tx, &token, true).await?;
-    if row.get::<Uuid, _>("install_id") != install {
-        return Err(AppError::Conflict(
-            "This link no longer matches the chat app. Send the app a message to get a new link."
-                .into(),
-        ));
+    let linked = async {
+        let mut tx = state.pool.begin().await?;
+        // One confirm at a time per chat user, so confirms of two links for one message queue
+        // here instead of locking each other's offers.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("chat-link:{install}:{chat_user}"))
+            .execute(&mut *tx)
+            .await?;
+        // The offer is used once: a second confirm racing this one finds it used and stops here.
+        let row = live_offer(&mut tx, &token, true).await?;
+        if row.get::<Uuid, _>("install_id") != install {
+            return Err(AppError::Conflict(
+                "This link no longer matches the chat app. Send the app a message to get a new link."
+                    .into(),
+            ));
+        }
+        use_offers(&mut tx, &token, install, &chat_user, event.as_deref()).await?;
+        // A chat user links to one member at a time; the earlier link's connection ends with it.
+        sqlx::query("WITH ended AS (UPDATE chat_links SET revoked_at=now() WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL RETURNING connection_id) UPDATE agent_connections SET revoked_at=now() WHERE id IN (SELECT connection_id FROM ended) AND revoked_at IS NULL")
+            .bind(install)
+            .bind(&chat_user)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
+            .bind(Uuid::new_v4())
+            .bind(install)
+            .bind(&chat_user)
+            .bind(user.user_id)
+            .bind(grant.id)
+            .execute(&mut *tx)
+            .await?;
+        let resumed = match &event {
+            Some(event) => resume(&mut tx, install, event).await?,
+            None => false,
+        };
+        tx.commit().await?;
+        AppResult::Ok(resumed)
     }
-    use_offers(&mut tx, &token, install, &chat_user, event.as_deref()).await?;
-    // A chat user links to one member at a time; the earlier link's connection ends with it.
-    sqlx::query("WITH ended AS (UPDATE chat_links SET revoked_at=now() WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL RETURNING connection_id) UPDATE agent_connections SET revoked_at=now() WHERE id IN (SELECT connection_id FROM ended) AND revoked_at IS NULL")
-        .bind(install)
-        .bind(&chat_user)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
-        .bind(Uuid::new_v4())
-        .bind(install)
-        .bind(&chat_user)
-        .bind(user.user_id)
-        .bind(grant.id)
-        .execute(&mut *tx)
-        .await?;
-    let resumed = match &event {
-        Some(event) => resume(&mut tx, install, event).await?,
-        None => false,
+    .await;
+    let resumed = match linked {
+        Ok(resumed) => resumed,
+        Err(error) => {
+            // The connection made for this confirm links nothing, so it ends here.
+            let ended = async {
+                agent_access::end_internal(
+                    &mut *state.pool.acquire().await?,
+                    grant.id,
+                    provider.as_str(),
+                )
+                .await
+            };
+            if let Err(end) = ended.await {
+                tracing::warn!(%install, error = %end, "could not end an unused chat link connection");
+            }
+            return Err(error);
+        }
     };
-    tx.commit().await?;
     tracing::info!(%install, provider = provider.as_str(), actor = %user.user_id, resumed, "chat user linked");
     let linked = if resumed {
         "You are linked. I am answering your message now.".to_owned()
@@ -333,5 +361,136 @@ mod tests {
             Ok(())
         })
         .await
+    }
+
+    /// Two links for one message, opened by two members and confirmed at the same moment.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_two_links_for_one_message_confirmed_at_once_link_one_member()
+    -> anyhow::Result<()> {
+        confirm_at_once("retry").await
+    }
+
+    /// The same link confirmed twice at the same moment, as a double click does.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_one_link_confirmed_twice_at_once_links_once() -> anyhow::Result<()> {
+        confirm_at_once("first").await
+    }
+
+    /// The owner confirms the link "first" while a teammate confirms `second`. Two outside
+    /// transactions hold the message's two links, so both confirms reach their locks before
+    /// either moves; releasing them in turn is the interleaving that crosses their row locks.
+    async fn confirm_at_once(second: &'static str) -> anyhow::Result<()> {
+        let _env_guard = crate::chat::slack::api::SLACK_API_URL_LOCK.lock().await;
+        let stub = axum::Router::new().fallback(|| async {
+            axum::Json(serde_json::json!({"ok": false, "error": "not_authed"}))
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+        let result = studio_db::test_util::isolated("chat_link_race", |pool| async move {
+            let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+            let (owner, teammate, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            for (id, name) in [(owner, "Owner"), (teammate, "Teammate")] {
+                sqlx::query("INSERT INTO users(id,name,email) VALUES($1,$2,$3)")
+                    .bind(id).bind(name).bind(format!("{id}@example.test")).execute(&pool).await?;
+            }
+            let org = state.authz.bootstrap_org(owner).await?;
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Chat',$3)")
+                .bind(project).bind(org).bind(format!("chat-{project}")).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                .bind(project).bind(org).bind(owner).execute(&pool).await?;
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(org).bind(teammate).execute(&mut *tx).await?;
+            state.authz.grant_invited_member_in_tx(&mut tx, org, teammate).await?;
+            tx.commit().await?;
+            let install = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','UBOT','token-ref',8,$3)")
+                .bind(install).bind(org).bind(project).execute(&pool).await?;
+            sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,state,attempts) VALUES($1,'Ev1','{}','done',2)")
+                .bind(install).execute(&pool).await?;
+            for token in ["first", "retry"] {
+                sqlx::query("INSERT INTO chat_link_offers(token_hash,install_id,external_user_id,expires_at,event_id) VALUES($1,$2,'U1',now()+interval '15 minutes','Ev1')")
+                    .bind(super::digest(token)).bind(install).execute(&pool).await?;
+            }
+            let hold = |token: &'static str| {
+                let pool = pool.clone();
+                async move {
+                    let mut tx = pool.begin().await?;
+                    sqlx::query("SELECT 1 FROM chat_link_offers WHERE token_hash=$1 FOR UPDATE")
+                        .bind(super::digest(token)).execute(&mut *tx).await?;
+                    anyhow::Ok(tx)
+                }
+            };
+            let waiting = |count: i64| {
+                let pool = pool.clone();
+                async move {
+                    for _ in 0..500 {
+                        let now: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE NOT granted")
+                            .fetch_one(&pool).await?;
+                        if now >= count {
+                            return anyhow::Ok(());
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                    anyhow::bail!("fewer than {count} confirms waiting on a lock")
+                }
+            };
+            let confirm = |user: Uuid, token: &'static str| {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    super::confirm(
+                        axum::extract::State(state),
+                        super::CurrentUser { user_id: user, session_id: Uuid::new_v4() },
+                        axum::Json(super::Offer { token: token.into() }),
+                    )
+                    .await
+                    .map(|axum::Json(body)| body)
+                })
+            };
+            let (hold_first, hold_retry) = (hold("first").await?, hold("retry").await?);
+            let owner_confirm = confirm(owner, "first");
+            waiting(1).await?;
+            let teammate_confirm = confirm(teammate, second);
+            waiting(2).await?;
+            hold_first.commit().await?;
+            waiting(2).await?;
+            hold_retry.commit().await?;
+            let results = [(owner, owner_confirm.await?), (teammate, teammate_confirm.await?)];
+            let winners: Vec<Uuid> = results.iter().filter(|(_, r)| r.is_ok()).map(|(user, _)| *user).collect();
+            assert_eq!(winners.len(), 1, "one confirm links the chat user: {results:?}");
+            let links: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT actor_id,connection_id FROM chat_links WHERE install_id=$1 AND external_user_id='U1' AND revoked_at IS NULL")
+                .bind(install).fetch_all(&pool).await?;
+            assert_eq!(links.len(), 1);
+            assert_eq!(links[0].0, winners[0], "the chat user acts as the member who confirmed");
+            let live: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agent_connections WHERE revoked_at IS NULL")
+                .fetch_all(&pool).await?;
+            assert_eq!(live, vec![links[0].1], "no connection is left without its link");
+            for (_, outcome) in &results {
+                if let Err(error) = outcome {
+                    assert!(
+                        matches!(error, super::AppError::Conflict(_)),
+                        "the other confirm is told its link was used, not a server error: {error:?}"
+                    );
+                }
+            }
+            let (state_now, attempts): (String, i64) = sqlx::query_as("SELECT state,attempts FROM chat_events WHERE event_id='Ev1'")
+                .fetch_one(&pool).await?;
+            assert_eq!((state_now.as_str(), attempts), ("queued", 0), "the message is queued to be answered once");
+            let unused: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_link_offers WHERE used_at IS NULL")
+                .fetch_one(&pool).await?;
+            assert_eq!(unused, 0);
+            Ok(())
+        })
+        .await;
+        // SAFETY: restore process environment after the stub calls complete.
+        unsafe { std::env::remove_var("STUDIO_SLACK_API_URL") };
+        result
     }
 }
