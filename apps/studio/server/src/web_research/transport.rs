@@ -8,6 +8,28 @@ use url::Url;
 
 const MAX_BYTES: usize = 5_000_000;
 const MAX_TEXT: usize = 50_000;
+
+pub(super) const SLACK_FILE_FETCH_REFUSED: &str = "Slack file links require Slack authentication and cannot be fetched over the web. Ask the member to upload a supported text or image file directly, paste the relevant text snippet, or reference a repository file path.";
+
+/// True when `url` points to a private Slack file host or Slack file path that requires Slack
+/// authentication and can never succeed via unauthenticated web fetch.
+pub(super) fn is_slack_private_file_url(url: &Url) -> bool {
+    let Some(raw_host) = url.host_str() else {
+        return false;
+    };
+    let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
+    if matches!(host.as_str(), "files.slack.com" | "files-origin.slack.com") {
+        return true;
+    }
+    if host == "slack.com" || host.ends_with(".slack.com") {
+        let path = url.path();
+        return path.starts_with("/files/")
+            || path.starts_with("/files-pri/")
+            || path.starts_with("/files-tmb/")
+            || path.starts_with("/files-origin/");
+    }
+    false
+}
 pub(super) fn url(raw: &str) -> AppResult<Url> {
     let mut url = Url::parse(raw).map_err(|_| invalid("Choose a public HTTPS URL."))?;
     if raw.len() > 8192
@@ -183,6 +205,9 @@ pub(super) async fn fetch(raw: &str) -> AppResult<Page> {
 async fn fetch_inner(raw: &str) -> AppResult<Page> {
     let mut target = url(raw)?;
     for _ in 0..=5 {
+        if is_slack_private_file_url(&target) {
+            return Err(invalid(SLACK_FILE_FETCH_REFUSED));
+        }
         // Resolve and pin every hop, refusing the entire answer if any address is private.
         let client = public_client(&target).await?;
         let response = client
