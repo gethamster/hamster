@@ -724,6 +724,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "knowledge.neighbors",
         "knowledge.context",
         "media.read",
+        "media.create",
         "collaboration.decisions",
         "collaboration.feature",
         "vocabulary.glossary",
@@ -1276,6 +1277,9 @@ pub async fn execute(
         "memory" => memory::execute(state, context, capability, args).await,
         "media" if capability == "media.read" => {
             crate::media::layout::execute_native(state, context, args).await
+        }
+        "media" if capability == "media.create" => {
+            crate::media::chief::execute_native(state, context, args).await
         }
         "outreach" => outreach::execute(state, context, capability, args).await,
         "outbound" => outbound_connections::execute(state, context, capability, args).await,

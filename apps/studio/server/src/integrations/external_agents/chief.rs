@@ -623,6 +623,7 @@ fn activity_for(tool: &str, input: Option<&Value>) -> String {
         "feature_context" | "knowledge_neighbors" => "reading related knowledge".into(),
         "knowledge_files" => "reading and publishing your project's knowledge".into(),
         "media_files" => "inspecting attached media".into(),
+        "create_prototype" => "building an interactive prototype".into(),
         "write_file" | "edit_file" => "drafting documents".into(),
         "read_file" | "list_files" | "glob" | "grep" => "reading files".into(),
         "memory_search" | "memory_remember" | "memory_forget" => "checking team memory".into(),
@@ -909,6 +910,65 @@ fn published(turn: &[Value]) -> Vec<Value> {
         }
     }
     documents
+}
+
+/// Interactive prototypes created during a turn, from the results of its `create_prototype`
+/// calls. IDs and URLs are validated and rebuilt from Studio's origin so Chief cannot forge
+/// links. Deduplicated by `mediaId`, preserving first-seen order with the latest metadata.
+pub(crate) fn created_media(turn: &[Value], origin: &str) -> Vec<Value> {
+    let base = origin.trim_end_matches('/');
+    let mut items: Vec<Value> = Vec::new();
+    for event in turn.iter().filter(|e| {
+        e["type"] == "action.result" && e["data"]["result"]["toolName"] == "create_prototype"
+    }) {
+        let result = &event["data"]["result"];
+        if result["isError"] == true {
+            continue;
+        }
+        let output = &result["output"];
+        let Some(id_str) = output["mediaId"].as_str() else {
+            continue;
+        };
+        let Ok(id) = Uuid::parse_str(id_str) else {
+            continue;
+        };
+        let Some(caption) = output["caption"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let kind = output["kind"].as_str().unwrap_or("html");
+        let url = format!("{base}/api/v1/media/{id}");
+        let preview_url = output["previewUrl"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|_| format!("{base}/api/v1/media/{id}/preview"));
+        let targets: Vec<String> = output["targets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        let mut entry = json!({
+            "mediaId": id.to_string(),
+            "kind": kind,
+            "caption": caption,
+            "url": url,
+        });
+        if let Some(preview_url) = preview_url {
+            entry["previewUrl"] = json!(preview_url);
+        }
+        if !targets.is_empty() {
+            entry["targets"] = json!(targets);
+        }
+        match items.iter_mut().find(|known| known["mediaId"] == id.to_string()) {
+            Some(known) => *known = entry,
+            None => items.push(entry),
+        }
+    }
+    items
 }
 
 /// A failed ask's fields: its error with the recovery that fits what the turn had done, what it
@@ -1263,6 +1323,29 @@ async fn invocation_with(
             observed_threads(state, grant.org_id, id, events, state.config.origin()).await?;
         if !started.is_empty() {
             value["startedThreads"] = json!(started);
+        }
+        let mut media_items = created_media(events, state.config.origin());
+        if !media_items.is_empty() {
+            let ids: Vec<Uuid> = media_items
+                .iter()
+                .filter_map(|item| item["mediaId"].as_str()?.parse().ok())
+                .collect();
+            let member_links = crate::media::issue_member_links(state, grant.id, &ids)
+                .await
+                .unwrap_or_default();
+            for item in &mut media_items {
+                if let Some(media_id) = item["mediaId"]
+                    .as_str()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    && let Some(link) = member_links.iter().find(|l| l.media_id == media_id)
+                {
+                    item["memberUrl"] = json!(link.url);
+                    if let Some(preview) = &link.preview_url {
+                        item["memberPreviewUrl"] = json!(preview);
+                    }
+                }
+            }
+            value["media"] = json!(media_items);
         }
     }
     Ok(value)
