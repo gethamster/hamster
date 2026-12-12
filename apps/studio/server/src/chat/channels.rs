@@ -202,7 +202,7 @@ pub(crate) async fn unmute(
         > 0)
 }
 
-/// Sets or clears one person's quiet setting. True when it now holds. Turning it on also marks
+/// Sets or clears one person's quiet setting. Turning it on also marks
 /// the person's buffered messages that no burst has claimed yet as decided, so none of them gets
 /// an unasked reply or reaction; they stay stored as context for other people's bursts.
 pub(crate) async fn set_quiet(
