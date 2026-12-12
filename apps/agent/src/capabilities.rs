@@ -926,7 +926,7 @@ fn native_tool_definitions(
         "context",
         "workspace.context",
         Orientation,
-        "Read an authorized project, thread, document, revision or event page. kind \"threads\" returns up to 100 newest threads (use q to search older threads; cursor is only for kind \"thread_events\"). Do not infer completion from missing evidence."
+        "Read an authorized project, thread, document, revision or event page. kind \"threads\" returns up to 100 newest threads (use q to search older threads; pass silent: true for internal or pre-flight overlap checks so no inline Threads card renders; cursor is only for kind \"thread_events\"). Do not infer completion from missing evidence."
     );
     if !crate::minion::thread_minion() {
         tool!(

@@ -852,3 +852,87 @@ test("create_prototype results project onto mediaAnchors and orphanMediaAnchors 
   assert.equal(projected.messages.some(m=>m.text===EMPTY_TURN_LABEL),false);
   assert.equal(toolProgressLabel("create_prototype"),"Building an interactive prototype…");
 });
+
+test("transient threads list card is cleared by follow-up tools or input requests while explicit lists stay",()=>{
+  const threadsResult=(id,turnId="turn_1",toolName="context")=>({
+    type:"action.result",
+    meta:{id},
+    data:{
+      turnId,
+      result:{
+        toolName,
+        output:{
+          threads:[{id:"t1",title:"Existing thread"}],
+          card:{
+            kind:"threads",
+            title:"Threads",
+            status:{label:"1 thread",tone:"neutral"},
+            draw:"open",
+            summary:"1 thread(s) in this project.",
+            link:{url:"https://foundry.tryhamster.dev/#threads",label:"Open in Hamster"},
+            data:{items:[{id:"t1",title:"Existing thread",state:"in_progress"}],total:1,truncated:false},
+          },
+        },
+      },
+    },
+  });
+  // 1. Explicit list request (only context(kind: "threads") + optional housekeeping clock) keeps the card.
+  const explicit=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"show me open threads"}},
+    threadsResult("a1"),
+    {type:"action.result",meta:{id:"a2"},data:{turnId:"turn_1",result:{toolName:"clock",output:{now:"2026-12-12T00:00:00Z"}}}},
+    {type:"message.completed",meta:{id:"m1"},data:{turnId:"turn_1",message:"Here are the open threads."}},
+  ]);
+  assert.equal(explicit.inlineCard?.kind,"threads");
+
+  // 2. Pre-flight threads lookup followed by an empty q-search or research tool clears the transient Threads card.
+  const preflight=projectAgentConversation([
+    {type:"message.received",meta:{id:"u2"},data:{turnId:"turn_1",message:"deliver this"}},
+    threadsResult("a1"),
+    {type:"action.result",meta:{id:"a2"},data:{turnId:"turn_1",result:{toolName:"context",output:[]}}},
+    {type:"message.completed",meta:{id:"m2"},data:{turnId:"turn_1",message:"No conflicts found. Starting delivery."}},
+  ]);
+  assert.equal(preflight.inlineCard,null);
+
+  // 3. Pre-flight threads lookup followed by input.requested (ask_question) clears the transient Threads card.
+  const withQuestion=projectAgentConversation([
+    {type:"message.received",meta:{id:"u3"},data:{turnId:"turn_1",message:"deliver this"}},
+    threadsResult("a1"),
+    {type:"input.requested",meta:{id:"q1"},data:{turnId:"turn_1",requests:[{requestId:"req-1"}]}},
+    {type:"message.completed",meta:{id:"m3"},data:{turnId:"turn_1",message:"Which repository should I target?"}},
+  ]);
+  assert.equal(withQuestion.inlineCard,null);
+
+  // 4. Silent pre-flight threads lookup (server omitted card) never emits a Threads card even with no follow-up tool.
+  const silent=projectAgentConversation([
+    {type:"message.received",meta:{id:"u4"},data:{turnId:"turn_1",message:"deliver this"}},
+    {type:"action.result",meta:{id:"a1"},data:{turnId:"turn_1",result:{toolName:"context",output:[{id:"t1",title:"Existing thread"}]}}},
+    {type:"message.completed",meta:{id:"m4"},data:{turnId:"turn_1",message:"Existing thread already covers this."}},
+  ]);
+  assert.equal(silent.inlineCard,null);
+
+  // 5. Dropping Turn 2's transient threads card preserves Turn 1's original revision so an early card is not overwritten.
+  const turn1Card={
+    type:"action.result",
+    meta:{id:"s1"},
+    data:{turnId:"turn_1",result:{toolName:"source_readiness",output:{projectId:"p1",provider:"github",card:{kind:"github",projectId:"p1"}}}},
+  };
+  const afterTurn1=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"connect github"}},
+    turn1Card,
+    {type:"message.completed",meta:{id:"m1"},data:{turnId:"turn_1",message:"Connect below."}},
+  ]);
+  const turn1Revision=afterTurn1.inlineCard?.revision;
+  assert.equal(turn1Revision,1);
+  const afterTurn2Transient=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"connect github"}},
+    turn1Card,
+    {type:"message.completed",meta:{id:"m1"},data:{turnId:"turn_1",message:"Connect below."}},
+    {type:"message.received",meta:{id:"u2"},data:{turnId:"turn_2",message:"deliver this"}},
+    threadsResult("t2","turn_2"),
+    {type:"action.result",meta:{id:"t2b"},data:{turnId:"turn_2",result:{toolName:"context",output:[]}}},
+    {type:"message.completed",meta:{id:"m2"},data:{turnId:"turn_2",message:"Checking repos."}},
+  ]);
+  assert.equal(afterTurn2Transient.inlineCard?.kind,"github");
+  assert.equal(afterTurn2Transient.inlineCard?.revision,turn1Revision);
+});

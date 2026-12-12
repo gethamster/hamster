@@ -141,6 +141,11 @@ pub enum ContextQuery {
         /// `kind: "threads"` has no `cursor` pagination; use `q` to search older threads.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         q: Option<String>,
+        /// Only for `kind: "threads"`: set `true` for silent internal or pre-flight overlap checks
+        /// so chat surfaces do not render an unrequested inline Threads card. Omit or set `false`
+        /// when the person explicitly asked to list or view threads.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        silent: Option<bool>,
     },
     Thread {
         /// Resource UUID. Required for `kind: "thread"`, `"thread_delivery"`, `"document"`,
@@ -174,7 +179,7 @@ pub enum ContextQuery {
 
 /// Known optional/sibling fields across [`ContextQuery`] variants that appear together after
 /// `object_root` flattens the tagged enum schema.
-const CONTEXT_QUERY_SIBLING_FIELDS: [&str; 4] = ["q", "id", "cursor", "checkpointId"];
+const CONTEXT_QUERY_SIBLING_FIELDS: [&str; 5] = ["q", "silent", "id", "cursor", "checkpointId"];
 
 /// Sanitize flattened `context` tool inputs before strict [`ContextQuery`] deserialization:
 /// - Rejects non-null `cursor` on `kind: "threads"` with an actionable error instead of a raw
@@ -805,7 +810,36 @@ mod context_query_tests {
         let sanitized =
             sanitize_context_input(json!({"kind": "threads", "cursor": null, "q": null})).unwrap();
         let parsed: ContextQuery = serde_json::from_value(sanitized).unwrap();
-        assert!(matches!(parsed, ContextQuery::Threads { q: None }));
+        assert!(matches!(
+            parsed,
+            ContextQuery::Threads {
+                q: None,
+                silent: None
+            }
+        ));
+    }
+
+    #[test]
+    fn threads_silent_flag_deserializes_and_strips_null_on_siblings() {
+        let silent =
+            sanitize_context_input(json!({"kind": "threads", "q": "auth", "silent": true}))
+                .unwrap();
+        let parsed: ContextQuery = serde_json::from_value(silent).unwrap();
+        assert!(matches!(
+            parsed,
+            ContextQuery::Threads {
+                q: Some(ref q),
+                silent: Some(true)
+            } if q == "auth"
+        ));
+
+        let sibling_null =
+            sanitize_context_input(json!({"kind": "thread", "id": "t1", "silent": null})).unwrap();
+        let parsed_sibling: ContextQuery = serde_json::from_value(sibling_null).unwrap();
+        assert!(matches!(
+            parsed_sibling,
+            ContextQuery::Thread { ref id } if id == "t1"
+        ));
     }
 
     #[test]
