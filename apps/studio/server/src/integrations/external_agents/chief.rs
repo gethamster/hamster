@@ -801,17 +801,40 @@ pub(crate) async fn observed_threads(
 /// widget-only `_meta` keys).
 fn inline_card(turn: &[Value]) -> Option<Value> {
     let mut latest: Option<(crate::cards::CardKind, Value)> = None;
-    for result in turn
-        .iter()
-        .filter(|e| e["type"] == "action.result")
-        .map(|e| &e["data"]["result"])
-    {
+    for event in turn {
+        if matches!(
+            event["type"].as_str(),
+            Some("input.requested" | "authorization.required")
+        ) {
+            if latest
+                .as_ref()
+                .is_some_and(|(kind, _)| *kind == crate::cards::CardKind::Threads)
+            {
+                latest = None;
+            }
+            continue;
+        }
+        if event["type"] != "action.result" {
+            continue;
+        }
+        let result = &event["data"]["result"];
+        let tool_name = result["toolName"].as_str().unwrap_or_default();
+        // A `threads` list card is a transient read-list lookup: if any subsequent non-housekeeping
+        // tool call runs after it in the same turn (including an empty/silent `threads` lookup that
+        // returns a raw JSON array, or an errored follow-up tool), that earlier thread list was an
+        // intermediate research step and must not trail the reply.
+        if latest
+            .as_ref()
+            .is_some_and(|(kind, _)| *kind == crate::cards::CardKind::Threads)
+            && !matches!(tool_name, "clock" | "load_skill")
+        {
+            latest = None;
+        }
         let output = &result["output"];
         if result["isError"] == true || !output.is_object() || output.get("error").is_some() {
             continue;
         }
         let declared = &output["card"];
-        let tool_name = result["toolName"].as_str().unwrap_or_default();
         let raw_kind = declared["kind"].as_str().or(match tool_name {
             "source_readiness"
             | "source_repositories_list"
@@ -820,14 +843,6 @@ fn inline_card(turn: &[Value]) -> Option<Value> {
             _ => None,
         });
         let parsed_kind = raw_kind.and_then(crate::cards::CardKind::parse);
-        // A `threads` list card is a transient read-list lookup: if any subsequent non-housekeeping
-        // tool call runs after it in the same turn (including another empty `threads` lookup), that
-        // earlier thread list was an intermediate research step and must not trail the reply.
-        if latest.as_ref().is_some_and(|(kind, _)| *kind == crate::cards::CardKind::Threads)
-            && !matches!(tool_name, "clock" | "load_skill")
-        {
-            latest = None;
-        }
         let Some(parsed_kind) = parsed_kind else {
             continue;
         };
@@ -2188,8 +2203,34 @@ mod tests {
             }
         });
         assert!(
-            inline_card(&[threads_lookup, empty_threads_lookup]).is_none(),
+            inline_card(&[threads_lookup.clone(), empty_threads_lookup]).is_none(),
             "subsequent empty list_threads lookup must clear earlier Threads card"
+        );
+
+        // An ask_question / input.requested after a pre-flight threads lookup also clears it.
+        let input_requested = json!({
+            "type": "input.requested",
+            "data": {"requests": [{"requestId": "req-1"}]}
+        });
+        assert!(
+            inline_card(&[threads_lookup.clone(), input_requested]).is_none(),
+            "input.requested after pre-flight threads lookup must clear earlier Threads card"
+        );
+
+        // A real workspace.context(kind: "threads", q: "...") returning a raw JSON array `[]`
+        // (or silent: true returning `[...]`) also clears the earlier Threads card.
+        let raw_array_threads_lookup = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "context",
+                    "output": []
+                }
+            }
+        });
+        assert!(
+            inline_card(&[threads_lookup, raw_array_threads_lookup]).is_none(),
+            "raw-array follow-up context(kind: threads) must clear earlier Threads card"
         );
     }
 
