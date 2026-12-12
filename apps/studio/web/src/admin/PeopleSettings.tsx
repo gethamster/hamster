@@ -175,7 +175,7 @@ export function PeopleSettings({
     setPrivateLink(null); void act(async () => {
       const name = String(values.get('name') ?? '').trim();
       const result = await request<Invited>(`${base}/invitations`, {
-        method: 'POST', body: body(email, name || undefined),
+        method: 'POST', body: body(email, String(values.get('name') ?? '')),
       });
       form.reset(); setTerms({ projects: [], role: 'Contributor', note: '' });
       if ('sent' in result && result.sent) {
