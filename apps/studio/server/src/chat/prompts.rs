@@ -4553,14 +4553,19 @@ pub(crate) async fn click(
             let shown = show_prompt_outcome(state, install, prompt.id).await?;
             if !shown && claimed_pending {
                 clear_click_pending(&state.pool, prompt.id, Some(event_id)).await?;
-                restore_prompt_card(
-                    state,
-                    install,
-                    &prompt,
-                    &click.conversation,
-                    &click.message_ts,
-                )
-                .await;
+                if clicked(&state.pool, install.id, &click)
+                    .await?
+                    .is_some_and(|now| now.state == "open")
+                {
+                    restore_prompt_card(
+                        state,
+                        install,
+                        &prompt,
+                        &click.conversation,
+                        &click.message_ts,
+                    )
+                    .await;
+                }
             }
             if sentence != RECORDED {
                 worker::tell(install, &message, &sentence).await?;
