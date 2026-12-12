@@ -211,9 +211,20 @@ where
                     } else if capability == "outreach.prepare" {
                         crate::channels::outreach::prepare(client, args).await
                     } else {
+                        let mut args = args;
                         if name == "create_prototype" {
                             let session = ctx.session();
                             crate::budgets::admit_prototype_call(&session.id, &session.turn.id)?;
+                            if let Some(html) = args.get("html").and_then(JsonValue::as_str)
+                                && let Some(poster_b64) =
+                                    crate::prototype_poster::capture_base64(html).await
+                                && let Some(obj) = args.as_object_mut()
+                            {
+                                obj.insert(
+                                    "posterBase64".into(),
+                                    JsonValue::String(poster_b64),
+                                );
+                            }
                         }
                         if name == "team_complete" {
                             let input: crate::knowledge_files::Complete =

@@ -478,3 +478,200 @@ async fn postgres_chief_prototype_access_fencing_layout_and_chat() -> anyhow::Re
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL and S3 endpoint"]
+async fn postgres_chief_prototype_visual_poster_and_graceful_fallback() -> anyhow::Result<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    if std::env::var_os("STUDIO_HARNESS_SERVICE_SECRET").is_none() {
+        // SAFETY: isolated test runs alone in its process before other threads read env.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "isolated-media-chief-poster-test-secret-0123456789",
+            )
+        };
+    }
+    studio_db::test_util::isolated("media_chief_poster", |pool| async move {
+        let creator = Uuid::new_v4();
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let state = state(&pool, authz);
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Creator')")
+            .bind(creator)
+            .execute(&mut *tx)
+            .await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, creator).await?;
+        tx.commit().await?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Proto','proto')")
+            .bind(project)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)",
+        )
+        .bind(project)
+        .bind(org)
+        .bind(creator)
+        .execute(&pool)
+        .await?;
+        let conv = insert_conversation(&pool, org, project, creator).await;
+        let ctx = exec_ctx(org, creator, Some(project), Some(conv), None);
+
+        // 1. Valid posterBase64 (real PNG) -> stored as unattached poster, served via /preview and /m/{id}/preview/...
+        let poster_png = super::tests::png(400, 280);
+        let poster_b64 = STANDARD.encode(&poster_png);
+        let out = chief::execute_native(
+            &state,
+            &ctx,
+            json!({
+                "caption": "Pricing calculator with visual poster",
+                "html": PROTO_HTML,
+                "operationId": "op-poster-1",
+                "posterBase64": poster_b64,
+            }),
+        )
+        .await?;
+        let media_id: Uuid = out["mediaId"].as_str().unwrap().parse()?;
+        assert_eq!(
+            out["previewUrl"],
+            format!("http://localhost/api/v1/media/{media_id}/preview")
+        );
+
+        let stored = item(&state, media_id).await?;
+        assert_eq!(stored.state, State::Ready);
+        assert!(
+            stored.preview_object.is_none(),
+            "poster takes over so HTML item skips text_preview"
+        );
+        let poster_id = stored.poster.expect("poster_id stored on HTML item");
+        let poster_item = item(&state, poster_id).await?;
+        assert_eq!(poster_item.kind, Kind::Image);
+        assert_eq!(poster_item.state, State::Ready);
+        assert!(poster_item.preview_object.is_some());
+
+        // Poster has NO row in media_attachments (unattached; does not count toward 20/conv cap).
+        let poster_att_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM media_attachments WHERE media_id=$1")
+                .bind(poster_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(poster_att_count, 0, "poster must remain unattached");
+
+        // GET /api/v1/media/{id}/preview and /m/{id}/preview/... both serve the poster's JPEG bytes.
+        let expected_poster_jpeg = read(&state, creator, poster_id, Rendition::Preview).await?;
+        let app = crate::router(state.clone());
+        let as_creator = session(&pool, &app, creator, &"p".repeat(43)).await;
+        let (status, headers, api_preview) = as_creator
+            .get(&format!("/api/v1/media/{media_id}/preview"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["content-type"], "image/jpeg");
+        assert_eq!(api_preview, expected_poster_jpeg.bytes);
+
+        let creator_grant_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',md5($1::text),now()+interval '1 day')")
+            .bind(creator_grant_id)
+            .bind(creator)
+            .bind(org)
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        let creator_grant = crate::agent_access::Grant {
+            id: creator_grant_id,
+            actor_id: creator,
+            org_id: org,
+            project_id: project,
+            client_id: "slack".into(),
+        };
+        let events = vec![json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "create_prototype",
+                    "isError": false,
+                    "output": out,
+                }
+            }
+        })];
+        let projected = crate::integrations::external_agents::chief_created_media(
+            &events,
+            "http://localhost",
+        );
+        let parsed = crate::chat::media::created_items(&json!({"media": projected}));
+        let dm = crate::chat::media::created_section(
+            &state,
+            &creator_grant,
+            &[(parsed[0].clone(), crate::chat::media::Reach::Member)],
+        )
+        .await?
+        .unwrap();
+        assert_eq!(dm.images.len(), 1);
+        let member_preview_path = dm.images[0]
+            .url
+            .strip_prefix("http://localhost")
+            .expect("member preview path");
+        let (status, headers, member_preview) = as_creator.get(member_preview_path, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["content-type"], "image/jpeg");
+        assert_eq!(member_preview, expected_poster_jpeg.bytes);
+
+        // Idempotent retry reuses the exact same media_id and poster_id.
+        let retry = chief::execute_native(
+            &state,
+            &ctx,
+            json!({
+                "caption": "Pricing calculator with visual poster",
+                "html": PROTO_HTML,
+                "operationId": "op-poster-1",
+                "posterBase64": poster_b64,
+            }),
+        )
+        .await?;
+        assert_eq!(retry["mediaId"], out["mediaId"]);
+        assert_eq!(retry["previewUrl"], out["previewUrl"]);
+        assert_eq!(item(&state, media_id).await?.poster, Some(poster_id));
+
+        // 2. Invalid / oversized posterBase64 -> graceful fallback to Studio text_preview.
+        let mut oversized_png = b"\x89PNG\r\n\x1a\n".to_vec();
+        oversized_png.resize(chief::CHIEF_POSTER_MAX_BYTES + 1, 0);
+        let bad_cases = [
+            ("bad-b64", "!!!not-base64!!!".to_owned()),
+            ("non-image", STANDARD.encode(b"<!doctype html><html></html>")),
+            ("corrupt-png", STANDARD.encode(b"\x89PNG\r\n\x1a\ncorrupt")),
+            ("oversized", STANDARD.encode(&oversized_png)),
+        ];
+        for (idx, (label, bad_poster)) in bad_cases.into_iter().enumerate() {
+            let fallback = chief::execute_native(
+                &state,
+                &ctx,
+                json!({
+                    "caption": format!("Fallback {label}"),
+                    "html": PROTO_HTML,
+                    "operationId": format!("op-fallback-{idx}"),
+                    "posterBase64": bad_poster,
+                }),
+            )
+            .await?;
+            let fb_id: Uuid = fallback["mediaId"].as_str().unwrap().parse()?;
+            let fb_item = item(&state, fb_id).await?;
+            assert_eq!(fb_item.state, State::Ready, "{label}");
+            assert!(fb_item.poster.is_none(), "{label} should fall back to poster: None");
+            assert!(
+                fb_item.preview_object.is_some(),
+                "{label} should still render text_preview"
+            );
+            assert_eq!(
+                fallback["previewUrl"],
+                format!("http://localhost/api/v1/media/{fb_id}/preview"),
+                "{label}"
+            );
+        }
+
+        Ok(())
+    })
+    .await
+}
+
