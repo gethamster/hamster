@@ -888,8 +888,12 @@ pub(crate) async fn record(
             .bind(subscription.grant_id)
             .fetch_optional(&state.pool)
             .await?;
-    let mut closing = settles(&event);
-    // Taking a reviewer off closes only their card. Merge and rejection close every card.
+    let mut closing: Vec<_> = settles(&event)
+        .into_iter()
+        .map(|(kind, target, open)| (kind, target, open, None))
+        .collect();
+    // Taking a reviewer off closes only their card for that change. Merge and rejection close
+    // every card. A withdrawal that names no change closes all of the reviewer's cards.
     if event["name"] == "thread.activity"
         && event["data"]["change"] == "review_withdrawn"
         && event["data"]["to"]
@@ -899,10 +903,14 @@ pub(crate) async fn record(
             .any(|member| member["memberId"].as_str() == viewer.as_deref())
         && let Some(thread) = uuid(&event["data"]["threadId"])
     {
-        closing.push(("approval", thread, None));
+        let change_id = event["data"]["about"]["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        closing.push(("approval", thread, None, change_id));
     }
     let pending_stale_before = chrono::Utc::now().timestamp() - PENDING_STALE_SECS;
-    for (kind, target, open) in closing {
+    for (kind, target, open, only_change) in closing {
         // Leave an open prompt alone while a non-stale Slack click is in flight (for example,
         // while Chief's workspace is cold-starting) so a concurrent sweep cannot flip the card
         // to "Answered in Hamster" before the click settles or fails.
@@ -912,7 +920,8 @@ pub(crate) async fn record(
              WHERE install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 \
                AND ((state='open' AND (NOT detail ? 'pending' OR COALESCE((detail->'pending'->>'at')::bigint, 0) < $8)) \
                     OR ($7 AND kind='approval' AND state='closed')) \
-               AND ($5::text[] IS NULL OR NOT request_id=ANY($5))",
+               AND ($5::text[] IS NULL OR NOT request_id=ANY($5)) \
+               AND ($9::text IS NULL OR request_id=$9 OR COALESCE(detail->>'changeId','')='')",
         )
         .bind(install)
         .bind(&user)
@@ -922,6 +931,7 @@ pub(crate) async fn record(
         .bind(&outcome)
         .bind(merged)
         .bind(pending_stale_before)
+        .bind(only_change)
         .execute(&state.pool)
         .await?;
     }
