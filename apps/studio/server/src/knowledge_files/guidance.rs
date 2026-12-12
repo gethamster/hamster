@@ -155,6 +155,7 @@ pub(crate) async fn for_thread(
         return Ok(Some(json!({
             "basis": BINDING,
             "revision": revision,
+            "lessonIndexRevision": head,
             "scope": binding["scope"],
             "decisions": binding["decisions"],
             "method": binding["method"],
@@ -181,6 +182,7 @@ pub(crate) async fn for_thread(
     let guided = context::select_guidance(&graph, &seeds, &request);
     let mut guidance = from_selection(&graph, &guided);
     guidance["basis"] = json!(SELECTION);
+    guidance["lessonIndexRevision"] = json!(head);
     guidance["detail"] = json!(
         "Selected at this revision from the thread's title and brief, its scope and the knowledge on it."
     );
