@@ -41,6 +41,7 @@ LOG_LINES = 200
 INDEX_REFRESH_MINUTES = 10
 INDEX_TIMEOUT = 2
 INDEX_ROUTE = "/agent-kit/lesson-index"
+ATTEMPT_FILE = "lesson-index-attempt.json"
 
 FAILURE_MARKERS = (
     "exit code ",
@@ -119,6 +120,12 @@ def _load_state(root):
     }
 
 
+def _antigravity_reply(payload):
+    """An Antigravity tool's output: `result` (`tool_response` in older payloads)."""
+    reply = payload.get("tool_response")
+    return payload.get("result") if reply is None else reply
+
+
 def _extract_mcp_json(reply):
     """Unwraps an MCP tool_response (plain JSON, string, or content-block list) to a dict."""
     if isinstance(reply, dict):
@@ -162,7 +169,7 @@ def cache_index_from_tool(root, payload):
         if name == "call_mcp_tool":
             name = str(given.get("ToolName") or "")
             given = given.get("Arguments") if isinstance(given.get("Arguments"), dict) else {}
-        reply = payload.get("tool_response")
+        reply = _antigravity_reply(payload)
     else:
         name = str(payload.get("tool_name") or "")
         given = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
@@ -216,10 +223,7 @@ def log_event(root, event, now=None):
         pass
 
 
-def index_fresh(root, now=None, minutes=INDEX_REFRESH_MINUTES):
-    """Whether the cached index was fetched or confirmed in the last `minutes`."""
-    data = _load_json(_work_dir(root) / INDEX_FILE)
-    stamp = data.get("checkedAt") if isinstance(data, dict) else None
+def _recent(stamp, now, minutes):
     if not isinstance(stamp, str):
         return False
     try:
@@ -230,6 +234,16 @@ def index_fresh(root, now=None, minutes=INDEX_REFRESH_MINUTES):
         at = at.replace(tzinfo=dt.timezone.utc)
     age = ((now or _now()) - at).total_seconds()
     return 0 <= age < minutes * 60
+
+
+def index_fresh(root, now=None, minutes=INDEX_REFRESH_MINUTES):
+    """Whether the index was fetched, confirmed or last asked for in the last `minutes`, so a
+    failing instance (offline, or one without the route) is not asked at every session start."""
+    folder = _work_dir(root)
+    data = _load_json(folder / INDEX_FILE)
+    attempt = _load_json(folder / ATTEMPT_FILE)
+    return (_recent(data.get("checkedAt") if isinstance(data, dict) else None, now, minutes)
+            or _recent(attempt.get("at") if isinstance(attempt, dict) else None, now, minutes))
 
 
 def _basic(token):
@@ -243,6 +257,7 @@ def refresh_index(root, origin, repository, token, now=None, opener=urllib.reque
     index costs a tiny answer. Never raises; returns what happened, for the log."""
     now = now or _now()
     path = _work_dir(root) / INDEX_FILE
+    _write_json(_work_dir(root) / ATTEMPT_FILE, {"at": now.isoformat(timespec="seconds")})
     cached = _load_json(path)
     cached = cached if isinstance(cached, dict) and isinstance(cached.get("lessons"), list) else None
     query = {"repository": repository}
@@ -416,6 +431,9 @@ def _output_failed(payload, response_text):
     if isinstance(resp, dict) and resp.get("is_error") is True:
         return True
     lower = response_text.lower()
+    exited = re.search(r"exited with code (-?\d+)", lower)
+    if exited:  # Antigravity's run_command result names the exit code
+        return int(exited.group(1)) != 0
     return any(marker in lower for marker in FAILURE_MARKERS)
 
 
@@ -425,7 +443,7 @@ def match_command(root, payload):
     call = payload.get("toolCall")
     if isinstance(call, dict):
         given = call.get("args") if isinstance(call.get("args"), dict) else {}
-        reply = payload.get("tool_response")
+        reply = _antigravity_reply(payload)
     else:
         given = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
         reply = payload.get("tool_response")

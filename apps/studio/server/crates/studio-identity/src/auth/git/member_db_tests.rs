@@ -181,8 +181,8 @@ async fn postgres_member_git_connections_follow_live_rights_and_the_push_rules()
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
-async fn postgres_git_token_reader_names_the_projects_the_member_reads_git_in()
--> anyhow::Result<()> {
+async fn postgres_git_token_reader_names_the_projects_the_member_reads_git_in() -> anyhow::Result<()>
+{
     studio_db::test_util::isolated("git_token_reader", |pool| async move {
         let state = crate::auth::identity_tests::state(pool.clone()).await?;
         let (owner, reader, outsider) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());

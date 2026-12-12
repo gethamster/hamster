@@ -37,7 +37,10 @@ pub(super) async fn lesson_index(
 ) -> Response {
     let repository = ask.repository.trim();
     if repository.is_empty() || repository.len() > MAX_REPOSITORY || !repository.contains('/') {
-        return refusal(StatusCode::BAD_REQUEST, "Give the repository as owner/name.");
+        return refusal(
+            StatusCode::BAD_REQUEST,
+            "Give the repository as owner/name.",
+        );
     }
     let address = studio_core::http::client_address(&request).map(|ip| ip.to_string());
     let (user, projects) = match crate::auth::our_git_token_reader(

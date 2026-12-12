@@ -2783,7 +2783,8 @@ class LessonIndexRefreshTest(Base):
     def test_every_client_refreshes_at_start(self):
         self.sign_in_git()
         for client in hooks.HOOK_CLIENTS:
-            (self.repo / ".hamster-oss" / "lesson-index.json").unlink(missing_ok=True)
+            for name in ("lesson-index.json", "lesson-index-attempt.json"):
+                (self.repo / ".hamster-oss" / name).unlink(missing_ok=True)
             self.start(client=client)
             self.assertIsNotNone(self.index(), client)
         self.assertEqual(len(self.requests), len(hooks.HOOK_CLIENTS))
@@ -2801,9 +2802,32 @@ class LessonIndexRefreshTest(Base):
             (urllib.error.URLError("timed out"), "unreachable"),
         ):
             self.answer = error
-            self.assertIn("Hamster instance 'foundry'", self.start())
+            asked = len(self.requests)
+            at = NOW + dt.timedelta(minutes=20 * (asked + 1))
+            self.assertIn("Hamster instance 'foundry'", self.start(now=at))
             self.assertEqual(self.log()[-1]["outcome"], outcome)
+            # A failed ask is not repeated at every session start: once per window.
+            self.start(now=at + dt.timedelta(minutes=5))
+            self.assertEqual(len(self.requests), asked + 1)
         self.assertIsNone(self.index())
+
+    def test_antigravity_run_command_failure_fires_from_its_result(self):
+        """Antigravity sends a command's output as `result` (seen in agy on 12 Dec 2026)."""
+        self.sign_in_git()
+        self.start(client="antigravity")
+        payload = {
+            "hookEventName": "PostToolUse", "error": "", "conversationId": "c1",
+            "result": "Command exited with code 2.\n\nCommand output:\nError: database is locked\r\n",
+            "toolCall": {"args": {"CommandLine": "cargo test -p studio"}, "name": "run_command"},
+        }
+        self.assertEqual(self.run_hook("post", client="antigravity", **payload), {})
+        staged = json.loads((self.repo / ".hamster-oss" / ".pending-nudge.json").read_text())
+        self.assertIn("[Lesson 9ca2cbbe", json.dumps(staged))
+        self.assertEqual(self.log()[-1]["kind"], "error")
+        passed = {**payload, "result": "Command exited with code 0.\n\nCommand output:\nerror: 0 found\r\n",
+                  "toolCall": {"args": {"CommandLine": "cargo build"}, "name": "run_command"}}
+        self.run_hook("post", client="antigravity", **passed)
+        self.assertEqual(sum(1 for e in self.log() if e["event"] == "fired"), 1)
 
     def test_a_repository_outside_our_git_is_not_asked_for(self):
         self.sign_in_git()
