@@ -2829,6 +2829,16 @@ class LessonIndexRefreshTest(Base):
         self.run_hook("post", client="antigravity", **passed)
         self.assertEqual(sum(1 for e in self.log() if e["event"] == "fired"), 1)
 
+    def test_exit_code_words_inside_other_output_do_not_hide_a_failure(self):
+        """Only Antigravity's leading header names the exit code; a step that printed
+        "exited with code 0" earlier in another client's output is not a pass."""
+        self.sign_in_git()
+        self.start(client="codex")
+        out = self.run_hook("post", client="codex", tool_name="Bash",
+                            tool_input={"command": "cargo test -p studio"},
+                            tool_response="setup exited with code 0\nError: database is locked")
+        self.assertIn("[Lesson 9ca2cbbe", out["hookSpecificOutput"]["additionalContext"])
+
     def test_a_repository_outside_our_git_is_not_asked_for(self):
         self.sign_in_git()
         sh(self.repo, "git", "remote", "set-url", "origin", "https://github.com/gethamster/oss-system")

@@ -431,8 +431,10 @@ def _output_failed(payload, response_text):
     if isinstance(resp, dict) and resp.get("is_error") is True:
         return True
     lower = response_text.lower()
-    exited = re.search(r"exited with code (-?\d+)", lower)
-    if exited:  # Antigravity's run_command result names the exit code
+    # Antigravity's run_command result starts with this header; elsewhere the words may be
+    # any line of a command's own output, so only the header counts as the exit code.
+    exited = re.match(r"\s*command exited with code (-?\d+)", lower)
+    if exited:
         return int(exited.group(1)) != 0
     return any(marker in lower for marker in FAILURE_MARKERS)
 
