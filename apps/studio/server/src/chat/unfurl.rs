@@ -814,16 +814,13 @@ async fn refresh_next_inner(state: &AppState, test_install: Option<&Install>) ->
     let audience = match channel_kind.as_str() {
         "direct_im" => UnfurlAudience::DirectIm,
         "org_public" | "closed_private" => {
-            let Ok(info) = super::slack::channel_info(&install.token, &channel_id).await else {
-                return Ok(true);
+            let token = &install.token;
+            let kind = match super::slack::classify_unfurl_channel(token, &channel_id, "").await {
+                Ok(kind) if channel_kind_label(kind) == channel_kind => kind,
+                _ => return Ok(true),
             };
-            if info.external {
-                return Ok(true);
-            }
-            if channel_kind == "org_public" {
+            if kind == UnfurlChannel::OrgPublic {
                 UnfurlAudience::OrgPublic
-            } else if !info.closed_audience {
-                return Ok(true);
             } else {
                 match super::audience::private_linked_actors_verified_closed(
                     state,
