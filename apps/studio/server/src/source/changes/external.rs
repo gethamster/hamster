@@ -104,6 +104,17 @@ pub(super) async fn require_joined(pool: &PgPool, thread: Uuid, actor: Uuid) -> 
     Ok(())
 }
 
+/// Controls how external change adoption enforces thread membership and evidence checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AdoptMode {
+    /// Existing member MCP path: enforces `require_joined` and `evidence_check::refusal`.
+    MemberMcp,
+    /// Delivery sandbox path (already authorized by `require_live_generation`): skips
+    /// `require_joined`, never hard-refuses with `evidence_check::refusal`, and optionally defers
+    /// PR creation when evidence is short.
+    DeliverySandbox { defer_if_short_of_evidence: bool },
+}
+
 /// Adopts an existing open pull request on an external Git host as a change on `adopt.thread_id`,
 /// or opens one as `actor` when none exists and `title` is provided.
 pub(super) async fn adopt_as(
@@ -111,7 +122,40 @@ pub(super) async fn adopt_as(
     actor: Uuid,
     org: Uuid,
     project: Uuid,
+    adopt: Adopt,
+) -> AppResult<Value> {
+    adopt_with_mode(state, actor, org, project, adopt, AdoptMode::MemberMcp).await
+}
+
+/// Delivery-sandbox variant of [`adopt_as`] invoked from `team.source.submit` for GitHub repos.
+pub(super) async fn adopt_as_delivery(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    adopt: Adopt,
+    defer_if_short_of_evidence: bool,
+) -> AppResult<Value> {
+    adopt_with_mode(
+        state,
+        actor,
+        org,
+        project,
+        adopt,
+        AdoptMode::DeliverySandbox {
+            defer_if_short_of_evidence,
+        },
+    )
+    .await
+}
+
+async fn adopt_with_mode(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
     mut adopt: Adopt,
+    mode: AdoptMode,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, project, "git_write").await?;
     state
@@ -164,7 +208,9 @@ pub(super) async fn adopt_as(
     let title = raise::title(adopt.title.as_deref())?;
     let description = raise::description(adopt.description.as_deref())?;
 
-    require_joined(&state.pool, adopt.thread_id, actor).await?;
+    if matches!(mode, AdoptMode::MemberMcp) {
+        require_joined(&state.pool, adopt.thread_id, actor).await?;
+    }
 
     let source = project_sources(&state.pool, project)
         .await?
@@ -207,7 +253,7 @@ pub(super) async fn adopt_as(
                 &adopt.thread_id.to_string(),
             );
             adopt.base_branch = base_branch;
-            github::verify_adoption(
+            let outcome = github::verify_adoption(
                 state,
                 actor,
                 org,
@@ -218,8 +264,24 @@ pub(super) async fn adopt_as(
                 title.as_deref(),
                 description.as_deref(),
                 &thread_url,
+                mode,
             )
-            .await?
+            .await?;
+            match outcome {
+                github::AdoptionOutcome::Verified(verified) => verified,
+                github::AdoptionOutcome::Deferred { evidence_check } => {
+                    return Ok(json!({
+                        "state": "deferred",
+                        "evidenceCheck": evidence_check,
+                    }));
+                }
+                github::AdoptionOutcome::OpenUnsupported { evidence_check } => {
+                    return Ok(json!({
+                        "state": "openUnsupported",
+                        "evidenceCheck": evidence_check,
+                    }));
+                }
+            }
         }
     };
 
@@ -247,7 +309,9 @@ pub(super) async fn adopt_as(
         .as_deref()
         .or(stored.as_deref())
         .or(verified.body.as_deref());
-    evidence_check::refusal(&paths, adopt.media.len(), items, effective_description)?;
+    if matches!(mode, AdoptMode::MemberMcp) {
+        evidence_check::refusal(&paths, adopt.media.len(), items, effective_description)?;
+    }
 
     let mut tx = state.pool.begin().await?;
     state

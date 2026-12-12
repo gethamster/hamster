@@ -51,7 +51,7 @@ const FIX_ROUNDS: u32 = 2;
 /// Times a session whose process stopped is asked to continue.
 const PROCESS_RETRIES: u32 = 1;
 /// Times a session that left no usable report is asked to write it.
-const REPORT_RETRIES: u32 = 1;
+const REPORT_RETRIES: u32 = 2;
 /// Times a session whose raised change conflicts with its base branch is asked to merge
 /// the base, resolve the conflicts, re-validate and push before completing anyway.
 const MERGE_RETRIES: u32 = 2;
@@ -135,6 +135,12 @@ pub(crate) struct Repository {
     /// The directory of its checkout in this thread, once it is checked out.
     #[serde(default)]
     pub directory: Option<String>,
+    /// The repository's source provider (`"our_git"` or `"github"`). Absent from older Studios.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// The repository's configured base branch. Absent from older Studios.
+    #[serde(default)]
+    pub base_branch: Option<String>,
 }
 
 /// What a repository's `push` means, for each place the model reads it: the
@@ -181,6 +187,14 @@ struct Delivered {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+struct RawCheck {
+    #[serde(default, alias = "path", alias = "cwd", alias = "dir")]
+    directory: Option<PathBuf>,
+    #[serde(alias = "command", alias = "cmd")]
+    argv: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
 struct Check {
     directory: PathBuf,
     argv: Vec<String>,
@@ -219,64 +233,134 @@ fn short_id(id: &str) -> Option<&str> {
     valid.then_some(short)
 }
 
-/// What the session wrote in `/sandbox/.coding/report.json`.
+/// Actionable hint appended to report parse/check validation errors so a coding session can
+/// repair `report.json` on the next turn without guessing field names.
+const REPORT_SCHEMA_HINT: &str = " Each check needs `checks[].directory` (absolute checkout path) \
+and `checks[].argv` (non-empty string array). Minimal valid report.json: \
+{\"status\":\"delivered\",\"title\":\"<one line>\",\"summary\":\"<2-4 lines>\",\
+\"repositories\":[{\"path\":\"/sandbox/repos/<repo>\",\"branch\":\"<branch>\",\"commit\":\"<full sha>\"}],\
+\"checks\":[{\"directory\":\"/sandbox/repos/<repo>\",\"argv\":[\"<cmd>\",\"<arg>\"]}]}";
+
+/// Raw JSON shape deserialized from `/sandbox/.coding/report.json` before normalizing `RawCheck`
+/// entries into [`Check`].
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Report {
+struct RawReport {
     status: Standing,
-    /// One line for the thread's status card. Optional: without it Studio shows the summary.
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
     summary: String,
     #[serde(default)]
     blocked: Option<String>,
-    /// A blocked question's answers, background and links, in Chief's question shape. The
-    /// delivery agent asks them as written.
     #[serde(default)]
     options: Vec<String>,
     #[serde(default)]
     context: Option<String>,
     #[serde(default)]
     links: Vec<Link>,
-    /// What the session did not check, why, and how to finish it: one sentence each.
     #[serde(default)]
     not_checked: Vec<String>,
-    /// Set by a blocked session when what it misses is a pinned Git dependency.
     #[serde(default)]
     dependency: Option<Dependency>,
-    /// Set by a blocked session that needs a repository of the project it has no checkout
-    /// of: its address or `owner/name`. A clone made by hand has no Git login.
     #[serde(default)]
     checkout: Option<String>,
     #[serde(default)]
     repositories: Vec<Delivered>,
     #[serde(default)]
+    checks: Vec<RawCheck>,
+    #[serde(default)]
+    screenshots: Value,
+    #[serde(default)]
+    media: Value,
+    #[serde(default)]
+    preview: Value,
+    #[serde(default)]
+    lessons_applied: Vec<String>,
+}
+
+/// What the session wrote in `/sandbox/.coding/report.json`.
+#[derive(Debug, Clone)]
+pub(crate) struct Report {
+    status: Standing,
+    /// One line for the thread's status card. Optional: without it Studio shows the summary.
+    title: Option<String>,
+    summary: String,
+    blocked: Option<String>,
+    /// A blocked question's answers, background and links, in Chief's question shape. The
+    /// delivery agent asks them as written.
+    options: Vec<String>,
+    context: Option<String>,
+    links: Vec<Link>,
+    /// What the session did not check, why, and how to finish it: one sentence each.
+    not_checked: Vec<String>,
+    /// Set by a blocked session when what it misses is a pinned Git dependency.
+    dependency: Option<Dependency>,
+    /// Set by a blocked session that needs a repository of the project it has no checkout
+    /// of: its address or `owner/name`. A clone made by hand has no Git login.
+    checkout: Option<String>,
+    repositories: Vec<Delivered>,
     checks: Vec<Check>,
     /// Attached to the thread before completion, in this order. Kept as the session wrote it,
     /// so no screenshot problem rejects the report: `attach` names each one instead.
-    #[serde(default)]
     screenshots: Value,
     /// Larger images and short videos, sent to the thread in parts after the screenshots
     /// (`media::attach`). Kept as written, like `screenshots`.
-    #[serde(default)]
     media: Value,
     /// The app to open as the thread's preview, when the project asks for one. Kept as the
     /// session wrote it, so no preview problem rejects the report: [`preview`] names it.
-    #[serde(default)]
     preview: Value,
     /// The file ids of the lessons to know that this work applied. The raised change names
     /// them on a "Lessons applied" line, which Studio counts as each lesson cited
     /// (`knowledge_files::lesson_uses`).
-    #[serde(default)]
     lessons_applied: Vec<String>,
 }
 
 impl Report {
     /// The report in `text`, or what is wrong with it in words the session can act on.
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
-        let report: Self = serde_json::from_str(text)
-            .map_err(|error| format!("The report is not the JSON the guide describes: {error}."))?;
+        let raw: RawReport = serde_json::from_str(text).map_err(|error| {
+            format!("The report is not the JSON the guide describes: {error}.{REPORT_SCHEMA_HINT}")
+        })?;
+        let single_repo_dir = (raw.status == Standing::Delivered && raw.repositories.len() == 1)
+            .then(|| PathBuf::from(raw.repositories[0].path.trim()))
+            .filter(|path| path.is_absolute());
+        let checks: Vec<Check> = raw
+            .checks
+            .into_iter()
+            .map(|check| {
+                let directory = check
+                    .directory
+                    .filter(|dir| {
+                        dir.to_str()
+                            .map_or(!dir.as_os_str().is_empty(), |s| !s.trim().is_empty())
+                    })
+                    .or_else(|| single_repo_dir.clone())
+                    .unwrap_or_default();
+                Check {
+                    directory,
+                    argv: check.argv,
+                }
+            })
+            .collect();
+        let report = Self {
+            status: raw.status,
+            title: raw.title,
+            summary: raw.summary,
+            blocked: raw.blocked,
+            options: raw.options,
+            context: raw.context,
+            links: raw.links,
+            not_checked: raw.not_checked,
+            dependency: raw.dependency,
+            checkout: raw.checkout,
+            repositories: raw.repositories,
+            checks,
+            screenshots: raw.screenshots,
+            media: raw.media,
+            preview: raw.preview,
+            lessons_applied: raw.lessons_applied,
+        };
         if report.status == Standing::Blocked {
             return Ok(report);
         }
@@ -308,11 +392,10 @@ impl Report {
                 .iter()
                 .any(|check| check.argv.is_empty() || !check.directory.is_absolute())
         {
-            return Err(
+            return Err(format!(
                 "The report names no check System can run: each needs an absolute directory \
-                 and the command as a list of arguments."
-                    .into(),
-            );
+                 and the command as a list of arguments.{REPORT_SCHEMA_HINT}"
+            ));
         }
         Ok(report)
     }
@@ -456,6 +539,19 @@ pub(crate) trait Effects: Send + Sync {
     async fn submit(&self, arguments: Value) -> anyhow::Result<Value> {
         let _ = arguments;
         anyhow::bail!("this sandbox raises no change")
+    }
+    /// Fallback when Studio cannot open a GitHub pull request itself (`openUnsupported` or an
+    /// older Studio returning 400): runs `gh pr create` post-check/post-evidence and returns the
+    /// pull request URL.
+    async fn open_github_pr(
+        &self,
+        checkout: &Path,
+        base_branch: &str,
+        title: &str,
+        body: &str,
+    ) -> anyhow::Result<String> {
+        let _ = (checkout, base_branch, title, body);
+        anyhow::bail!("this sandbox cannot run gh pr create")
     }
     /// Now, in Unix seconds.
     fn now(&self) -> i64 {
@@ -1865,28 +1961,51 @@ struct HeldConflict {
 struct RaiseOutcome {
     changes: Result<Vec<Value>, String>,
     conflicts: Vec<HeldConflict>,
-    /// Studio's evidence check of each raised change that has fewer items than its files
-    /// need (`evidenceCheck`; absent from an older Studio, which never asks).
+    /// Studio's evidence check of each raised (or deferred) change that has fewer items than its
+    /// files need (`evidenceCheck`; absent from an older Studio, which never asks).
     short_of_evidence: Vec<Value>,
+    /// Pull request URLs opened or adopted during `raise`, paired with their index in
+    /// `report.repositories`, so `after()` merges them into the report before composing the
+    /// completion summary and status card.
+    pull_requests: Vec<(usize, String)>,
 }
 
-/// Raises each Our Git repository the session pushed as the thread's change, with the
-/// report's title, the description and the turn's screenshots as evidence. A GitHub repository
-/// has its pull request already. `Err` says why a change was not raised; the delivery is
-/// complete either way, and a member can still send it for review.
+fn is_bad_request(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<crate::client::CapabilityError>()
+        .is_some_and(|refused| refused.status == reqwest::StatusCode::BAD_REQUEST)
+}
+
+fn fallback_pr_title(report: &Report) -> String {
+    card_title(report).unwrap_or_else(|| {
+        let first = report.summary.lines().next().unwrap_or_default().trim();
+        if first.is_empty() {
+            "Delivery change".to_owned()
+        } else {
+            first.chars().take(TITLE_CHARS).collect()
+        }
+    })
+}
+
+/// Raises each repository the session pushed under `/sandbox/repos` (Our Git or GitHub) as the
+/// thread's change, with the report's title, the description and the turn's screenshots as
+/// evidence. For GitHub repositories, Studio defers opening a pull request when evidence is short
+/// and `defer_evidence` is true, or opens/adopts the pull request and returns its URL.
 async fn raise<E: Effects>(
     effects: &E,
     report: &Report,
     offered: Result<Vec<Repository>, String>,
     description: &str,
     evidence: &[String],
+    defer_evidence: bool,
 ) -> RaiseOutcome {
-    let ours = ours(report);
-    if ours.is_empty() {
+    let candidates = raisable(report);
+    if candidates.is_empty() {
         return RaiseOutcome {
             changes: Ok(Vec::new()),
             conflicts: Vec::new(),
             short_of_evidence: Vec::new(),
+            pull_requests: Vec::new(),
         };
     }
     let offered = match offered {
@@ -1896,6 +2015,7 @@ async fn raise<E: Effects>(
                 changes: Err(error),
                 conflicts: Vec::new(),
                 short_of_evidence: Vec::new(),
+                pull_requests: Vec::new(),
             };
         }
     };
@@ -1903,7 +2023,8 @@ async fn raise<E: Effects>(
     let mut problems = Vec::new();
     let mut conflicts = Vec::new();
     let mut short_of_evidence = Vec::new();
-    for delivered in ours {
+    let mut pull_requests = Vec::new();
+    for (repo_index, delivered) in candidates {
         let directory = delivered
             .path
             .trim_end_matches('/')
@@ -1920,14 +2041,82 @@ async fn raise<E: Effects>(
             ));
             continue;
         };
+        let is_github = repository.provider.as_deref() == Some("github");
         let mut arguments = json!({"headSha": delivered.commit.trim(),
             "repositoryId": repository.repository_id, "description": description,
             "mediaIds": evidence});
         if let Some(title) = card_title(report) {
             arguments["title"] = json!(title);
         }
-        match effects.submit(arguments).await {
+        if is_github {
+            arguments["branch"] = json!(delivered.branch.trim());
+            arguments["deferIfShortOfEvidence"] = json!(defer_evidence);
+            if let Some(base) = repository
+                .base_branch
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                arguments["baseBranch"] = json!(base);
+            }
+            if let Some(pr) = delivered
+                .pull_request
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                arguments["pullRequest"] = json!(pr);
+            }
+        }
+        match effects.submit(arguments.clone()).await {
             Ok(change) => {
+                if change["state"].as_str() == Some("deferred") {
+                    short_of_evidence.push(change["evidenceCheck"].clone());
+                    continue;
+                }
+                if is_github && change["state"].as_str() == Some("openUnsupported") {
+                    if defer_evidence && short_of(&change["evidenceCheck"]) {
+                        short_of_evidence.push(change["evidenceCheck"].clone());
+                        continue;
+                    }
+                    let base = repository
+                        .base_branch
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("main");
+                    let pr_title = fallback_pr_title(report);
+                    match effects
+                        .open_github_pr(Path::new(&delivered.path), base, &pr_title, description)
+                        .await
+                    {
+                        Ok(pr_url) => {
+                            pull_requests.push((repo_index, pr_url.clone()));
+                            let mut adopt_args = arguments;
+                            adopt_args["pullRequest"] = json!(pr_url);
+                            adopt_args["deferIfShortOfEvidence"] = json!(false);
+                            match effects.submit(adopt_args).await {
+                                Ok(adopted) => {
+                                    raised.push(json!({
+                                        "repository": repository.full_name,
+                                        "changeId": adopted["changeId"],
+                                        "state": adopted["state"],
+                                    }));
+                                }
+                                Err(error) => problems.push(format!(
+                                    "{} was not raised: {}",
+                                    repository.full_name,
+                                    refused_because(&error, "changes")
+                                )),
+                            }
+                        }
+                        Err(error) => problems.push(format!(
+                            "{} pull request was not opened: {error:#}",
+                            repository.full_name
+                        )),
+                    }
+                    continue;
+                }
                 if change["state"].as_str() == Some("held")
                     && change["merge"]["clean"].as_bool() == Some(false)
                 {
@@ -1953,8 +2142,44 @@ async fn raise<E: Effects>(
                 if short_of(&change["evidenceCheck"]) {
                     short_of_evidence.push(change["evidenceCheck"].clone());
                 }
+                if let Some(url) = change["prUrl"]
+                    .as_str()
+                    .or_else(|| change["pullRequest"].as_str())
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+                {
+                    pull_requests.push((repo_index, url.to_owned()));
+                }
                 raised.push(json!({"repository": repository.full_name,
                     "changeId": change["changeId"], "state": change["state"]}));
+            }
+            Err(error) if is_github && is_bad_request(&error) => {
+                // An older Studio rejects GitHub fields on `team.source.submit` with 400:
+                // fall back to `gh pr create` post-check/post-evidence when no PR URL is set yet.
+                if delivered
+                    .pull_request
+                    .as_deref()
+                    .map(str::trim)
+                    .is_none_or(str::is_empty)
+                {
+                    let base = repository
+                        .base_branch
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("main");
+                    let pr_title = fallback_pr_title(report);
+                    match effects
+                        .open_github_pr(Path::new(&delivered.path), base, &pr_title, description)
+                        .await
+                    {
+                        Ok(pr_url) => pull_requests.push((repo_index, pr_url)),
+                        Err(gh_error) => problems.push(format!(
+                            "{} pull request was not opened: {gh_error:#}",
+                            repository.full_name
+                        )),
+                    }
+                }
             }
             Err(error) => problems.push(format!(
                 "{} was not raised: {}",
@@ -1971,6 +2196,7 @@ async fn raise<E: Effects>(
         changes,
         conflicts,
         short_of_evidence,
+        pull_requests,
     }
 }
 
@@ -1984,10 +2210,10 @@ fn short_of(check: &Value) -> bool {
     }
 }
 
-/// The turn that asks the session for the evidence its raised changes lack.
+/// The turn that asks the session for the evidence its changes lack.
 fn evidence_turn_prompt(checks: &[Value]) -> String {
     let mut lines =
-        vec!["Your change is raised, but it lacks the evidence its files need:".to_owned()];
+        vec!["Your change lacks the evidence its files need before it can be completed:".to_owned()];
     for check in checks {
         let what = check["missing"]
             .as_str()
@@ -2064,21 +2290,21 @@ fn conflict_turn_prompt(conflicts: &[HeldConflict]) -> String {
     lines.join("\n")
 }
 
-/// The repositories of System's own Git the session pushed: the ones the delivery raises.
-fn ours(report: &Report) -> Vec<&Delivered> {
+/// Every repository checkout under `/sandbox/repos` the session pushed (Our Git or GitHub):
+/// the ones the delivery raises via `team.source.submit`.
+fn raisable(report: &Report) -> Vec<(usize, &Delivered)> {
     report
         .repositories
         .iter()
-        .filter(|delivered| {
-            delivered.pull_request.is_none() && Path::new(&delivered.path).starts_with(REPOSITORIES)
-        })
+        .enumerate()
+        .filter(|(_, delivered)| Path::new(&delivered.path).starts_with(REPOSITORIES))
         .collect()
 }
 
 /// The project's repositories the raised change needs, listed while the work still runs:
 /// Studio lists them only to running work.
 async fn offered<E: Effects>(effects: &E, report: &Report) -> Result<Vec<Repository>, String> {
-    if ours(report).is_empty() {
+    if raisable(report).is_empty() {
         return Ok(Vec::new());
     }
     effects
@@ -2119,7 +2345,7 @@ async fn after<E: Effects>(
     // What the session wrote at the end of its turn goes out first, a proposal it is blocked
     // on included.
     drain(effects, progress, false).await?;
-    let report = match effects.report() {
+    let mut report = match effects.report() {
         Ok(report) => report,
         Err(problem) if progress.report_retries < REPORT_RETRIES => {
             progress.report_retries += 1;
@@ -2254,7 +2480,6 @@ async fn after<E: Effects>(
     drain(effects, progress, true).await?;
     progress.unattached = Some((progress.turns, unattached.clone()));
     effects.save(progress)?;
-    let summary = summary(&report, &unattached);
     // Never holds up completion: a preview that does not open is named, not repaired.
     let preview = match previews_asked(&status) {
         true => Some(preview(effects, input, progress, &report).await),
@@ -2284,18 +2509,25 @@ async fn after<E: Effects>(
             " Some checks could not run here and are handed on: tell them which, from notChecked.",
         );
     }
-    let mut arguments = json!({"operationId": format!("{}:complete", input.operation_id),
-        "summary": summary, "validationRuns": runs,
-        "title": card_title(&report), "details": description,
-        "repositories": card_repositories(&report)});
-    if let Some(reason) = &more_coming {
-        arguments["moreComing"] = json!(reason);
-    }
     // The change is raised just before completion: Studio takes a thread's change only from
     // running work (`source::bindings::require_live_generation`). Local stack, 27 November
     // 2026: raised after completion, it was refused and the change stayed unraised.
     let offered = offered(effects, &report).await;
-    let raised = raise(effects, &report, offered, &description, &progress.evidence).await;
+    let defer_evidence = progress.evidence_retries < EVIDENCE_RETRIES;
+    let raised = raise(
+        effects,
+        &report,
+        offered,
+        &description,
+        &progress.evidence,
+        defer_evidence,
+    )
+    .await;
+    for (index, url) in &raised.pull_requests {
+        if let Some(delivered) = report.repositories.get_mut(*index) {
+            delivered.pull_request = Some(url.clone());
+        }
+    }
     if !raised.conflicts.is_empty() && progress.merge_retries < MERGE_RETRIES {
         progress.merge_retries += 1;
         effects.save(progress)?;
@@ -2309,6 +2541,16 @@ async fn after<E: Effects>(
             .say("The change has no screenshots yet. Capturing them on the running app before finishing.")
             .await;
         return Ok(Step::Turn(evidence_turn_prompt(&raised.short_of_evidence)));
+    }
+    // Build summary and status-card repositories AFTER raise() merges any newly opened PR URL
+    // so summary, status["pullRequest"], and post-completion screenshot publishing all see it.
+    let summary = summary(&report, &unattached);
+    let mut arguments = json!({"operationId": format!("{}:complete", input.operation_id),
+        "summary": summary, "validationRuns": runs,
+        "title": card_title(&report), "details": description,
+        "repositories": card_repositories(&report)});
+    if let Some(reason) = &more_coming {
+        arguments["moreComing"] = json!(reason);
     }
     let raised = raised.changes;
     let completion = effects.complete(arguments).await;
@@ -2806,6 +3048,49 @@ impl Effects for Sandbox {
 
     async fn submit(&self, arguments: Value) -> anyhow::Result<Value> {
         self.client.execute("team.source.submit", arguments).await
+    }
+
+    async fn open_github_pr(
+        &self,
+        checkout: &Path,
+        base_branch: &str,
+        title: &str,
+        body: &str,
+    ) -> anyhow::Result<String> {
+        let mut command = tokio::process::Command::new("gh");
+        command.current_dir(checkout).args([
+            "pr",
+            "create",
+            "--base",
+            base_branch,
+            "--title",
+            title,
+            "--body",
+            body,
+        ]);
+        if let Ok(Some(token)) = crate::provider_environment::var("GITHUB_USER_TOKEN")
+            && !token.is_empty()
+        {
+            command.env("GH_TOKEN", token);
+        } else if let Ok(token) = std::env::var("GITHUB_USER_TOKEN")
+            && !token.is_empty()
+        {
+            command.env("GH_TOKEN", token);
+        }
+        let output = command.output().await.context("run gh pr create")?;
+        ensure!(
+            output.status.success(),
+            "gh pr create failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let url = stdout
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| line.starts_with("https://"))
+            .context("gh pr create returned no pull request URL")?;
+        Ok(url.to_owned())
     }
 
     fn load(&self) -> Progress {

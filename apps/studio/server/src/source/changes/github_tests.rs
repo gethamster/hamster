@@ -1949,3 +1949,397 @@ async fn postgres_adopt_external_pr_stacked_workflow() -> anyhow::Result<()> {
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_submit_thread_head_github_defer_open_and_adopt() -> anyhow::Result<()> {
+    use axum::{
+        Json,
+        extract::Path as AxumPath,
+        routing::{get, post},
+    };
+    use system_github_authority::wire;
+
+    studio_db::test_util::isolated("submit_gh_delivery", |pool| async move {
+        let (state, admin, org, project) = github_project(&pool, OWNER_REPO).await?;
+        sqlx::query(
+            "INSERT INTO member_github_accounts(user_id,github_user_id,login,reach)
+             VALUES($1,42,'binder','{\"1\":[9]}')",
+        )
+        .bind(admin)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id)
+             VALUES($1,$2,$1,$2,'project',$3)",
+        )
+        .bind(project)
+        .bind(org)
+        .bind(admin)
+        .execute(&pool)
+        .await?;
+
+        let thread = setup_adopt_thread(&state, &pool, org, project, admin, "Banner Fix", false).await?;
+        let conversation = Uuid::new_v4();
+        let grant = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at)
+             VALUES($1,$2,$3,$4,'other','GH submit',$5,now()+interval '1 hour')",
+        )
+        .bind(grant)
+        .bind(admin)
+        .bind(org)
+        .bind(project)
+        .bind(grant.to_string())
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id)
+             VALUES($1,$2,$3,$4,'conversation',$5)",
+        )
+        .bind(conversation)
+        .bind(org)
+        .bind(project)
+        .bind(thread)
+        .bind(admin)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id)
+             VALUES($1,$2,$3,$4,$5,$6,'minion-session','system-agent')",
+        )
+        .bind(conversation)
+        .bind(org)
+        .bind(thread)
+        .bind(project)
+        .bind(admin)
+        .bind(thread.to_string())
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state)
+             VALUES($1,$2,$3,$4,$5,$6,'start','fixture','running')",
+        )
+        .bind(thread)
+        .bind(org)
+        .bind(project)
+        .bind(conversation)
+        .bind(admin)
+        .bind(grant)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name)
+             VALUES($1,'openshell','active',1,$2,'tm-gh-submit')",
+        )
+        .bind(thread)
+        .bind(thread.to_string())
+        .execute(&pool)
+        .await?;
+
+        // Two ready media items on the project to attach as evidence.
+        let media_before = Uuid::new_v4();
+        let media_after = Uuid::new_v4();
+        for (id, sha, caption) in [
+            (media_before, "a".repeat(64), "Banner before"),
+            (media_after, "b".repeat(64), "Banner after"),
+        ] {
+            let obj = json!({"store": "s3", "key": format!("k/{id}"), "version": "v1", "sha256": sha});
+            sqlx::query(
+                "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at)
+                 VALUES($1,$2,$3,$4,'image','image/png',10,$5,$6,$7,'ready',now())",
+            )
+            .bind(id)
+            .bind(org)
+            .bind(project)
+            .bind(admin)
+            .bind(sha)
+            .bind(caption)
+            .bind(obj)
+            .execute(&pool)
+            .await?;
+        }
+
+        let head = "e".repeat(40);
+        let delivery_branch = format!("system/{}-fix-banner", &thread.to_string()[..8]);
+
+        #[derive(Default)]
+        struct MockState {
+            open_calls: usize,
+            pulls: Vec<Value>,
+        }
+        let mock = Arc::new(Mutex::new(MockState::default()));
+
+        let gh_files = json!([{
+            "filename": "apps/studio/web/src/Banner.tsx",
+            "status": "modified",
+            "additions": 4,
+            "deletions": 1,
+            "patch": "@@ -1 +1 @@\n-old\n+new"
+        }]);
+
+        let gh_router = Router::new()
+            .route(
+                "/repos/owner/repo/pulls",
+                get({
+                    let mock = mock.clone();
+                    move || async move { Json(mock.lock().unwrap().pulls.clone()) }
+                }),
+            )
+            .route(
+                "/repos/owner/repo/pulls/{number}",
+                get({
+                    let mock = mock.clone();
+                    move |AxumPath(number): AxumPath<u64>| async move {
+                        let st = mock.lock().unwrap();
+                        st.pulls
+                            .iter()
+                            .find(|pr| pr["number"].as_u64() == Some(number))
+                            .cloned()
+                            .map(|pr| Json(pr).into_response())
+                            .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
+                    }
+                }),
+            )
+            .route(
+                "/repos/owner/repo/pulls/{number}/files",
+                get({
+                    let gh_files = gh_files.clone();
+                    move || async move { Json(gh_files.clone()) }
+                }),
+            )
+            .route(
+                "/repos/owner/repo/compare/{spec}",
+                get({
+                    let head = head.clone();
+                    let gh_files = gh_files.clone();
+                    move || async move {
+                        Json(json!({
+                            "ahead_by": 1,
+                            "total_commits": 1,
+                            "commits": [{"sha": head}],
+                            "files": gh_files,
+                        }))
+                    }
+                }),
+            );
+        let gh_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let gh_api = format!("http://{}", gh_listener.local_addr()?);
+        let gh_server = tokio::spawn(async move { axum::serve(gh_listener, gh_router).await.unwrap() });
+
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let sa_router = Router::new()
+            .route(
+                wire::route::INSTALLATION,
+                get(|| async {
+                    Json(json!({
+                        "id": 1,
+                        "app_id": 1,
+                        "account": {"login": "owner", "type": "Organization"},
+                        "permissions": {"contents": "write", "pull_requests": "write"}
+                    }))
+                }),
+            )
+            .route(
+                wire::route::TOKENS,
+                post(|Json(req): Json<wire::TokensRequest>| async move {
+                    let outcomes = vec![system_github_authority::Outcome::Write; req.binders.len()];
+                    Json(json!({
+                        "outcomes": outcomes,
+                        "token": {
+                            "token": "ghs_test_review",
+                            "expires_at": "2099-01-01T00:00:00Z",
+                            "repositories": [{
+                                "id": 9,
+                                "full_name": "owner/repo",
+                                "default_branch": "main",
+                                "private": false
+                            }]
+                        }
+                    }))
+                }),
+            )
+            .route(
+                wire::route::CHECKS,
+                post(|Json(req): Json<wire::ChecksRequest>| async move {
+                    let outcomes = vec![system_github_authority::Outcome::Write; req.binders.len()];
+                    let levels = vec![Some("write"); req.binders.len()];
+                    Json(json!({
+                        "outcomes": outcomes,
+                        "token": null,
+                        "levels": levels
+                    }))
+                }),
+            )
+            .route(
+                wire::route::PULLS,
+                post({
+                    let mock = mock.clone();
+                    let head = head.clone();
+                    move |Json(req): Json<wire::OpenPullRequest>| async move {
+                        let mut st = mock.lock().unwrap();
+                        st.open_calls += 1;
+                        let number = 50 + st.open_calls as u64;
+                        let url = format!("https://github.com/{}/pull/{number}", req.full_name);
+                        st.pulls.push(json!({
+                            "number": number,
+                            "title": req.title,
+                            "body": req.body.clone().unwrap_or_default(),
+                            "html_url": url,
+                            "state": "open",
+                            "draft": false,
+                            "merged": false,
+                            "merged_at": null,
+                            "head": {"sha": head, "ref": req.head, "repo": {"id": req.repository_id}},
+                            "base": {"sha": "c".repeat(40), "ref": req.base, "repo": {"id": req.repository_id}},
+                            "user": {"login": "binder"}
+                        }));
+                        Json(wire::OpenedPullRequest {
+                            number,
+                            url,
+                            author_id: 42,
+                        })
+                    }
+                }),
+            );
+        let sa_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let sa_endpoint = format!("http://{}", sa_listener.local_addr()?);
+        let sa_server = tokio::spawn(async move { axum::serve(sa_listener, sa_router).await.unwrap() });
+
+        let sa_client = crate::github::access::Client::new(
+            crate::sandbox_access::SandboxAccess::new(
+                sa_endpoint,
+                "tenant-test".into(),
+                None,
+                identity.path.clone(),
+            ),
+        );
+        let app = Arc::new(GitHubApp::with_authority(
+            &gh_api,
+            crate::github::authority::Authority::Access(sa_client),
+        ));
+        let _app_guard = crate::github::app::install_test_app(app);
+
+        super::super::cache::set_reach(admin, 9, crate::github::repositories::Reach::Write);
+
+        let context = crate::intelligence::ExecutionContext {
+            organization_id: org,
+            actor_id: admin,
+            initiating_actor_id: admin,
+            conversation_id: Some(conversation),
+            audience: vec![admin],
+            project_id: Some(project),
+            resource_id: Some(thread),
+            policy_revision: 0,
+            external_grant_id: Some(grant),
+            capabilities: Vec::new(),
+        };
+
+        // 1. Non-delivery branch name is rejected.
+        let bad_branch = super::super::submit_thread_head(
+            &state,
+            &context,
+            1,
+            thread,
+            &json!({
+                "headSha": head,
+                "repositoryId": "9",
+                "branch": "feature/not-this-thread",
+                "title": "Fix banner",
+                "description": "Updated banner.",
+                "deferIfShortOfEvidence": true
+            }),
+        )
+        .await;
+        assert!(matches!(bad_branch, Err(AppError::Invalid(_))), "{bad_branch:?}");
+        assert_eq!(mock.lock().unwrap().open_calls, 0);
+
+        // 2. deferIfShortOfEvidence=true + .tsx + 0 media -> deferred, 0 open_pull_request calls.
+        let deferred = super::super::submit_thread_head(
+            &state,
+            &context,
+            1,
+            thread,
+            &json!({
+                "headSha": head,
+                "repositoryId": "9",
+                "branch": delivery_branch,
+                "title": "Fix banner",
+                "description": "Updated banner copy.",
+                "mediaIds": [],
+                "deferIfShortOfEvidence": true
+            }),
+        )
+        .await?;
+        assert_eq!(deferred["state"], "deferred", "{deferred}");
+        assert_eq!(deferred["evidenceCheck"]["state"], "missing", "{deferred}");
+        assert_eq!(deferred["evidenceCheck"]["required"], 2, "{deferred}");
+        assert_eq!(deferred["evidenceCheck"]["attached"], 0, "{deferred}");
+        assert_eq!(mock.lock().unwrap().open_calls, 0);
+
+        // 3. With 2 media attached -> opens PR, inserts thread_external_changes, attaches mediaIds.
+        let opened = super::super::submit_thread_head(
+            &state,
+            &context,
+            1,
+            thread,
+            &json!({
+                "headSha": head,
+                "repositoryId": "9",
+                "branch": delivery_branch,
+                "title": "Fix banner",
+                "description": "Updated banner copy.",
+                "mediaIds": [media_before, media_after],
+                "deferIfShortOfEvidence": true
+            }),
+        )
+        .await?;
+        assert_eq!(opened["action"], "opened", "{opened}");
+        assert_eq!(opened["prUrl"], "https://github.com/owner/repo/pull/51", "{opened}");
+        assert_eq!(opened["pullRequest"], "https://github.com/owner/repo/pull/51", "{opened}");
+        assert_eq!(opened["evidenceCheck"]["state"], "attached", "{opened}");
+        assert_eq!(mock.lock().unwrap().open_calls, 1);
+
+        let linked_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_external_changes WHERE project_id=$1 AND thread_id=$2 AND external_change_id='51'",
+        )
+        .bind(project)
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(linked_rows, 1);
+
+        let attached_media: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM media_attachments WHERE target_kind='change' AND target_id='github:9:51'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(attached_media, 2);
+
+        // 4. Re-run with existing open PR adopts without creating a duplicate PR.
+        let adopted = super::super::submit_thread_head(
+            &state,
+            &context,
+            1,
+            thread,
+            &json!({
+                "headSha": head,
+                "repositoryId": "9",
+                "branch": delivery_branch,
+                "title": "Fix banner",
+                "description": "Updated banner copy.",
+                "mediaIds": [media_before, media_after],
+                "deferIfShortOfEvidence": false
+            }),
+        )
+        .await?;
+        assert_eq!(adopted["action"], "adopted", "{adopted}");
+        assert_eq!(adopted["prUrl"], "https://github.com/owner/repo/pull/51", "{adopted}");
+        assert_eq!(mock.lock().unwrap().open_calls, 1, "no duplicate PR opened");
+
+        gh_server.abort();
+        sa_server.abort();
+        Ok(())
+    })
+    .await
+}
