@@ -2909,29 +2909,75 @@ async fn media_section(
     prompt: Option<&str>,
 ) -> super::media::Section {
     use super::media::{MAX_THREADS, Reach, Section};
-    let none = || Section {
+    let mut out = Section {
         text: String::new(),
         images: Vec::new(),
     };
+    let is_private = install.provider.private_conversation(conversation);
     let threads = super::media::threads_for_reply(result, state.config.origin(), prompt);
-    if threads.is_empty() {
-        return none();
-    }
-    let shown = &threads[..threads.len().min(MAX_THREADS)];
-    let reach = if install.provider.private_conversation(conversation) {
-        Reach::Member
-    } else if super::audience::may_inline(state, install, grant, conversation, shown).await {
-        Reach::Readers
-    } else {
-        Reach::Shared
-    };
-    match super::media::section(state, grant, shown, reach).await {
-        Ok(section) => section.unwrap_or_else(none),
-        Err(error) => {
-            tracing::warn!(%error, install = %install.id, "chat answer posted without its media");
-            none()
+    let mut shown_media_ids: Vec<Uuid> = Vec::new();
+    if !threads.is_empty() {
+        let shown = &threads[..threads.len().min(MAX_THREADS)];
+        let reach = if is_private {
+            Reach::Member
+        } else if super::audience::may_inline(state, install, grant, conversation, shown).await {
+            Reach::Readers
+        } else {
+            Reach::Shared
+        };
+        match super::media::section(state, grant, shown, reach).await {
+            Ok(Some(section)) => {
+                for image in &section.images {
+                    if let Some(id) = image.media_id {
+                        shown_media_ids.push(id);
+                    }
+                }
+                out.text.push_str(&section.text);
+                out.images.extend(section.images);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, install = %install.id, "chat answer posted without thread media");
+            }
         }
     }
+    let created: Vec<_> = super::media::created_items(result)
+        .into_iter()
+        .filter(|item| !shown_media_ids.contains(&item.id))
+        .collect();
+    if !created.is_empty() {
+        let mut with_reach = Vec::with_capacity(created.len());
+        for item in created {
+            let reach = if is_private {
+                Reach::Member
+            } else if !item.thread_ids.is_empty()
+                && super::audience::may_inline(
+                    state,
+                    install,
+                    grant,
+                    conversation,
+                    &item.thread_ids,
+                )
+                .await
+            {
+                Reach::Readers
+            } else {
+                Reach::Shared
+            };
+            with_reach.push((item, reach));
+        }
+        match super::media::created_section(state, grant, &with_reach).await {
+            Ok(Some(section)) => {
+                out.text.push_str(&section.text);
+                out.images.extend(section.images);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, install = %install.id, "chat answer posted without prototype media");
+            }
+        }
+    }
+    out
 }
 
 /// Clears the ephemeral working status in `thread` when a turn exits early or fails before
