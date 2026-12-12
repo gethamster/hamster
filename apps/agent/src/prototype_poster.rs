@@ -108,7 +108,13 @@ pub(crate) fn encode_poster_bytes(bytes: &[u8]) -> Option<String> {
 /// Renders `html` offline with headless Chromium and returns a base64-encoded PNG/JPEG
 /// poster snapshot, or `None` on any unavailability, timeout, or size/format error.
 pub async fn capture_base64(html: &str) -> Option<String> {
-    let binary = locate_binary()?;
+    let Some(binary) = locate_binary() else {
+        tracing::warn!(
+            default_path = DEFAULT_CHROME_PATH,
+            "chrome-headless-shell not found; falling back to Studio text preview"
+        );
+        return None;
+    };
     capture_with_binary(&binary, html).await
 }
 
@@ -238,179 +244,190 @@ async fn capture_with_binary(binary: &Path, html: &str) -> Option<String> {
     Some(encoded)
 }
 
-#[cfg(target_os = "linux")]
 mod landlock {
     //! Minimal Landlock confinement for the headless poster child process on Linux:
     //! allows read/write only inside the ephemeral capture directory and read-only access
-    //! to system libraries, fonts, `/proc/self`, and standard null/random devices.
-    use std::{ffi::CString, os::unix::ffi::OsStrExt, path::Path};
+    //! to system libraries, fonts, `/proc`, and standard null/random devices.
 
-    const EXECUTE: u64 = 1 << 0;
-    const WRITE_FILE: u64 = 1 << 1;
-    const READ_FILE: u64 = 1 << 2;
-    const READ_DIR: u64 = 1 << 3;
-    const ABI_1: u64 = (1 << 13) - 1;
-    const REFER: u64 = 1 << 13;
-    const TRUNCATE: u64 = 1 << 14;
-    const IOCTL_DEV: u64 = 1 << 15;
-    const CREATE_RULESET_VERSION: libc::c_uint = 1;
-    const RULE_PATH_BENEATH: libc::c_int = 1;
-
-    const READ_ONLY: &[&str] = &[
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(super) const READ_ONLY: &[&str] = &[
         "/usr",
         "/etc",
         "/lib",
         "/lib64",
         "/bin",
         "/sbin",
-        "/proc/self",
-        "/proc/cpuinfo",
-        "/proc/meminfo",
-        "/proc/stat",
+        "/proc",
         "/sys/devices/system/cpu",
     ];
-    const DEVICES: &[&str] = &[
-        "/dev/null",
-        "/dev/zero",
-        "/dev/full",
-        "/dev/random",
-        "/dev/urandom",
-    ];
 
-    #[repr(C)]
-    struct RulesetAttr {
-        handled_access_fs: u64,
-        handled_access_net: u64,
-        scoped: u64,
-    }
+    #[cfg(target_os = "linux")]
+    pub(super) use linux::restrict;
 
-    #[repr(C, packed)]
-    struct PathBeneath {
-        allowed_access: u64,
-        parent_fd: i32,
-    }
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use super::READ_ONLY;
+        use std::{ffi::CString, os::unix::ffi::OsStrExt, path::Path};
 
-    fn check(result: libc::c_long) -> std::io::Result<libc::c_long> {
-        if result < 0 {
-            Err(std::io::Error::last_os_error())
-        } else {
-            Ok(result)
-        }
-    }
+        const EXECUTE: u64 = 1 << 0;
+        const WRITE_FILE: u64 = 1 << 1;
+        const READ_FILE: u64 = 1 << 2;
+        const READ_DIR: u64 = 1 << 3;
+        const ABI_1: u64 = (1 << 13) - 1;
+        const REFER: u64 = 1 << 13;
+        const TRUNCATE: u64 = 1 << 14;
+        const IOCTL_DEV: u64 = 1 << 15;
+        const CREATE_RULESET_VERSION: libc::c_uint = 1;
+        const RULE_PATH_BENEATH: libc::c_int = 1;
 
-    pub fn restrict(rw_dir: &Path, bin_dir: Option<&Path>) -> std::io::Result<()> {
-        // SAFETY: version query passes a null attr pointer.
-        let abi = match check(unsafe {
-            libc::syscall(
-                libc::SYS_landlock_create_ruleset,
-                std::ptr::null::<RulesetAttr>(),
-                0usize,
-                CREATE_RULESET_VERSION,
-            )
-        }) {
-            Ok(abi) => abi,
-            Err(err)
-                if matches!(
-                    err.raw_os_error(),
-                    Some(libc::ENOSYS | libc::EOPNOTSUPP)
-                ) =>
-            {
-                return Ok(());
-            }
-            Err(err) => return Err(err),
-        };
+        const DEVICES: &[&str] = &[
+            "/dev/null",
+            "/dev/zero",
+            "/dev/full",
+            "/dev/random",
+            "/dev/urandom",
+        ];
 
-        let mut handled = ABI_1;
-        if abi >= 2 {
-            handled |= REFER;
-        }
-        if abi >= 3 {
-            handled |= TRUNCATE;
-        }
-        if abi >= 5 {
-            handled |= IOCTL_DEV;
+        #[repr(C)]
+        struct RulesetAttr {
+            handled_access_fs: u64,
+            handled_access_net: u64,
+            scoped: u64,
         }
 
-        let attr = RulesetAttr {
-            handled_access_fs: handled,
-            handled_access_net: 0,
-            scoped: 0,
-        };
-        // SAFETY: `attr` is a valid RulesetAttr with matching size.
-        let ruleset = check(unsafe {
-            libc::syscall(
-                libc::SYS_landlock_create_ruleset,
-                &attr as *const RulesetAttr,
-                std::mem::size_of::<RulesetAttr>(),
-                0u32,
-            )
-        })? as libc::c_int;
-        let ruleset = Fd(ruleset);
-
-        allow(&ruleset, rw_dir, handled, true)?;
-        let ro_rights = handled & (EXECUTE | READ_FILE | READ_DIR);
-        for path in READ_ONLY {
-            allow(&ruleset, Path::new(path), ro_rights, false)?;
-        }
-        if let Some(dir) = bin_dir {
-            allow(&ruleset, dir, ro_rights, false)?;
-        }
-        allow(&ruleset, Path::new("/dev"), handled & (READ_FILE | READ_DIR), false)?;
-        for path in DEVICES {
-            let rights = READ_FILE | WRITE_FILE | TRUNCATE | IOCTL_DEV;
-            allow(&ruleset, Path::new(path), handled & rights, false)?;
+        #[repr(C, packed)]
+        struct PathBeneath {
+            allowed_access: u64,
+            parent_fd: i32,
         }
 
-        // SAFETY: standard prctl + landlock_restrict_self on an owned ruleset fd.
-        check(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } as libc::c_long)?;
-        check(unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset.0, 0u32) })?;
-        Ok(())
-    }
-
-    fn allow(ruleset: &Fd, path: &Path, rights: u64, required: bool) -> std::io::Result<()> {
-        let name = CString::new(path.as_os_str().as_bytes())?;
-        // SAFETY: valid NUL-terminated path, O_PATH opens without reading.
-        let fd = unsafe { libc::open(name.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-        if fd < 0 {
-            let error = std::io::Error::last_os_error();
-            return if required || error.kind() != std::io::ErrorKind::NotFound {
-                Err(error)
+        fn check(result: libc::c_long) -> std::io::Result<libc::c_long> {
+            if result < 0 {
+                Err(std::io::Error::last_os_error())
             } else {
-                Ok(())
-            };
+                Ok(result)
+            }
         }
-        let fd = Fd(fd);
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: fstat on valid owned O_PATH descriptor.
-        check(unsafe { libc::fstat(fd.0, &mut st) } as libc::c_long)?;
-        let is_dir = (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
-        let rights = if is_dir {
-            rights
-        } else {
-            rights & (EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV)
-        };
-        let rule = PathBeneath {
-            allowed_access: rights,
-            parent_fd: fd.0,
-        };
-        // SAFETY: `rule` points to a valid PathBeneath for an open fd.
-        check(unsafe {
-            libc::syscall(
-                libc::SYS_landlock_add_rule,
-                ruleset.0,
-                RULE_PATH_BENEATH,
-                &rule as *const PathBeneath,
-                0u32,
-            )
-        })?;
-        Ok(())
-    }
 
-    struct Fd(libc::c_int);
-    impl Drop for Fd {
-        fn drop(&mut self) {
-            // SAFETY: owned fd.
-            unsafe { libc::close(self.0) };
+        pub fn restrict(rw_dir: &Path, bin_dir: Option<&Path>) -> std::io::Result<()> {
+            // SAFETY: version query passes a null attr pointer.
+            let abi = match check(unsafe {
+                libc::syscall(
+                    libc::SYS_landlock_create_ruleset,
+                    std::ptr::null::<RulesetAttr>(),
+                    0usize,
+                    CREATE_RULESET_VERSION,
+                )
+            }) {
+                Ok(abi) => abi,
+                Err(err)
+                    if matches!(
+                        err.raw_os_error(),
+                        Some(libc::ENOSYS | libc::EOPNOTSUPP)
+                    ) =>
+                {
+                    return Ok(());
+                }
+                Err(err) => return Err(err),
+            };
+
+            let mut handled = ABI_1;
+            if abi >= 2 {
+                handled |= REFER;
+            }
+            if abi >= 3 {
+                handled |= TRUNCATE;
+            }
+            if abi >= 5 {
+                handled |= IOCTL_DEV;
+            }
+
+            let attr = RulesetAttr {
+                handled_access_fs: handled,
+                handled_access_net: 0,
+                scoped: 0,
+            };
+            // SAFETY: `attr` is a valid RulesetAttr with matching size.
+            let ruleset = check(unsafe {
+                libc::syscall(
+                    libc::SYS_landlock_create_ruleset,
+                    &attr as *const RulesetAttr,
+                    std::mem::size_of::<RulesetAttr>(),
+                    0u32,
+                )
+            })? as libc::c_int;
+            let ruleset = Fd(ruleset);
+
+            allow(&ruleset, rw_dir, handled, true)?;
+            let ro_rights = handled & (EXECUTE | READ_FILE | READ_DIR);
+            for path in READ_ONLY {
+                allow(&ruleset, Path::new(path), ro_rights, false)?;
+            }
+            if let Some(dir) = bin_dir {
+                allow(&ruleset, dir, ro_rights, false)?;
+            }
+            allow(
+                &ruleset,
+                Path::new("/dev"),
+                handled & (READ_FILE | READ_DIR),
+                false,
+            )?;
+            for path in DEVICES {
+                let rights = READ_FILE | WRITE_FILE | TRUNCATE | IOCTL_DEV;
+                allow(&ruleset, Path::new(path), handled & rights, false)?;
+            }
+
+            // SAFETY: standard prctl + landlock_restrict_self on an owned ruleset fd.
+            check(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } as libc::c_long)?;
+            check(unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset.0, 0u32) })?;
+            Ok(())
+        }
+
+        fn allow(ruleset: &Fd, path: &Path, rights: u64, required: bool) -> std::io::Result<()> {
+            let name = CString::new(path.as_os_str().as_bytes())?;
+            // SAFETY: valid NUL-terminated path, O_PATH opens without reading.
+            let fd = unsafe { libc::open(name.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+            if fd < 0 {
+                let error = std::io::Error::last_os_error();
+                return if required || error.kind() != std::io::ErrorKind::NotFound {
+                    Err(error)
+                } else {
+                    Ok(())
+                };
+            }
+            let fd = Fd(fd);
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: fstat on valid owned O_PATH descriptor.
+            check(unsafe { libc::fstat(fd.0, &mut st) } as libc::c_long)?;
+            let is_dir = (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
+            let rights = if is_dir {
+                rights
+            } else {
+                rights & (EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV)
+            };
+            let rule = PathBeneath {
+                allowed_access: rights,
+                parent_fd: fd.0,
+            };
+            // SAFETY: `rule` points to a valid PathBeneath for an open fd.
+            check(unsafe {
+                libc::syscall(
+                    libc::SYS_landlock_add_rule,
+                    ruleset.0,
+                    RULE_PATH_BENEATH,
+                    &rule as *const PathBeneath,
+                    0u32,
+                )
+            })?;
+            Ok(())
+        }
+
+        struct Fd(libc::c_int);
+        impl Drop for Fd {
+            fn drop(&mut self) {
+                // SAFETY: owned fd.
+                unsafe { libc::close(self.0) };
+            }
         }
     }
 }
@@ -440,6 +457,12 @@ mod tests {
         let mut over_cap = PNG_MAGIC.to_vec();
         over_cap.resize(CHIEF_POSTER_MAX_BYTES + 1, 0);
         assert!(encode_poster_bytes(&over_cap).is_none());
+    }
+
+    #[test]
+    fn landlock_read_only_allows_proc_tree_not_proc_self_symlink() {
+        assert!(landlock::READ_ONLY.contains(&"/proc"));
+        assert!(!landlock::READ_ONLY.contains(&"/proc/self"));
     }
 
     #[tokio::test]
