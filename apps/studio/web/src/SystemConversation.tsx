@@ -18,6 +18,7 @@ import { noModelNoticeMessage } from "./first-model.mjs";
 import { dismissQuestion, useChiefConversations, useEndedQuestions } from "./chief/chief-conversations";
 import { canApplyConversationResponse, evictCachedConversationSnapshot, readCachedConversationSnapshot, updateCachedConversationEvents, writeCachedConversationSnapshot } from "./chief/chief-snapshot-cache.mjs";
 import { useChiefProgressLabel } from "./chief/chief-progress";
+import { createChiefStreamRecovery } from "./chief/chief-stream-recovery.mjs";
 import { starterLabel } from "./chief-search.mjs";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
@@ -204,6 +205,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
       if(remaining>0)ownExpiry.current=window.setTimeout(()=>{ownExpiry.current=null;setOwnRevision(value=>value+1);},remaining);
     }
     setOwnRevision(value=>value+1);
+    streamRecovery.current?.syncWaiting();
   }
   function updateOwnContact(change:Partial<ChiefResponseContact>):void {
     ownContact.current={...ownContact.current,...change};refreshOwnPresentation();
@@ -231,8 +233,9 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   function stoppedFollowing(cause:unknown){
     setStalled(userMessage(cause));awaitingDelivery.current=undefined;setResponding(false);
   }
-  /** The window-focus and online recovery of the open conversation; the stalled line's control runs it too. */
+  /** The visibilitychange, window-focus, and online recovery of the open conversation; the stalled line's control runs it too. */
   const resumeReads=useRef(()=>{});
+  const streamRecovery=useRef<ReturnType<typeof createChiefStreamRecovery>|null>(null);
   const [dismissedQuestionSets,setDismissedQuestionSets]=useState<Record<string,boolean>>({});
   const [selectedQuestionSetKey,setSelectedQuestionSetKey]=useState<string|null>(null);
   useEffect(()=>{setDismissedQuestionSets({});setSelectedQuestionSetKey(null);},[conversationId]);
@@ -324,6 +327,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
         try{
           status=await request(`/api/v1/conversations/${encodeURIComponent(targetId)}/messages/${encodeURIComponent(operationId)}?wait=true`,{signal:controller.signal});
           failures=0;
+          streamRecovery.current?.noteStreamActivity();
         }catch(cause){
           if(!isCurrent())return;
           if(!isTransientError(cause))throw cause;
@@ -396,6 +400,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
           },controller.signal,()=>{
             if(!isCurrent())return;
             if(!opened){opened=true;ownResponse.current=observeChiefResponse([],ownResponse.current,sessionId);}
+            streamRecovery.current?.noteStreamActivity();
             updateOwnContact({down:false,receivedAt:Date.now(),accessStatus:null});setAccessError("");setStalled("");
           });
         }catch(cause){
@@ -523,20 +528,10 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   useEffect(()=>{
     if(!active||!conversationId||(routeConversationId!==undefined&&conversationId!==routeConversationId))return;const abort=new AbortController();
     const identity=pendingOperation<{text:string}>(`chief-message:${conversationId}`);if(identity)setDraft(identity.value.text);
-    const load=singleFlight(async()=>{
-      if(delivery.current||stream.current&&!stream.current.signal.aborted)return;
+    const readSnapshotSafe=async()=>{
       const current=generation.current;
       try{
-        const conversation=await readSnapshot(conversationId,abort.signal);
-        if(conversation&&!delivery.current&&(!stream.current||stream.current.signal.aborted)){
-          const queued=conversation.pendingMessages?.filter(item=>item.state!=="rejected").at(-1);
-          const startFailed=conversation.pendingMessages?.some(item=>item.result?.code==="workspace_start_failed");
-          if(queued||conversation.agentSessionId&&!startFailed){
-            const controller=new AbortController();stream.current=controller;
-            if(queued)void observeAccepted(conversationId,queued.operationId,controller,generation.current,queued.result?.code==="workspace_start_failed");
-            else void observe(conversationId,conversation.agentSessionId??undefined,controller,generation.current);
-          }
-        }
+        return await readSnapshot(conversationId,abort.signal);
       }catch(cause){
         if(canApplyConversationResponse({signal:abort.signal,expectedGeneration:current,currentGeneration:generation.current,expectedConversationId:conversationId,currentConversationId:conversationIdRef.current})){
           if(isAccessRefusal(cause)||(cause instanceof ApiError&&cause.status===404)){
@@ -545,22 +540,54 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
           setLoadingSnapshot(false);
           failedObservation(cause);
         }
+        return undefined;
       }
-    });
-    const resume=()=>{
-      if(document.hidden)return;
-      refreshPanels();
-      void load();
     };
-    resumeReads.current=resume;
+    const openStream=(conversation:Conversation)=>{
+      if(delivery.current||(stream.current&&!stream.current.signal.aborted))return;
+      const queued=conversation.pendingMessages?.filter(item=>item.state!=="rejected").at(-1);
+      const startFailed=conversation.pendingMessages?.some(item=>item.result?.code==="workspace_start_failed");
+      if(queued||conversation.agentSessionId&&!startFailed){
+        const controller=new AbortController();stream.current=controller;
+        recovery.noteStreamActivity();
+        if(queued)void observeAccepted(conversationId,queued.operationId,controller,generation.current,queued.result?.code==="workspace_start_failed");
+        else void observe(conversationId,conversation.agentSessionId??undefined,controller,generation.current);
+      }
+    };
+    const load=singleFlight(async()=>{
+      if(delivery.current||stream.current&&!stream.current.signal.aborted)return;
+      const conversation=await readSnapshotSafe();
+      if(conversation)openStream(conversation);
+    });
+    const recovery=createChiefStreamRecovery({
+      isWaiting:()=>ownResponseWaiting(),
+      hasActiveDelivery:()=>Boolean(delivery.current),
+      getStream:()=>stream.current,
+      getLastContactAt:()=>ownContact.current.receivedAt,
+      refreshPanels,
+      load,
+      readSnapshot:readSnapshotSafe,
+      openStream,
+      abortStream:(controller:AbortController)=>{
+        controller.abort();
+        if(stream.current===controller)stream.current=null;
+      },
+    });
+    streamRecovery.current=recovery;
+    resumeReads.current=recovery.resume;
     void load();
-    window.addEventListener("focus",resume);
-    window.addEventListener("online",resume);
+    recovery.syncWaiting();
+    window.addEventListener("focus",recovery.resume);
+    window.addEventListener("online",recovery.resume);
+    document.addEventListener("visibilitychange",recovery.resume);
     return()=>{
+      recovery.stop();
+      if(streamRecovery.current===recovery)streamRecovery.current=null;
       abort.abort();stream.current?.abort();
       if(ownExpiry.current!==null){window.clearTimeout(ownExpiry.current);ownExpiry.current=null;}
-      window.removeEventListener("focus",resume);
-      window.removeEventListener("online",resume);
+      window.removeEventListener("focus",recovery.resume);
+      window.removeEventListener("online",recovery.resume);
+      document.removeEventListener("visibilitychange",recovery.resume);
     };
   },[active,conversationId,routeConversationId]);
   useEffect(()=>{
@@ -627,6 +654,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
       if(viewingConversation.current){
         const observer=controller.signal.aborted?new AbortController():controller;
         stream.current=observer;observing=true;
+        streamRecovery.current?.noteStreamActivity();
         if(receipt.state&&receipt.state!=="complete")void observeAccepted(targetId,receipt.operationId,observer,current);
         else void observe(targetId,receipt.state==="complete"?receipt.result?.agentSessionId:receipt.agentSessionId,observer,current);
       }
