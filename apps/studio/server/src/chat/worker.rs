@@ -2880,9 +2880,30 @@ fn threads_card_matches_reply(card: &Value, reply_text: &str) -> bool {
     })
 }
 
+/// Whether `result["startedThreads"]` contains a started delivery thread (not a record-only
+/// thread with `startDelivery: false` or `state: "record"`).
+fn has_started_delivery(result: &Value, thread_id: Option<&str>) -> bool {
+    let Some(threads) = result["startedThreads"].as_array() else {
+        return false;
+    };
+    let is_delivery = |entry: &Value| {
+        entry["state"].as_str() != Some("record") && entry["startDelivery"].as_bool() != Some(false)
+    };
+    if let Some(id) = thread_id
+        && threads
+            .iter()
+            .any(|entry| is_delivery(entry) && entry["threadId"].as_str() == Some(id))
+    {
+        return true;
+    }
+    threads.iter().any(is_delivery)
+}
+
 /// Filters `result["card"]` before rendering either a trailing read card or a fallback action
 /// button on Chief's reply. Suppresses single-project `CardKind::Threads` list cards when the
-/// turn spans multiple projects or when none of the card's threads appear in Chief's reply.
+/// turn spans multiple projects or when none of the card's threads appear in Chief's reply,
+/// and suppresses `CardKind::Thread` when this turn started a delivery (whose live status card
+/// immediately follows in-thread with the single `Open in Hamster` button).
 pub(crate) fn reply_card(result: &Value, multi_project: bool) -> Option<&Value> {
     let card = result.get("card")?;
     let kind = card["kind"]
@@ -2890,6 +2911,11 @@ pub(crate) fn reply_card(result: &Value, multi_project: bool) -> Option<&Value> 
         .and_then(crate::cards::CardKind::parse);
     if kind == Some(crate::cards::CardKind::Threads)
         && (multi_project || !threads_card_matches_reply(card, &answer(result)))
+    {
+        return None;
+    }
+    if kind == Some(crate::cards::CardKind::Thread)
+        && has_started_delivery(result, card.pointer("/data/id").and_then(Value::as_str))
     {
         return None;
     }
@@ -3545,28 +3571,10 @@ fn bounded_answer(text: &str, origin: &str, invocation: Uuid) -> String {
 }
 
 fn answer(result: &Value) -> String {
-    let mut text = result["result"]["text"]
+    result["result"]["text"]
         .as_str()
         .unwrap_or("The agent finished without a reply.")
-        .to_owned();
-    for thread in result["startedThreads"].as_array().into_iter().flatten() {
-        if let Some(url) = thread["studioUrl"].as_str().or(thread["url"].as_str()) {
-            // A link label, never the raw address; the delivery's status card follows here.
-            let label: String = thread["title"]
-                .as_str()
-                .map(str::trim)
-                .filter(|title| !title.is_empty())
-                .unwrap_or(concat!("open it in ", studio_core::product_name!()))
-                .chars()
-                .filter(|c| !"[]()<>\\`*_|~".contains(*c) && !c.is_control())
-                .take(150)
-                .collect();
-            text.push_str(&format!(
-                "\n• Delivery started: [{label}]({url}). Its status card follows in this thread."
-            ));
-        }
-    }
-    text
+        .to_owned()
 }
 
 /// Records the Slack thread that started the ask as the origin of the delivery it started.
@@ -4217,22 +4225,16 @@ pub(in crate::chat) mod tests {
         let text = super::answer(
             &json!({"result":{"text":"Done."},"startedThreads":[{"url":"https://x/t/1"}]}),
         );
-        assert_eq!(
-            text,
-            concat!(
-                "Done.\n• Delivery started: [open it in ",
-                studio_core::product_name!(),
-                "](https://x/t/1). Its status card follows in this thread."
-            )
+        assert_eq!(text, "Done.");
+        assert!(
+            !text.contains("Its status card follows"),
+            "live status card owns delivery status, not boilerplate bullet: {text}"
         );
         let linked = super::answer(&json!({
-            "result": {"text": "Done."},
+            "result": {"text": "Started the fix."},
             "startedThreads": [{"threadId": "13bd2396-7067-497c-9191-b55055d70eae", "studioUrl": "https://x/t/2", "title": "Fix [login](x)"}]
         }));
-        assert_eq!(
-            linked,
-            "Done.\n• Delivery started: [Fix loginx](https://x/t/2). Its status card follows in this thread."
-        );
+        assert_eq!(linked, "Started the fix.");
         assert_eq!(
             super::phase_notice("Billing", "building", "https://x/t/2"),
             "Billing is building. https://x/t/2"
@@ -5918,6 +5920,66 @@ pub(in crate::chat) mod tests {
             }
         });
         assert!(super::reply_card(&decision_result, true).is_some());
+    }
+
+    #[test]
+    fn reply_card_suppresses_thread_card_for_started_delivery_but_keeps_record_only() {
+        let delivery_id = Uuid::new_v4();
+        let record_id = Uuid::new_v4();
+        let thread_card = |id: Uuid| {
+            json!({
+                "kind": "thread",
+                "title": "Fix Soundfont loading errors",
+                "link": {"url": format!("https://foundry.tryhamster.dev/threads/{id}"), "label": "Open in Hamster"},
+                "data": {"id": id.to_string()}
+            })
+        };
+
+        // Started delivery: suppress CardKind::Thread so Chief's reply does not get a duplicate
+        // green Open in Hamster button above the live delivery status card.
+        let started_delivery = json!({
+            "result": {"text": "Started delivery for the soundfont fix."},
+            "startedThreads": [{
+                "threadId": delivery_id.to_string(),
+                "state": "queued",
+                "title": "Fix Soundfont loading errors",
+                "studioUrl": format!("https://foundry.tryhamster.dev/threads/{delivery_id}")
+            }],
+            "card": thread_card(delivery_id)
+        });
+        let filtered = super::reply_card(&started_delivery, false);
+        assert!(filtered.is_none());
+        assert!(
+            super::github_source_action_for_card(
+                filtered,
+                Uuid::new_v4(),
+                "https://foundry.tryhamster.dev"
+            )
+            .is_none(),
+            "started delivery reply must not emit a duplicate Open in Hamster button"
+        );
+
+        // Record-only thread without startedThreads keeps its Thread card and button.
+        let record_only_empty = json!({
+            "result": {"text": "Opened a record-only thread."},
+            "card": thread_card(record_id)
+        });
+        assert!(super::reply_card(&record_only_empty, false).is_some());
+
+        // Record-only thread present in startedThreads with state="record" / startDelivery=false
+        // also keeps its Thread card and button (no live delivery status card follows).
+        let record_only_listed = json!({
+            "result": {"text": "Opened a record-only thread."},
+            "startedThreads": [{
+                "threadId": record_id.to_string(),
+                "state": "record",
+                "startDelivery": false,
+                "title": "Fix Soundfont loading errors",
+                "studioUrl": format!("https://foundry.tryhamster.dev/threads/{record_id}")
+            }],
+            "card": thread_card(record_id)
+        });
+        assert!(super::reply_card(&record_only_listed, false).is_some());
     }
 
     #[test]

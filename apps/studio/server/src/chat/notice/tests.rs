@@ -70,12 +70,24 @@ fn the_live_card_has_title_status_fields_buttons_and_timeline() {
         &event("submitted"),
         &state,
         Some("U1"),
+        false,
         true,
     );
+    assert_eq!(card.children.len(), 3, "compact 3-block live card");
+    assert!(
+        !card
+            .children
+            .iter()
+            .any(|c| matches!(c, CardChild::Fields { .. })),
+        "compact live card must not emit CardChild::Fields"
+    );
     let json = serde_json::to_string(&card).unwrap();
-    assert!(json.contains("Stream CSV rows") && json.contains("👀 A change is ready for review."));
+    assert!(
+        json.contains("*Stream CSV rows*\\n🔵 *In review* — A change is ready for review."),
+        "{json}"
+    );
     assert!(json.contains("4e19a60") && !json.contains("4e19a603c"));
-    assert!(json.contains("<@U1>") && json.contains("Add export to CSV"));
+    assert!(json.contains("Started by <@U1>") && json.contains("Add export to CSV"));
     assert!(json.contains("Review the change") && json.contains("\"primary\""));
     assert!(
         json.contains("notice_open")
@@ -93,12 +105,174 @@ fn the_live_card_has_title_status_fields_buttons_and_timeline() {
         &state,
         None,
         false,
+        false,
     );
     assert!(
         !short
             .children
             .iter()
             .any(|c| matches!(c, CardChild::Fields { .. }))
+    );
+}
+
+#[test]
+fn dm_card_omits_started_by_while_shared_channel_keeps_it_in_muted_footer() {
+    let mut state = CardState::default();
+    let data = json!({
+        "change": "started",
+        "title": "Fix Soundfont loading errors for bright-piano",
+        "studioUrl": "https://s/#thread=1",
+        "progress": "Inspecting bright-piano soundfont loader"
+    });
+    state.record("started", "started::", &data, 1_700_000_000);
+
+    let dm = card(
+        Provider::Slack,
+        "started",
+        &data,
+        &state,
+        Some("U1"),
+        true,
+        true,
+    );
+    assert_eq!(dm.children.len(), 3);
+    assert!(
+        !dm.children
+            .iter()
+            .any(|c| matches!(c, CardChild::Fields { .. }))
+    );
+    let dm_json = serde_json::to_string(&dm).unwrap();
+    assert!(!dm_json.contains("Started by"), "{dm_json}");
+    assert!(!dm_json.contains("<@U1>"), "{dm_json}");
+    assert!(dm_json.contains("Started <!date^1700000000^"), "{dm_json}");
+    assert!(
+        !dm_json.contains("Working <!date^1700000000^"),
+        "single-stage timeline should deduplicate into Started <time>: {dm_json}"
+    );
+
+    let shared = card(
+        Provider::Slack,
+        "started",
+        &data,
+        &state,
+        Some("U1"),
+        false,
+        true,
+    );
+    assert_eq!(shared.children.len(), 3);
+    let shared_json = serde_json::to_string(&shared).unwrap();
+    assert!(
+        shared_json.contains("Started by <@U1> · <!date^1700000000^"),
+        "{shared_json}"
+    );
+}
+
+#[test]
+fn live_progress_collapses_whitespace_escapes_and_strips_raw_urls() {
+    let state = CardState::default();
+    let data = json!({
+        "change": "progress",
+        "title": "Fix Soundfont loading",
+        "studioUrl": "https://s/#thread=1",
+        "progress": "Checking  https://internal.example/run/1\n\tfor <bright-piano> & http://foo.bar/baz loader"
+    });
+    let json = serde_json::to_string(&card(
+        Provider::Slack,
+        "progress",
+        &data,
+        &state,
+        None,
+        true,
+        true,
+    ))
+    .unwrap();
+    assert!(
+        json.contains("⚪ *Working* — Checking for &lt;bright-piano&gt; &amp; loader"),
+        "{json}"
+    );
+    assert!(!json.contains("internal.example"), "{json}");
+    assert!(!json.contains("foo.bar"), "{json}");
+
+    // Empty or URL-only progress falls back cleanly for started vs progress.
+    let started_empty = serde_json::to_string(&card(
+        Provider::Slack,
+        "started",
+        &json!({"title": "T", "progress": "https://only.url/here"}),
+        &state,
+        None,
+        true,
+        true,
+    ))
+    .unwrap();
+    assert!(
+        started_empty.contains("⚪ *Working* — Starting delivery…"),
+        "{started_empty}"
+    );
+
+    let progress_empty = serde_json::to_string(&card(
+        Provider::Slack,
+        "progress",
+        &json!({"title": "T", "progress": "   \n  "}),
+        &state,
+        None,
+        true,
+        true,
+    ))
+    .unwrap();
+    assert!(
+        progress_empty.contains("*T*\\n⚪ *Working*\""),
+        "{progress_empty}"
+    );
+}
+
+#[test]
+fn single_stage_timeline_deduplicates_and_multi_stage_shows_progression() {
+    let mut state = CardState::default();
+    let started = json!({
+        "change": "started",
+        "title": "Ship fix",
+        "repository": "oss-signals",
+        "sourceChange": {"headSha": "abc1234567890"},
+        "studioUrl": "https://s/#thread=1"
+    });
+    state.record("started", "started::", &started, 1_700_000_000);
+    let single = serde_json::to_string(&card(
+        Provider::Slack,
+        "started",
+        &started,
+        &state,
+        Some("U1"),
+        true,
+        true,
+    ))
+    .unwrap();
+    assert!(
+        single.contains("abc1234 · oss-signals · Started <!date^1700000000^"),
+        "{single}"
+    );
+
+    let submitted = json!({
+        "change": "submitted",
+        "title": "Ship fix",
+        "repository": "oss-signals",
+        "sourceChange": {"headSha": "abc1234567890", "studioUrl": "https://s/#change=1"},
+        "studioUrl": "https://s/#thread=1"
+    });
+    state.record("submitted", "submitted:c1:", &submitted, 1_700_000_420);
+    let multi = serde_json::to_string(&card(
+        Provider::Slack,
+        "submitted",
+        &submitted,
+        &state,
+        Some("U1"),
+        true,
+        true,
+    ))
+    .unwrap();
+    assert!(
+        multi.contains("abc1234 · oss-signals · Working <!date^1700000000^")
+            && multi.contains(" · In review <!date^1700000420^"),
+        "{multi}"
     );
 }
 
@@ -111,6 +285,7 @@ fn a_merged_card_names_the_merge_commit_and_a_question_its_question() {
         &event("merged"),
         &state,
         None,
+        false,
         true,
     ))
     .unwrap();
@@ -122,6 +297,7 @@ fn a_merged_card_names_the_merge_commit_and_a_question_its_question() {
         &event("question"),
         &state,
         None,
+        false,
         false,
     ))
     .unwrap();
@@ -137,6 +313,7 @@ fn titles_cannot_add_mentions_or_links() {
         &data,
         &CardState::default(),
         None,
+        false,
         true,
     ))
     .unwrap();
@@ -160,6 +337,7 @@ fn a_short_sha_and_a_repository_from_a_multi_repository_thread_show() {
         &data,
         &CardState::default(),
         Some("U1"),
+        false,
         true,
     ))
     .unwrap();
@@ -478,6 +656,235 @@ async fn postgres_one_live_card_is_edited_and_only_some_changes_post() -> anyhow
         );
         assert_eq!(stored(&pool, &origin).await?, before);
         unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() -> anyhow::Result<()>
+{
+    let (url, calls, _mode) = stub_slack().await;
+    // SAFETY: this ignored test runs alone in its process, before any other thread reads the environment.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+    studio_db::test_util::isolated("chat_notice_compact_live", |pool| async move {
+        let (org, install_id) = crate::chat::worker::tests::install(&pool).await?;
+        let user: Uuid = sqlx::query_scalar(
+            "INSERT INTO users(id,name) VALUES(gen_random_uuid(),'Alex') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let dm_delivery = Uuid::new_v4();
+        let shared_delivery = Uuid::new_v4();
+        for delivery in [dm_delivery, shared_delivery] {
+            sqlx::query(
+                "INSERT INTO resources(id,org_id,kind,private,creator_id) VALUES($1,$2,'thread',false,$3)",
+            )
+            .bind(delivery)
+            .bind(org)
+            .bind(user)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread) \
+             VALUES($1,$2,'T1','D0123DM:100.1',$3,$4,ARRAY[$4],'building:0','D0123DM','100.1'), \
+                   ($1,$2,'T1','C0123SHARED:200.1',$5,$4,ARRAY[$4],'building:0','C0123SHARED','200.1')",
+        )
+        .bind(org)
+        .bind(install_id)
+        .bind(dm_delivery)
+        .bind(user)
+        .bind(shared_delivery)
+        .execute(&pool)
+        .await?;
+
+        let installed = Install {
+            id: install_id,
+            provider: Provider::Slack,
+            app_user_id: "UBOT".into(),
+            token: "xoxb-test".into(),
+            project_id: None,
+            app_version: crate::chat::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let dm_origin = Origin {
+            install: install_id,
+            key: "D0123DM:100.1".into(),
+            conversation: "D0123DM".into(),
+            thread: "100.1".into(),
+            starter: Some("U01MEMBER".into()),
+        };
+        let shared_origin = Origin {
+            install: install_id,
+            key: "C0123SHARED:200.1".into(),
+            conversation: "C0123SHARED".into(),
+            thread: "200.1".into(),
+            starter: Some("U01MEMBER".into()),
+        };
+
+        // Case 1a: Chief's reply in 1:1 DM when delivery starts -> 0 buttons, 0 boilerplate bullet.
+        let chief_result = json!({
+            "result": {"text": "I started delivery to fix the Soundfont loading errors for bright-piano."},
+            "startedThreads": [{
+                "threadId": dm_delivery.to_string(),
+                "state": "queued",
+                "title": "Fix Soundfont loading errors for bright-piano",
+                "studioUrl": format!("https://foundry.tryhamster.dev/threads/{dm_delivery}")
+            }],
+            "card": {
+                "kind": "thread",
+                "title": "Fix Soundfont loading errors for bright-piano",
+                "link": {
+                    "url": format!("https://foundry.tryhamster.dev/threads/{dm_delivery}"),
+                    "label": "Open in Hamster"
+                },
+                "data": {"id": dm_delivery.to_string()}
+            }
+        });
+        let filtered_card = crate::chat::worker::reply_card(&chief_result, false);
+        assert!(filtered_card.is_none());
+        let reply_text = chief_result["result"]["text"].as_str().unwrap();
+        let reply_blocks = crate::chat::slack::ask_reply_blocks(reply_text, &[], None, None);
+        assert!(reply_blocks.is_none(), "plain prose reply needs no extra action blocks");
+        crate::chat::slack::api::post_blocks(
+            &installed.token,
+            &dm_origin.conversation,
+            Some(&dm_origin.thread),
+            reply_text,
+            vec![json!({"type": "markdown", "text": reply_text})],
+        )
+        .await?;
+
+        // Case 1b: Live delivery status card posted in 1:1 DM.
+        let dm_started = json!({
+            "change": "started",
+            "title": "Fix Soundfont loading errors for bright-piano",
+            "progress": "Inspecting bright-piano soundfont loader",
+            "studioUrl": format!("https://foundry.tryhamster.dev/threads/{dm_delivery}")
+        });
+        assert!(
+            handle(
+                &pool,
+                &installed,
+                &dm_origin,
+                Route::Edit,
+                "started",
+                &crate::chat::worker::bridge_key("started", &dm_started),
+                &dm_started,
+                1_700_000_000,
+            )
+            .await?
+        );
+
+        // Case 2: Live delivery status card posted in shared channel.
+        let shared_started = json!({
+            "change": "started",
+            "title": "Fix Soundfont loading errors for bright-piano",
+            "progress": "Inspecting bright-piano soundfont loader",
+            "studioUrl": format!("https://foundry.tryhamster.dev/threads/{shared_delivery}")
+        });
+        assert!(
+            handle(
+                &pool,
+                &installed,
+                &shared_origin,
+                Route::Edit,
+                "started",
+                &crate::chat::worker::bridge_key("started", &shared_started),
+                &shared_started,
+                1_700_000_000,
+            )
+            .await?
+        );
+
+        // Case 3: Delivery transitions to In review -> updates live card in-place.
+        let shared_submitted = json!({
+            "change": "submitted",
+            "title": "Fix Soundfont loading errors for bright-piano",
+            "repository": "oss-signals",
+            "studioUrl": format!("https://foundry.tryhamster.dev/threads/{shared_delivery}"),
+            "sourceChange": {
+                "id": "chg-1",
+                "title": "Fix Soundfont loading errors for bright-piano",
+                "headSha": "abc1234567890def",
+                "studioUrl": format!("https://foundry.tryhamster.dev/threads/{shared_delivery}?change=chg-1")
+            }
+        });
+        assert!(
+            handle(
+                &pool,
+                &installed,
+                &shared_origin,
+                Route::Post,
+                "submitted",
+                &crate::chat::worker::bridge_key("submitted", &shared_submitted),
+                &shared_submitted,
+                1_700_000_420,
+            )
+            .await?
+        );
+
+        let captured: Vec<Value> = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(method, body)| {
+                let mut params = serde_json::Map::new();
+                for (k, v) in url::form_urlencoded::parse(body.as_bytes()) {
+                    if k == "blocks" {
+                        params.insert(
+                            k.into_owned(),
+                            serde_json::from_str::<Value>(&v).unwrap_or(json!(v)),
+                        );
+                    } else {
+                        params.insert(k.into_owned(), json!(v));
+                    }
+                }
+                json!({"method": method, "payload": params})
+            })
+            .collect();
+
+        if let Ok(path) = std::env::var("CAPTURE_SLACK_PAYLOADS_PATH") {
+            std::fs::write(&path, serde_json::to_string_pretty(&captured)?)?;
+        }
+
+        // Verify Case 1 (DM Chief reply + DM live card).
+        let dm_reply_blocks = captured[0]["payload"]["blocks"].as_array().unwrap();
+        assert!(!serde_json::to_string(dm_reply_blocks)?.contains("Open in Hamster"));
+        assert!(!captured[0]["payload"]["text"].as_str().unwrap().contains("Its status card follows"));
+
+        let dm_card_blocks = captured[1]["payload"]["blocks"].as_array().unwrap();
+        assert_eq!(dm_card_blocks.len(), 3, "compact 3-block DM card");
+        assert!(dm_card_blocks.iter().all(|b| b.get("fields").is_none()));
+        let dm_card_json = serde_json::to_string(dm_card_blocks)?;
+        assert!(dm_card_json.contains("Inspecting bright-piano soundfont loader"));
+        assert!(dm_card_json.contains("Open in Hamster"));
+        assert!(dm_card_json.contains("Started <!date^1700000000^"));
+        assert!(!dm_card_json.contains("Started by"));
+
+        // Verify Case 2 (Shared channel live card).
+        let shared_card_blocks = captured[2]["payload"]["blocks"].as_array().unwrap();
+        assert_eq!(shared_card_blocks.len(), 3, "compact 3-block shared card");
+        assert!(shared_card_blocks.iter().all(|b| b.get("fields").is_none()));
+        let shared_card_json = serde_json::to_string(shared_card_blocks)?;
+        assert!(shared_card_json.contains("Started by <@U01MEMBER> · <!date^1700000000^"));
+
+        // Verify Case 3 (In review update via chat.update).
+        let update_call = captured
+            .iter()
+            .find(|c| c["method"] == "chat.update")
+            .expect("in-place chat.update call");
+        let update_blocks = update_call["payload"]["blocks"].as_array().unwrap();
+        assert_eq!(update_blocks.len(), 3, "compact 3-block updated live card");
+        let update_json = serde_json::to_string(update_blocks)?;
+        assert!(update_json.contains("Review in Hamster") || update_json.contains("Review the change"));
+        assert!(update_json.contains("\"primary\""));
+        assert!(update_json.contains("Open in Hamster"));
+        assert!(update_json.contains("abc1234 · oss-signals"));
+        assert!(update_json.contains("Working <!date^1700000000^"));
+        assert!(update_json.contains("In review <!date^1700000420^"));
+
         Ok(())
     })
     .await
