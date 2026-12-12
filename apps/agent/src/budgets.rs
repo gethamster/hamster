@@ -18,9 +18,39 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    sync::Arc,
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+/// Maximum `create_prototype` calls allowed in one Chief turn.
+pub(crate) const MAX_PROTOTYPES_PER_TURN: u32 = 3;
+const PROTOTYPE_SESSIONS: usize = 4096;
+static PROTOTYPE_TURNS: LazyLock<Mutex<HashMap<String, (String, u32)>>> =
+    LazyLock::new(Default::default);
+
+/// Enforce the per-turn `create_prototype` cap before invoking Studio.
+pub(crate) fn admit_prototype_call(session: &str, turn: &str) -> anyhow::Result<u32> {
+    let mut turns = PROTOTYPE_TURNS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if turns.len() >= PROTOTYPE_SESSIONS && !turns.contains_key(session) {
+        turns.clear();
+    }
+    let entry = turns
+        .entry(session.to_owned())
+        .or_insert_with(|| (turn.to_owned(), 0));
+    if entry.0 != turn {
+        *entry = (turn.to_owned(), 0);
+    }
+    if entry.1 >= MAX_PROTOTYPES_PER_TURN {
+        anyhow::bail!(
+            "create_prototype limit reached: at most {MAX_PROTOTYPES_PER_TURN} prototypes may be created in one turn. Summarize what you created or ask the member before creating more."
+        );
+    }
+    entry.1 += 1;
+    Ok(entry.1)
+}
 
 pub fn install() {
     adam::model::install_model_wrapper(Some(Arc::new(wrap)));
@@ -1428,6 +1458,18 @@ mod tests {
         ]);
         earlier_files_as_names(&mut current);
         assert!(request_bytes(&current).unwrap().len() > 700_000);
+    }
+
+    #[test]
+    fn create_prototype_is_capped_at_three_per_turn() {
+        let session = format!("proto-session-{}", uuid::Uuid::new_v4());
+        assert_eq!(admit_prototype_call(&session, "turn_1").unwrap(), 1);
+        assert_eq!(admit_prototype_call(&session, "turn_1").unwrap(), 2);
+        assert_eq!(admit_prototype_call(&session, "turn_1").unwrap(), 3);
+        let err = admit_prototype_call(&session, "turn_1").unwrap_err();
+        assert!(err.to_string().contains("at most 3 prototypes"), "{err}");
+        // A new turn resets the per-turn budget.
+        assert_eq!(admit_prototype_call(&session, "turn_2").unwrap(), 1);
     }
 }
 

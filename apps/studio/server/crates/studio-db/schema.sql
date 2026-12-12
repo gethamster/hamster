@@ -2764,9 +2764,7 @@ CREATE TABLE public.media_attachments (
     CONSTRAINT media_attachments_head_sha_check CHECK ((head_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'::text)),
     CONSTRAINT media_attachments_pair_check CHECK ((pair ~ '^[a-z0-9][a-z0-9-]{0,39}$'::text)),
     CONSTRAINT media_attachments_side_check CHECK ((side = ANY (ARRAY['before'::text, 'after'::text]))),
-    CONSTRAINT media_attachments_source_check CHECK ((source = ANY (ARRAY['upload'::text, 'walkthrough'::text, 'local'::text, 'composer'::text]))),
     CONSTRAINT media_attachments_target_id_check CHECK (((octet_length(target_id) >= 1) AND (octet_length(target_id) <= 128))),
-    CONSTRAINT media_attachments_target_kind_check CHECK ((target_kind = ANY (ARRAY['thread'::text, 'change'::text, 'release'::text]))),
     CONSTRAINT media_attachments_walkthrough_index_check CHECK (((walkthrough_index >= 0) AND (walkthrough_index <= 7)))
 );
 
@@ -6271,6 +6269,20 @@ ALTER TABLE ONLY public.mcp_feedback
 
 ALTER TABLE ONLY public.media_attachments
     ADD CONSTRAINT media_attachments_pkey PRIMARY KEY (id);
+
+--
+-- Name: media_attachments media_attachments_source_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.media_attachments
+    ADD CONSTRAINT media_attachments_source_check CHECK ((source = ANY (ARRAY['upload'::text, 'walkthrough'::text, 'local'::text, 'composer'::text, 'chief'::text]))) NOT VALID;
+
+--
+-- Name: media_attachments media_attachments_target_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.media_attachments
+    ADD CONSTRAINT media_attachments_target_kind_check CHECK ((target_kind = ANY (ARRAY['thread'::text, 'change'::text, 'release'::text, 'conversation'::text]))) NOT VALID;
 
 --
 -- Name: media_links media_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -

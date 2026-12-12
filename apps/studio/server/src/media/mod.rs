@@ -87,6 +87,9 @@
 // the tests do.
 #![allow(dead_code, unused_imports)]
 mod access;
+pub(crate) mod chief;
+#[cfg(test)]
+mod chief_tests;
 mod composer;
 mod html;
 #[cfg(test)]

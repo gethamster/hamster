@@ -21,6 +21,8 @@ import { useChiefProgressLabel } from "./chief/chief-progress";
 import { starterLabel } from "./chief-search.mjs";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
+import { MediaCard } from "./MediaCard";
+import type { ChiefMedia } from "./agent-events";
 import { ChatTimestamp } from "./components/ChatTimestamp";
 import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { PageContent } from "./components/PageContent";
@@ -88,7 +90,17 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const [projection,setProjection]=useState(()=>projectAgentConversation(initialSnapshot?.events||[]));
   const [loadingSnapshot,setLoadingSnapshot]=useState(()=>Boolean(routeConversationId&&!initialSnapshot));
   const [cachedTitle,setCachedTitle]=useState(()=>initialSnapshot?.title||"");
-  const {messages,threadAnchors,orphanThreadAnchors,inlineCard,previousInlineCards}=projection;
+  const {messages,threadAnchors,orphanThreadAnchors,mediaAnchors,orphanMediaAnchors,inlineCard,previousInlineCards}=projection;
+  const chiefMedia=(items:ChiefMedia[]|undefined)=>{
+    if(!items?.length)return null;
+    return <MediaCard bare card={{
+      key:`chief-media:${items[0].mediaId}`,
+      label:null,
+      by:null,
+      count:items.length,
+      rows:items.map(item=>[{key:item.mediaId,kind:"html" as const,name:item.caption,src:item.url}]),
+    }}/>;
+  };
   // The card the hint at Send shows before Chief's turn; the latest placed card, read when the hint answers.
   const [earlyCard,setEarlyCard]=useState<EarlyCard|null>(null);
   const latestCard=useRef<PlacedCard|null>(projection.inlineCard);
@@ -775,6 +787,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
           {start&&!showGuide&&<ChiefStart notice={modelNotice} waiting={waitingCount} onShowWaiting={onOpenSearch} onReopenSetup={showReopenGuide?reopenGuide:undefined} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
             composer={<ChatComposer label="Message Chief" value={draft} error={error} disabled={pending} submitLabel="Send message" textareaProps={{id:"system-message",placeholder:"Ask Chief anything…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,onChange:event=>setDraft(event.target.value)}} onSubmit={()=>void send()}/>}/>}
           {threadReferences(orphanThreadAnchors.get(null))}
+          {chiefMedia(orphanMediaAnchors.get(null))}
           {placedCard("after",null)}
           {(()=>{
             const firstUserMessageId=messages.find(first=>first.role==="user")?.id;
@@ -782,12 +795,14 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
               ? <>
                   <p role="status" data-chief-turn-status className="mt-1.5 mb-3 text-xs text-muted-foreground">{message.text}</p>
                   {threadReferences(orphanThreadAnchors.get(message.id))}
+                  {chiefMedia(orphanMediaAnchors.get(message.id))}
                   {placedCard("after",message.id)}
                 </>
               : <>
                   <ChatTimestamp at={message.at} previousAt={index?messages[index-1].at??null:undefined}/>
-                  <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}{placedCard("reply",message.id)}</>:message.text}</MessageBubble>
+                  <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{chiefMedia(mediaAnchors.get(message.id))}{threadReferences(threadAnchors.get(message.id))}{placedCard("reply",message.id)}</>:message.text}</MessageBubble>
                   {threadReferences(orphanThreadAnchors.get(message.id))}
+                  {chiefMedia(orphanMediaAnchors.get(message.id))}
                   {placedCard("after",message.id)}
                 </>;
             if(!messageWindow.virtualized){
