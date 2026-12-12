@@ -348,8 +348,11 @@ pub(crate) async fn send_dm_blocks(
     Ok(())
 }
 
+/// The longest wait a Slack 429 can set before the same write is tried again.
+const RETRY_AFTER_MAX_SECS: u32 = 3600;
+
 /// A 429 that names its wait in whole seconds; any other answer is an ordinary refusal.
-fn slack_rate_limited(method: &'static str, response: &reqwest::Response) -> Option<AppError> {
+fn slack_rate_limited(method: &str, response: &reqwest::Response) -> Option<AppError> {
     if response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
         return None;
     }
@@ -359,9 +362,13 @@ fn slack_rate_limited(method: &'static str, response: &reqwest::Response) -> Opt
         .to_str()
         .ok()?
         .trim()
-        .parse()
-        .ok()?;
-    Some(AppError::SlackRateLimited { method, seconds })
+        .parse::<u32>()
+        .ok()?
+        .min(RETRY_AFTER_MAX_SECS);
+    Some(AppError::SlackRateLimited {
+        message: refused_text(method, response.status()),
+        seconds,
+    })
 }
 
 /// Seconds before a failed Slack write is tried again: `fallback`, or longer when Slack asked
@@ -374,7 +381,11 @@ pub(crate) fn retry_secs(error: &AppError, fallback: i64) -> i64 {
 }
 
 fn slack_refused(method: &str, error: impl std::fmt::Display) -> AppError {
-    AppError::Unavailable(format!("Slack refused {method} ({error})."))
+    AppError::Unavailable(refused_text(method, error))
+}
+
+fn refused_text(method: &str, error: impl std::fmt::Display) -> String {
+    format!("Slack refused {method} ({error}).")
 }
 
 /// Studio's messages are Markdown. As adam does, Slack's `markdown_text` renders them as

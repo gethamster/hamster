@@ -132,8 +132,8 @@ pub enum AppError {
     #[error("{0}")]
     Unavailable(String),
     /// Slack answered 429 and asked for `seconds` before the same call is tried again.
-    #[error("Slack refused {method} (429 Too Many Requests).")]
-    SlackRateLimited { method: &'static str, seconds: u32 },
+    #[error("{message}")]
+    SlackRateLimited { message: String, seconds: u32 },
     #[error("{0}")]
     WorkspaceStartFailed(String),
     /// Something only an operator can install or configure is missing; retrying won't help.
