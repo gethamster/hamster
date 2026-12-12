@@ -371,7 +371,7 @@ mod tests {
         confirm_at_once("retry").await
     }
 
-    /// The same link confirmed twice at the same moment, as a double click does.
+    /// One link confirmed by two members at the same moment.
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_one_link_confirmed_twice_at_once_links_once() -> anyhow::Result<()> {
@@ -379,8 +379,9 @@ mod tests {
     }
 
     /// The owner confirms the link "first" while a teammate confirms `second`. Two outside
-    /// transactions hold the message's two links, so both confirms reach their locks before
-    /// either moves; releasing them in turn is the interleaving that crosses their row locks.
+    /// transactions hold the message's two links, so both confirms are waiting before either
+    /// moves. Releasing them in turn is the order in which, without one confirm at a time per
+    /// chat user, each confirm would hold one link and wait for the other.
     async fn confirm_at_once(second: &'static str) -> anyhow::Result<()> {
         let _env_guard = crate::chat::slack::api::SLACK_API_URL_LOCK.lock().await;
         let stub = axum::Router::new().fallback(|| async {
@@ -425,15 +426,17 @@ mod tests {
                     let mut tx = pool.begin().await?;
                     sqlx::query("SELECT 1 FROM chat_link_offers WHERE token_hash=$1 FOR UPDATE")
                         .bind(super::digest(token)).execute(&mut *tx).await?;
-                    anyhow::Ok(tx)
+                    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *tx).await?;
+                    anyhow::Ok((tx, pid))
                 }
             };
-            let waiting = |count: i64| {
+            // Counts only sessions waiting, directly or through another waiter, on the two holds.
+            let waiting = |holders: Vec<i32>, count: i64| {
                 let pool = pool.clone();
                 async move {
                     for _ in 0..500 {
-                        let now: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE NOT granted")
-                            .fetch_one(&pool).await?;
+                        let now: i64 = sqlx::query_scalar("WITH RECURSIVE blocked(pid) AS (SELECT unnest($1::int[]) UNION SELECT a.pid FROM pg_stat_activity a JOIN blocked b ON b.pid = ANY(pg_blocking_pids(a.pid))) SELECT count(*) - cardinality($1::int[]) FROM blocked")
+                            .bind(&holders).fetch_one(&pool).await?;
                         if now >= count {
                             return anyhow::Ok(());
                         }
@@ -454,13 +457,15 @@ mod tests {
                     .map(|axum::Json(body)| body)
                 })
             };
-            let (hold_first, hold_retry) = (hold("first").await?, hold("retry").await?);
+            let ((hold_first, first_pid), (hold_retry, retry_pid)) =
+                (hold("first").await?, hold("retry").await?);
+            let holders = vec![first_pid, retry_pid];
             let owner_confirm = confirm(owner, "first");
-            waiting(1).await?;
+            waiting(holders.clone(), 1).await?;
             let teammate_confirm = confirm(teammate, second);
-            waiting(2).await?;
+            waiting(holders, 2).await?;
             hold_first.commit().await?;
-            waiting(2).await?;
+            waiting(vec![retry_pid], 2).await?;
             hold_retry.commit().await?;
             let results = [(owner, owner_confirm.await?), (teammate, teammate_confirm.await?)];
             let winners: Vec<Uuid> = results.iter().filter(|(_, r)| r.is_ok()).map(|(user, _)| *user).collect();
