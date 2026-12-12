@@ -51,7 +51,8 @@ pub(super) fn one_time_token() -> AppResult<String> {
 /// went out in the last two minutes, so a burst of messages sends one link. `event` is the
 /// message that needed the link: confirming the link answers it ([`resume`]). A retry of that
 /// same event gets a new offer anyway, because its earlier send failed or its answer was lost;
-/// the earlier link keeps working until one of them is confirmed, in case Slack showed it.
+/// the earlier link may have been shown after all, so it keeps working until it expires or
+/// one of them is confirmed ([`use_offers`]).
 pub(crate) async fn offer(
     state: &AppState,
     install: Uuid,
@@ -202,15 +203,7 @@ async fn confirm(
                 .into(),
         ));
     }
-    // Other links sent for the same message are used up with it, so a second confirm cannot
-    // replace this link.
-    sqlx::query("UPDATE chat_link_offers SET used_at=now() WHERE token_hash=$1 OR (install_id=$2 AND external_user_id=$3 AND event_id=$4 AND used_at IS NULL)")
-        .bind(digest(&token))
-        .bind(install)
-        .bind(&chat_user)
-        .bind(&event)
-        .execute(&mut *tx)
-        .await?;
+    use_offers(&mut tx, &token, install, &chat_user, event.as_deref()).await?;
     // A chat user links to one member at a time; the earlier link's connection ends with it.
     sqlx::query("WITH ended AS (UPDATE chat_links SET revoked_at=now() WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL RETURNING connection_id) UPDATE agent_connections SET revoked_at=now() WHERE id IN (SELECT connection_id FROM ended) AND revoked_at IS NULL")
         .bind(install)
@@ -243,6 +236,25 @@ async fn confirm(
         tracing::warn!(%install, %error, "could not confirm the link in the chat");
     }
     Ok(Json(json!({"linked": true, "resumed": resumed})))
+}
+
+/// Marks the confirmed offer used, with every other offer sent for the same message, so a
+/// second confirm for that message cannot replace the link or answer the message again.
+async fn use_offers(
+    conn: &mut sqlx::PgConnection,
+    token: &str,
+    install: Uuid,
+    chat_user: &str,
+    event: Option<&str>,
+) -> AppResult<()> {
+    sqlx::query("UPDATE chat_link_offers SET used_at=now() WHERE token_hash=$1 OR (install_id=$2 AND external_user_id=$3 AND event_id=$4 AND used_at IS NULL)")
+        .bind(digest(token))
+        .bind(install)
+        .bind(chat_user)
+        .bind(event)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
 }
 
 /// Queues the message that needed the link again, so the worker answers it as the member who
@@ -282,6 +294,42 @@ mod tests {
             let (state, attempts): (String, i64) = sqlx::query_as("SELECT state,attempts FROM chat_events WHERE event_id='fresh'")
                 .fetch_one(&pool).await?;
             assert_eq!((state.as_str(), attempts), ("queued", 0));
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_confirming_a_link_uses_up_the_other_links_for_that_message()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_link_use", |pool| async move {
+            let (_, install) = crate::chat::worker::tests::install(&pool).await?;
+            for (token, user, event) in [
+                ("first", "U1", Some("Ev1")),
+                ("retry", "U1", Some("Ev1")),
+                ("other", "U1", Some("Ev2")),
+                ("plain", "U1", None),
+                ("someone", "U2", Some("Ev1")),
+            ] {
+                sqlx::query("INSERT INTO chat_link_offers(token_hash,install_id,external_user_id,expires_at,event_id) VALUES($1,$2,$3,now()+interval '15 minutes',$4)")
+                    .bind(super::digest(token)).bind(install).bind(user).bind(event).execute(&pool).await?;
+            }
+            let used = || async {
+                let rows: Vec<(String,)> = sqlx::query_as("SELECT token_hash FROM chat_link_offers WHERE used_at IS NOT NULL")
+                    .fetch_all(&pool).await?;
+                let mut names: Vec<&str> = ["first", "retry", "other", "plain", "someone"]
+                    .into_iter()
+                    .filter(|name| rows.iter().any(|(hash,)| *hash == super::digest(name)))
+                    .collect();
+                names.sort_unstable();
+                anyhow::Ok(names)
+            };
+            let mut conn = pool.acquire().await?;
+            super::use_offers(&mut conn, "retry", install, "U1", Some("Ev1")).await?;
+            assert_eq!(used().await?, ["first", "retry"], "only the links sent for that message are used up");
+            super::use_offers(&mut conn, "plain", install, "U1", None).await?;
+            assert_eq!(used().await?, ["first", "plain", "retry"], "a link without a message uses up only itself");
             Ok(())
         })
         .await
