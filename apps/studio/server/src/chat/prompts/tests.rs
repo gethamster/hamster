@@ -3270,6 +3270,130 @@ async fn postgres_refused_decision_click_restores_buttons_and_tells_member() -> 
     .await
 }
 
+/// The prompt sweep can show a click's outcome after the click settles the prompt and before
+/// the click shows it itself. The card keeps that outcome: the click does not put the answer
+/// buttons back on a settled prompt.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_decision_click_keeps_the_outcome_the_sweep_showed_first() -> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
+    studio_db::test_util::isolated("chat_prompt_click_after_sweep", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, olga) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let document = events::propose(&state, &olga, "sweep-first", "Sweep shows first").await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
+        let revision = read["revision"].as_str().unwrap().to_owned();
+        let event = json!({
+            "name": "decision.requested",
+            "data": {
+                "change": "requested",
+                "documentId": document,
+                "revision": revision,
+                "title": "Sweep shows first",
+                "summary": "Olga proposes: sweep shows first.",
+                "studioUrl": "https://foundry.tryhamster.dev/#doc",
+                "decideWith": {"tool": "update"}
+            }
+        });
+        insert(&pool, install_id, "UBOB", &items(&event).remove(0)).await?;
+        sqlx::query("UPDATE chat_prompts SET conversation_id='DUBOB',message_ts='1.0' WHERE external_user_id='UBOB'")
+            .execute(&pool)
+            .await?;
+        let prompt_id: Uuid = sqlx::query_scalar("SELECT id FROM chat_prompts WHERE external_user_id='UBOB'")
+            .fetch_one(&pool)
+            .await?;
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,conversation_id,message_ts) VALUES($1,$2,'UBOB','overflow',$3,$4,'{\"summary\":true}','DUBOB','9.0')")
+            .bind(Uuid::new_v4()).bind(install_id).bind(Uuid::nil()).bind(SUMMARY)
+            .execute(&pool)
+            .await?;
+        let fake_gcloud = std::env::temp_dir().join(format!("fake-gcloud-{}", Uuid::new_v4()));
+        std::fs::write(&fake_gcloud, "#!/bin/sh\nprintf '%s' xoxb-test\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_gcloud, std::fs::Permissions::from_mode(0o755))?;
+        }
+        unsafe {
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &fake_gcloud);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+        }
+        sqlx::query("UPDATE chat_installs SET token_reference=$2,app_version=$3 WHERE id=$1")
+            .bind(install_id)
+            .bind(format!("system-project-{install_id}-{}", Uuid::new_v4()))
+            .bind(super::super::slack::MANIFEST_VERSION_ACTIONS)
+            .execute(&pool)
+            .await?;
+        let install = super::super::Install {
+            id: install_id,
+            project_id: Some(bob.project_id),
+            provider: super::super::Provider::Slack,
+            app_user_id: "UAPP".into(),
+            token: "xoxb-test".into(),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let action = Click {
+            user: "UBOB".into(),
+            conversation: "DUBOB".into(),
+            message_ts: "1.0".into(),
+            prompt: prompt_id,
+            option: "accept".into(),
+        };
+
+        // Holding Bob's summary row pauses the click right after it settles the prompt, before
+        // it shows the outcome itself, so the sweep runs in that window every time.
+        let mut hold = pool.begin().await?;
+        sqlx::query("SELECT 1 FROM chat_prompts WHERE kind='overflow' AND external_user_id='UBOB' FOR UPDATE")
+            .execute(&mut *hold)
+            .await?;
+        let clicking = tokio::spawn({
+            let state = state.clone();
+            async move { click(&state, &install, action, "action:1.0:1:UBOB").await }
+        });
+        let mut settled = false;
+        for _ in 0..200 {
+            let now: String = sqlx::query_scalar("SELECT state FROM chat_prompts WHERE id=$1")
+                .bind(prompt_id)
+                .fetch_one(&pool)
+                .await?;
+            if now == "answered" {
+                settled = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(settled && !clicking.is_finished(), "the click is paused after it settles");
+        assert!(show_next(&state).await?, "the sweep shows the settled outcome");
+        hold.commit().await?;
+        assert!(clicking.await??);
+        let _ = std::fs::remove_file(&fake_gcloud);
+
+        let updates: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .map(|(_, b)| url::form_urlencoded::parse(b.as_bytes()).find(|(k, _)| k == "blocks").map(|(_, v)| v.into_owned()).unwrap_or_default())
+            .collect();
+        assert_eq!(updates.len(), 2, "expected progress + outcome updates only: {updates:?}");
+        assert!(updates[0].contains("Recording *Accept*…"), "{}", updates[0]);
+        assert!(updates[1].contains("*Accepted* by"), "{}", updates[1]);
+        assert!(!updates[1].contains("\"type\":\"actions\""), "{}", updates[1]);
+        let (state_now, detail): (String, Value) =
+            sqlx::query_as("SELECT state,detail FROM chat_prompts WHERE id=$1")
+                .bind(prompt_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(state_now, "answered");
+        assert!(detail.get("pending").is_none(), "pending lock cleared: {detail}");
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_discovery_click_pending_dedup_waking_and_failure_restore() -> anyhow::Result<()> {
