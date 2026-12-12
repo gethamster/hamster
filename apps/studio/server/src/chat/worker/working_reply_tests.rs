@@ -1,13 +1,11 @@
 //! The public working reply, posted when Slack refuses the assistant status, reaches the thread
 //! before the answer. Real worker steps, Studio authorization, conversation operations and
 //! PostgreSQL, with local Slack/Adam fixtures; Slack records each post in the order it commits.
+use super::slack_fixture::{Member, on_large_stack, with_linked_member};
 use super::*;
-use crate::integrations::conversations::fake_harness::{Environment, Harness};
-use anyhow::Context;
 use axum::{Json, Router, response::IntoResponse};
 use std::{
     collections::HashMap,
-    os::unix::fs::PermissionsExt,
     sync::{Arc, Mutex},
 };
 
@@ -39,8 +37,8 @@ fn kind(fields: &HashMap<String, String>) -> &'static str {
     }
 }
 
-async fn serve(slack: Slack) -> anyhow::Result<(String, tokio::task::JoinHandle<()>)> {
-    let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+fn slack_api(slack: Slack) -> Router {
+    Router::new().fallback(move |uri: axum::http::Uri, body: String| {
         let slack = slack.clone();
         async move {
             let fields: HashMap<String, String> =
@@ -76,13 +74,7 @@ async fn serve(slack: Slack) -> anyhow::Result<(String, tokio::task::JoinHandle<
             }
             .into_response()
         }
-    });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let url = format!("http://{}", listener.local_addr()?);
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
-    });
-    Ok((url, server))
+    })
 }
 
 fn mention(event: &str, user: &str, ts: &str, thread: Option<&str>) -> Value {
@@ -147,81 +139,28 @@ enum Case {
 }
 
 fn run_fixture(case: Case) -> anyhow::Result<()> {
-    // The real command futures need more than the test runner's 2 MB debug stack.
-    std::thread::Builder::new()
-        .stack_size(16 << 20)
-        .spawn(move || {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()?
-                .block_on(exercise(case))
-        })?
-        .join()
-        .map_err(|_| anyhow::anyhow!("Slack working reply fixture panicked"))?
+    on_large_stack(move || exercise(case))
 }
 
 async fn exercise(case: Case) -> anyhow::Result<()> {
-    let _lock = crate::chat::slack::api::SLACK_API_URL_LOCK.lock().await;
-    let _identity = crate::identity_fixture::Fixture::start().await?;
-    let _runtime_env = Environment::capture();
-    let _slack_env = Environment::keys(&[
-        "STUDIO_SLACK_API_URL",
-        "STUDIO_PROJECT_SECRETS_GCLOUD",
-        "STUDIO_PROJECT_SECRETS_PROJECT",
-    ]);
-    let temporary = tempfile::tempdir()?;
-    let secret_cli = temporary.path().join("secret-fixture");
-    std::fs::write(&secret_cli, "#!/bin/sh\nprintf xoxb-fixture\n")?;
-    std::fs::set_permissions(&secret_cli, std::fs::Permissions::from_mode(0o700))?;
     let slack = Slack::default();
-    let (slack_url, slack_server) = serve(slack.clone()).await?;
-    // SAFETY: this isolated fixture owns these process-wide settings; the guards restore them.
-    unsafe {
-        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
-        std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &secret_cli);
-        std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "local-fixture");
-    }
-    let harness = Harness::default();
-    let (runtime, agent_server) = harness.serve().await?;
-    // The agent ends each turn right after its reply.
-    let agent = harness.clone();
-    let finisher = tokio::spawn(async move {
-        loop {
-            for events in agent.sessions.lock().unwrap().values_mut() {
-                if events
-                    .last()
-                    .is_some_and(|e| e["type"] == "message.completed")
-                {
-                    events.push(
-                        json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
-                    );
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    });
-    let result = studio_db::test_util::isolated("slack_working_reply", move |pool| async move {
-        let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+    let api = slack_api(slack.clone());
+    with_linked_member("slack_working_reply", api, move |member| async move {
+        let Member { state, pool, harness, org, project, install, .. } = member;
         *slack.state.lock().unwrap() = Some(state.clone());
-        let actor = Uuid::new_v4();
-        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Member')").bind(actor).execute(&pool).await?;
-        let org = state.authz.bootstrap_org(actor).await?;
-        let project = Uuid::new_v4();
-        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'System','system')").bind(project).bind(org).execute(&pool).await?;
-        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(actor).execute(&pool).await?;
-        sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation) VALUES($1,$2,'active',1)").bind(project).bind(org).execute(&pool).await?;
-        sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,'test','test',$3)").bind(Uuid::new_v4()).bind(project).bind(format!("{runtime}/sandboxes/test/")).execute(&pool).await?;
-        // SAFETY: same isolated process and restoration guard as above.
-        unsafe {
-            std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
-            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
-            std::env::set_var("STUDIO_HARNESS_URL", &runtime);
-            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
-        }
-        let mut tx = pool.begin().await?;
-        state.authz.grant_owner_in_tx(&mut tx, org, project, actor).await.context("project owner grant")?;
-        tx.commit().await?;
+        sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1").bind(install).bind(project).execute(&pool).await?;
+        // The agent ends each turn right after its reply.
+        let agent = harness.clone();
+        let finisher = tokio::spawn(async move {
+            loop {
+                for events in agent.sessions.lock().unwrap().values_mut() {
+                    if events.last().is_some_and(|e| e["type"] == "message.completed") {
+                        events.push(json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        });
         let other = Uuid::new_v4();
         sqlx::query("INSERT INTO users(id,name) VALUES($1,'Other member')").bind(other).execute(&pool).await?;
         sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(org).bind(other).execute(&pool).await?;
@@ -230,12 +169,8 @@ async fn exercise(case: Case) -> anyhow::Result<()> {
         tx.commit().await?;
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
             .bind(Uuid::new_v4()).bind(org).bind(project).bind(other).execute(&pool).await?;
-        let install = Uuid::new_v4();
-        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T_TEST','U_BOT',$3,1,$4)").bind(install).bind(org).bind(format!("system-project-{install}-{}", Uuid::new_v4())).bind(project).execute(&pool).await?;
-        for (user, actor) in [("U_MEMBER", actor), ("U_OTHER", other)] {
-            let grant = agent_access::create_internal(&state, actor, project, "slack", "Slack").await.context("Slack connection")?;
-            sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(install).bind(user).bind(actor).bind(grant.id).execute(&pool).await?;
-        }
+        let grant = agent_access::create_internal(&state, other, project, "slack", "Other Slack").await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_OTHER',$3,$4)").bind(Uuid::new_v4()).bind(install).bind(other).bind(grant.id).execute(&pool).await?;
 
         match case {
             Case::AnswerLaneRacesTheWorkingReply => {
@@ -274,11 +209,8 @@ async fn exercise(case: Case) -> anyhow::Result<()> {
                 assert_eq!(take(&slack), ["answer"], "the status replaces the working reply");
             }
         }
+        finisher.abort();
         Ok(())
     })
-    .await;
-    finisher.abort();
-    agent_server.abort();
-    slack_server.abort();
-    result
+    .await
 }
