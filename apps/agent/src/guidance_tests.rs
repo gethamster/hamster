@@ -538,3 +538,24 @@ fn chief_instructions_cover_wave2_workspace_tools_without_auto_merge() {
     }
     assert!(chief.contains("Chief never approves or merges changes"));
 }
+
+#[test]
+fn chief_never_asks_which_coding_agent_to_use() {
+    let chief = flat("agent/instructions.md");
+    assert!(
+        chief.contains("Strictly omit `codingAgent` unless the member's message explicitly names Claude Code, Codex, or Cursor"),
+        "{chief}"
+    );
+    assert!(
+        chief.contains("Never ask the member which coding agent to use"),
+        "{chief}"
+    );
+    assert!(
+        chief.contains("never claim any or multiple coding agents are connected"),
+        "{chief}"
+    );
+    assert!(
+        chief.contains("pass it as `codingAgent` (`claude`, `codex` or `cursor`)"),
+        "{chief}"
+    );
+}

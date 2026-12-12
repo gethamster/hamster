@@ -705,7 +705,7 @@ fn native_tool_definitions(
             "create_thread",
             "team.delegate",
             Collaboration,
-            "Start a new thread of delivery work for the requesting member. Read the request's knowledge context first (knowledge_context): it gives the decisions, vocabulary and open questions that apply, and a conflict with accepted guidance is settled before delivery starts. Its overlap lists other threads on the same idea, judged by meaning, including threads built only in a local session: overlaps are threads with active work, related are finished threads (context; nobody is alerted), and join is the thread the work goes on. Steer the member to that thread instead of a new one: for an overlap, tell them who is on it, its owner and its state; for related work, say the new work follows it up and that joining reopens it. This call runs the same check: when it finds an overlap or related work it opens nothing and returns paused with existingThread, the thread to join (finished says whether joining reopens it); tell the member, and call again with separate true only when they say the work is separate. A receipt's overlap repeats the check for the opened thread, and Studio tells both threads' owners of a first-found overlap, never of related work. Then call this as soon as the request says what must be true afterwards: accepted knowledge that defines the work, or the member's own words giving the outcome and how to tell it is done. Do not search or read the repository first, whatever the size of the change: where the change goes, how the code works today and which tests exist are the thread's work. A request to investigate and then fix is one delivery: put the investigation in message as the thread's first step and call this now. Carry the member's outcome and acceptance criteria in message in their words, and put anything only the code can settle there as a question for the thread. For such a request omit scopeId: System drafts a scope in scopes/ from title and message and accepts it automatically when the requesting member may approve; otherwise it stays proposed and the call fails naming the file, which awaits acceptance in Studio. Author a scope first, and pass scopeId (its stable ID), only when the member asks for one or the outcome was ambiguous and you settled it with them; a scope states the outcome and its acceptance, never the place in the code. A proposed scope whose current content the requesting member wrote is accepted with their approve authority when they delegate it; any other scope must already be accepted, or the call refuses and no thread starts. System binds the scope, every required accepted decision (including those linked through constrained_by/depends_on) and every applicable method at one exact revision, refuses when required guidance is unreadable or unresolved, and the thread's delivery sandbox delivers against that baseline. The thread can start before the project has repositories: it checks out the project repositories it is authorized to use when its work needs them, and reports a missing one with team_progress. Delegate work that needs a repository only after the project has one, and say so to the member when it has none. Studio keeps one thread per ask: a retry, even one that rewords the request or sends another operationId, returns the thread this ask already started and starts nothing, so call this once per ask and read startedThreads for what the ask started. When the member builds the idea elsewhere (for example in a local Claude Code or Codex session) and asks for no delivery, set startDelivery false: System opens the thread as a record of the idea with no delivery sandbox and no scope, and the member's session joins it. When the request is new work for a Closed thread, pass that thread's id as followsFrom: the new thread links back to it. When the member's request names the coding agent (Claude Code, Codex or Cursor), pass it in codingAgent; never refuse the request and never only write it into the scope or message. Omit codingAgent when the request names none. Pass `projectId` when targeting a specific project from `search` hits or `[HOST CONTEXT]`, and name the target project in one line before calling this when hits come from more than one project or the target is not the current project. When a write request comes from an unmapped Slack channel and `search` returns no hits or hits in multiple projects, never silently default to the home project: ask in one line naming candidate projects from `[HOST CONTEXT]` (or propose splitting into one thread per project with `separate: true` when the work spans more than one project)."
+            "Start a new thread of delivery work for the requesting member. Read the request's knowledge context first (knowledge_context): it gives the decisions, vocabulary and open questions that apply, and a conflict with accepted guidance is settled before delivery starts. Its overlap lists other threads on the same idea, judged by meaning, including threads built only in a local session: overlaps are threads with active work, related are finished threads (context; nobody is alerted), and join is the thread the work goes on. Steer the member to that thread instead of a new one: for an overlap, tell them who is on it, its owner and its state; for related work, say the new work follows it up and that joining reopens it. This call runs the same check: when it finds an overlap or related work it opens nothing and returns paused with existingThread, the thread to join (finished says whether joining reopens it); tell the member, and call again with separate true only when they say the work is separate. A receipt's overlap repeats the check for the opened thread, and Studio tells both threads' owners of a first-found overlap, never of related work. Then call this as soon as the request says what must be true afterwards: accepted knowledge that defines the work, or the member's own words giving the outcome and how to tell it is done. Do not search or read the repository first, whatever the size of the change: where the change goes, how the code works today and which tests exist are the thread's work. A request to investigate and then fix is one delivery: put the investigation in message as the thread's first step and call this now. Carry the member's outcome and acceptance criteria in message in their words, and put anything only the code can settle there as a question for the thread. For such a request omit scopeId: System drafts a scope in scopes/ from title and message and accepts it automatically when the requesting member may approve; otherwise it stays proposed and the call fails naming the file, which awaits acceptance in Studio. Author a scope first, and pass scopeId (its stable ID), only when the member asks for one or the outcome was ambiguous and you settled it with them; a scope states the outcome and its acceptance, never the place in the code. A proposed scope whose current content the requesting member wrote is accepted with their approve authority when they delegate it; any other scope must already be accepted, or the call refuses and no thread starts. System binds the scope, every required accepted decision (including those linked through constrained_by/depends_on) and every applicable method at one exact revision, refuses when required guidance is unreadable or unresolved, and the thread's delivery sandbox delivers against that baseline. The thread can start before the project has repositories: it checks out the project repositories it is authorized to use when its work needs them, and reports a missing one with team_progress. Delegate work that needs a repository only after the project has one, and say so to the member when it has none. Studio keeps one thread per ask: a retry, even one that rewords the request or sends another operationId, returns the thread this ask already started and starts nothing, so call this once per ask and read startedThreads for what the ask started. When the member builds the idea elsewhere (for example in a local Claude Code or Codex session) and asks for no delivery, set startDelivery false: System opens the thread as a record of the idea with no delivery sandbox and no scope, and the member's session joins it. When the request is new work for a Closed thread, pass that thread's id as followsFrom: the new thread links back to it. Strictly omit codingAgent unless the member's message explicitly names Claude Code, Codex, or Cursor. Never ask the member which coding agent to use, never call ask_question to pick one, and never claim multiple coding agents are connected — you cannot see which coding agents are connected, and Studio chooses the default automatically. Only when the member's message explicitly names Claude Code, Codex, or Cursor, pass it in codingAgent (claude, codex, or cursor); never refuse the request and never only write it into the scope or message. Pass `projectId` when targeting a specific project from `search` hits or `[HOST CONTEXT]`, and name the target project in one line before calling this when hits come from more than one project or the target is not the current project. When a write request comes from an unmapped Slack channel and `search` returns no hits or hits in multiple projects, never silently default to the home project: ask in one line naming candidate projects from `[HOST CONTEXT]` (or propose splitting into one thread per project with `separate: true` when the work spans more than one project)."
         );
         tool!(
             crate::knowledge_files::ThreadMessage,
@@ -1415,5 +1415,84 @@ mod chief_catalog_tests {
                 "{name}: {value}"
             );
         }
+    }
+
+    #[test]
+    fn create_thread_and_ask_question_never_prompt_for_coding_agent() {
+        let auth = SessionAuthContext {
+            authenticator: "studio-service".into(),
+            principal_type: "service".into(),
+            principal_id: "studio".into(),
+            subject: None,
+            issuer: None,
+            attributes: Default::default(),
+        };
+        let groups = Capabilities::new([ToolGroup::Collaboration]);
+        let DynamicToolResult::Map(tools) = native_tool_definitions(&auth, groups, None).unwrap()
+        else {
+            panic!("Chief's catalog is a map of tools");
+        };
+        let create_thread = tools.get("create_thread").expect("create_thread tool");
+        assert!(
+            create_thread
+                .description
+                .contains("Strictly omit codingAgent unless the member's message explicitly names Claude Code, Codex, or Cursor"),
+            "{}",
+            create_thread.description
+        );
+        assert!(
+            create_thread
+                .description
+                .contains("never call ask_question to pick one"),
+            "{}",
+            create_thread.description
+        );
+        assert!(
+            create_thread
+                .description
+                .contains("never claim multiple coding agents are connected"),
+            "{}",
+            create_thread.description
+        );
+
+        let schema = serde_json::Value::Object(create_thread.input_schema.clone());
+        let required = schema["required"].as_array().expect("required array");
+        assert!(
+            !required.iter().any(|field| field == "codingAgent"),
+            "codingAgent must remain optional: {schema}"
+        );
+        let prop_desc = schema["properties"]["codingAgent"]["description"]
+            .as_str()
+            .expect("codingAgent property description");
+        assert!(prop_desc.contains("Strictly omit it otherwise"), "{prop_desc}");
+        assert!(
+            prop_desc.contains("Never ask the member which coding agent to use"),
+            "{prop_desc}"
+        );
+
+        let coding_agent_def = schema
+            .pointer("/$defs/CodingAgent")
+            .or_else(|| schema.pointer("/definitions/CodingAgent"))
+            .expect("CodingAgent schema definition");
+        assert_eq!(
+            coding_agent_def["enum"],
+            serde_json::json!(["claude", "codex", "cursor"])
+        );
+        let enum_desc = coding_agent_def["description"]
+            .as_str()
+            .expect("CodingAgent enum description");
+        assert!(
+            enum_desc.contains("does not mean any of them are connected"),
+            "{enum_desc}"
+        );
+
+        let ask_question = crate::channels::outreach::ask_question_definition();
+        assert!(
+            ask_question
+                .description
+                .contains("Never use ask_question to ask which coding agent"),
+            "{}",
+            ask_question.description
+        );
     }
 }
