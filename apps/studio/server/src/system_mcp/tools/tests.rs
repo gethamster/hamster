@@ -579,6 +579,7 @@ fn search_and_read_split_queries_from_lookups() {
             "threads.holds.place",
             "threads.subscribe",
             "threads.participants.add",
+            "threads.lesson_uses",
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::REPORT_OPERATION,
