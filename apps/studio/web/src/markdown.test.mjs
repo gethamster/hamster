@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { markdownDocument, safeMarkdownImageSrc, splitFrontmatter } from "./markdown.mjs";
+import { markdownDocument, safeMarkdownImageSrc, sameOriginSettingsHash, splitFrontmatter } from "./markdown.mjs";
 
 // Same pipeline MarkdownView uses (the .tsx itself needs a JSX build to import).
 const safeImg = ({ src, alt }) => {
@@ -141,4 +141,63 @@ test("MarkdownView image override blocks external and protocol-relative images w
     safe.includes('<img src="/api/v1/media/11111111-1111-4111-8111-111111111111/preview" alt="Before screenshot"/>'),
     `same-origin Studio media should render <img>: ${safe}`,
   );
+});
+
+test("sameOriginSettingsHash detects same-origin Studio Settings links and excludes other links", () => {
+  const rootLoc = {
+    origin: "https://noodler.tryhamster.dev",
+    pathname: "/",
+    href: "https://noodler.tryhamster.dev/#system&conversation=conv-1",
+  };
+  const threadLoc = {
+    origin: "https://noodler.tryhamster.dev",
+    pathname: "/threads/11111111-1111-4111-8111-111111111111",
+    href: "https://noodler.tryhamster.dev/threads/11111111-1111-4111-8111-111111111111",
+  };
+
+  // Same-origin Settings links match on `/` or current pathname.
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings", rootLoc), "#settings");
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings?tab=1", rootLoc), "#settings?tab=1");
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/agents", rootLoc), "#settings/agents");
+  assert.equal(
+    sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/agents?section=updates", rootLoc),
+    "#settings/agents?section=updates",
+  );
+  assert.equal(
+    sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/projects/p1/source?export=github", rootLoc),
+    "#settings/projects/p1/source?export=github",
+  );
+  assert.equal(sameOriginSettingsHash("/#settings/agents", rootLoc), "#settings/agents");
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/agents", threadLoc), "#settings/agents");
+  assert.equal(
+    sameOriginSettingsHash("https://noodler.tryhamster.dev/threads/11111111-1111-4111-8111-111111111111#settings/agents", threadLoc),
+    "#settings/agents",
+  );
+
+  // Non-settings same-origin links, legacy Releases routes, and invalid `#settings/...` shapes return null.
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/threads/123", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#thread=123", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings-other", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/a/b", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/releases", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/projects/p1/releases", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/projects/p1/unknown", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/projects/%E0%A4%A/source", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/?foo=1#settings/agents", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/other#settings/agents", rootLoc), null);
+
+  // Cross-origin `#settings/...` links return null.
+  assert.equal(sameOriginSettingsHash("https://foundry.tryhamster.dev/#settings/agents", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("http://noodler.tryhamster.dev/#settings/agents", rootLoc), null);
+
+  // Bare `#fragment` footnote/anchor links return null so MarkdownView scrolls them in place.
+  assert.equal(sameOriginSettingsHash("#user-content-fn-1", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("#settings/agents", rootLoc), null);
+
+  // Missing location (SSR) or invalid inputs return null.
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/agents", null), null);
+  assert.equal(sameOriginSettingsHash("", rootLoc), null);
+  assert.equal(sameOriginSettingsHash(null, rootLoc), null);
 });

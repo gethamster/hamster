@@ -1,7 +1,7 @@
 import { memo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { markdownDocument, safeMarkdownImageSrc } from "./markdown.mjs";
+import { markdownDocument, safeMarkdownImageSrc, sameOriginSettingsHash } from "./markdown.mjs";
 import "./markdown-view.css";
 import "./artifact-view.css";
 
@@ -24,11 +24,22 @@ const components: Components = {
   h5: ({ node: _, ...props }) => <h6 {...props} />,
   // The URL transform blanks unsafe schemes (javascript:, data:, ...); show those as plain text.
   // Studio routes on the hash, so a `#fragment` link (a GFM footnote) scrolls in place instead of navigating.
-  a: ({ node: _, href, children, ...props }) => !href
-    ? <span>{children}</span>
-    : href.startsWith("#")
-      ? <a {...props} href={href} onClick={event => { event.preventDefault(); scrollToFragment(event.currentTarget, href); }}>{children}</a>
-      : <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>,
+  // Same-origin Studio Settings links open the Settings modal in place on plain left-click while keeping full URLs and modifier-click new-tab behavior.
+  a: ({ node: _, href, children, ...props }) => {
+    if (!href) return <span>{children}</span>;
+    if (href.startsWith("#")) {
+      return <a {...props} href={href} onClick={event => { event.preventDefault(); scrollToFragment(event.currentTarget, href); }}>{children}</a>;
+    }
+    const settingsHash = sameOriginSettingsHash(href);
+    if (settingsHash) {
+      return <a {...props} href={href} onClick={event => {
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        window.location.hash = settingsHash;
+      }}>{children}</a>;
+    }
+    return <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
+  },
   // Allow only same-origin Studio media paths; external/untrusted image URLs render plain alt text with no <img> request.
   img: ({ node: _, src, alt, ...props }) => {
     const safeSrc = safeMarkdownImageSrc(src);
