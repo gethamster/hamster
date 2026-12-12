@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -58,6 +59,8 @@ class Base(unittest.TestCase):
         self.saved_env = {k: os.environ.pop(k) for k in CLEARED if k in os.environ}
         os.environ["XDG_CONFIG_HOME"] = str(base / "config")
         os.environ["CODEX_HOME"] = str(self.home / ".codex")
+        # The kit's Git token store and state stay in the test's home too.
+        os.environ["HAMSTER_OSS_HOME"] = str(self.home / ".hamster-oss")
 
     def tearDown(self):
         for key in CLEARED:
@@ -2664,6 +2667,185 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         self.assertIn("&number=", skill)
         self.assertIn("&base=", skill)
 
+
+
+class FakeReply(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+INDEX = {"revision": "rev-1", "count": 2, "lessons": [
+    {"id": "9ca2cbbe-0000-4000-8000-000000000001", "shortId": "9ca2cbbe",
+     "path": "lessons/sqlite-lock.md", "title": "SQLite writer queue returns database is locked",
+     "paths": ["apps/studio/server/src/knowledge_files"], "errors": ["database is locked"],
+     "commands": ["cargo test"], "fix": "Serialize SQLite writes through the single writer queue."},
+    {"id": "af1fd001-0000-4000-8000-000000000002", "shortId": "af1fd001",
+     "path": "lessons/kata-symlink.md", "title": "Move to Kata refused with absolute symlink",
+     "paths": ["apps/agent/src"], "errors": ["a path led outside of the filesystem"],
+     "commands": ["docker run"], "fix": "Carry normalized absolute symlink targets as link text."},
+]}
+
+
+class LessonIndexRefreshTest(Base):
+    """The session-start hook caches the lesson index itself with the member's Git token, so
+    failing-command and first-edit triggers fire without the agent reading the index."""
+
+    TOKEN = "hog_" + "a" * 43
+
+    def setUp(self):
+        super().setUp()
+        self.connect_claude()
+        self.link_project()
+        self.requests = []
+        self.answer = INDEX
+
+    def sign_in_git(self, expires=None):
+        git_credential.FileStore().put("https://foundry.tryhamster.dev", {
+            "token": self.TOKEN, "scope": "git:write",
+            "expiresAt": int((expires or NOW + dt.timedelta(days=30)).timestamp())})
+
+    def opener(self, request, timeout):
+        self.requests.append((request.full_url, request.get_header("Authorization"), timeout))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return FakeReply(json.dumps(self.answer).encode())
+
+    def start(self, client="claude", now=NOW):
+        refresh = lambda root, url, home, at: hooks.refresh_lessons(  # noqa: E731
+            root, url, home, at, opener=self.opener)
+        return hooks.start_context(client, self.repo, self.home, now, refresh=refresh,
+                                   fetch=lambda origin: None)
+
+    def index(self):
+        path = self.repo / ".hamster-oss" / "lesson-index.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def log(self):
+        path = self.repo / ".hamster-oss" / "lessons.log"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_start_caches_the_index_and_both_triggers_fire(self):
+        self.sign_in_git()
+        self.assertIn("Hamster instance 'foundry'", self.start())
+        self.assertEqual(len(self.requests), 1)
+        url, auth, timeout = self.requests[0]
+        self.assertTrue(url.startswith("https://foundry.tryhamster.dev/agent-kit/lesson-index?"))
+        self.assertIn("repository=gethamster%2Foss-system", url)
+        self.assertNotIn("revision=", url)
+        self.assertEqual(auth, git_credential._basic(self.TOKEN))
+        self.assertLessEqual(timeout, 2)
+        self.assertEqual(self.index()["revision"], "rev-1")
+        self.assertEqual(len(self.index()["lessons"]), 2)
+
+        # A failing command whose output names a lesson's error injects it, at most 2.
+        out = self.run_hook("post", hook_event_name="PostToolUseFailure", tool_name="Bash",
+                            tool_input={"command": "cargo test -p studio"},
+                            error="Exit code 101\nError: database is locked")
+        text = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("[Lesson 9ca2cbbe", text)
+        self.assertIn("Serialize SQLite writes", text)
+        self.assertNotIn("af1fd001", text)
+
+        # The first edit in a lesson's code area injects it.
+        self.write(".hamster-oss/work.md", "scale: small\n")
+        out = self.run_hook("pre", tool_name="Edit",
+                            tool_input={"file_path": str(self.repo / "apps/agent/src/run.rs")})
+        text = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("[Lesson af1fd001", text)
+        self.assertLessEqual(text.count("[Lesson "), 2)
+
+        log = self.log()
+        self.assertEqual([(e["event"], e.get("outcome") or e.get("kind")) for e in log],
+                         [("index", "cached"), ("fired", "error"), ("fired", "path")])
+        self.assertEqual(log[1]["lessonIds"], ["9ca2cbbe-0000-4000-8000-000000000001"])
+        self.assertEqual(log[2]["lessonIds"], ["af1fd001-0000-4000-8000-000000000002"])
+        self.assertNotIn(self.TOKEN, (self.repo / ".hamster-oss" / "lessons.log").read_text())
+
+    def test_refresh_runs_once_per_window_and_sends_the_cached_revision(self):
+        self.sign_in_git()
+        self.start()
+        self.start(now=NOW + dt.timedelta(minutes=5))
+        self.assertEqual(len(self.requests), 1)
+        self.answer = {"revision": "rev-1", "unchanged": True}
+        self.start(now=NOW + dt.timedelta(minutes=11))
+        self.assertEqual(len(self.requests), 2)
+        self.assertIn("revision=rev-1", self.requests[1][0])
+        self.assertEqual(len(self.index()["lessons"]), 2)
+        self.assertEqual(self.log()[-1]["outcome"], "unchanged")
+        self.answer = {**INDEX, "revision": "rev-2", "lessons": INDEX["lessons"][:1], "count": 1}
+        self.start(now=NOW + dt.timedelta(minutes=22))
+        self.assertEqual(self.index()["revision"], "rev-2")
+        self.assertEqual(len(self.index()["lessons"]), 1)
+
+    def test_every_client_refreshes_at_start(self):
+        self.sign_in_git()
+        for client in hooks.HOOK_CLIENTS:
+            for name in ("lesson-index.json", "lesson-index-attempt.json"):
+                (self.repo / ".hamster-oss" / name).unlink(missing_ok=True)
+            self.start(client=client)
+            self.assertIsNotNone(self.index(), client)
+        self.assertEqual(len(self.requests), len(hooks.HOOK_CLIENTS))
+
+    def test_no_sign_in_or_a_failure_never_blocks_the_session(self):
+        self.assertIn("Hamster instance 'foundry'", self.start())
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.log()[-1]["outcome"], "no-git-sign-in")
+        self.sign_in_git(expires=NOW + dt.timedelta(minutes=1))  # about to expire: not used
+        self.start()
+        self.assertEqual(self.requests, [])
+        self.sign_in_git()
+        for error, outcome in (
+            (urllib.error.HTTPError("u", 404, "Not Found", {}, None), "refused"),
+            (urllib.error.URLError("timed out"), "unreachable"),
+        ):
+            self.answer = error
+            asked = len(self.requests)
+            at = NOW + dt.timedelta(minutes=20 * (asked + 1))
+            self.assertIn("Hamster instance 'foundry'", self.start(now=at))
+            self.assertEqual(self.log()[-1]["outcome"], outcome)
+            # A failed ask is not repeated at every session start: once per window.
+            self.start(now=at + dt.timedelta(minutes=5))
+            self.assertEqual(len(self.requests), asked + 1)
+        self.assertIsNone(self.index())
+
+    def test_antigravity_run_command_failure_fires_from_its_result(self):
+        """Antigravity sends a command's output as `result` (seen in agy on 12 Dec 2026)."""
+        self.sign_in_git()
+        self.start(client="antigravity")
+        payload = {
+            "hookEventName": "PostToolUse", "error": "", "conversationId": "c1",
+            "result": "Command exited with code 2.\n\nCommand output:\nError: database is locked\r\n",
+            "toolCall": {"args": {"CommandLine": "cargo test -p studio"}, "name": "run_command"},
+        }
+        self.assertEqual(self.run_hook("post", client="antigravity", **payload), {})
+        staged = json.loads((self.repo / ".hamster-oss" / ".pending-nudge.json").read_text())
+        self.assertIn("[Lesson 9ca2cbbe", json.dumps(staged))
+        self.assertEqual(self.log()[-1]["kind"], "error")
+        passed = {**payload, "result": "Command exited with code 0.\n\nCommand output:\nerror: 0 found\r\n",
+                  "toolCall": {"args": {"CommandLine": "cargo build"}, "name": "run_command"}}
+        self.run_hook("post", client="antigravity", **passed)
+        self.assertEqual(sum(1 for e in self.log() if e["event"] == "fired"), 1)
+
+    def test_exit_code_words_inside_other_output_do_not_hide_a_failure(self):
+        """Only Antigravity's leading header names the exit code; a step that printed
+        "exited with code 0" earlier in another client's output is not a pass."""
+        self.sign_in_git()
+        self.start(client="codex")
+        out = self.run_hook("post", client="codex", tool_name="Bash",
+                            tool_input={"command": "cargo test -p studio"},
+                            tool_response="setup exited with code 0\nError: database is locked")
+        self.assertIn("[Lesson 9ca2cbbe", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_a_repository_outside_our_git_is_not_asked_for(self):
+        self.sign_in_git()
+        sh(self.repo, "git", "remote", "set-url", "origin", "https://github.com/gethamster/oss-system")
+        hooks.save_repositories(URL, {"provider": "github", "repositories": [
+            {"fullName": "gethamster/oss-system", "provider": "github"}]}, self.home, NOW)
+        self.start()
+        self.assertEqual(self.requests, [])
 
 class LessonTriggersTest(unittest.TestCase):
     """Local hooks cache `lesson-index` on read and inject <=2 lessons on failing commands
