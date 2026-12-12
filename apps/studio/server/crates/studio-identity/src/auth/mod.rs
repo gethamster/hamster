@@ -322,6 +322,7 @@ pub(crate) fn sign_in_return(path: &str) -> Option<&str> {
         .or_else(|| preview_return(path))
         .or_else(|| device_return(path))
         .or_else(|| canonical_studio_return(path))
+        .or_else(|| media_return(path))
 }
 /// Canonical path-based Studio deep links (`/threads/<uuid>`, `/projects/<uuid>/changes/<id>`,
 /// `/projects/<uuid>/knowledge/<uuid>`, `/projects/<uuid>/incidents/<uuid>`) with optional query.
@@ -366,6 +367,17 @@ fn canonical_studio_return(path: &str) -> Option<&str> {
         _ => false,
     };
     valid.then_some(path)
+}
+/// A canonical media item page, `/api/v1/media/<uuid>` with optional `?theme=light|dark`.
+fn media_return(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/api/v1/media/")?;
+    let (id, query) = match rest.split_once('?') {
+        Some((id, query)) => (id, Some(query)),
+        None => (rest, None),
+    };
+    let valid_id = Uuid::try_parse(id).is_ok_and(|u| u.to_string() == id);
+    let valid_query = matches!(query, None | Some("theme=light") | Some("theme=dark"));
+    (valid_id && valid_query).then_some(path)
 }
 /// The Git device sign-in page, with or without the code the machine printed.
 fn device_return(path: &str) -> Option<&str> {
@@ -1025,6 +1037,32 @@ mod tests {
             format!("//evil.example/sandbox-previews/open/{thread}/5173"),
             format!("https://evil.example/sandbox-previews/open/{thread}/5173"),
             "/oauth/authorize?client_id=dcr_x".to_owned(),
+        ] {
+            assert!(!ok(&rejected), "{rejected}");
+        }
+    }
+
+    #[test]
+    fn media_sign_in_return_accepts_only_canonical_media_paths() {
+        let ok = |path: &str| super::sign_in_return(path).is_some();
+        let id = "63e03a8d-3ed2-4079-8e34-f91df3b53f2b";
+        assert!(ok(&format!("/api/v1/media/{id}")));
+        assert!(ok(&format!("/api/v1/media/{id}?theme=light")));
+        assert!(ok(&format!("/api/v1/media/{id}?theme=dark")));
+        for rejected in [
+            format!("/api/v1/media/{id}/preview"),
+            format!("/api/v1/media/{id}/"),
+            format!("/api/v1/media/{}", id.to_uppercase()),
+            format!("/api/v1/media/{}", id.replace('-', "")),
+            "/api/v1/media/not-a-uuid".to_owned(),
+            format!("/api/v1/media/{id}?"),
+            format!("/api/v1/media/{id}?theme=blue"),
+            format!("/api/v1/media/{id}?theme=dark&extra=1"),
+            format!("/api/v1/media/{id}?identityError=accessDenied"),
+            format!("/api/v1/media/{id}#frag"),
+            format!("/api/v1/media/{id}?theme=dark#frag"),
+            format!("//evil.example/api/v1/media/{id}"),
+            format!("https://evil.example/api/v1/media/{id}"),
         ] {
             assert!(!ok(&rejected), "{rejected}");
         }

@@ -446,7 +446,23 @@ async fn postgres_chief_prototype_access_fencing_layout_and_chat() -> anyhow::Re
         )
         .await?
         .unwrap();
-        assert!(dm.text.contains("your link"), "{}", dm.text);
+        assert!(
+            dm.text.starts_with("\n\n**Interactive prototypes**:\n• [Private prototype](http://localhost/m/"),
+            "{}",
+            dm.text
+        );
+        assert!(
+            dm.text.contains(&format!("/m/{media_id}/original/")),
+            "{}",
+            dm.text
+        );
+        assert!(dm.text.contains(") · private link, 24h"), "{}", dm.text);
+        assert!(!dm.text.contains("/api/v1/media/"), "{}", dm.text);
+        assert!(
+            !dm.text.contains("(sign in to Hamster to open)"),
+            "{}",
+            dm.text
+        );
         assert_eq!(dm.images.len(), 1);
         assert!(dm.images[0].url.contains(&format!("/m/{media_id}/preview/")));
 
@@ -457,7 +473,25 @@ async fn postgres_chief_prototype_access_fencing_layout_and_chat() -> anyhow::Re
         )
         .await?
         .unwrap();
-        assert!(!shared.text.contains("your link") && !shared.text.contains("/m/"));
+        assert!(
+            shared
+                .text
+                .starts_with("\n\n**Interactive prototypes** (sign in to Hamster to open):"),
+            "{}",
+            shared.text
+        );
+        assert!(
+            shared
+                .text
+                .contains(&format!("[Private prototype](http://localhost/api/v1/media/{media_id})")),
+            "{}",
+            shared.text
+        );
+        assert!(
+            !shared.text.contains("private link") && !shared.text.contains("/m/"),
+            "{}",
+            shared.text
+        );
         assert!(shared.images.is_empty(), "shared channel fails closed");
 
         // Revoking creator's project access immediately revokes prototype access (404).
