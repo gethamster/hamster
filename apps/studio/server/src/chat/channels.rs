@@ -202,7 +202,9 @@ pub(crate) async fn unmute(
         > 0)
 }
 
-/// Sets or clears one person's quiet setting. True when it now holds.
+/// Sets or clears one person's quiet setting. Turning it on also marks
+/// the person's buffered messages that no burst has claimed yet as decided, so none of them gets
+/// an unasked reply or reaction; they stay stored as context for other people's bursts.
 pub(crate) async fn set_quiet(
     pool: &PgPool,
     install: Uuid,
@@ -210,7 +212,8 @@ pub(crate) async fn set_quiet(
     quiet: bool,
 ) -> AppResult<()> {
     let sql = if quiet {
-        "INSERT INTO chat_quiet(install_id,external_user_id) VALUES($1,$2) ON CONFLICT DO NOTHING"
+        "WITH q AS (INSERT INTO chat_quiet(install_id,external_user_id) VALUES($1,$2) ON CONFLICT DO NOTHING) \
+         UPDATE chat_ambient_messages SET decided_at=now() WHERE install_id=$1 AND external_user_id=$2 AND decided_at IS NULL"
     } else {
         "DELETE FROM chat_quiet WHERE install_id=$1 AND external_user_id=$2"
     };
