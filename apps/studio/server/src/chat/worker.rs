@@ -1454,6 +1454,13 @@ async fn route_chief_turn(
                 .as_str()
                 .and_then(|v| Uuid::parse_str(v).ok())
                 .ok_or_else(|| AppError::Unavailable("Discovery did not return an ask.".into()))?;
+            let working = post_working_fallback(
+                install,
+                &message.conversation,
+                &message.thread,
+                shown_status,
+            )
+            .await;
             let added = sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,started_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING")
                 .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id).bind(turn_started)
                 .execute(&state.pool).await?.rows_affected();
@@ -1467,10 +1474,11 @@ async fn route_chief_turn(
                     "originator",
                 )
                 .await?;
-                if !shown_status {
-                    post_working_fallback(install, &message.conversation, &message.thread).await?;
-                }
+                working?;
                 return Ok(true);
+            }
+            if let Err(error) = working {
+                tracing::warn!(%error, "chat working reply not posted");
             }
             Ok(false)
         }
@@ -1508,13 +1516,18 @@ async fn route_chief_turn(
                 .as_str()
                 .and_then(|v| Uuid::parse_str(v).ok())
                 .ok_or_else(|| AppError::Unavailable("Discovery did not return an ask.".into()))?;
+            let working = post_working_fallback(
+                install,
+                &message.conversation,
+                &message.thread,
+                shown_status,
+            )
+            .await;
             sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,invocation_id=$5,last_event_id=$6,next_check_at=now(),started_at=$7,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
                 .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id).bind(turn_started)
                 .execute(&state.pool).await?;
             wake_answers();
-            if !shown_status {
-                post_working_fallback(install, &message.conversation, &message.thread).await?;
-            }
+            working?;
             Ok(true)
         }
         Some(row) => {
@@ -1925,13 +1938,18 @@ async fn continue_ask(
         return Ok(false);
     }
     continued?;
+    let working = post_working_fallback(
+        install,
+        &message.conversation,
+        &message.thread,
+        shown_status,
+    )
+    .await;
     sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,last_event_id=$5,next_check_at=now(),started_at=$6,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
         .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(event_id).bind(turn_started)
         .execute(&state.pool).await?;
     wake_answers();
-    if !shown_status {
-        post_working_fallback(install, &message.conversation, &message.thread).await?;
-    }
+    working?;
     Ok(true)
 }
 
@@ -3021,12 +3039,19 @@ async fn clear_working_status(install: &Install, conversation: &str, thread: &st
 }
 
 /// Public fallback reply posted only after `chief.start` succeeds when Stage 1's ephemeral
-/// `show_working` status could not be shown.
+/// `show_working` status could not be shown. It is posted before the ask is saved, because the
+/// answer lane may answer as soon as it is. Callers return its failure only after the ask is
+/// saved, so a retried event finds that ask and posts no second reply; a retry after the ask
+/// failed to save posts it again. A caller that loses the race to save the first ask logs it.
 async fn post_working_fallback(
     install: &Install,
     conversation: &str,
     thread: &str,
+    shown_status: bool,
 ) -> AppResult<()> {
+    if shown_status {
+        return Ok(());
+    }
     install
         .provider
         .post(
@@ -6321,5 +6346,9 @@ pub(in crate::chat) mod tests {
 }
 
 #[cfg(test)]
-#[allow(unsafe_code)]
 mod followup_tests;
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod slack_fixture;
+#[cfg(test)]
+mod working_reply_tests;
