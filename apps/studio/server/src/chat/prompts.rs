@@ -903,11 +903,11 @@ pub(crate) async fn record(
             .any(|member| member["memberId"].as_str() == viewer.as_deref())
         && let Some(thread) = uuid(&event["data"]["threadId"])
     {
-        let change = event["data"]["about"]["id"]
+        let change_id = event["data"]["about"]["id"]
             .as_str()
             .filter(|id| !id.is_empty())
             .map(str::to_owned);
-        closing.push(("approval", thread, None, change));
+        closing.push(("approval", thread, None, change_id));
     }
     let pending_stale_before = chrono::Utc::now().timestamp() - PENDING_STALE_SECS;
     for (kind, target, open, only_change) in closing {

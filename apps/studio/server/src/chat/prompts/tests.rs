@@ -5758,20 +5758,7 @@ async fn postgres_taking_a_reviewer_off_one_change_leaves_their_card_for_another
         let bob = events::member(&state, "Bob").await?;
         let install = app(&pool, &bob).await?;
         link(&pool, install, "UBOB", &bob).await?;
-        let subscription = Subscription {
-            id: "sub_1".into(),
-            grant_id: bob.id,
-            event: "thread.activity".into(),
-            arguments: json!({}),
-            url: "chat:x".into(),
-            secret: String::new(),
-            previous_secret: None,
-            auth_header: None,
-            observed_through: chrono::Utc::now(),
-            created_at: chrono::Utc::now(),
-            origin: "chat".into(),
-            batch: false,
-        };
+        let subscription = chat_subscription(&bob);
         let thread = Uuid::new_v4();
         let asked = |change: &str| {
             json!({"name": "thread.activity", "data": {
