@@ -813,12 +813,25 @@ async fn refresh_next_inner(state: &AppState, test_install: Option<&Install>) ->
 
     let audience = match channel_kind.as_str() {
         "direct_im" => UnfurlAudience::DirectIm,
-        "org_public" => UnfurlAudience::OrgPublic,
-        "closed_private" => {
-            match super::audience::private_linked_actors(state, install, &channel_id).await {
-                Ok(Some(actors)) => UnfurlAudience::ClosedPrivate(actors),
-                Ok(None) => return Ok(true),
-                Err(_) => return Ok(true),
+        "org_public" | "closed_private" => {
+            let token = &install.token;
+            let kind = match super::slack::classify_unfurl_channel(token, &channel_id, "").await {
+                Ok(kind) if channel_kind_label(kind) == channel_kind => kind,
+                _ => return Ok(true),
+            };
+            if kind == UnfurlChannel::OrgPublic {
+                UnfurlAudience::OrgPublic
+            } else {
+                match super::audience::private_linked_actors_verified_closed(
+                    state,
+                    install,
+                    &channel_id,
+                )
+                .await
+                {
+                    Ok(Some(actors)) => UnfurlAudience::ClosedPrivate(actors),
+                    Ok(None) | Err(_) => return Ok(true),
+                }
             }
         }
         _ => return Ok(true),
@@ -3108,6 +3121,30 @@ mod tests {
                                         "is_ext_shared": true
                                     }
                                 })
+                            } else if body.contains("C_EXT_SHARED") {
+                                json!({
+                                    "ok": true,
+                                    "channel": {
+                                        "id": "C_EXT_SHARED",
+                                        "is_channel": true,
+                                        "is_private": false,
+                                        "is_im": false,
+                                        "is_shared": false,
+                                        "is_ext_shared": true
+                                    }
+                                })
+                            } else if body.contains("G_PENDING_SHARED") {
+                                json!({
+                                    "ok": true,
+                                    "channel": {
+                                        "id": "G_PENDING_SHARED",
+                                        "is_private": true,
+                                        "is_im": false,
+                                        "is_shared": false,
+                                        "is_ext_shared": false,
+                                        "is_pending_ext_shared": true
+                                    }
+                                })
                             } else if body.contains("D_OTHER_USER") {
                                 json!({
                                     "ok": true,
@@ -3831,6 +3868,70 @@ mod tests {
                     }),
                     "updated unfurl card should reflect new Done phase"
                 );
+
+                // 11. A channel shared after its preview was recorded gets no refresh write, like a
+                //     fresh paste there; unshared public, private and DM previews still refresh.
+                sqlx::query("UPDATE memberships SET active = false WHERE org_id=$1 AND user_id=$2")
+                    .bind(org)
+                    .bind(no_access)
+                    .execute(&pool)
+                    .await?;
+                let tracked = [TrackedLink::from_target(
+                    path_url.clone(),
+                    &UnfurlTarget::Thread(thread_id),
+                )];
+                for (channel, ts, kind) in [
+                    ("C_PUBLIC", "110.1", "org_public"),
+                    ("G_PRIV_OK", "110.2", "closed_private"),
+                    ("G_EXT_SHARED", "110.3", "closed_private"),
+                    ("C_EXT_SHARED", "110.4", "org_public"),
+                    ("G_PENDING_SHARED", "110.5", "closed_private"),
+                ] {
+                    record_unfurl(
+                        &pool, install_id, org, channel, ts, owner, kind, &tracked, "recorded",
+                    )
+                    .await?;
+                }
+                sqlx::query("UPDATE workspace_threads SET title='Updated replay thread' WHERE id=$1")
+                    .bind(thread_id)
+                    .execute(&pool)
+                    .await?;
+                mark_dirty(&pool, "thread", thread_id).await;
+                calls.lock().unwrap().clear();
+                while refresh_next_inner(&state, Some(&install)).await? {}
+                let calls_to = |method: &str, channel: &str| -> Vec<Value> {
+                    calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(m, body)| m == method && body.to_string().contains(channel))
+                        .map(|(_, body)| body.clone())
+                        .collect()
+                };
+                for channel in ["G_EXT_SHARED", "C_EXT_SHARED", "G_PENDING_SHARED"] {
+                    assert_eq!(
+                        calls_to("conversations.info", channel).len(),
+                        1,
+                        "refresh must check current sharing for {channel}"
+                    );
+                    assert!(
+                        calls_to("chat.unfurl", channel).is_empty(),
+                        "refresh must not write to shared or pending-share {channel}"
+                    );
+                }
+                for channel in ["C_PUBLIC", "G_PRIV_OK", "D_OWNER"] {
+                    let writes = calls_to("chat.unfurl", channel);
+                    assert!(!writes.is_empty(), "unshared {channel} must still refresh");
+                    assert!(
+                        writes
+                            .iter()
+                            .all(|body| body.to_string().contains("Updated replay thread")),
+                        "{channel} refresh must carry the edited title"
+                    );
+                }
+                assert_eq!(calls_to("conversations.info", "C_PUBLIC").len(), 1);
+                assert_eq!(calls_to("conversations.info", "G_PRIV_OK").len(), 1);
+                assert!(calls_to("conversations.info", "D_OWNER").is_empty());
 
                 Ok::<_, anyhow::Error>(())
             }
