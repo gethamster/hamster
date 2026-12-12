@@ -574,6 +574,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(json!({"threadId":uuid()}), &["threadId"]),
         ),
         (
+            "threads.lesson_uses",
+            object(
+                json!({"threadId":uuid(),"body":{"type":"string","minLength":1,"maxLength":65536}}),
+                &["threadId", "body"],
+            ),
+        ),
+        (
             "threads.conversation",
             object(
                 json!({"threadId":uuid(),"limit":{"type":"integer","minimum":1,"maximum":crate::thread_conversation::PAGE},"before":{"type":"string","format":"date-time","maxLength":64}}),

@@ -227,7 +227,10 @@ is older than local joins: check live claim notes as
    instance, and the hooks inject matching lessons on failing commands and newly edited code
    areas. Only where the hooks cannot fetch it (no Git sign-in on this machine, or a repository
    outside the instance's Our Git) call `read knowledge/lesson-index` once at start, so they
-   cache what it returns. Name every lesson you applied on the change's "Lessons applied"
+   cache what it returns. Before raising a change, if hooks injected lessons during the
+   session (`.hamster-oss/lessons-injected.json` exists), record them once with
+   `create threads/<threadId>/lesson-uses` passing that file's JSON as the body, and name every
+   lesson you applied on the change's "Lessons applied"
    line ([thread writing](references/thread-writing.md#the-change-its-title-and-description)).
    `basis` and `revision` say how it was chosen and at which revision. Read it again when
    you resume a session.

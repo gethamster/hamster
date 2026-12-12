@@ -117,6 +117,7 @@ def _load_state(root):
         "events": list(raw.get("events") or []),
         "pendingCommands": dict(raw.get("pendingCommands") or {}),
         "recoveries": int(raw.get("recoveries") or 0),
+        "recoveredEvents": list(raw.get("recoveredEvents") or []),
     }
 
 
@@ -126,25 +127,47 @@ def _antigravity_reply(payload):
     return payload.get("result") if reply is None else reply
 
 
-def _extract_mcp_json(reply):
+def _extract_tool_call(payload):
+    """Returns `(name, given_args, reply)` across Claude, Codex, Antigravity, and Capy."""
+    call = payload.get("toolCall")
+    if isinstance(call, dict):  # Antigravity
+        name = str(call.get("name") or "")
+        given = call.get("args") if isinstance(call.get("args"), dict) else {}
+        if name == "call_mcp_tool":
+            name = str(given.get("ToolName") or "")
+            given = given.get("Arguments") if isinstance(given.get("Arguments"), dict) else {}
+        reply = _antigravity_reply(payload)
+        if reply is None and payload.get("error"):
+            reply = payload["error"]
+        return name, given, reply
+    if "tool" in payload and "tool_name" not in payload:  # Capy
+        name = str(payload.get("tool") or "")
+        given = payload.get("input") if isinstance(payload.get("input"), dict) else {}
+        reply = payload.get("summary")
+        return name, given, reply
+    name = str(payload.get("tool_name") or "")
+    given = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    reply = payload.get("tool_response")
+    return name, given, reply
+
+
+def _unwrap_json(reply):
     """Unwraps an MCP tool_response (plain JSON, string, or content-block list) to a dict."""
     if isinstance(reply, dict):
-        if "lessons" in reply and isinstance(reply["lessons"], list):
-            return reply
         for key in ("content", "result", "output"):
-            if key in reply:
-                found = _extract_mcp_json(reply[key])
+            if key in reply and not ("lessons" in reply or "guidance" in reply or "revision" in reply):
+                found = _unwrap_json(reply[key])
                 if found is not None:
                     return found
-        return None
+        return reply
     if isinstance(reply, list):
         for item in reply:
             if isinstance(item, dict) and isinstance(item.get("text"), str):
-                found = _extract_mcp_json(item["text"])
+                found = _unwrap_json(item["text"])
                 if found is not None:
                     return found
             else:
-                found = _extract_mcp_json(item)
+                found = _unwrap_json(item)
                 if found is not None:
                     return found
         return None
@@ -156,24 +179,21 @@ def _extract_mcp_json(reply):
             parsed = json.loads(text)
         except ValueError:
             return None
-        return _extract_mcp_json(parsed)
+        return _unwrap_json(parsed)
+    return None
+
+
+def _extract_mcp_json(reply):
+    """Unwraps an MCP `lesson-index` tool_response to a dict holding `lessons`."""
+    data = _unwrap_json(reply)
+    if isinstance(data, dict) and isinstance(data.get("lessons"), list):
+        return data
     return None
 
 
 def cache_index_from_tool(root, payload):
     """If `payload` is a `read knowledge/lesson-index` MCP response, caches it locally."""
-    call = payload.get("toolCall")
-    if isinstance(call, dict):  # Antigravity
-        name = str(call.get("name") or "")
-        given = call.get("args") if isinstance(call.get("args"), dict) else {}
-        if name == "call_mcp_tool":
-            name = str(given.get("ToolName") or "")
-            given = given.get("Arguments") if isinstance(given.get("Arguments"), dict) else {}
-        reply = _antigravity_reply(payload)
-    else:
-        name = str(payload.get("tool_name") or "")
-        given = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-        reply = payload.get("tool_response")
+    name, given, reply = _extract_tool_call(payload)
     path = given.get("path")
     if not isinstance(path, str) or not re.search(r"(?:^|__|[./:])read$", name):
         return False
@@ -188,6 +208,33 @@ def cache_index_from_tool(root, payload):
     log_event(root, {"event": "index", "via": "mcp-read", "outcome": "cached",
                      "revision": data.get("revision"), "count": len(data["lessons"])})
     return True
+
+
+def stale_index_nudge(root, payload):
+    """When `read threads/<id>/guidance` reports a newer `lessonIndexRevision` than the local
+    cache (or the cache is absent), returns a short one-line refresh nudge."""
+    name, given, reply = _extract_tool_call(payload)
+    path = given.get("path")
+    if not isinstance(path, str) or not re.search(r"(?:^|__|[./:])read$", name):
+        return None
+    route = path.lstrip("/").split("?", 1)[0]
+    if not re.fullmatch(r"threads/[^/]+/guidance", route):
+        return None
+    data = _unwrap_json(reply)
+    if not isinstance(data, dict):
+        return None
+    guidance = data.get("guidance") if isinstance(data.get("guidance"), dict) else data
+    wanted = guidance.get("lessonIndexRevision") or guidance.get("revision")
+    if not isinstance(wanted, str) or not wanted.strip():
+        return None
+    cached = _load_json(_work_dir(root) / INDEX_FILE)
+    current = cached.get("revision") if isinstance(cached, dict) else None
+    if current == wanted:
+        return None
+    return (
+        "Your local lesson trigger index is missing or behind this revision. "
+        "Call read knowledge/lesson-index once so hooks can match lessons just in time."
+    )
 
 
 def _load_index(root):
@@ -351,6 +398,8 @@ def _select_and_record(state, via, candidates):
             "via": via,
             "signal": signal,
             "chars": len(block),
+            "path": doc_path,
+            "title": title,
         })
         blocks.append(block)
     return "\n\n".join(blocks) if blocks else None
@@ -423,7 +472,7 @@ def _output_failed(payload, response_text):
         resp = payload.get("tool_response")
         if isinstance(resp, dict) and isinstance(resp.get(key), int) and resp[key] != 0:
             return True
-    if payload.get("is_error") is True:
+    if payload.get("is_error") is True or payload.get("isError") is True:
         return True
     if isinstance(payload.get("error"), str) and payload["error"].strip():
         return True
@@ -442,13 +491,7 @@ def _output_failed(payload, response_text):
 def match_command(root, payload):
     """Matches a failing shell command against cached `lesson-index.json` (<= 2 lessons)
     and tracks post-trigger command recoveries when a retried command passes."""
-    call = payload.get("toolCall")
-    if isinstance(call, dict):
-        given = call.get("args") if isinstance(call.get("args"), dict) else {}
-        reply = _antigravity_reply(payload)
-    else:
-        given = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-        reply = payload.get("tool_response")
+    _, given, reply = _extract_tool_call(payload)
     if reply is None and isinstance(payload.get("error"), str):
         # Claude Code's PostToolUseFailure carries the output as `error`.
         reply = payload["error"]
@@ -467,9 +510,19 @@ def match_command(root, payload):
         if not state_path.exists():
             return None
         state = _load_state(root)
-        if key in state["pendingCommands"]:
-            state["pendingCommands"].pop(key, None)
+        # A retry often chains the lesson's fix first (`make widget-cache && make widgets`):
+        # each passing part of a chain counts as that command passing.
+        passed = [key] + [_command_key(part) for part in re.split(r"&&|;|\n", command)]
+        recovered = [k for k in dict.fromkeys(passed) if k in state["pendingCommands"]]
+        for done in recovered:
+            pending = state["pendingCommands"].pop(done, None) or {}
             state["recoveries"] += 1
+            lessons_meta = pending.get("lessons") or [
+                {"lessonId": lid, "path": "", "title": ""}
+                for lid in (pending.get("lessonIds") or [])
+            ]
+            state["recoveredEvents"].extend(lessons_meta)
+        if recovered:
             _save_state(root, state)
         return None
     lessons = _load_index(root)
@@ -511,20 +564,24 @@ def match_command(root, payload):
                     candidates.append((20 + overlap * 5, entry, f"command `{cmd}`"))
                     break
     candidates.sort(key=lambda item: item[0], reverse=True)
-    before = len(state["injectedIds"])
-    logged = len(state["events"])
+    before_events = len(state["events"])
     text = _select_and_record(state, "trigger:error", candidates)
-    if len(state["injectedIds"]) > before:
+    if len(state["events"]) > before_events:
+        added = state["events"][before_events:]
         state["pendingCommands"][key] = {
-            "lessonIds": state["injectedIds"][before:],
+            "lessonIds": [e["lessonId"] for e in added],
+            "lessons": [
+                {"lessonId": e["lessonId"], "path": e.get("path", ""), "title": e.get("title", "")}
+                for e in added
+            ],
             "runsLeft": 2,
         }
     _save_state(root, state)
-    _log_fired(root, state, logged, "error")
+    _log_fired(root, state, before_events, "error")
     return text
 
 
-def match_commit(root):
+def match_commit(root, thread=None):
     """Checks files touched in HEAD for unseen area lessons and reminds about Lessons applied."""
     try:
         done = subprocess.run(
@@ -541,8 +598,14 @@ def match_commit(root):
     state = _load_state(root)
     if state["injectedIds"]:
         shorts = " ".join(lid[:8] for lid in state["injectedIds"][:8])
+        flush = ""
+        if thread:
+            flush = (
+                f" Before raising the change, record the session's triggered lessons with "
+                f"`create threads/{thread}/lesson-uses` using the JSON in `.hamster-oss/lessons-injected.json`."
+            )
         notes.append(
             f"If any injected lesson helped this change, end the change description with "
-            f"`Lessons applied: <short ids>` (injected this session: {shorts})."
+            f"`Lessons applied: <short ids>` (injected this session: {shorts}).{flush}"
         )
     return "\n\n".join(notes) if notes else None
