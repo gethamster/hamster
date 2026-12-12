@@ -96,15 +96,7 @@ async fn exercise(reject_blocks: bool) -> anyhow::Result<()> {
         println!("same-thread ask_question: recorded and delivered for the original Slack member");
 
         // A different member's valid connection must not gain the first member's ask.
-        let other = Uuid::new_v4();
-        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Other member')").bind(other).execute(&pool).await?;
-        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(org).bind(other).execute(&pool).await?;
-        let mut tx = pool.begin().await?;
-        state.authz.grant_invited_member_in_tx(&mut tx,org,other).await?;
-        tx.commit().await?;
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
-            .bind(Uuid::new_v4()).bind(org).bind(project).bind(other).execute(&pool).await?;
-        let other_grant = agent_access::create_internal(&state,other,project,"slack","Other Slack").await?;
+        let (_, other_grant) = super::slack_fixture::other_member(&state, org, project).await?;
         assert!(matches!(super::run(&state,&other_grant,"chief.get",json!({"invocationId":invocation})).await, Err(AppError::NotFound | AppError::Forbidden)));
 
         // A missing conversation is not an ended link. The old branch falsely says it is.

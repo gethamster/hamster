@@ -103,3 +103,34 @@ where
     slack_server.abort();
     result
 }
+
+/// A second org member with a Contributor grant on `project` and their own "Other Slack"
+/// connection.
+pub(super) async fn other_member(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+) -> anyhow::Result<(Uuid, Grant)> {
+    let pool = &state.pool;
+    let other = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Other member')")
+        .bind(other)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org)
+        .bind(other)
+        .execute(pool)
+        .await?;
+    let mut tx = pool.begin().await?;
+    state
+        .authz
+        .grant_invited_member_in_tx(&mut tx, org, other)
+        .await?;
+    tx.commit().await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
+        .bind(Uuid::new_v4()).bind(org).bind(project).bind(other).execute(pool).await?;
+    let grant =
+        agent_access::create_internal(state, other, project, "slack", "Other Slack").await?;
+    Ok((other, grant))
+}

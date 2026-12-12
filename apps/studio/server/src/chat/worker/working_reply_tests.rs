@@ -1,7 +1,7 @@
 //! The public working reply, posted when Slack refuses the assistant status, reaches the thread
 //! before the answer. Real worker steps, Studio authorization, conversation operations and
 //! PostgreSQL, with local Slack/Adam fixtures; Slack records each post in the order it commits.
-use super::slack_fixture::{Member, on_large_stack, with_linked_member};
+use super::slack_fixture::{Member, on_large_stack, other_member, with_linked_member};
 use super::*;
 use axum::{Json, Router, response::IntoResponse};
 use std::{
@@ -161,15 +161,7 @@ async fn exercise(case: Case) -> anyhow::Result<()> {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         });
-        let other = Uuid::new_v4();
-        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Other member')").bind(other).execute(&pool).await?;
-        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(org).bind(other).execute(&pool).await?;
-        let mut tx = pool.begin().await?;
-        state.authz.grant_invited_member_in_tx(&mut tx, org, other).await?;
-        tx.commit().await?;
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
-            .bind(Uuid::new_v4()).bind(org).bind(project).bind(other).execute(&pool).await?;
-        let grant = agent_access::create_internal(&state, other, project, "slack", "Other Slack").await?;
+        let (other, grant) = other_member(&state, org, project).await?;
         sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_OTHER',$3,$4)").bind(Uuid::new_v4()).bind(install).bind(other).bind(grant.id).execute(&pool).await?;
 
         match case {

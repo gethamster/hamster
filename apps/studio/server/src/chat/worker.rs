@@ -3042,7 +3042,7 @@ async fn clear_working_status(install: &Install, conversation: &str, thread: &st
 /// `show_working` status could not be shown. It is posted before the ask is saved, because the
 /// answer lane may answer as soon as it is. Callers return its failure only after the ask is
 /// saved, so a retried event finds that ask and posts no second reply; a retry after the ask
-/// failed to save posts it again.
+/// failed to save posts it again. A caller that loses the race to save the first ask logs it.
 async fn post_working_fallback(
     install: &Install,
     conversation: &str,
@@ -6346,11 +6346,9 @@ pub(in crate::chat) mod tests {
 }
 
 #[cfg(test)]
-#[allow(unsafe_code)]
 mod followup_tests;
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod slack_fixture;
 #[cfg(test)]
-#[allow(unsafe_code)]
 mod working_reply_tests;
