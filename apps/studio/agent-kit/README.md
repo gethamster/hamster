@@ -80,6 +80,21 @@ Prose, tests, lock files, ignore and licence files, pictures and fonts need noth
 `live-check-blocked: external: <service>; <why>` line in the work file, naming the outside
 service the check needs, answers either reminder; a bare `live-check-blocked: <why>` does not.
 
+## Lessons on runtime signals
+
+`scripts/lesson_triggers.py` injects at most two lessons when a shell command fails with a
+lesson's error or command, or when the session first edits a lesson's code area (decision
+7fa5b838). It matches against `.hamster-oss/lesson-index.json`, which the session-start hook
+keeps current itself, for every client: in a checkout whose remote is the instance's Our Git,
+it reads the member's Git connection token from the kit's store (never starting a sign-in) and
+asks `GET <origin>/agent-kit/lesson-index?repository=<owner/name>&revision=<cached>` with a
+2-second timeout, at most once every 10 minutes. An unchanged revision answers without the
+lessons. Without a Git sign-in, or for a repository on another host, the agent's own
+`read knowledge/lesson-index` still fills the cache. No Studio call runs on the tool hot path.
+Each refresh and each fired trigger adds a line to `.hamster-oss/lessons.log` (time, kind,
+lesson ids, the matched signal; never a token or command output), so `tail` shows whether
+triggers fire.
+
 ## Progress on the thread
 
 People follow work on its thread, so the hooks keep a session's thread current while it
