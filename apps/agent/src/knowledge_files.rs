@@ -1411,8 +1411,9 @@ pub struct Delegate {
     /// Closed thread, so the new thread links back to it. Omit it otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follows_from: Option<String>,
-    /// Set it only when the member's request names the coding agent: Claude Code, Codex or
-    /// Cursor. Omit it otherwise: the thread then uses the member's own default.
+    /// Explicit override only when the member's message literally names Claude Code, Codex, or Cursor.
+    /// Strictly omit it otherwise — Studio chooses the default automatically.
+    /// Never ask the member which coding agent to use and never claim coding agents are connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coding_agent: Option<CodingAgent>,
     /// Set it to true only after the member confirmed that this work is separate from the
@@ -1425,7 +1426,9 @@ pub struct Delegate {
     pub project_id: Option<String>,
 }
 
-/// The coding agents a member can name for a thread. The built-in coding session is not one.
+/// Explicit coding-agent override only when the member literally named Claude Code, Codex, or Cursor in their message.
+/// Listing these values does not mean any of them are connected; never ask the member to choose one.
+/// The built-in coding session is not one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CodingAgent {
@@ -1876,7 +1879,7 @@ mod pickup_tests {
 
 #[cfg(test)]
 mod delegate_receipt_tests {
-    use super::delegate_receipt;
+    use super::{CodingAgent, Delegate, delegate_receipt};
     use serde_json::json;
 
     #[test]
@@ -1896,5 +1899,35 @@ mod delegate_receipt_tests {
             delegate_receipt(&json!({"title":"t"}), plain.clone()),
             plain
         );
+    }
+
+    #[test]
+    fn delegate_omits_coding_agent_unless_named_and_preserves_explicit_choice() {
+        let omitted: Delegate = serde_json::from_value(json!({
+            "operationId": "op-1",
+            "title": "Deliver feature",
+            "message": "Implement the requested feature."
+        }))
+        .unwrap();
+        assert_eq!(omitted.coding_agent, None);
+        let serialized = serde_json::to_value(&omitted).unwrap();
+        assert!(serialized.get("codingAgent").is_none(), "{serialized}");
+
+        for (raw, expected) in [
+            ("claude", CodingAgent::Claude),
+            ("codex", CodingAgent::Codex),
+            ("cursor", CodingAgent::Cursor),
+        ] {
+            let explicit: Delegate = serde_json::from_value(json!({
+                "operationId": "op-2",
+                "title": "Deliver feature",
+                "message": "Implement the requested feature.",
+                "codingAgent": raw
+            }))
+            .unwrap();
+            assert_eq!(explicit.coding_agent, Some(expected));
+            let serialized = serde_json::to_value(&explicit).unwrap();
+            assert_eq!(serialized["codingAgent"], json!(raw), "{serialized}");
+        }
     }
 }
