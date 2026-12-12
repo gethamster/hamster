@@ -291,6 +291,18 @@ fn a_merged_card_names_the_merge_commit_and_a_question_its_question() {
     .unwrap();
     assert!(merged.contains("bbbbbbb") && !merged.contains("4e19a60"));
     assert!(!merged.contains("\"primary\""));
+    let live_question = serde_json::to_string(&card(
+        Provider::Slack,
+        "question",
+        &event("question"),
+        &state,
+        None,
+        false,
+        true,
+    ))
+    .unwrap();
+    assert!(live_question.contains("🔵 *Question* — Waiting for your answer."));
+    assert!(!live_question.contains("Keep the old export?"));
     let asked = serde_json::to_string(&card(
         Provider::Slack,
         "question",
@@ -301,7 +313,90 @@ fn a_merged_card_names_the_merge_commit_and_a_question_its_question() {
         false,
     ))
     .unwrap();
-    assert!(asked.contains("Keep the old export?"));
+    assert!(asked.contains("> Keep the old export?"));
+    assert!(asked.contains("Reply in this thread to answer."));
+}
+
+#[test]
+fn question_splits_compact_live_card_from_lightweight_thread_prompt() {
+    let mut state = CardState::default();
+    let data = event("question");
+    state.record("started", "started::", &data, 1_700_000_000);
+    state.record("question", "question::q1", &data, 1_700_000_120);
+
+    let live = card(
+        Provider::Slack,
+        "question",
+        &data,
+        &state,
+        Some("U1"),
+        false,
+        true,
+    );
+    assert_eq!(live.children.len(), 3, "compact 3-block live card");
+    let live_json = serde_json::to_string(&live).unwrap();
+    assert!(
+        live_json.contains("*Stream CSV rows*\\n🔵 *Question* — Waiting for your answer."),
+        "{live_json}"
+    );
+    assert!(
+        !live_json.contains("Keep the old export?"),
+        "live card must not repeat the quoted question body: {live_json}"
+    );
+    assert!(
+        live_json.contains("notice_open")
+            && live_json.contains(concat!("Open in ", studio_core::product_name!())),
+        "{live_json}"
+    );
+    assert!(
+        live_json.contains("Started by <@U1>") && live_json.contains("Question <!date^1700000120^"),
+        "{live_json}"
+    );
+
+    let short = card(
+        Provider::Slack,
+        "question",
+        &data,
+        &state,
+        Some("U1"),
+        false,
+        false,
+    );
+    assert_eq!(short.children.len(), 2, "quoted question + reply hint only");
+    assert!(
+        !short
+            .children
+            .iter()
+            .any(|c| matches!(c, CardChild::Actions { .. })),
+        "lightweight question prompt must not duplicate action buttons"
+    );
+    let short_json = serde_json::to_string(&short).unwrap();
+    assert!(short_json.contains("> Keep the old export?"), "{short_json}");
+    assert!(
+        short_json.contains("Reply in this thread to answer."),
+        "{short_json}"
+    );
+    assert!(!short_json.contains("Stream CSV rows"), "{short_json}");
+    assert!(!short_json.contains("🔵 *Question*"), "{short_json}");
+    assert!(
+        !short_json.contains(concat!("Open in ", studio_core::product_name!())),
+        "{short_json}"
+    );
+
+    // Without a question body, the lightweight prompt still renders cleanly.
+    let no_question = card(
+        Provider::Slack,
+        "question",
+        &json!({"change": "question", "title": "Add export to CSV"}),
+        &state,
+        None,
+        true,
+        false,
+    );
+    assert_eq!(no_question.children.len(), 1);
+    let no_question_json = serde_json::to_string(&no_question).unwrap();
+    assert!(no_question_json.contains("Reply in this thread to answer."));
+    assert!(!no_question_json.contains("Add export to CSV"));
 }
 
 #[test]
@@ -884,6 +979,117 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
         assert!(update_json.contains("abc1234 · oss-signals"));
         assert!(update_json.contains("Working <!date^1700000000^"));
         assert!(update_json.contains("In review <!date^1700000420^"));
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_question_posts_lightweight_prompt_and_transitions_cleanly_to_done()
+-> anyhow::Result<()> {
+    let (url, calls, _mode) = stub_slack().await;
+    // SAFETY: this ignored test runs alone in its process, before any other thread reads the environment.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+    studio_db::test_util::isolated("chat_notice_question_live", |pool| async move {
+        let (install, origin) = origin_row(&pool).await?;
+        let mut data = json!({
+            "change": "started",
+            "title": "Add CSV export",
+            "progress": "Inspecting export pipeline",
+            "studioUrl": "https://foundry.tryhamster.dev/#thread=1",
+            "questions": [{"id": "q1", "question": "Keep the legacy JSON export alongside CSV?"}]
+        });
+
+        let run = |change: &'static str, data: Value, now: i64| {
+            let (pool, install, origin) = (pool.clone(), &install, &origin);
+            async move {
+                let key = crate::chat::worker::bridge_key(change, &data);
+                handle(
+                    &pool,
+                    install,
+                    origin,
+                    route(change).unwrap(),
+                    change,
+                    &key,
+                    &data,
+                    now,
+                )
+                .await
+            }
+        };
+
+        assert!(run("started", data.clone(), 1_700_000_000).await?);
+        data["change"] = json!("question");
+        assert!(run("question", data.clone(), 1_700_000_120).await?);
+        data["change"] = json!("answered");
+        assert!(run("answered", data.clone(), 1_700_000_180).await?);
+        data["change"] = json!("completed");
+        assert!(run("completed", data.clone(), 1_700_000_300).await?);
+
+        let captured: Vec<Value> = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(method, body)| {
+                let mut params = serde_json::Map::new();
+                for (k, v) in url::form_urlencoded::parse(body.as_bytes()) {
+                    if k == "blocks" {
+                        params.insert(
+                            k.into_owned(),
+                            serde_json::from_str::<Value>(&v).unwrap_or(json!(v)),
+                        );
+                    } else {
+                        params.insert(k.into_owned(), json!(v));
+                    }
+                }
+                json!({"method": method, "payload": params})
+            })
+            .collect();
+
+        if let Ok(path) = std::env::var("CAPTURE_SLACK_PAYLOADS_PATH") {
+            std::fs::write(&path, serde_json::to_string_pretty(&captured)?)?;
+        }
+
+        // Calls:
+        // 0: started -> chat.postMessage (live card)
+        // 1: question -> chat.postMessage (lightweight prompt)
+        // 2: question -> chat.update (live card -> Question)
+        // 3: answered -> chat.update (live card -> Working)
+        // 4: completed -> chat.postMessage (short Done notice)
+        // 5: completed -> chat.update (live card -> Done)
+        let methods: Vec<&str> = captured
+            .iter()
+            .map(|c| c["method"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "chat.postMessage",
+                "chat.postMessage",
+                "chat.update",
+                "chat.update",
+                "chat.postMessage",
+                "chat.update",
+            ]
+        );
+
+        let prompt_blocks = serde_json::to_string(&captured[1]["payload"]["blocks"])?;
+        assert!(prompt_blocks.contains("> Keep the legacy JSON export alongside CSV?"));
+        assert!(prompt_blocks.contains("Reply in this thread to answer."));
+        assert!(!prompt_blocks.contains("Add CSV export"));
+        assert!(!prompt_blocks.contains("🔵 *Question*"));
+        assert!(!prompt_blocks.contains("Open in Hamster"));
+
+        let live_question_blocks = serde_json::to_string(&captured[2]["payload"]["blocks"])?;
+        assert!(live_question_blocks.contains("*Add CSV export*\\n🔵 *Question* — Waiting for your answer."));
+        assert!(live_question_blocks.contains("Open in Hamster"));
+        assert!(!live_question_blocks.contains("Keep the legacy JSON export alongside CSV?"));
+
+        let live_done_blocks = serde_json::to_string(&captured[5]["payload"]["blocks"])?;
+        assert!(live_done_blocks.contains("*Add CSV export*\\n🟢 *Done* — The work is finished."));
+        assert!(!live_done_blocks.contains("🔵 *Question*"));
 
         Ok(())
     })
