@@ -65,9 +65,11 @@ FAILURE_MARKERS = (
 # A failing command piped into another (`cargo test | tail -20`) exits with the last command's
 # status, so the client reports a pass. Only these lines, which a failing tool prints and a
 # passing run does not, mark such a pipeline as failed; "0 failed" or "not found" do not.
+# `cargo test | head` can stop before its summary, so a `test <name> ... FAILED` line counts.
 PIPED_FAILURE_LINE = re.compile(
     r"^\s*(?:error(?:\[[a-z0-9]+\])?:|fatal:|npm err!|traceback \(most recent call last\))"
-    r"|panicked at|^test result: failed|^(?-i:FAILED)\b|\bexit (?:code|status):? [1-9]",
+    r"|panicked at|^test result: failed|^(?-i:FAILED)\b|(?-i: \.\.\. FAILED)\s*$"
+    r"|\bexit (?:code|status):? [1-9]",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -498,9 +500,12 @@ def _output_failed(payload, response_text):
 
 
 def _pipeline_head(command):
-    """The part of `command` before its first pipe (`|` or `|&`, not `||`, not quoted), or
-    None when it has no pipe."""
+    """The command that feeds the first pipe (`|` or `|&`, not `||`, not quoted): the part
+    after the last `&&`, `||`, `;` or newline before it, so `cd x && cargo test | tail` gives
+    `cargo test` and `cargo test && cat old.log | tail` gives `cat old.log`. None without a
+    pipe."""
     quote = ""
+    start = 0
     i = 0
     while i < len(command):
         ch = command[i]
@@ -513,11 +518,14 @@ def _pipeline_head(command):
             i += 1
         elif ch in "'\"":
             quote = ch
+        elif command[i:i + 2] in ("&&", "||"):
+            start = i + 2
+            i += 2
+            continue
+        elif ch in ";\n":
+            start = i + 1
         elif ch == "|":
-            if command[i + 1:i + 2] == "|":
-                i += 2
-                continue
-            return command[:i].strip() or None
+            return command[start:i].strip() or None
         i += 1
     return None
 
