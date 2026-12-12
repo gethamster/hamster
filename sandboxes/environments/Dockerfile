@@ -285,6 +285,14 @@ COPY --from=source /src/preparation.py /usr/local/lib/system/dependency-preparat
 
 # /sandbox belongs to the sandbox user (uid 1000); the owner delivers the agent there.
 FROM os AS team-workspace-base
+# Headless Chromium runtime libraries and fonts for Chief's local prototype poster snapshots.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 \
+      libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 \
+      libcairo2 libdbus-1-3 fontconfig fonts-liberation \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=toolchains /usr/local/toolchains/chrome-headless-shell/ /usr/local/toolchains/chrome-headless-shell/
 COPY --from=shared / /
 RUN install -d -o 1000 -g 1000 /sandbox
 WORKDIR /sandbox

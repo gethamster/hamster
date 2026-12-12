@@ -58,6 +58,7 @@ pub mod native_coding;
 pub mod parallelism;
 pub mod preview;
 pub mod preview_runtime;
+pub mod prototype_poster;
 pub mod sandbox_env;
 pub mod sandbox_media;
 pub mod sandbox_owner;

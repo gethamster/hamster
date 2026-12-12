@@ -1,7 +1,7 @@
 //! Chief's native `media.create` capability: create one self-contained interactive HTML
 //! prototype attached to the current Chief conversation (and optionally to a thread).
 use super::{
-    Access, Item, MediaType, NewMedia, Source, State, Target, TargetRef, allows, attach,
+    Access, Item, Kind, MediaType, NewMedia, Source, State, Target, TargetRef, allows, attach,
     attachments, create_with_id, finish, item, kind,
 };
 use crate::{
@@ -9,12 +9,15 @@ use crate::{
     error::{AppError, AppResult},
     intelligence::ExecutionContext,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// Maximum size of an HTML prototype created by Chief (512 KiB).
 pub(crate) const CHIEF_HTML_MAX_BYTES: usize = 512 << 10;
+/// Maximum size of an optional visual poster image sent with a Chief prototype (512 KiB).
+pub(crate) const CHIEF_POSTER_MAX_BYTES: usize = 512 << 10;
 /// Maximum live prototypes attached to one Chief conversation.
 pub(crate) const CONVERSATION_ITEMS: i64 = 20;
 
@@ -32,6 +35,8 @@ struct CreatePrototypeInput {
     thread_id: Option<Uuid>,
     #[serde(default)]
     operation_id: Option<String>,
+    #[serde(default)]
+    poster_base64: Option<String>,
 }
 
 fn deterministic_media_id(
@@ -47,12 +52,142 @@ fn deterministic_media_id(
     Uuid::new_v5(&CHIEF_MEDIA_NAMESPACE, key.as_bytes())
 }
 
+fn deterministic_poster_id(media_id: Uuid) -> Uuid {
+    Uuid::new_v5(&CHIEF_MEDIA_NAMESPACE, format!("poster:{media_id}").as_bytes())
+}
+
+/// Validates and stores an optional base64-encoded PNG/JPEG poster as an unattached
+/// `Kind::Image` item tied deterministically to `media_id`. Any decode, size, sniff, or
+/// storage error logs a warning and returns `None` so prototype creation falls back to
+/// Studio's server-side text preview instead of failing.
+async fn ensure_poster(
+    state: &AppState,
+    org_id: Uuid,
+    project_id: Uuid,
+    actor_id: Uuid,
+    media_id: Uuid,
+    caption: &str,
+    poster_base64: Option<&str>,
+) -> Option<Uuid> {
+    let raw = poster_base64.map(str::trim).filter(|s| !s.is_empty())?;
+    let max_b64_len = (CHIEF_POSTER_MAX_BYTES * 4) / 3 + 64;
+    if raw.len() > max_b64_len {
+        tracing::warn!(
+            media_id = %media_id,
+            b64_len = raw.len(),
+            "chief prototype posterBase64 exceeded maximum size; falling back to text preview"
+        );
+        return None;
+    }
+    let poster_bytes = match STANDARD.decode(raw) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::warn!(
+                media_id = %media_id,
+                %error,
+                "chief prototype posterBase64 failed base64 decode; falling back to text preview"
+            );
+            return None;
+        }
+    };
+    if poster_bytes.is_empty() || poster_bytes.len() > CHIEF_POSTER_MAX_BYTES {
+        tracing::warn!(
+            media_id = %media_id,
+            bytes = poster_bytes.len(),
+            max_bytes = CHIEF_POSTER_MAX_BYTES,
+            "chief prototype poster exceeded size bounds; falling back to text preview"
+        );
+        return None;
+    }
+    let poster_media_type = match kind::sniff(&poster_bytes) {
+        Ok(mt @ (MediaType::Png | MediaType::Jpeg)) => mt,
+        Ok(other) => {
+            tracing::warn!(
+                media_id = %media_id,
+                media_type = other.as_str(),
+                "chief prototype poster must be PNG or JPEG; falling back to text preview"
+            );
+            return None;
+        }
+        Err(error) => {
+            tracing::warn!(
+                media_id = %media_id,
+                error = ?error,
+                "chief prototype poster failed media sniff; falling back to text preview"
+            );
+            return None;
+        }
+    };
+
+    let poster_id = deterministic_poster_id(media_id);
+    let poster_sha256 = crate::knowledge_files::digest(&poster_bytes);
+
+    let created = create_with_id(
+        state,
+        poster_id,
+        NewMedia {
+            org: org_id,
+            project: project_id,
+            uploader: actor_id,
+            media_type: poster_media_type.as_str().to_owned(),
+            size: poster_bytes.len() as u64,
+            sha256: poster_sha256.clone(),
+            caption: caption.to_owned(),
+            poster: None,
+            targets: vec![],
+        },
+    )
+    .await;
+
+    let result = match created {
+        Ok(_) => finish(state, poster_id, actor_id, poster_bytes)
+            .await
+            .map(|_| poster_id),
+        Err(AppError::Conflict(_)) => match item(state, poster_id).await {
+            Ok(existing)
+                if existing.org == org_id
+                    && existing.project == project_id
+                    && existing.uploader == actor_id
+                    && existing.kind == Kind::Image =>
+            {
+                match existing.state {
+                    State::Ready => Ok(poster_id),
+                    State::Uploading if existing.sha256 == poster_sha256 => {
+                        finish(state, poster_id, actor_id, poster_bytes)
+                            .await
+                            .map(|_| poster_id)
+                    }
+                    _ => Err(AppError::Conflict(
+                        "existing poster item is not reusable".into(),
+                    )),
+                }
+            }
+            Ok(_) => Err(AppError::Conflict(
+                "existing poster item belongs to another scope".into(),
+            )),
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    };
+
+    match result {
+        Ok(id) => Some(id),
+        Err(error) => {
+            tracing::warn!(
+                media_id = %media_id,
+                poster_id = %poster_id,
+                error = ?error,
+                "chief prototype poster upload failed; falling back to text preview"
+            );
+            None
+        }
+    }
+}
+
 fn prototype_response(state: &AppState, item: &Item, targets: Vec<String>) -> Value {
     let origin = state.config.origin().trim_end_matches('/');
     let url = format!("{origin}/api/v1/media/{}", item.id);
-    let preview_url = item
-        .preview_object
-        .is_some()
+    let preview_url = (item.preview_object.is_some() || item.poster.is_some())
         .then(|| format!("{origin}/api/v1/media/{}/preview", item.id));
     json!({
         "mediaId": item.id,
@@ -148,6 +283,17 @@ pub(crate) async fn execute_native(
     let media_id =
         deterministic_media_id(conversation_id, operation_id.as_deref(), &sha256, &caption);
 
+    let poster_id = ensure_poster(
+        state,
+        org_id,
+        project_id,
+        actor_id,
+        media_id,
+        &caption,
+        input.poster_base64.as_deref(),
+    )
+    .await;
+
     let mut targets = vec![Target::new(conv_target, Source::Chief)];
     if let Some(thread_id) = input.thread_id {
         targets.push(Target::new(TargetRef::Thread(thread_id), Source::Chief));
@@ -164,7 +310,7 @@ pub(crate) async fn execute_native(
             size: bytes.len() as u64,
             sha256: sha256.clone(),
             caption,
-            poster: None,
+            poster: poster_id,
             targets,
         },
     )
