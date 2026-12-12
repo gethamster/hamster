@@ -23,6 +23,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } 
 import { MessageCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { WorkspaceNavigation, type PrefetchableSection } from "./components/WorkspaceNavigation";
+import { CreateProjectDialog } from "./components/CreateProjectDialog";
 import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
 import { PageHeader } from "./components/PageHeader";
@@ -297,18 +298,32 @@ function WorkspaceApp() {
       setBrowserOnlyBusy(false);
     }
   }
-  const [createdProjectId, setCreatedProjectId] = useState("");
+  const canCreateProject = session.organizations.some(org => org.id === orgId && org.canManageOrganization);
+  const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [createdProject, setCreatedProject] = useState<{ id: string; openChief: boolean } | null>(null);
+  function switchProject(id: string) {
+    setProjectId(id);
+    if (section === "Threads") backToThreads();
+    if (section === "System") { setChiefConversationId(null); navigate(hashUrl(systemHash())); }
+    if (section === "Signals") navigate(hashUrl(signalsHash(signalsRoute(effectiveHash()).view, "", { project: id })));
+    if (section === "Knowledge") navigate(hashUrl(`knowledge&project=${encodeURIComponent(id)}`));
+    if (section === "Releases") navigateReleases(id, { change: null, file: null });
+  }
   useEffect(() => {
     normalizeLegacyHashInPlace();
   }, []);
   useEffect(() => {
-    if (!createdProjectId || !availableProjects.some(project => project.id === createdProjectId)) return;
-    setProjectId(createdProjectId);
-    setCreatedProjectId("");
-    setSection("System");
-    setChiefConversationId(null);
-    navigate(hashUrl(systemHash()));
-  }, [createdProjectId, availableProjects, setProjectId]);
+    if (!createdProject || !availableProjects.some(project => project.id === createdProject.id)) return;
+    if (createdProject.openChief) {
+      setProjectId(createdProject.id);
+      setSection("System");
+      setChiefConversationId(null);
+      navigate(hashUrl(systemHash()));
+    } else {
+      switchProject(createdProject.id);
+    }
+    setCreatedProject(null);
+  }, [createdProject, availableProjects, setProjectId]);
   const [archiveReleaseProject, setArchiveReleaseProject] = useState(() =>
     releasesRoute(effectiveHash())?.projectId || "");
   const releaseProject = session.projects.some(project => project.id === archiveReleaseProject && project.orgId === orgId && project.archived)
@@ -804,7 +819,8 @@ function WorkspaceApp() {
         orgId={orgId}
         projects={availableProjects}
         projectId={projectId}
-        onProjectChange={id => { setProjectId(id); if (section === "Threads") backToThreads(); if (section === "System") { setChiefConversationId(null); navigate(hashUrl(systemHash())); } if (section === "Signals") navigate(hashUrl(signalsHash(signalsRoute(effectiveHash()).view, "", { project: id }))); if (section === "Knowledge") navigate(hashUrl(`knowledge&project=${encodeURIComponent(id)}`)); if (section === "Releases") navigateReleases(id, { change: null, file: null }); }}
+        onProjectChange={switchProject}
+        onCreateProject={canCreateProject ? () => setCreateProjectOpen(true) : undefined}
         onOrganizationChange={id => {
           if (!session.organizations.some(org => org.id === id) || id === orgId) return;
           organizationGeneration.current += 1;
@@ -856,11 +872,22 @@ function WorkspaceApp() {
           busy: browserOnlyBusy,
         } : undefined}
       />
+      {canCreateProject && (
+        <CreateProjectDialog
+          open={createProjectOpen}
+          onOpenChange={setCreateProjectOpen}
+          orgId={orgId}
+          onCreated={id => setCreatedProject({ id, openChief: false })}
+        />
+      )}
       {connectModalMounted && connectData?.connectGuideUrl && (
         <Suspense fallback={null}>
         <PostInviteConnectModal
           open={connectModalOpen}
-          onOpenChange={setConnectModalOpen}
+          onOpenChange={open => {
+            setConnectModalOpen(open);
+            if (!open) void firstRun.refetch();
+          }}
           orgId={orgId}
           orgName={currentOrgName}
           connectGuideUrl={connectData.connectGuideUrl}
@@ -874,7 +901,7 @@ function WorkspaceApp() {
         screenKey={`${section}:${selected || "list"}:${recordTarget?.id || ""}`}
       >
         {firstModel.needed === undefined && !session.projects.length ? <PageContent fill><LoadingPulse label="Loading setup…" /></PageContent>
-        : firstModel.needed ? <Suspense fallback={SurfaceFallback}><FirstModel userId={session.user.id} onDone={firstModel.finish} /></Suspense> : !availableProjects.length ? <Suspense fallback={SurfaceFallback}><FirstProject key={orgId} orgId={orgId} onCreated={setCreatedProjectId} /></Suspense> : <>
+        : firstModel.needed ? <Suspense fallback={SurfaceFallback}><FirstModel userId={session.user.id} onDone={firstModel.finish} /></Suspense> : !availableProjects.length ? <Suspense fallback={SurfaceFallback}><FirstProject key={orgId} orgId={orgId} onCreated={id => setCreatedProject({ id, openChief: true })} /></Suspense> : <>
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><Suspense fallback={SurfaceFallback}><SignalsPage orgId={orgId} active={section === "Signals"} /></Suspense></RetainedPage>
         <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><Suspense fallback={SurfaceFallback}><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></Suspense></RetainedPage>
 

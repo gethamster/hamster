@@ -117,9 +117,7 @@ export function UsagePage({ orgId }: { orgId: string }) {
   const userId = session.user.id;
   const [month, setMonth] = useState(thisMonth);
   const [group, setGroup] = useState<Group>('threads');
-  const prevMonth = previousMonth(month);
   const monthKey = useMemo(() => settingsQueryKey(orgId, '', userId, 'usage', month), [orgId, userId, month]);
-  const prevMonthKey = useMemo(() => settingsQueryKey(orgId, '', userId, 'usage', prevMonth), [orgId, userId, prevMonth]);
 
   const monthQuery = useQuery<Usage>({
     queryKey: monthKey,
@@ -132,13 +130,17 @@ export function UsagePage({ orgId }: { orgId: string }) {
         : undefined,
   });
 
-  // The month before, for comparison; the page works without it.
-  const prevMonthQuery = useQuery<Usage>({
-    queryKey: prevMonthKey,
-    queryFn: ({ signal }) => request<Usage>(usageUrl(orgId, prevMonth), { signal }),
+  // The month before the one on screen, for comparison; the page works without it. A picked month's
+  // own comparison is read while it loads, so it is ready when the month arrives.
+  const shown = monthQuery.data?.billed ? monthQuery.data.month : month;
+  const comparison = (of: string) => ({
+    queryKey: settingsQueryKey(orgId, '', userId, 'usage', previousMonth(of)),
+    queryFn: ({ signal }: { signal: AbortSignal }) => request<Usage>(usageUrl(orgId, previousMonth(of)), { signal }),
     staleTime: 60_000,
     retry: false,
   });
+  const prevMonthQuery = useQuery<Usage>(comparison(shown));
+  useQuery<Usage>(comparison(month));
 
   const refused = !!monthQuery.error && isAccessRefusal(monthQuery.error);
   const error = !monthQuery.isFetching && monthQuery.error ? userMessage(monthQuery.error) : '';

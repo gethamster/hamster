@@ -26,9 +26,91 @@ use uuid::Uuid;
 pub(crate) const MAX_THREADS: usize = 3;
 /// The newest items shown per thread; the rest are counted, with the thread's link.
 const ITEMS_PER_THREAD: i64 = 4;
+/// Maximum inline image blocks attached to a single chat reply across all shown threads,
+/// keeping replies compact even when multiple threads carry screenshots.
+pub(crate) const MAX_INLINE_IMAGES: usize = 4;
 /// Image types a chat provider shows inline from a link (Slack: PNG, JPEG, GIF). A preview
 /// is always JPEG; an original of another type stays a link.
 const INLINE_TYPES: [&str; 3] = ["image/png", "image/jpeg", "image/gif"];
+
+/// Unambiguous media/visual terms that indicate a user asked to see thread media in chat.
+const MEDIA_REQUEST_TERMS: [&str; 22] = [
+    "media",
+    "screenshot",
+    "screenshots",
+    "image",
+    "images",
+    "photo",
+    "photos",
+    "picture",
+    "pictures",
+    "video",
+    "videos",
+    "recording",
+    "recordings",
+    "visual",
+    "visuals",
+    "attachment",
+    "attachments",
+    "diagram",
+    "diagrams",
+    "chart",
+    "charts",
+    "mockup",
+];
+
+/// Returns `true` when `prompt` explicitly asks for media or visual artifacts (whole-word match,
+/// ASCII case-insensitive).
+pub(crate) fn prompt_requests_media(prompt: &str) -> bool {
+    prompt
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| {
+            !word.is_empty()
+                && (MEDIA_REQUEST_TERMS
+                    .iter()
+                    .any(|term| word.eq_ignore_ascii_case(term))
+                    || word.eq_ignore_ascii_case("mockups"))
+        })
+}
+
+/// Returns `true` when Chief's reply text explicitly links to a Studio media item.
+pub(crate) fn reply_references_media(result: &Value, origin: &str) -> bool {
+    let base = origin.trim_end_matches('/');
+    if base.is_empty() {
+        return false;
+    }
+    let marker = format!("{base}/api/v1/media/");
+    result["result"]["text"]
+        .as_str()
+        .is_some_and(|text| text.contains(&marker))
+}
+
+/// Threads whose media should be attached to a chat reply:
+/// - Always includes threads started in this turn (`startedThreads`).
+/// - Includes threads linked in `result["result"]["text"]` only when the user's prompt
+///   explicitly asked for media/visuals or Chief's reply itself links to Studio media.
+///   Compact summaries and tables that merely cite existing threads stay uncluttered.
+pub(crate) fn threads_for_reply(
+    result: &Value,
+    origin: &str,
+    prompt: Option<&str>,
+) -> Vec<Uuid> {
+    if prompt.is_some_and(prompt_requests_media) || reply_references_media(result, origin) {
+        return threads_named(result, origin);
+    }
+    let mut threads: Vec<Uuid> = Vec::new();
+    for thread in result["startedThreads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|thread| thread["threadId"].as_str()?.parse().ok())
+    {
+        if !threads.contains(&thread) {
+            threads.push(thread);
+        }
+    }
+    threads
+}
 
 /// Who reads the conversation a post goes to, which decides how far its media goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,19 +243,24 @@ pub(crate) async fn section(
                     caption: item.caption.clone(),
                 })
             })
+            .take(MAX_INLINE_IMAGES)
             .collect(),
     }))
 }
 
-/// The link an image loads from inline: its JPEG preview, else the original when the
-/// provider shows that type. A video never shows inline; an HTML page shows only its
-/// picture (the preview), and its link stays in the text.
+/// The link an image loads from inline: the original for animated GIFs (whose JPEG preview is
+/// only a static first frame), otherwise its JPEG preview or the original when the provider
+/// shows that type. A video never shows inline; an HTML page shows only its picture (the
+/// preview), and its link stays in the text.
 fn inline_link(item: &Item, link: &media::MemberLinks) -> Option<String> {
     if item.video {
         return None;
     }
     if item.page {
         return link.preview_url.clone();
+    }
+    if item.media_type == "image/gif" {
+        return Some(link.url.clone());
     }
     link.preview_url.clone().or_else(|| {
         INLINE_TYPES
@@ -357,6 +444,23 @@ mod tests {
         };
         let preview = Some("https://s.example/m/preview");
         assert_eq!(
+            inline_link(&item("image/gif", false), &links(preview)).as_deref(),
+            Some("https://s.example/m/original"),
+            "animated GIF uses original URL instead of static first-frame JPEG preview"
+        );
+        assert_eq!(
+            inline_link(&item("image/gif", false), &links(None)).as_deref(),
+            Some("https://s.example/m/original")
+        );
+        assert_eq!(
+            inline_link(&item("image/png", false), &links(preview)).as_deref(),
+            preview
+        );
+        assert_eq!(
+            inline_link(&item("image/jpeg", false), &links(preview)).as_deref(),
+            preview
+        );
+        assert_eq!(
             inline_link(&item("image/webp", false), &links(preview)).as_deref(),
             preview
         );
@@ -383,6 +487,69 @@ mod tests {
         assert_eq!(
             escape("[x](https://evil)\nok"),
             "\\[x\\]\\(https://evil\\) ok"
+        );
+    }
+
+    #[test]
+    fn threads_for_reply_skips_linked_threads_on_compact_summaries_unless_media_requested() {
+        let (started_id, linked_a, linked_b) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let summary_result = json!({
+            "result": {
+                "text": format!(
+                    "| Project | Item |\n|---|---|\n| Platform | [A](https://s.example/threads/{linked_a}) |\n| System | [B](https://s.example/threads/{linked_b}) |"
+                )
+            }
+        });
+        assert!(
+            super::threads_for_reply(
+                &summary_result,
+                "https://s.example",
+                Some("Can you summarize just the top 2 items from that in a markdown table?"),
+            )
+            .is_empty(),
+            "compact summary prompt must not attach media from incidentally linked threads"
+        );
+        assert!(
+            super::threads_for_reply(&summary_result, "https://s.example", None).is_empty(),
+            "missing prompt falls back to quiet (no unrequested media dump)"
+        );
+        // Non-media engineering words ("evidence", "preview") must not trigger media dumps.
+        assert!(!super::prompt_requests_media(
+            "Give me evidence for why the staging preview failed"
+        ));
+        assert!(super::prompt_requests_media(
+            "Can you show me the screenshots from those threads?"
+        ));
+        assert!(super::prompt_requests_media("Share the mockups and chart"));
+        assert_eq!(
+            super::threads_for_reply(
+                &summary_result,
+                "https://s.example",
+                Some("Show me the screenshots from those threads"),
+            ),
+            vec![linked_a, linked_b]
+        );
+        // Explicitly linking a Studio media item in the reply enables media attachment.
+        let media_linked_result = json!({
+            "result": {
+                "text": format!(
+                    "See https://s.example/threads/{linked_a} and https://s.example/api/v1/media/{}",
+                    Uuid::new_v4()
+                )
+            }
+        });
+        assert_eq!(
+            super::threads_for_reply(&media_linked_result, "https://s.example", Some("status?")),
+            vec![linked_a]
+        );
+        // Threads started in the turn are always included even without a media keyword.
+        let started_result = json!({
+            "result": {"text": format!("Opened https://s.example/threads/{started_id} (related: https://s.example/threads/{linked_a})")},
+            "startedThreads": [{"threadId": started_id.to_string()}],
+        });
+        assert_eq!(
+            super::threads_for_reply(&started_result, "https://s.example", Some("open a thread")),
+            vec![started_id]
         );
     }
 }

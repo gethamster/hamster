@@ -1,18 +1,10 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
-  "description": "Connect local Capy threads to your team's Hamster OSS instance with the hamster-oss skill, session hooks, and per-member MCP server.",
+  "description": "Connect local Capy threads to your team's Hamster OSS instance with the hamster-oss skill and session hooks. Add your instance's MCP server from its connect page.",
   "extensions": {
     "ai.capy": {
       "displayName": "Hamster OSS",
-      "hooks": "./hooks.ts",
-      "recipes": {
-        "{{MCP_SERVER}}": {
-          "auth": {
-            "registration": "discover"
-          },
-          "connection": "member"
-        }
-      }
+      "hooks": "./hooks.ts"
     }
   },
   "name": "hamster-oss",

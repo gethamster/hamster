@@ -1,0 +1,29 @@
+{
+  "structuredContent": {
+    "provider": "github",
+    "connected": true,
+    "ready": true,
+    "repositories": [
+      {
+        "fullName": "acme/checkout",
+        "baseBranch": "main",
+        "private": true
+      }
+    ],
+    "studioUrl": "{origin}/#settings/projects/{project}/source",
+    "untrusted": [
+      "repositories"
+    ],
+    "connect": {
+      "service": "github",
+      "connected": true
+    }
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "source",
+      "title": "Source"
+    }
+  }
+}

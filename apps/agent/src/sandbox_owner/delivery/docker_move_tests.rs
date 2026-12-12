@@ -430,3 +430,17 @@ async fn an_uncreated_docker_record_with_a_saved_non_step_up_size_heals_on_wake(
         h.placement.created_templates.lock().unwrap()
     );
 }
+
+/// A move to Docker keeps the source's size only while the host still declares it,
+/// the same rule a new or replaced sandbox follows.
+#[tokio::test]
+async fn a_move_to_docker_drops_a_size_the_host_no_longer_declares() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    both_runtimes(&mut h);
+    h.owner.config.thread_sizes = vec![Size::Standard, Size::Large];
+    let mut source = authority(&h);
+    source.size = Size::Large;
+    assert_eq!(h.owner.docker_size(&source), Size::Large);
+    source.size = Size::ExtraLarge;
+    assert_eq!(h.owner.docker_size(&source), Size::Standard);
+}

@@ -63,8 +63,10 @@ const TITLE_CUT: usize = 80;
 /// A teammate message's preview: this many characters or lines, then "…".
 const PREVIEW_CHARS: usize = 280;
 const PREVIEW_LINES: usize = 3;
-/// How much of a proposal's reason a card shows.
-const WHY_CHARS: usize = 200;
+/// Raw cap on a proposal's reason stored in `detail.card.why` (Slack's renderer converts Markdown
+/// to `mrkdwn` first and then applies span-aware truncation at 200 chars, so storing up to this
+/// many raw chars avoids slicing `**bold**`, `` `code` ``, or `[label](url)` before conversion).
+const WHY_RAW_CHARS: usize = 1000;
 
 fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -143,7 +145,7 @@ fn why(excerpt: &str, by: Option<&str>) -> (Option<String>, Option<String>) {
         Some((source, reason)) => (Some(format!("From {source}")), reason.to_owned()),
         None => (None, excerpt),
     };
-    let reason = (!reason.is_empty()).then(|| cut_to(&reason, WHY_CHARS));
+    let reason = (!reason.is_empty()).then(|| cut_to(&reason, WHY_RAW_CHARS));
     (reason, source)
 }
 
@@ -406,6 +408,7 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
                     thread,
                     &data["title"],
                     &data["sourceChange"],
+                    data["sourceChange"]["id"].as_str(),
                     link,
                     summary,
                     at(&event["timestamp"]),
@@ -427,6 +430,9 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
                         thread,
                         title.as_ref().unwrap_or(&Value::Null),
                         facts,
+                        data["about"]["id"]
+                            .as_str()
+                            .or_else(|| facts["id"].as_str()),
                         link,
                         summary,
                         at(&event["timestamp"]),
@@ -554,10 +560,14 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
 }
 
 /// One link-only approval card. `change` carries the title, head, link and size.
+/// Keyed by the stable `change_id` (capped at 512 chars for `chat_prompts.request_id`) rather than
+/// `headSha`, so pushing new commits to the same change updates the existing DM card in place
+/// instead of posting duplicate cards.
 fn approval_item(
     thread: Uuid,
     thread_title: &Value,
     change: &Value,
+    change_id: Option<&str>,
     link: &str,
     summary: &str,
     at: Option<i64>,
@@ -568,20 +578,34 @@ fn approval_item(
         .as_str()
         .filter(|url| !url.is_empty())
         .unwrap_or(link);
+    let stable_id: String = change_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| id.chars().take(512).collect())
+        .unwrap_or_default();
+    let head_sha = change["headSha"]
+        .as_str()
+        .map(str::trim)
+        .filter(|sha| !sha.is_empty());
+    let mut detail = json!({
+        "text": summary,
+        "link": open,
+        "options": [],
+        "freeform": false,
+        "changeId": stable_id,
+        "card": {"kind": "approval",
+            "context": format!("Change to approve{}", on_thread(thread_title)),
+            "at": at, "title": title, "body": body,
+            "source": size(change), "open": concat!("Review in ", studio_core::product_name!())},
+    });
+    if let Some(sha) = head_sha {
+        detail["headSha"] = json!(sha);
+    }
     Item {
         kind: "approval",
         target: thread,
-        request: change["headSha"].as_str().unwrap_or_default().to_owned(),
-        detail: json!({
-            "text": summary,
-            "link": open,
-            "options": [],
-            "freeform": false,
-            "card": {"kind": "approval",
-                "context": format!("Change to approve{}", on_thread(thread_title)),
-                "at": at, "title": title, "body": body,
-                "source": size(change), "open": concat!("Review in ", studio_core::product_name!())},
-        }),
+        request: stable_id,
+        detail,
     }
 }
 
@@ -1050,13 +1074,76 @@ pub(crate) enum Inserted {
     Capped,
 }
 
+/// Merges a fresh approval `detail` onto an existing open approval row's `detail` without
+/// clobbering richer fields (such as thread-qualified `context` or diff-size `source`) when a
+/// sparser `review_requested` event arrives. Returns `(merged_detail, content_changed)` where
+/// `content_changed` ignores `card.at` so identical re-events never trigger spurious `chat.update`.
+fn merge_approval_detail(existing: &Value, incoming: &Value) -> (Value, bool) {
+    let mut merged = incoming.clone();
+    // Preserve `quiet` if the existing unposted row was rate-capped.
+    if existing["quiet"] == true {
+        merged["quiet"] = json!(true);
+    }
+    // Preserve richer `card.context` (e.g. "Change to approve · on “…”") if incoming omitted thread.
+    let existing_ctx = existing["card"]["context"].as_str().unwrap_or_default();
+    let incoming_ctx = merged["card"]["context"].as_str().unwrap_or_default();
+    if existing_ctx.contains(" · on ") && !incoming_ctx.contains(" · on ") {
+        merged["card"]["context"] = json!(existing_ctx);
+    }
+    // Preserve diff-size `card.source` if incoming omitted fileCount/additions/deletions.
+    let incoming_source_empty = merged["card"]["source"]
+        .as_str()
+        .map(str::trim)
+        .is_none_or(str::is_empty);
+    if incoming_source_empty
+        && let Some(existing_source) = existing["card"]["source"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+    {
+        merged["card"]["source"] = json!(existing_source);
+    }
+    // Preserve `link` if incoming was empty.
+    if merged["link"].as_str().unwrap_or_default().is_empty()
+        && let Some(existing_link) = existing["link"].as_str().filter(|l| !l.is_empty())
+    {
+        merged["link"] = json!(existing_link);
+    }
+    // Preserve `headSha` if incoming omitted it.
+    if merged["headSha"].as_str().unwrap_or_default().is_empty()
+        && let Some(existing_sha) = existing["headSha"].as_str().filter(|s| !s.is_empty())
+    {
+        merged["headSha"] = json!(existing_sha);
+    }
+
+    let changed = existing["card"]["title"] != merged["card"]["title"]
+        || existing["card"]["body"] != merged["card"]["body"]
+        || existing["card"]["source"] != merged["card"]["source"]
+        || existing["card"]["context"] != merged["card"]["context"]
+        || existing["link"] != merged["link"]
+        || existing["headSha"] != merged["headSha"];
+
+    if !changed && !existing["card"]["at"].is_null() {
+        merged["card"]["at"] = existing["card"]["at"].clone();
+    }
+    (merged, changed)
+}
+
 /// Records one prompt, once, within the hourly limit.
+///
+/// For `approval` prompts ("Change to approve"), pushing new commits or receiving a duplicate
+/// review event for the same change updates the existing open row in place (marking already-posted
+/// cards `dirty` for `chat.update`) instead of inserting a second DM card. If a previously closed
+/// approval row sees a new `headSha` (e.g. rejected then re-submitted), it reopens cleanly so a
+/// fresh DM card is posted.
 pub(crate) async fn insert(
     pool: &sqlx::PgPool,
     install: Uuid,
     user: &str,
     item: &Item,
 ) -> AppResult<Inserted> {
+    if item.kind == "approval" {
+        return insert_or_update_approval(pool, install, user, item).await;
+    }
     let sent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 AND request_id=$5)")
         .bind(install).bind(user).bind(item.kind).bind(item.target).bind(&item.request)
         .fetch_one(pool).await?;
@@ -1089,6 +1176,163 @@ pub(crate) async fn insert(
     let added = sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING")
         .bind(Uuid::new_v4()).bind(install).bind(user).bind(item.kind).bind(item.target).bind(&item.request).bind(&detail)
         .execute(pool).await?.rows_affected();
+    if capped {
+        touch_summary(pool, install, user, true).await?;
+        return Ok(Inserted::Capped);
+    }
+    Ok(if added == 1 {
+        Inserted::New
+    } else {
+        Inserted::Again
+    })
+}
+
+/// Deduplicates and updates "Change to approve" DM cards in place for the same change.
+async fn insert_or_update_approval(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+    item: &Item,
+) -> AppResult<Inserted> {
+    // 1. Exact lookup by stable `(install, user, 'approval', thread, change_id)`.
+    let exact: Option<(Uuid, String, String, Value, Option<String>, i32)> = sqlx::query_as(
+        "SELECT id,state,request_id,detail,message_ts,attempts FROM chat_prompts \
+         WHERE install_id=$1 AND external_user_id=$2 AND kind='approval' AND target_id=$3 AND request_id=$4",
+    )
+    .bind(install)
+    .bind(user)
+    .bind(item.target)
+    .bind(&item.request)
+    .fetch_optional(pool)
+    .await?;
+
+    // 2. If no exact row exists, check for an open legacy `headSha`-keyed row on the same thread
+    //    (pre-upgrade rows lack `detail ? 'changeId'`) so upgrading never posts a duplicate card.
+    let (existing, upgrading_legacy) = match exact {
+        Some(row) => (Some(row), false),
+        None => {
+            let legacy: Option<(Uuid, String, String, Value, Option<String>, i32)> = sqlx::query_as(
+                "SELECT id,state,request_id,detail,message_ts,attempts FROM chat_prompts \
+                 WHERE install_id=$1 AND external_user_id=$2 AND kind='approval' AND target_id=$3 \
+                   AND state='open' AND NOT detail ? 'changeId' \
+                 ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(install)
+            .bind(user)
+            .bind(item.target)
+            .fetch_optional(pool)
+            .await?;
+            (legacy, true)
+        }
+    };
+
+    if let Some((id, state, existing_request, existing_detail, message_ts, attempts)) = existing {
+        if state == "open" {
+            let (mut merged, changed) = merge_approval_detail(&existing_detail, &item.detail);
+            if !changed && !upgrading_legacy {
+                return Ok(Inserted::Again);
+            }
+            // If the card is already posted OR `post_next` has already claimed it (`attempts > 0`),
+            // mark `dirty: true` so `refresh_next` updates the posted Slack card in place.
+            let needs_refresh = changed && (message_ts.is_some() || attempts > 0);
+            if needs_refresh {
+                merged["dirty"] = json!(true);
+            } else if existing_detail["dirty"] == true {
+                merged["dirty"] = json!(true);
+            }
+            let new_request = if upgrading_legacy {
+                &item.request
+            } else {
+                &existing_request
+            };
+            // Only reset `attempts` when the card is already posted (`message_ts.is_some()`) so
+            // `refresh_next` runs immediately; when `message_ts IS NULL`, preserve `attempts` so
+            // `post_next` retry backoff is never bypassed.
+            let new_attempts = if changed && message_ts.is_some() {
+                0
+            } else {
+                attempts
+            };
+            sqlx::query(
+                "UPDATE chat_prompts SET request_id=$2,detail=$3,attempts=$4,updated_at=now() WHERE id=$1 AND state='open'",
+            )
+            .bind(id)
+            .bind(new_request)
+            .bind(&merged)
+            .bind(new_attempts)
+            .execute(pool)
+            .await?;
+            return Ok(Inserted::Again);
+        }
+
+        // Existing row is closed (e.g. rejected or review_withdrawn): suppress if the head is the
+        // same; if a new head was pushed, reopen cleanly so `post_next` posts a fresh DM card with
+        // a notification instead of silently editing a buried settled card.
+        let prev_sha = existing_detail["headSha"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(existing_request.as_str());
+        let next_sha = item.detail["headSha"].as_str().unwrap_or_default();
+        if next_sha.is_empty() || next_sha == prev_sha {
+            return Ok(Inserted::Again);
+        }
+        let recent: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT CASE WHEN message_ts IS NOT NULL THEN message_ts WHEN kind='message' AND detail ? 'sender' THEN 's:'||(detail->>'sender') WHEN kind='discovery_input' THEN 'd:'||target_id::text ELSE id::text END) \
+             FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind NOT IN ('overflow','relink','test') AND NOT detail ?| array['quiet','follow'] AND created_at>now()-interval '1 hour'",
+        )
+        .bind(install)
+        .bind(user)
+        .fetch_one(pool)
+        .await?;
+        let capped = recent >= HOURLY;
+        let mut detail = item.detail.clone();
+        if capped {
+            detail["quiet"] = json!(true);
+        }
+        sqlx::query(
+            "UPDATE chat_prompts \
+             SET state='open',conversation_id=NULL,message_ts=NULL,attempts=0,detail=$2,created_at=now(),updated_at=now() \
+             WHERE id=$1 AND state<>'open'",
+        )
+        .bind(id)
+        .bind(&detail)
+        .execute(pool)
+        .await?;
+        if capped {
+            touch_summary(pool, install, user, true).await?;
+            return Ok(Inserted::Capped);
+        }
+        return Ok(Inserted::New);
+    }
+
+    // No existing row: insert within the hourly limit.
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT CASE WHEN message_ts IS NOT NULL THEN message_ts WHEN kind='message' AND detail ? 'sender' THEN 's:'||(detail->>'sender') WHEN kind='discovery_input' THEN 'd:'||target_id::text ELSE id::text END) \
+         FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind NOT IN ('overflow','relink','test') AND NOT detail ?| array['quiet','follow'] AND created_at>now()-interval '1 hour'",
+    )
+    .bind(install)
+    .bind(user)
+    .fetch_one(pool)
+    .await?;
+    let capped = recent >= HOURLY;
+    let mut detail = item.detail.clone();
+    if capped {
+        detail["quiet"] = json!(true);
+    }
+    let added = sqlx::query(
+        "INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail) \
+         VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+    )
+    .bind(Uuid::new_v4())
+    .bind(install)
+    .bind(user)
+    .bind(item.kind)
+    .bind(item.target)
+    .bind(&item.request)
+    .bind(&detail)
+    .execute(pool)
+    .await?
+    .rows_affected();
     if capped {
         touch_summary(pool, install, user, true).await?;
         return Ok(Inserted::Capped);
@@ -1405,9 +1649,10 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
         )
         .await?;
     // A card keeps the link its button opens, so its outcome can link there too: a teammate's
-    // message has no link of its own until it is read here.
+    // message has no link of its own until it is read here. Reset `attempts` so a dirty in-place
+    // refresh does not inherit post retry backoff.
     sqlx::query(
-        "UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,detail=detail||$4,updated_at=now() WHERE id=$1",
+        "UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,attempts=0,detail=detail||$4,updated_at=now() WHERE id=$1",
     )
     .bind(prompt.id)
     .bind(conversation)
@@ -1482,6 +1727,72 @@ pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
         return Ok(true);
     };
     render_outcome(state, &install, &prompt, &conversation, &ts).await?;
+    Ok(true)
+}
+
+/// Refreshes the next open posted approval card whose change was updated (`detail.dirty = true`)
+/// by editing the existing Slack DM message in place instead of posting a duplicate card.
+/// Returns whether there was one.
+pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
+    let Some(row) = sqlx::query(&format!(
+        "UPDATE chat_prompts SET detail=detail-'dirty',attempts=attempts+1,updated_at=now() \
+         WHERE id=(SELECT id FROM chat_prompts \
+           WHERE state='open' AND kind='approval' AND detail @> '{{\"dirty\":true}}' \
+             AND message_ts IS NOT NULL AND conversation_id IS NOT NULL \
+             AND attempts<$1 AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts)) \
+           ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1) \
+         RETURNING {PROMPT},conversation_id,message_ts,attempts"
+    ))
+    .bind(MAX_POSTS)
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(false);
+    };
+    let prompt = prompt(&row);
+    let (conversation, ts, attempts): (String, String, i32) = (
+        row.get("conversation_id"),
+        row.get("message_ts"),
+        row.get("attempts"),
+    );
+    let Some(install) = install(state, prompt.install).await? else {
+        return Ok(true);
+    };
+    let origin = state.config.origin().trim_end_matches('/').to_owned();
+    let link = prompt.detail["link"]
+        .as_str()
+        .filter(|l| !l.is_empty())
+        .unwrap_or(&origin);
+    let card = prompt.detail.get("card").filter(|c| c.is_object());
+    let text = match card {
+        Some(card) => card_text(card),
+        None => text(&prompt.detail, None),
+    };
+    let section = text.clone();
+    if let Err(error) = install
+        .provider
+        .restore_prompt(
+            &install,
+            &conversation,
+            &ts,
+            &text,
+            &section,
+            prompt.id,
+            &[],
+            card.map(|c| (c, link)),
+        )
+        .await
+    {
+        tracing::warn!(prompt = %prompt.id, %error, "chat approval card refresh failed");
+        if attempts < MAX_POSTS {
+            let _ = sqlx::query(
+                "UPDATE chat_prompts SET detail=detail||'{\"dirty\":true}'::jsonb,updated_at=now() WHERE id=$1 AND state='open'",
+            )
+            .bind(prompt.id)
+            .execute(&state.pool)
+            .await;
+        }
+    }
     Ok(true)
 }
 
@@ -3040,6 +3351,18 @@ pub(crate) async fn answer(
         Ok(_) => {
             let mut answered =
                 json!({"answer": shown, "by": prompt.user, "at": chrono::Utc::now().timestamp()});
+            // Store the acting member's display name alongside their chat user id so Decision
+            // footers render consistently whether settled in Slack or in Hamster Studio.
+            if let Ok(Some(actor_name)) = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT NULLIF(btrim(name), '') FROM users WHERE id=$1",
+            )
+            .bind(grant.actor_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map(Option::flatten)
+            {
+                answered["name"] = json!(actor_name);
+            }
             if let Some(event) = operation.strip_prefix("chat:") {
                 let suffix = format!(":{}", prompt.id);
                 let event = event.strip_suffix(&suffix).unwrap_or(event);

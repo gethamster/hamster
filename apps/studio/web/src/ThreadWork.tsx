@@ -67,15 +67,14 @@ export function ThreadWork({ thread, onOpenArtifact, onOpenGuidance, onOpenRelea
   </div>;
 }
 
-/** Media uses the same rows; images open the shared viewer, videos their original file and HTML pages Studio's
- * isolated shell for them. */
+/** Media uses the same rows; images and HTML pages open the shared viewer, videos their original file. */
 function ThreadMedia({ media }: { media: MediaTileImage[] }) {
   const [open, setOpen] = useState<MediaTileImage | null>(null);
   return <>
     {media.map(tile => <li key={tile.key}><ListRow singleLine title={tile.name}
       icon={tile.kind === "video" ? <Play size={18} aria-hidden="true" /> : tile.kind === "html" ? <FileCode size={18} aria-hidden="true" /> : <Image size={18} aria-hidden="true" />}
-      href={tile.kind !== "image" ? tile.src : undefined}
-      onClick={tile.kind === "image" ? () => setOpen(tile) : undefined} /></li>)}
+      href={tile.kind === "video" ? tile.src : undefined}
+      onClick={tile.kind !== "video" ? () => setOpen(tile) : undefined} /></li>)}
     <ImageLightbox image={open} onClose={() => setOpen(null)} />
   </>;
 }

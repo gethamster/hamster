@@ -1,26 +1,47 @@
 """Sub-5 ms local lesson trigger matcher for agent-kit session hooks (decision 7fa5b838).
 
-Caches the project's compact revision-keyed `lesson-index.json` under `.hamster-oss/` when
-the session calls `read knowledge/lesson-index` over MCP (zero auth tokens in hooks, zero
-Studio calls on the tool hot path), matches concrete runtime signals (failing shell commands,
-entering a new code area, pre-commit touched areas), enforces strict per-event and per-session
-context budgets, and tracks post-trigger command recoveries.
+Keeps the project's compact revision-keyed `lesson-index.json` under `.hamster-oss/`: the
+session-start hook fetches it itself (`refresh_index`, `GET <origin>/agent-kit/lesson-index`
+with the member's Git connection token, at most once every `INDEX_REFRESH_MINUTES`, a
+revision-keyed answer that is tiny when nothing changed, a short timeout, and never blocking
+the session), and a session that reads `knowledge/lesson-index` over MCP caches that too.
+No Studio call happens on the tool hot path. It matches concrete runtime signals (failing
+shell commands, entering a new code area, pre-commit touched areas), enforces strict
+per-event and per-session context budgets, tracks post-trigger command recoveries, and
+writes one line per index refresh and per fired trigger to `.hamster-oss/lessons.log`
+(time, kind, lesson ids; never a token or command output).
 
 Standard library only, Python 3.9 or newer.
 """
 
+import base64
+import datetime as dt
 import json
 import os
 import re
 import subprocess
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 INDEX_FILE = "lesson-index.json"
 STATE_FILE = "lessons-injected.json"
+# Present while a command that triggered a lesson awaits its retry; the shell pre-filter in
+# the PostToolUse hooks checks it so a passing retry still reaches `match_command`.
+PENDING_MARKER = "lessons-pending"
 MAX_PER_TRIGGER = 2
 MAX_CHARS_PER_LESSON = 800
 MAX_SESSION_LESSONS = 8
 MAX_SESSION_CHARS = 6400
+LOG_FILE = "lessons.log"
+LOG_LINES = 200
+# The session-start refresh asks Studio at most this often per checkout (a resume, /clear or
+# compaction starts a session too), and waits at most INDEX_TIMEOUT seconds for it.
+INDEX_REFRESH_MINUTES = 10
+INDEX_TIMEOUT = 2
+INDEX_ROUTE = "/agent-kit/lesson-index"
+ATTEMPT_FILE = "lesson-index-attempt.json"
 
 FAILURE_MARKERS = (
     "exit code ",
@@ -61,9 +82,26 @@ def _write_json(path, data):
     path = Path(path)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        ignore = path.parent / ".gitignore"
+        if not ignore.exists():
+            ignore.write_text("*\n", encoding="utf-8")
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(json.dumps(data), encoding="utf-8")
         os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _save_state(root, state):
+    """Saves session state and keeps the pending-recovery marker in step with it."""
+    folder = _work_dir(root)
+    _write_json(folder / STATE_FILE, state)
+    marker = folder / PENDING_MARKER
+    try:
+        if state["pendingCommands"]:
+            marker.touch()
+        elif marker.exists():
+            marker.unlink()
     except OSError:
         pass
 
@@ -83,6 +121,12 @@ def _load_state(root):
     }
 
 
+def _antigravity_reply(payload):
+    """An Antigravity tool's output: `result` (`tool_response` in older payloads)."""
+    reply = payload.get("tool_response")
+    return payload.get("result") if reply is None else reply
+
+
 def _extract_tool_call(payload):
     """Returns `(name, given_args, reply)` across Claude, Codex, Antigravity, and Capy."""
     call = payload.get("toolCall")
@@ -92,7 +136,7 @@ def _extract_tool_call(payload):
         if name == "call_mcp_tool":
             name = str(given.get("ToolName") or "")
             given = given.get("Arguments") if isinstance(given.get("Arguments"), dict) else {}
-        reply = payload.get("tool_response")
+        reply = _antigravity_reply(payload)
         if reply is None and payload.get("error"):
             reply = payload["error"]
         return name, given, reply
@@ -159,7 +203,10 @@ def cache_index_from_tool(root, payload):
     data = _extract_mcp_json(reply)
     if not isinstance(data, dict) or not isinstance(data.get("lessons"), list):
         return False
-    _write_json(_work_dir(root) / INDEX_FILE, data)
+    _write_json(_work_dir(root) / INDEX_FILE, {
+        **data, "source": "mcp", "checkedAt": _now().isoformat(timespec="seconds")})
+    log_event(root, {"event": "index", "via": "mcp-read", "outcome": "cached",
+                     "revision": data.get("revision"), "count": len(data["lessons"])})
     return True
 
 
@@ -195,6 +242,114 @@ def _load_index(root):
     if isinstance(data, dict) and isinstance(data.get("lessons"), list):
         return data["lessons"]
     return None
+
+
+def _now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def log_event(root, event, now=None):
+    """Appends one JSON line to `.hamster-oss/lessons.log`, keeping the last LOG_LINES."""
+    stamp = (now or _now()).isoformat(timespec="seconds")
+    line = json.dumps({"at": stamp, **event}, sort_keys=True)
+    path = _work_dir(root) / LOG_FILE
+    try:
+        old = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    except OSError:
+        old = []
+    lines = (old + [line])[-LOG_LINES:]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ignore = path.parent / ".gitignore"
+        if not ignore.exists():
+            ignore.write_text("*\n", encoding="utf-8")
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _recent(stamp, now, minutes):
+    if not isinstance(stamp, str):
+        return False
+    try:
+        at = dt.datetime.fromisoformat(stamp)
+    except ValueError:
+        return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=dt.timezone.utc)
+    age = ((now or _now()) - at).total_seconds()
+    return 0 <= age < minutes * 60
+
+
+def index_fresh(root, now=None, minutes=INDEX_REFRESH_MINUTES):
+    """Whether the index was fetched, confirmed or last asked for in the last `minutes`, so a
+    failing instance (offline, or one without the route) is not asked at every session start."""
+    folder = _work_dir(root)
+    data = _load_json(folder / INDEX_FILE)
+    attempt = _load_json(folder / ATTEMPT_FILE)
+    return (_recent(data.get("checkedAt") if isinstance(data, dict) else None, now, minutes)
+            or _recent(attempt.get("at") if isinstance(attempt, dict) else None, now, minutes))
+
+
+def _basic(token):
+    return "Basic " + base64.b64encode(f"hamster-oss:{token}".encode()).decode()
+
+
+def refresh_index(root, origin, repository, token, now=None, opener=urllib.request.urlopen,
+                  timeout=INDEX_TIMEOUT):
+    """Fetches the lesson index for `repository` from the instance at `origin` with the
+    member's Git connection token and caches it, sending the cached revision so an unchanged
+    index costs a tiny answer. Never raises; returns what happened, for the log."""
+    now = now or _now()
+    path = _work_dir(root) / INDEX_FILE
+    _write_json(_work_dir(root) / ATTEMPT_FILE, {"at": now.isoformat(timespec="seconds")})
+    cached = _load_json(path)
+    cached = cached if isinstance(cached, dict) and isinstance(cached.get("lessons"), list) else None
+    query = {"repository": repository}
+    if cached and cached.get("revision"):
+        query["revision"] = str(cached["revision"])
+    url = f"{origin.rstrip('/')}{INDEX_ROUTE}?{urllib.parse.urlencode(query)}"
+    request = urllib.request.Request(url, headers={
+        "Authorization": _basic(token), "Accept": "application/json",
+        "User-Agent": "hamster-oss-agent-kit"})
+    result = {"event": "index", "via": "session-start", "repository": repository}
+    try:
+        with opener(request, timeout=timeout) as reply:
+            data = json.loads(reply.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        log_event(root, {**result, "outcome": "refused", "status": error.code}, now)
+        return "refused"
+    except Exception:  # noqa: BLE001 - a session start never waits on or fails for this
+        log_event(root, {**result, "outcome": "unreachable"}, now)
+        return "unreachable"
+    if not isinstance(data, dict):
+        log_event(root, {**result, "outcome": "unreadable"}, now)
+        return "unreadable"
+    stamp = now.isoformat(timespec="seconds")
+    if data.get("unchanged") and cached and str(data.get("revision")) == str(cached.get("revision")):
+        _write_json(path, {**cached, "checkedAt": stamp})
+        log_event(root, {**result, "outcome": "unchanged", "revision": data.get("revision"),
+                         "count": len(cached["lessons"])}, now)
+        return "unchanged"
+    if not isinstance(data.get("lessons"), list):
+        log_event(root, {**result, "outcome": "unreadable"}, now)
+        return "unreadable"
+    _write_json(path, {"revision": data.get("revision"), "count": len(data["lessons"]),
+                       "lessons": data["lessons"], "source": "kit", "checkedAt": stamp})
+    log_event(root, {**result, "outcome": "cached", "revision": data.get("revision"),
+                     "count": len(data["lessons"])}, now)
+    return "cached"
+
+
+def _log_fired(root, state, before, kind):
+    """Logs the lessons a trigger just injected (ids, kind, signal), if any."""
+    fired = state["events"][before:]
+    if fired:
+        log_event(root, {"event": "fired", "kind": kind,
+                         "lessonIds": [e["lessonId"] for e in fired],
+                         "signals": [e["signal"] for e in fired]})
 
 
 def _rel_path(root, raw_path):
@@ -290,8 +445,10 @@ def match_edit(root, edited_paths):
         if best:
             candidates.append((len(best), entry, f"code area `{best}`"))
     candidates.sort(key=lambda item: item[0], reverse=True)
+    before = len(state["events"])
     text = _select_and_record(state, "trigger:path", candidates)
-    _write_json(_work_dir(root) / STATE_FILE, state)
+    _save_state(root, state)
+    _log_fired(root, state, before, "path")
     return text
 
 
@@ -300,6 +457,14 @@ def _command_key(command):
 
 
 def _output_failed(payload, response_text):
+    event = payload.get("hook_event_name")
+    if event == "PostToolUseFailure":
+        return True
+    resp = payload.get("tool_response")
+    if event == "PostToolUse" and isinstance(resp, dict) and "stdout" in resp:
+        # Claude Code sends a failing command to PostToolUseFailure, so this one passed even
+        # when its output says "0 failed" or "error:".
+        return False
     for key in ("exit_code", "exitCode"):
         val = payload.get(key)
         if isinstance(val, int) and val != 0:
@@ -315,6 +480,11 @@ def _output_failed(payload, response_text):
     if isinstance(resp, dict) and resp.get("is_error") is True:
         return True
     lower = response_text.lower()
+    # Antigravity's run_command result starts with this header; elsewhere the words may be
+    # any line of a command's own output, so only the header counts as the exit code.
+    exited = re.match(r"\s*command exited with code (-?\d+)", lower)
+    if exited:
+        return int(exited.group(1)) != 0
     return any(marker in lower for marker in FAILURE_MARKERS)
 
 
@@ -322,6 +492,9 @@ def match_command(root, payload):
     """Matches a failing shell command against cached `lesson-index.json` (<= 2 lessons)
     and tracks post-trigger command recoveries when a retried command passes."""
     _, given, reply = _extract_tool_call(payload)
+    if reply is None and isinstance(payload.get("error"), str):
+        # Claude Code's PostToolUseFailure carries the output as `error`.
+        reply = payload["error"]
     command = given.get("command") or given.get("cmd") or given.get("CommandLine") or ""
     if isinstance(command, list):
         command = " ".join(str(p) for p in command)
@@ -345,7 +518,7 @@ def match_command(root, payload):
                 for lid in (pending.get("lessonIds") or [])
             ]
             state["recoveredEvents"].extend(lessons_meta)
-            _write_json(state_path, state)
+            _save_state(root, state)
         return None
     lessons = _load_index(root)
     if not lessons:
@@ -359,7 +532,7 @@ def match_command(root, payload):
             state["pendingCommands"][key]["runsLeft"] = left - 1
     if (len(state["injectedIds"]) >= MAX_SESSION_LESSONS
             or state["totalChars"] >= MAX_SESSION_CHARS):
-        _write_json(_work_dir(root) / STATE_FILE, state)
+        _save_state(root, state)
         return None
     lower_out = response_text.lower()
     lower_cmd = command.lower()
@@ -398,7 +571,8 @@ def match_command(root, payload):
             ],
             "runsLeft": 2,
         }
-    _write_json(_work_dir(root) / STATE_FILE, state)
+    _save_state(root, state)
+    _log_fired(root, state, before_events, "error")
     return text
 
 

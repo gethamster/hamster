@@ -258,6 +258,17 @@ export const CARD_WORDS = {
   replies: "Replies",
   recipients: "Sent to",
   notRecorded: "Couldn’t record that: ",
+  /** The source card's connect row; a connected row names the service alone. */
+  connect: name => `Connect ${name}`,
+  connectAction: "Connect",
+  connecting: "Opening…",
+  connected: "Connected",
+  signInNotStarted: "The sign-in didn’t start: ",
+  githubLine: "Install and authorize the Hamster GitHub App to share repositories.",
+  githubAccountLine: "Connect your own GitHub account to list the repositories you can push to.",
+  subscriptionLine: name => `Sign in with your ${name} subscription so Hamster can build with it.`,
+  pasteCode: "Paste the code it shows into this chat.",
+  enterCode: code => `Enter ${code} when it asks for a code.`,
 };
 
 /** Who stands behind the document, as a person chip: for a proposal who proposed it, else the newest decision on it.
@@ -846,7 +857,7 @@ export function guidanceCard(data) {
 // Before a result arrives (and on a refusal, which declares no kind) the tool that opened the view decides. A retired card
 // keeps its entry while hosts can hold the tool list that still binds it to this view: find_decisions draws no card now,
 // and its result declares no kind. Drop the entry with the next view version (AGENTS.md).
-const TOOL_KINDS = { open_decisions: "decisions", find_decisions: "decisions", show_decision: "decision", capture: "capture", show_thread: "thread", show_message: "message", get_guidance: "guidance" };
+const TOOL_KINDS = { open_decisions: "decisions", find_decisions: "decisions", show_decision: "decision", capture: "capture", show_thread: "thread", show_message: "message", get_guidance: "guidance", show_source: "source" };
 
 /** Which card to draw: the kind the result declares, else the tool the host names. Either may be absent. */
 export function cardKind(result, tool) {
@@ -950,9 +961,11 @@ function safeHttpUrl(value) {
   }
 }
 
-/** Connected source repositories and connection status for MCP Card View. Never carries OAuth tokens or URLs. */
+/** Connected source repositories, connection status and `show_source`'s connect row for MCP Card View. Never carries
+ * OAuth tokens or URLs: Connect fetches its sign-in when clicked. */
 export function sourceCard(data) {
   const source = object(data);
+  const connect = connectRow(source);
   const provider = text(source.provider).toLowerCase();
   const repositories = list(source.repositories)
     .map(item => {
@@ -997,7 +1010,59 @@ export function sourceCard(data) {
     repositories,
     actionLabel,
     studioUrl: safeHttpUrl(source.studioUrl),
+    ...(connect && { connect }),
   };
+}
+
+/** What `show_source` connects, by its `service`: the row's name, and the update that starts the sign-in. */
+const CONNECT_SERVICES = {
+  github: { name: "GitHub", connectedName: "GitHub", line: CARD_WORDS.githubLine, path: "github/installations" },
+  "github-account": { name: "your GitHub account", connectedName: "Your GitHub account", line: CARD_WORDS.githubAccountLine, path: "github/account" },
+  claude: { name: "Claude", connectedName: "Claude", line: CARD_WORDS.subscriptionLine("Claude"), path: "providers/subscription", body: "claude" },
+  codex: { name: "Codex", connectedName: "Codex", line: CARD_WORDS.subscriptionLine("Codex"), path: "providers/subscription", body: "codex" },
+  cursor: { name: "Cursor", connectedName: "Cursor", line: CARD_WORDS.subscriptionLine("Cursor"), path: "providers/subscription", body: "cursor" },
+};
+
+/** The source card's connect row for the service `show_source` was asked about, or null for an unknown one. */
+export function connectRow(source) {
+  const connect = object(source.connect);
+  const service = CONNECT_SERVICES[text(connect.service)];
+  if (!service) return null;
+  const connected = connect.connected === true;
+  return {
+    service: text(connect.service),
+    connected,
+    title: connected ? service.connectedName : CARD_WORDS.connect(service.name),
+    description: connected ? "" : service.line,
+  };
+}
+
+/** The update a connect row's Connect button sends, marked as the card's (`via=card`): on a pinned host it is the one
+ * call that starts a sign-in. */
+export function connectCall(service) {
+  const { path, body } = CONNECT_SERVICES[service];
+  return { path: `${path}?via=card`, ...(body && { body }) };
+}
+
+/** A started sign-in: the page Connect opens, from the result's widget-only `_meta` on a pinned host and from the
+ * result itself elsewhere, and what the person does after it. GitHub's device code opens its verification page, which
+ * needs no Studio session. A refusal, or a result with no safe link, says why instead. */
+export function connectOutcome(result) {
+  if (result.isError) return { done: false, url: "", next: "", message: `${CARD_WORDS.signInNotStarted}${refusal(result, "source").message}`, retry: true, refresh: false };
+  const data = object(result.structuredContent);
+  const links = { ...data, ...object(object(result._meta)["supabuild/signIn"]) };
+  const url = safeHttpUrl(links.verificationUri || links.redirectUrl || links.authorizationUrl);
+  if (!url) return { done: false, url: "", next: "", message: CARD_WORDS.unreachable, retry: true, refresh: false };
+  const next = data.codeEntry === true ? CARD_WORDS.pasteCode : text(links.userCode) ? CARD_WORDS.enterCode(text(links.userCode)) : "";
+  return { done: true, url, next, attemptId: text(data.attemptId), codeEntry: data.codeEntry === true, message: "", retry: false, refresh: false };
+}
+
+/** What the model knows once Connect opened a sign-in: a subscription's attempt, which the code the person pastes
+ * finishes. */
+export function connectContext(row, outcome) {
+  const started = `The person opened the sign-in for ${CONNECT_SERVICES[row.service].name} from the card.`;
+  if (!outcome.attemptId) return `${started} Show the card again with show_source once they say it finished.`;
+  return `${started} Its attemptId is ${outcome.attemptId}. ${outcome.codeEntry ? `When they paste the code, send it as the body of update providers/subscription/code?attempt=${outcome.attemptId}.` : `Check it with read providers/subscription/${outcome.attemptId}.`}`;
 }
 
 /** The card model for a result of the given kind. `input` is the tool's arguments, when known. */

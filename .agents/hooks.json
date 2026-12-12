@@ -28,11 +28,11 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^(run_command|call_mcp_tool|mcp__.+__(create|update|message))$",
+        "matcher": "^(run_command|call_mcp_tool|mcp__.+__(read|create|update|message))$",
         "hooks": [
           {
             "type": "command",
-            "command": ": hamster-oss; p=$(cat); root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0; case $p in *'git commit'*|*'git push'*|*.png*|*.jpg*|*.jpeg*|*.webp*|*.gif*|*.mp4*|*.webm*|*.mov*|*'threads/'*|*'thread:'*|*'thread='*|*'knowledge/'*|*'discovery'*) command -v python3 >/dev/null 2>&1 && printf '%s\\n' \"$p\" | python3 \"$root/apps/studio/agent-kit/scripts/hooks.py\" post --client antigravity --project-hook ;; *) folder=\"$root/.hamster-oss\"; [ -d \"$folder\" ] || folder=\"$root/.supabuild\"; [ -f \"$folder/.shared\" ] && [ -n \"$(find \"$folder/.shared\" -mmin +$((${HAMSTER_OSS_IDLE_MINUTES:-30} - 1)) 2>/dev/null)\" ] && command -v python3 >/dev/null 2>&1 && printf '%s\\n' \"$p\" | python3 \"$root/apps/studio/agent-kit/scripts/hooks.py\" post --client antigravity --project-hook ;; esac; true",
+            "command": ": hamster-oss; p=$(cat); root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0; case $p in *'git commit'*|*'git push'*|*.png*|*.jpg*|*.jpeg*|*.webp*|*.gif*|*.mp4*|*.webm*|*.mov*|*'threads/'*|*'thread:'*|*'thread='*|*'knowledge/'*|*'discovery'*|*'lesson-index'*|*'exited with code'*|*'Exit code'*|*'error:'*|*'FAILED'*|*'panicked at'*|*'database is locked'*|*'is_error\":true'*) command -v python3 >/dev/null 2>&1 && printf '%s\\n' \"$p\" | python3 \"$root/apps/studio/agent-kit/scripts/hooks.py\" post --client antigravity --project-hook ;; *) folder=\"$root/.hamster-oss\"; [ -d \"$folder\" ] || folder=\"$root/.supabuild\"; { [ -f \"$folder/lessons-pending\" ] || { [ -f \"$folder/.shared\" ] && [ -n \"$(find \"$folder/.shared\" -mmin +$((${HAMSTER_OSS_IDLE_MINUTES:-30} - 1)) 2>/dev/null)\" ]; }; } && command -v python3 >/dev/null 2>&1 && printf '%s\\n' \"$p\" | python3 \"$root/apps/studio/agent-kit/scripts/hooks.py\" post --client antigravity --project-hook ;; esac; true",
             "timeout": 10
           }
         ]

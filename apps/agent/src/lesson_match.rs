@@ -164,7 +164,9 @@ fn normalize_repo_path(raw: &str) -> String {
     if let Some(rest) = p.strip_prefix("/sandbox/app/") {
         return rest.trim_start_matches('/').to_owned();
     }
-    p.trim_start_matches("./").trim_start_matches('/').to_owned()
+    p.trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_owned()
 }
 
 fn area_of(rel_path: &str) -> String {
@@ -183,7 +185,33 @@ fn command_key(cmd: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// The first file a Codex `apply_patch` call edits (`*** Update File: <path>`).
+fn patched_file(input: &Value) -> Option<String> {
+    let patch = input
+        .get("command")
+        .or_else(|| input.get("input"))?
+        .as_str()?;
+    patch.lines().find_map(|line| {
+        ["*** Update File: ", "*** Add File: "]
+            .iter()
+            .find_map(|prefix| line.strip_prefix(prefix))
+            .map(|path| path.trim().to_owned())
+    })
+}
+
 fn output_failed(payload: &Value, response_text: &str) -> bool {
+    let event = payload.get("hook_event_name").and_then(Value::as_str);
+    if event == Some("PostToolUseFailure") {
+        return true;
+    }
+    if event == Some("PostToolUse")
+        && payload
+            .get("tool_response")
+            .is_some_and(|r| r.get("stdout").is_some())
+    {
+        // Claude Code sends a failing command to PostToolUseFailure, so this one passed.
+        return false;
+    }
     // Explicit non-zero exit code fields across Claude Code / Codex hook payloads.
     for key in ["exit_code", "exitCode"] {
         if let Some(code) = payload.get(key).and_then(Value::as_i64)
@@ -335,8 +363,10 @@ fn handle_hook(
             .get("file_path")
             .or_else(|| input.get("path"))
             .or_else(|| input.get("TargetFile"))
-            .and_then(Value::as_str)?;
-        let rel = normalize_repo_path(raw_path);
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| patched_file(input))?;
+        let rel = normalize_repo_path(&raw_path);
         let area = area_of(&rel);
         if area.is_empty() {
             return None;
@@ -393,7 +423,12 @@ fn handle_hook(
     if command.trim().is_empty() {
         return None;
     }
-    let response = payload.get("tool_response").unwrap_or(&Value::Null);
+    // Claude Code's PostToolUseFailure carries the failing output as `error`.
+    let response = payload
+        .get("tool_response")
+        .filter(|r| !r.is_null())
+        .or_else(|| payload.get("error"))
+        .unwrap_or(&Value::Null);
     let response_text = match response {
         Value::String(s) => s.clone(),
         other => other.to_string(),
@@ -493,10 +528,14 @@ fn handle_hook(
         );
     }
     save_state(state_path, &state);
+    let event = match payload.get("hook_event_name").and_then(Value::as_str) {
+        Some("PostToolUseFailure") => "PostToolUseFailure",
+        _ => "PostToolUse",
+    };
     rendered.map(|ctx| {
         json!({
             "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
+                "hookEventName": event,
                 "additionalContext": ctx,
             }
         })
@@ -620,6 +659,40 @@ mod tests {
         assert_eq!(triggers[1]["via"], "delivery");
         let (more, _, _) = read_triggers(&state, ev_next, rec_next);
         assert!(more.is_empty());
+    }
+
+    #[test]
+    fn claude_failure_event_and_codex_patch_trigger_lessons() {
+        let tmp = tempfile::tempdir().unwrap();
+        let index = sample_index(tmp.path());
+        let state = tmp.path().join("state.json");
+        // Claude Code sends a failing command to PostToolUseFailure with its output in `error`.
+        let failure = json!({
+            "hook_event_name": "PostToolUseFailure",
+            "tool_input": {"command": "cargo test -p studio"},
+            "error": "Exit code 101\nError: database is locked"
+        });
+        let out = handle_hook("post", &failure, &index, &state).expect("failure event injects");
+        assert_eq!(
+            out["hookSpecificOutput"]["hookEventName"],
+            "PostToolUseFailure"
+        );
+        // Its passing retry arrives on PostToolUse; "0 failed" in the output is not a failure.
+        let pass = json!({
+            "hook_event_name": "PostToolUse",
+            "tool_input": {"command": "cargo test -p studio"},
+            "tool_response": {"stdout": "test result: ok. 3 passed; 0 failed", "stderr": ""}
+        });
+        assert!(handle_hook("post", &pass, &index, &state).is_none());
+        assert_eq!(load_state(&state).recoveries, 1);
+        // Codex edits through apply_patch name the file only inside the patch.
+        let patch = json!({
+            "tool_name": "apply_patch",
+            "tool_input": {"command": "*** Begin Patch\n*** Update File: apps/agent/src/coding.rs\n@@\n+// x\n*** End Patch"}
+        });
+        let hit =
+            handle_hook("pre", &patch, &index, &tmp.path().join("s2.json")).expect("patch area");
+        assert!(hit.to_string().contains("af1fd001"));
     }
 
     #[test]

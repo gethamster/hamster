@@ -181,8 +181,22 @@ fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
         "(in Studio, on a proposal's card",
         "In Slack or another chat where no card renders",
     ] {
-        assert!(!chief.contains(removed), "stale rule still present: {removed}");
+        assert!(
+            !chief.contains(removed),
+            "stale rule still present: {removed}"
+        );
     }
+}
+
+#[test]
+fn chief_instructions_embed_settings_links_inline() {
+    let chief = flat("agent/instructions.md");
+    assert!(
+        chief.contains(
+            "embedding each link inline as `[Settings → …](url)` instead of repeating the Settings path in plain text before the link"
+        ),
+        "Chief instructions must require inline Settings links without repeating the plain-text path"
+    );
 }
 
 #[test]

@@ -40,7 +40,8 @@ pub(super) async fn execute(
     match operation {
         GITHUB_CONNECT => {
             require_admin(state, grant).await?;
-            crate::github::begin_install(state, grant.actor_id, grant.org_id, true).await
+            let device = !super::mcp_apps::from_card(args);
+            crate::github::begin_install(state, grant.actor_id, grant.org_id, device).await
         }
         GITHUB_LINK => crate::github::begin_link(state, grant.actor_id, grant.org_id).await,
         SUBSCRIPTION_START => {
@@ -56,7 +57,11 @@ pub(super) async fn execute(
             crate::providers::status_for_member(grant.actor_id, attempt).await
         }
         SUBSCRIPTION_CODE => {
-            let attempt = attempt_id(args)?;
+            let attempt = if args["attemptId"].is_null() {
+                None
+            } else {
+                Some(attempt_id(args)?)
+            };
             let code = args["code"].as_str().unwrap_or_default();
             crate::providers::submit_for_member(grant.actor_id, attempt, code).await
         }
@@ -449,10 +454,11 @@ async fn deliver(
         Delivery::Delivered => None,
         Delivery::Gone => Some("The receiver answered 410 Gone.".to_owned()),
         Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),
-        Delivery::Failed(failure) => Some(format!(
-            "Not delivered after retries. {}",
-            failure.describe()
-        )),
+        Delivery::Failed(failure) => Some(if failure.is_retryable() {
+            format!("Not delivered after retries. {}", failure.describe())
+        } else {
+            format!("Not delivered. {}", failure.describe())
+        }),
     };
     if let Some(error) = &error {
         tracing::warn!(%error, "setup webhook was not delivered");

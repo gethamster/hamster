@@ -222,10 +222,12 @@ is older than local joins: check live claim notes as
 1. **Start from the thread's guidance and cache the lesson trigger index.** On a joined
    thread, `read threads/<threadId>/guidance` first and work from it: it is what a delivery
    sandbox on the same thread follows. Its `decisions` and `method` bind the work. Its
-   `lessons` are the highest-confidence matches at start; also call `read knowledge/lesson-index`
-   once when starting or when the knowledge revision changes so the session hooks cache the
-   compact trigger index locally and inject matching lessons automatically on failing commands
-   and newly edited code areas. Before raising a change, if hooks injected lessons during the
+   `lessons` are the highest-confidence matches at start. The session-start hook keeps the
+   compact lesson trigger index cached itself, with the Git sign-in the kit holds for the
+   instance, and the hooks inject matching lessons on failing commands and newly edited code
+   areas. Only where the hooks cannot fetch it (no Git sign-in on this machine, or a repository
+   outside the instance's Our Git) call `read knowledge/lesson-index` once at start, so they
+   cache what it returns. Before raising a change, if hooks injected lessons during the
    session (`.hamster-oss/lessons-injected.json` exists), record them once with
    `create threads/<threadId>/lesson-uses` passing that file's JSON as the body, and name every
    lesson you applied on the change's "Lessons applied"

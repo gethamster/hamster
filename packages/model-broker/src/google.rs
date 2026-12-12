@@ -122,11 +122,12 @@ impl Source {
     }
 }
 
-/// Accept text and client-executed functions, never provider-side retrieval or media.
+/// Accept text, strictly validated inline raster images, and client-executed functions,
+/// never provider-side retrieval or remote media.
 pub fn inspect(model: &str, bytes: &[u8]) -> Result<super::policy::Request> {
     ensure!(!bytes.is_empty() && bytes.len() <= super::policy::MAX_INPUT_BYTES);
     validate_model(model)?;
-    let input: Value = serde_json::from_slice(bytes)?;
+    let input = super::policy::parse_strict_json(bytes)?;
     keys(
         &input,
         &[
@@ -140,9 +141,49 @@ pub fn inspect(model: &str, bytes: &[u8]) -> Result<super::policy::Request> {
     )?;
     let contents = input["contents"].as_array().context("missing contents")?;
     ensure!(!contents.is_empty());
-    for content in contents.iter().chain(input.get("systemInstruction")) {
+    for content in contents {
         keys(content, &["role", "parts"])?;
+        let user_role = content
+            .get("role")
+            .is_none_or(|role| role.as_str() == Some("user"));
         for part in content["parts"].as_array().context("missing parts")? {
+            if user_role && let Some(inline_data) = part.get("inlineData") {
+                keys(part, &["inlineData"])?;
+                keys(inline_data, &["mimeType", "data"])?;
+                let mime_type = inline_data
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .context("invalid inline image media type")?;
+                let data = inline_data
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .context("invalid inline image data")?;
+                super::policy::validate_base64_image_payload(mime_type, data)?;
+                continue;
+            }
+            keys(
+                part,
+                &[
+                    "text",
+                    "functionCall",
+                    "functionResponse",
+                    "thought",
+                    "thoughtSignature",
+                ],
+            )?;
+            ensure!(
+                part.get("text").is_some()
+                    || part.get("functionCall").is_some()
+                    || part.get("functionResponse").is_some()
+            );
+        }
+    }
+    if let Some(system_instruction) = input.get("systemInstruction") {
+        keys(system_instruction, &["role", "parts"])?;
+        for part in system_instruction["parts"]
+            .as_array()
+            .context("missing parts")?
+        {
             keys(
                 part,
                 &[
@@ -230,12 +271,21 @@ mod tests {
     fn accepts_only_bounded_text_and_local_functions() {
         let valid = json!({"contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":{"maxOutputTokens":12}});
         assert!(inspect("gemini-4-argon", &serde_json::to_vec(&valid).unwrap()).is_ok());
+        let inline_png = json!({
+            "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/png", "data": "iVBORw0KGgo="}}]}],
+            "generationConfig": {"maxOutputTokens": 12}
+        });
+        assert!(inspect("gemini-4-argon", &serde_json::to_vec(&inline_png).unwrap()).is_ok());
         for patch in [
             json!({"cachedContent":"other-tenant"}),
             json!({"tools":[{"googleSearch":{}}]}),
             json!({"generationConfig":{"maxOutputTokens":0}}),
             json!({"generationConfig":{"maxOutputTokens":12,"candidateCount":2}}),
             json!({"contents":[{"parts":[{"fileData":{"fileUri":"gs://private"}}]}]}),
+            json!({"contents":[{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}}]}]}),
+            json!({"systemInstruction":{"parts":[{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}}]}}),
+            json!({"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/svg+xml","data":"PHN2Zy8+"}}]}]}),
+            json!({"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"PHN2Zy8+"}}]}]}),
         ] {
             let mut request = valid.clone();
             request

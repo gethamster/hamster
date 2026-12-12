@@ -27,10 +27,13 @@ export type PillPickerProps = {
   searchable?: boolean;
   compactIcon?: ReactNode;
   portalContainer?: HTMLElement | RefObject<HTMLElement | null> | null;
+  footerAction?: { label: string; icon?: ReactNode; onAction: () => void };
 };
 
+const FOOTER_ACTION_VALUE = "__pill_picker_footer_action__";
+
 export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, disabled = false, autoFocus, portalContainer,
-  name, form, id, required, placeholder, variant = "compact", searchable = false, compactIcon }: PillPickerProps) {
+  name, form, id, required, placeholder, variant = "compact", searchable = false, compactIcon, footerAction }: PillPickerProps) {
   const field = variant === "field";
   const glyphs = options.some(option => option.icon);
   const describedBy = useId();
@@ -49,7 +52,14 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
   return (
     <Select.Root value={value} defaultValue={defaultValue} items={options} disabled={disabled}
       name={name} form={form} id={id} required={required}
-      onValueChange={(next) => { if (next !== null) onChange?.(next); }}>
+      onValueChange={(next) => {
+        if (next === null) return;
+        if (footerAction && next === FOOTER_ACTION_VALUE) {
+          footerAction.onAction();
+          return;
+        }
+        onChange?.(next);
+      }}>
       <Select.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}${compactIcon ? " pill-picker-icon-only" : ""}`} aria-label={ariaLabel} title={compactIcon ? ariaLabel : options.find(option => option.value === value)?.label} autoFocus={autoFocus}
         render={<Button size="sm" variant={field ? "outline" : variant === "ghost" ? "ghost" : "secondary"} />}>
         <Select.Value placeholder={placeholder} className={compactIcon ? "sr-only" : glyphs ? "pill-picker-glyph-value" : "pill-picker-value"}>
@@ -65,6 +75,14 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
                 <Select.GroupLabel className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground">{group}</Select.GroupLabel>
                 {options.filter(option => option.group === group).map(optionRow)}
               </Select.Group> : options.filter(option => !option.group).map(optionRow))}
+              {footerAction && <>
+                <Select.Separator className="my-1 h-px bg-border" />
+                <Select.Item value={FOOTER_ACTION_VALUE} className="overlay-item pill-picker-option">
+                  <span className="overlay-item-check" aria-hidden="true" />
+                  <Select.ItemText className="overlay-item-label">{footerAction.label}</Select.ItemText>
+                  {footerAction.icon && <span className="inline-flex shrink-0 text-muted-foreground" aria-hidden="true">{footerAction.icon}</span>}
+                </Select.Item>
+              </>}
             </Select.List>
           </Select.Popup>
         </Select.Positioner>

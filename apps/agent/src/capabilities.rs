@@ -136,6 +136,11 @@ where
                         ),
                         outside_role(name)
                     );
+                    let input = if name == "context" {
+                        crate::workflows::sanitize_context_input(input)?
+                    } else {
+                        input
+                    };
                     let parsed: T = serde_json::from_value(input)?;
                     let mut args = serde_json::to_value(parsed)?;
                     args = crate::delivery_tools::arguments(name, args)?;
@@ -737,7 +742,7 @@ fn native_tool_definitions(
             "source_readiness",
             "source.readiness",
             Connections,
-            "Read whether the project's code is connected: its provider, whether GitHub is connected, whether the member's GitHub account is linked, the chosen repositories and what is still missing. nextStep says what to tell the person. Call it when the person asks to connect code or GitHub, install the GitHub app, choose repositories or start a new repository. In Hamster's web app a GitHub card under your reply shows the live state and does each step in the chat."
+            "Read whether the project's code is connected: its provider, whether GitHub is connected, whether the member's GitHub account is linked, the chosen repositories and what is still missing. nextStep says what to tell the person so your reply matches what the card under it actually shows (Built-in Git status on a Built-in Git project, or GitHub connection and repository steps on a GitHub project). Call it when the person asks to connect code or GitHub, install the GitHub app, choose repositories or start a new repository. Never mention internal field names from the result."
         );
         tool!(
             SourceProjectQuery,
@@ -758,7 +763,7 @@ fn native_tool_definitions(
             "source_repositories_new",
             "source.repositories.new",
             Connections,
-            "Start a new GitHub repository for the project when the person asks for one. Nothing is created by this call: it answers GitHub's new-repository page for each connected account, with the name filled in when the person gave one, and the GitHub card under your reply opens it; after the person creates the repository there, the card shows it ready to choose. Needs the member's own right to choose the project's repositories, in a conversation only they read."
+            "Start a new GitHub repository for the project when the person asks for one. Nothing is created by this call: on a GitHub project with a connected account, it returns GitHub's new-repository page with the name filled in when given and the Source card under your reply opens it so the repository is ready to choose once created. On a Built-in Git project or when GitHub is not connected yet, follow nextStep and share any returned createUrl directly rather than promising a GitHub card or actions the card does not show. Never mention internal field names from the result. Needs the member's own right to choose the project's repositories, in a conversation only they read."
         );
         tool!(
             SourceChangesList,
@@ -895,7 +900,7 @@ fn native_tool_definitions(
         "context",
         "workspace.context",
         Orientation,
-        "Read an authorized project, thread, document, revision or event page. Do not infer completion from missing evidence."
+        "Read an authorized project, thread, document, revision or event page. kind \"threads\" returns up to 100 newest threads (use q to search older threads; cursor is only for kind \"thread_events\"). Do not infer completion from missing evidence."
     );
     if !crate::minion::thread_minion() {
         tool!(
@@ -1029,25 +1034,83 @@ mod schema_roots {
                 "all variants selectable"
             );
         }
-        let setup_help = object_root(
-            serde_json::to_value(schemars::schema_for!(SetupHelpQuery)).unwrap(),
-        );
+        let setup_help =
+            object_root(serde_json::to_value(schemars::schema_for!(SetupHelpQuery)).unwrap());
         assert_eq!(setup_help["type"], "object");
         assert!(setup_help["properties"].get("topic").is_some());
+        let context_schema =
+            object_root(serde_json::to_value(schemars::schema_for!(ContextQuery)).unwrap());
+        assert!(
+            context_schema["properties"]["cursor"]["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("thread_events")),
+            "flattened context schema must document cursor as thread_events-only: {context_schema}"
+        );
+        assert!(
+            context_schema["properties"]["id"]["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("thread_events") && d.contains("document")),
+            "flattened context schema must document id across all id-taking kinds: {context_schema}"
+        );
+        assert!(
+            context_schema["properties"]["checkpointId"]["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("document_revision")),
+            "flattened context schema must document checkpointId as document_revision-only: {context_schema}"
+        );
         for (name, schema) in [
-            ("close_thread", serde_json::to_value(schemars::schema_for!(ThreadClose)).unwrap()),
-            ("reopen_thread", serde_json::to_value(schemars::schema_for!(ThreadReopen)).unwrap()),
-            ("retry_thread", serde_json::to_value(schemars::schema_for!(ThreadRetry)).unwrap()),
-            ("answer_thread_question", serde_json::to_value(schemars::schema_for!(ThreadAnswerQuestion)).unwrap()),
-            ("source_changes_list", serde_json::to_value(schemars::schema_for!(SourceChangesList)).unwrap()),
-            ("source_change_get", serde_json::to_value(schemars::schema_for!(SourceChangeGet)).unwrap()),
-            ("source_change_comment", serde_json::to_value(schemars::schema_for!(SourceChangeComment)).unwrap()),
-            ("organization_list", serde_json::to_value(schemars::schema_for!(OrganizationList)).unwrap()),
-            ("organization_create_unit", serde_json::to_value(schemars::schema_for!(OrganizationCreateUnit)).unwrap()),
-            ("organization_create_project", serde_json::to_value(schemars::schema_for!(OrganizationCreateProject)).unwrap()),
-            ("organization_rename", serde_json::to_value(schemars::schema_for!(OrganizationRename)).unwrap()),
-            ("goals_list", serde_json::to_value(schemars::schema_for!(GoalsList)).unwrap()),
-            ("goals_get", serde_json::to_value(schemars::schema_for!(GoalsGet)).unwrap()),
+            (
+                "close_thread",
+                serde_json::to_value(schemars::schema_for!(ThreadClose)).unwrap(),
+            ),
+            (
+                "reopen_thread",
+                serde_json::to_value(schemars::schema_for!(ThreadReopen)).unwrap(),
+            ),
+            (
+                "retry_thread",
+                serde_json::to_value(schemars::schema_for!(ThreadRetry)).unwrap(),
+            ),
+            (
+                "answer_thread_question",
+                serde_json::to_value(schemars::schema_for!(ThreadAnswerQuestion)).unwrap(),
+            ),
+            (
+                "source_changes_list",
+                serde_json::to_value(schemars::schema_for!(SourceChangesList)).unwrap(),
+            ),
+            (
+                "source_change_get",
+                serde_json::to_value(schemars::schema_for!(SourceChangeGet)).unwrap(),
+            ),
+            (
+                "source_change_comment",
+                serde_json::to_value(schemars::schema_for!(SourceChangeComment)).unwrap(),
+            ),
+            (
+                "organization_list",
+                serde_json::to_value(schemars::schema_for!(OrganizationList)).unwrap(),
+            ),
+            (
+                "organization_create_unit",
+                serde_json::to_value(schemars::schema_for!(OrganizationCreateUnit)).unwrap(),
+            ),
+            (
+                "organization_create_project",
+                serde_json::to_value(schemars::schema_for!(OrganizationCreateProject)).unwrap(),
+            ),
+            (
+                "organization_rename",
+                serde_json::to_value(schemars::schema_for!(OrganizationRename)).unwrap(),
+            ),
+            (
+                "goals_list",
+                serde_json::to_value(schemars::schema_for!(GoalsList)).unwrap(),
+            ),
+            (
+                "goals_get",
+                serde_json::to_value(schemars::schema_for!(GoalsGet)).unwrap(),
+            ),
         ] {
             let root = object_root(schema);
             assert_eq!(root["type"], "object", "{name}");

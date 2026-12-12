@@ -75,6 +75,10 @@ const MAX_NEW_REACH: usize = 20;
 const NEW_REACH_CONCURRENCY: usize = 8;
 /// GitHub's largest page.
 const PER_PAGE: usize = 100;
+/// Pages of one listing read at once after the first, once its `total_count`
+/// says how many there are. A 474-repository installation took five sequential
+/// page reads of about a second each.
+const PAGE_CONCURRENCY: usize = 4;
 
 /// Durable polling ownership, independent of GitHub's requested polling pace.
 pub const DEVICE_POLL_LEASE: Duration = Duration::from_secs(60);
@@ -1022,30 +1026,81 @@ impl App {
         response.json().await.map_err(|_| Error::Unavailable)
     }
 
-    /// Every item under `key` of a paged listing.
+    /// One page of a paged listing: its items under `key`, and GitHub's count of the whole listing.
+    async fn page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        key: &str,
+        bearer: &str,
+        page: u32,
+    ) -> Result<(Vec<T>, Option<u64>)> {
+        let value: Value = self
+            .send(self.request(
+                reqwest::Method::GET,
+                &format!("{path}?per_page={PER_PAGE}&page={page}"),
+                bearer,
+            ))
+            .await?;
+        let batch: Vec<T> =
+            serde_json::from_value(value[key].clone()).map_err(|_| Error::Unavailable)?;
+        Ok((batch, value["total_count"].as_u64()))
+    }
+
+    /// Every item under `key` of a paged listing. The first page's `total_count` says how
+    /// many pages follow; they are read [`PAGE_CONCURRENCY`] at a time, in order.
     async fn pages<T: DeserializeOwned>(
         &self,
         path: &str,
         key: &str,
         bearer: &str,
     ) -> Result<Listing<T>> {
-        let mut items = Vec::new();
-        for page in 1..=MAX_PAGES {
-            let value: Value = self
-                .send(self.request(
-                    reqwest::Method::GET,
-                    &format!("{path}?per_page={PER_PAGE}&page={page}"),
-                    bearer,
-                ))
+        use futures::stream::{self, StreamExt, TryStreamExt};
+        let (first, total) = self.page::<T>(path, key, bearer, 1).await?;
+        if let Some(total) = total
+            && first.len() == PER_PAGE
+            && total > PER_PAGE as u64
+        {
+            let needed = u32::try_from(total.div_ceil(PER_PAGE as u64)).unwrap_or(u32::MAX);
+            let last = needed.min(MAX_PAGES);
+            let rest: Vec<Vec<T>> = stream::iter(2..=last)
+                .map(|page| async move {
+                    self.page::<T>(path, key, bearer, page)
+                        .await
+                        .map(|(batch, _)| batch)
+                })
+                .buffered(PAGE_CONCURRENCY)
+                .try_collect()
                 .await?;
-            let batch: Vec<T> =
-                serde_json::from_value(value[key].clone()).map_err(|_| Error::Unavailable)?;
+            let items: Vec<T> = first
+                .into_iter()
+                .chain(rest.into_iter().flatten())
+                .collect();
+            let complete = needed <= MAX_PAGES || items.len() as u64 >= total;
+            return Ok(Listing { items, complete });
+        }
+        self.pages_from(path, key, bearer, first, total).await
+    }
+
+    /// [`App::pages`] one page at a time after `first`, for a listing whose count GitHub did not give.
+    async fn pages_from<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        key: &str,
+        bearer: &str,
+        first: Vec<T>,
+        first_total: Option<u64>,
+    ) -> Result<Listing<T>> {
+        let mut items = Vec::new();
+        let mut next = Some((first, first_total));
+        for page in 1..=MAX_PAGES {
+            let (batch, total) = match next.take() {
+                Some(read) => read,
+                None => self.page::<T>(path, key, bearer, page).await?,
+            };
             let last = batch.len() < PER_PAGE;
             items.extend(batch);
             // GitHub counts the whole listing; a short page also ends it.
-            let counted = value["total_count"]
-                .as_u64()
-                .is_some_and(|total| items.len() as u64 >= total);
+            let counted = total.is_some_and(|total| items.len() as u64 >= total);
             if last || counted {
                 return Ok(Listing {
                     items,
@@ -1361,8 +1416,10 @@ impl App {
         token: UserToken,
         named: Option<u64>,
     ) -> Result<(UserToken, wire::Linked)> {
-        let user = self.user(&token.access_token).await?;
-        let (reach, installations) = self.reach(&token.access_token).await?;
+        let (user, (reach, installations)) = futures::try_join!(
+            self.user(&token.access_token),
+            self.reach(&token.access_token),
+        )?;
         let installations: Vec<Installation> = installations
             .into_iter()
             .filter(|found| named.is_none_or(|named| named == found.id))
@@ -1381,12 +1438,30 @@ impl App {
         ))
     }
 
+    /// Re-read what a linked member's existing user token reaches across all
+    /// installations of this App (for example, after adding a new organization
+    /// or repository on GitHub's installation settings page).
+    pub async fn sync(&self, user_token: &str) -> Result<wire::Linked> {
+        let (user, (reach, installations)) =
+            futures::try_join!(self.user(user_token), self.reach(user_token))?;
+        Ok(wire::Linked {
+            account: GitHubAccount {
+                github_user_id: user.id,
+                login: user.login,
+            },
+            forbidden: false,
+            installations,
+            reach,
+        })
+    }
+
     /// The member's [`Reach`], and the installations of this App in it: those
     /// where GitHub lists, for their own token, a repository they can push to.
     /// `/user/installations` also lists installations they can only read. An
     /// installation GitHub cannot answer for fails the link, since the stored
     /// reach is replaced and must not quietly shrink.
     async fn reach(&self, user_token: &str) -> Result<(Reach, Vec<Installation>)> {
+        const REACH_CONCURRENCY: usize = 8;
         #[derive(Deserialize)]
         struct Listed {
             id: u64,
@@ -1401,40 +1476,57 @@ impl App {
             .pages("/user/installations", "installations", user_token)
             .await?
             .items;
+        use futures::stream::{self, StreamExt};
+        let checked: Vec<Result<Option<(usize, u64, BTreeSet<u64>, Installation)>>> =
+            stream::iter(listed.into_iter().enumerate())
+                .map(|(index, item)| {
+                    let id = item.id;
+                    async move {
+                        let reachable: Vec<Reachable> = match self
+                            .pages(
+                                &format!("/user/installations/{id}/repositories"),
+                                "repositories",
+                                user_token,
+                            )
+                            .await
+                        {
+                            Ok(reachable) => reachable.items,
+                            Err(Error::NotFound) => return Ok(None),
+                            Err(error) => return Err(error),
+                        };
+                        let pushable: BTreeSet<u64> = reachable
+                            .iter()
+                            .filter(|repository| {
+                                repository.permissions.get("push") == Some(&true)
+                                    || repository.permissions.get("admin") == Some(&true)
+                            })
+                            .map(|repository| repository.id)
+                            .collect();
+                        if pushable.is_empty() {
+                            return Ok(None);
+                        }
+                        match self.installation(id).await {
+                            Ok(found) => Ok(Some((index, id, pushable, found))),
+                            Err(Error::NotFound) => Ok(None),
+                            Err(error) => Err(error),
+                        }
+                    }
+                })
+                .buffer_unordered(REACH_CONCURRENCY)
+                .collect()
+                .await;
+        let mut ordered = Vec::new();
+        for item in checked {
+            if let Some(found) = item? {
+                ordered.push(found);
+            }
+        }
+        ordered.sort_by_key(|(index, _, _, _)| *index);
         let mut reach = Reach::new();
         let mut installations = Vec::new();
-        for id in listed.iter().map(|listed| listed.id) {
-            let reachable: Vec<Reachable> = match self
-                .pages(
-                    &format!("/user/installations/{id}/repositories"),
-                    "repositories",
-                    user_token,
-                )
-                .await
-            {
-                Ok(reachable) => reachable.items,
-                Err(Error::NotFound) => continue,
-                Err(error) => return Err(error),
-            };
-            let pushable: BTreeSet<u64> = reachable
-                .iter()
-                .filter(|repository| {
-                    repository.permissions.get("push") == Some(&true)
-                        || repository.permissions.get("admin") == Some(&true)
-                })
-                .map(|repository| repository.id)
-                .collect();
-            if pushable.is_empty() {
-                continue;
-            }
-            match self.installation(id).await {
-                Ok(found) => {
-                    installations.push(found);
-                    reach.insert(id, pushable);
-                }
-                Err(Error::NotFound) => {}
-                Err(error) => return Err(error),
-            }
+        for (_, id, pushable, found) in ordered {
+            installations.push(found);
+            reach.insert(id, pushable);
         }
         Ok((reach, installations))
     }

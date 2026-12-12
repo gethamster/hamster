@@ -443,7 +443,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
         const next = latestData.current;
         if (next && (next.installations.length > prevCount || next.repositories.length > prevRepos)) setAdding(false);
       });
-    });
+    }, window, { closeOnReturn: true });
     void act(async () => { await flow; }, 'github-installations:connect');
   }
   /** Opens GitHub's App installation / repository-selection page so the member can share more repositories. */
@@ -462,8 +462,10 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
           void refresh(undefined, { fresh: true });
           return;
         }
-        void refresh(undefined, result?.type === 'done' ? { fresh: true } : undefined);
+        void refresh(undefined, { fresh: true });
       },
+      window,
+      { closeOnReturn: true },
     );
     void act(async () => { await flow; }, 'github-installations:manage');
   }

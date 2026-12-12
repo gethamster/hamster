@@ -257,7 +257,7 @@ pub(crate) async fn pending_questions_native(
     thread: Uuid,
 ) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
-    crate::intelligence::knowledge::guard(state, &mut tx, context, thread, "read", true).await?;
+    crate::intelligence::knowledge::guard_read(state, &mut tx, context, thread, true).await?;
     let scoped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND project_id=$3 AND kind='thread')")
         .bind(thread).bind(context.organization_id).bind(context.project_id).fetch_one(&mut *tx).await?;
     if !scoped {
@@ -635,7 +635,7 @@ pub(crate) async fn status_with(
     let verdict_mode = work
         .as_ref()
         .and_then(|r| r.get::<Option<String>, _>("verdict_mode"))
-        .unwrap_or_else(|| "report".into());
+        .unwrap_or_else(|| "off".into());
     let frozen_contract = work
         .as_ref()
         .and_then(|r| r.get::<Option<String>, _>("verdict_frozen_contract"));

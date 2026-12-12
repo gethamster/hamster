@@ -281,13 +281,15 @@ function ThreadListChannel({ orgId, appName, projects, busy, act }: {
   return <form className="grid" aria-label="Two-way sync channel" onSubmit={save}>
     <SettingsRow label="Two-way sync" htmlFor="slack-thread-list" description={<>
       {multiProject
-        ? 'All projects sync to this private channel by default. Replies in Slack become thread comments. Only private channels the app is already in are listed.'
-        : 'Threads and this private channel stay in sync both ways. Replies in Slack become thread comments. Only private channels the app is already in are listed.'}
+        ? 'Sync all projects with a private channel by default. Slack replies post as comments.'
+        : 'Sync threads with a private channel. Slack replies post as comments.'}
       {projects.length === 0 && <span className="mt-1 block">Create a project in Hamster before turning on two-way sync.</span>}
       {optionsError && <span role="alert" className="mt-1 block text-destructive">{optionsError}</span>}
       {problem && <span role="alert" className="mt-1 block text-destructive">{problem}</span>}
       {!problem && unlinked > 0 && <span className="mt-1 block">
-        {unlinked === 1 ? '1 person in this channel is not linked.' : `${unlinked} people in this channel are not linked.`} They can see the channel and cannot comment until they link. Mention the app to get a link.
+        {unlinked === 1
+          ? '1 unlinked member can read but not comment — mention the app to link.'
+          : `${unlinked} unlinked members can read but not comment — mention the app to link.`}
       </span>}
       {!optionsError && options !== null && options.length === 0 && <span className="mt-1 block">
         Invite the app to a private channel with {invite}, then Refresh.
@@ -341,7 +343,7 @@ function ThreadListChannel({ orgId, appName, projects, busy, act }: {
               </div>
               {savedMatch && meta?.problem && <span role="alert" className="text-xs text-destructive">{meta.problem}</span>}
               {savedMatch && !meta?.problem && (meta?.unlinked ?? 0) > 0 && <span className="text-xs text-muted-foreground">
-                {meta?.unlinked === 1 ? '1 person in this channel is not linked.' : `${meta?.unlinked} people in this channel are not linked.`}
+                {meta?.unlinked === 1 ? '1 unlinked member in this channel.' : `${meta?.unlinked} unlinked members in this channel.`}
               </span>}
             </div>;
           })}

@@ -1,9 +1,16 @@
 // hamster-oss-kit: native Capy plugin hooks delegating to hooks.py --client capy.
-import { statSync } from "node:fs";
+// The plugin holds no instance and no machine path: it runs the agent kit installed on this
+// device (`hooks.py install --client capy --url <instance>/mcp`), and stays quiet without it.
+import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { definePlugin } from "@capy/plugin-sdk";
 
-const HOOKS_PY = "{{HOOKS_PY}}";
+function hooksPy(): string | null {
+  const base = process.env.HAMSTER_OSS_HOME || join(homedir(), ".hamster-oss");
+  const path = join(base, "agent-kit", "current", "scripts", "hooks.py");
+  return existsSync(path) ? path : null;
+}
 const POST_TRIGGER =
   /git\s+(?:commit|push)\b|\.(?:png|jpe?g|webp|gif|mp4|webm|mov)\b|threads\/|thread[:=]|knowledge\/|discovery/i;
 const MEDIA_EXT = /\.(?:png|jpe?g|webp|gif|mp4|webm|mov)$/i;
@@ -48,7 +55,11 @@ async function runHook(
   event: string,
   payload: Record<string, unknown>
 ): Promise<Record<string, unknown> | null> {
-  const res = await ctx.exec("python3", [HOOKS_PY, event, "--client", "capy"], {
+  const script = hooksPy();
+  if (!script) {
+    return null;
+  }
+  const res = await ctx.exec("python3", [script, event, "--client", "capy"], {
     cwd: ctx.repoDir,
     input: JSON.stringify({ cwd: ctx.repoDir, ...payload }),
     timeoutMs: 10_000,

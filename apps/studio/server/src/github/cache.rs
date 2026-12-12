@@ -23,8 +23,11 @@ use system_github_authority::Repository;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-/// How long successful GitHub overview reads are reused before re-querying GitHub.
-pub(crate) const CACHE_TTL: Duration = Duration::from_secs(45);
+/// How long successful GitHub overview reads are reused before re-querying GitHub. A cold
+/// read of every installation took 6 to 9 seconds on a hosted tenant, and the picker reads
+/// again on each focus. Whatever the person did on GitHub (installing, sharing more, a new
+/// repository) comes back with a forced refresh, and a save still checks write access live.
+pub(crate) const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 /// How long successful repository branch listings are reused before re-querying GitHub.
 pub(crate) const BRANCHES_CACHE_TTL: Duration = Duration::from_secs(60);
 /// Hard cap on entries per cache map so memory stays bounded.
@@ -342,6 +345,15 @@ pub(crate) fn invalidate_org(org: Uuid) {
 /// Invalidate cached repository listings for `member` across all organizations.
 pub(crate) fn invalidate_member(member: Uuid) {
     REPOSITORIES.invalidate_where(|key| key.member == member);
+}
+
+/// Invalidate `member`'s cached listings of these installations only.
+pub(crate) fn invalidate_member_installations(member: Uuid, installations: &[u64]) {
+    if installations.is_empty() {
+        return;
+    }
+    REPOSITORIES
+        .invalidate_where(|key| key.member == member && installations.contains(&key.installation));
 }
 
 /// Invalidate cached branch listing for one repository (e.g. after seeding an empty repository).

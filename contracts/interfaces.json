@@ -22,7 +22,13 @@
       "consumers": {}
     },
     "studio-agent-kit": {
-      "summary": "Studio serves the agent kit without sign-in (GET /agent-kit/manifest.json, GET /agent-kit/<version>/agent-kit.tar.gz) and System MCP read agent-kit[?client=claude-code|codex] with install, update, uninstall and doctor steps. The account MCP's onboarding guide relies on read agent-kit; an instance without it answers not_found.",
+      "summary": "Studio serves the agent kit without sign-in (GET /agent-kit/manifest.json, /agent-kit/<version>/agent-kit.tar.gz, /connect.md[?client=]) and System MCP read agent-kit[?client=] with install, update, uninstall and doctor steps, plus read setup. The bundle names no instance. The account MCP's onboarding relies on read agent-kit; an instance without it or read setup answers not_found.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "studio-agent-kit-lesson-index": {
+      "summary": "Studio serves GET /agent-kit/lesson-index?repository=<owner/name>[&revision=] to a member's hog_ Git token: the lesson index of each project connecting that Our Git repository where the member has Read Git and knowledge read, or {revision, unchanged} when current. The kit's session-start hook caches it; without the route it answers 404 and the kit stays quiet.",
       "provider": "studio",
       "serves": {"min": 1, "max": 1},
       "consumers": {}
@@ -127,9 +133,9 @@
       "consumers": {}
     },
     "sandbox-access-github": {
-      "summary": "Studio asks sandbox access for App details, links, device sign-in, tokens, checks and PRs (/v1/github/...). Level 2 adds optional levels on POST /v1/github/checks?levels=1 (omitted when empty). Level 3 adds POST /v1/github/pulls using the member's stored user token, with refusal codes github_member_credential_unusable, github_pull_request_exists and github_pull_request_refused.",
+      "summary": "Studio asks sandbox access for App details, links, device sign-in, tokens, checks and PRs (/v1/github/...). L2: optional levels on /checks?levels=1. L3: POST /v1/github/pulls. L4: POST /v1/github/links/{member}/sync refreshes a member's installations and reach from their stored user token.",
       "provider": "sandbox-access",
-      "serves": {"min": 1, "max": 3},
+      "serves": {"min": 1, "max": 4},
       "consumers": {
         "studio": {"speaks": 3}
       }

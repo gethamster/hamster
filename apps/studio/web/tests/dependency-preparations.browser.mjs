@@ -176,6 +176,54 @@ try {
   assert.equal(await dependencies.getByRole('listitem').count(), 0);
   assert.equal(await rebuild().count(), 0);
   await capture('dependencies-refused');
+  // A large project: repositories start closed, counts drill down, search narrows, long groups page.
+  readFailure = undefined;
+  const many = [];
+  for (const [repo, size] of [['acme/api', 25], ['acme/web', 6], ['acme/tools', 5]]) {
+    for (let index = 0; index < size; index++) {
+      const failed = repo === 'acme/web' && index === 0;
+      many.push({ ...preparation('node', `packages/${repo.split('/')[1]}-${index}`, 'linux/amd64', failed ? mixed[0].status : { result: { outcome: { status: 'succeeded' } } }), repositoryId: repo, repository: repo });
+    }
+  }
+  listing = { available: true, permissions: { retry: true }, preparations: many };
+  await poll();
+  const group = name => dependencies.getByRole('button', { name: new RegExp(`^${name} `) });
+  await group('acme/api').waitFor();
+  assert.equal(await dependencies.getByRole('listitem').count(), 0, 'Several repositories start closed');
+  assert.equal(await group('acme/api').getAttribute('aria-expanded'), 'false');
+  await group('acme/web').getByText('1 failed', { exact: true }).waitFor();
+  const states = dependencies.getByRole('group', { name: 'Cache state', exact: true });
+  await states.getByRole('button', { name: 'All 36', exact: true }).waitFor();
+  await states.getByRole('button', { name: 'Failed 1', exact: true }).click();
+  await node().waitFor();
+  assert.equal(await dependencies.getByRole('listitem').count(), 1, 'A state shows only its caches, opened');
+  await states.getByRole('button', { name: 'All 36', exact: true }).click();
+  await dependencies.getByRole('textbox', { name: 'Search dependencies' }).fill('tools-3');
+  await dependencies.getByText('Folder: packages/tools-3 · Linux x86-64', { exact: true }).waitFor();
+  assert.equal(await dependencies.getByRole('listitem').count(), 1, 'Search opens the matching repository');
+  await dependencies.getByRole('button', { name: 'Clear search', exact: true }).click();
+  await group('acme/api').click();
+  assert.equal(await dependencies.getByRole('listitem').count(), 20, 'A long repository shows its first page');
+  await dependencies.getByRole('button', { name: 'Show 5 more', exact: true }).click();
+  assert.equal(await dependencies.getByRole('listitem').count(), 25);
+  // Delivery's header, tabs and the list's controls stay put while the caches scroll.
+  await page.setViewportSize({ width: 1280, height: 600 });
+  const heading = page.getByRole('heading', { name: 'Delivery', exact: true });
+  const search = dependencies.getByRole('textbox', { name: 'Search dependencies' });
+  const tops = async () => [await heading.evaluate(element => element.getBoundingClientRect().top), await search.evaluate(element => element.getBoundingClientRect().top)];
+  const before = await tops();
+  await page.locator('.settings-content').evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await painted();
+  assert.ok(await page.locator('.settings-content').evaluate(element => element.scrollTop > 0), 'The caches scroll');
+  assert.deepEqual(await tops(), before, 'The header and the search stay put');
+  await capture('dependencies-large');
+  // The old address opens Delivery's Dependencies tab; General opens Delivery's own settings.
+  const sections = page.getByRole('navigation', { name: 'Delivery sections', exact: true });
+  assert.equal(await sections.getByRole('button', { name: 'Dependencies', exact: true }).getAttribute('aria-current'), 'page');
+  assert.equal(await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Delivery', exact: true }).getAttribute('aria-current'), 'page');
+  await sections.getByRole('button', { name: 'General', exact: true }).click();
+  await page.waitForURL(/#settings\/projects\/project-1\/delivery$/);
+  assert.equal(await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Delivery', exact: true }).getAttribute('aria-current'), 'page');
   assert.deepEqual(errors, []);
-  console.log('Dependency cache identity, platform, rebuild scope/permissions/busy/errors, async recovery, states and responsive themes passed.');
+  console.log('Dependency cache identity, platform, rebuild scope/permissions/busy/errors, async recovery, states, large-project grouping, fixed header and responsive themes passed.');
 } finally { await browser.close(); await server.close(); }

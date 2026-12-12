@@ -2508,6 +2508,26 @@ CREATE TABLE public.knowledge_maintenance_reviews (
 );
 
 --
+-- Name: knowledge_maintenance_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.knowledge_maintenance_runs (
+    id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    state text NOT NULL,
+    trigger text NOT NULL,
+    requested_by uuid,
+    started_at timestamp with time zone DEFAULT now() NOT NULL,
+    finished_at timestamp with time zone,
+    compared bigint DEFAULT 0 NOT NULL,
+    repaired bigint DEFAULT 0 NOT NULL,
+    model_calls bigint DEFAULT 0 NOT NULL,
+    error text,
+    CONSTRAINT knowledge_maintenance_runs_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'completed'::text, 'failed'::text]))),
+    CONSTRAINT knowledge_maintenance_runs_trigger_check CHECK ((trigger = ANY (ARRAY['scheduled'::text, 'manual'::text])))
+);
+
+--
 -- Name: local_auth_attempts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6142,6 +6162,13 @@ ALTER TABLE ONLY public.knowledge_maintenance_reviews
     ADD CONSTRAINT knowledge_maintenance_reviews_project_id_fingerprint_key UNIQUE (project_id, fingerprint);
 
 --
+-- Name: knowledge_maintenance_runs knowledge_maintenance_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.knowledge_maintenance_runs
+    ADD CONSTRAINT knowledge_maintenance_runs_pkey PRIMARY KEY (id);
+
+--
 -- Name: local_auth_attempts local_auth_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8001,6 +8028,18 @@ CREATE INDEX knowledge_maintenance_recent ON public.knowledge_maintenance_review
 CREATE INDEX knowledge_maintenance_result ON public.knowledge_maintenance_reviews USING btree (project_id, result_revision) WHERE (result_revision IS NOT NULL);
 
 --
+-- Name: knowledge_maintenance_runs_one_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX knowledge_maintenance_runs_one_active ON public.knowledge_maintenance_runs USING btree (project_id) WHERE (state = ANY (ARRAY['queued'::text, 'running'::text]));
+
+--
+-- Name: knowledge_maintenance_runs_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX knowledge_maintenance_runs_recent ON public.knowledge_maintenance_runs USING btree (project_id, started_at DESC);
+
+--
 -- Name: knowledge_maintenance_undone; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8571,10 +8610,34 @@ CREATE INDEX thread_subscriptions_member ON public.thread_subscriptions USING bt
 CREATE INDEX vocabulary_changes_feed ON public.vocabulary_changes USING btree (project_id, created_at DESC);
 
 --
+-- Name: vocabulary_evidence_digest; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_evidence_digest ON public.vocabulary_evidence USING btree (project_id, digest);
+
+--
+-- Name: vocabulary_evidence_expires; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_evidence_expires ON public.vocabulary_evidence USING btree (expires_at) WHERE (state = ANY (ARRAY['pending'::text, 'held'::text]));
+
+--
 -- Name: vocabulary_evidence_pending; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX vocabulary_evidence_pending ON public.vocabulary_evidence USING btree (project_id, captured_at) WHERE (state = 'pending'::text);
+
+--
+-- Name: vocabulary_evidence_recent_shared; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_evidence_recent_shared ON public.vocabulary_evidence USING btree (project_id, captured_at DESC) WHERE ((NOT private) AND (excerpt IS NOT NULL));
+
+--
+-- Name: vocabulary_evidence_revoked; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_evidence_revoked ON public.vocabulary_evidence USING btree (project_id) WHERE (state = 'revoked'::text);
 
 --
 -- Name: vocabulary_evidence_run; Type: INDEX; Schema: public; Owner: -
@@ -10239,6 +10302,20 @@ ALTER TABLE ONLY public.knowledge_maintenance_projects
 
 ALTER TABLE ONLY public.knowledge_maintenance_reviews
     ADD CONSTRAINT knowledge_maintenance_reviews_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: knowledge_maintenance_runs knowledge_maintenance_runs_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.knowledge_maintenance_runs
+    ADD CONSTRAINT knowledge_maintenance_runs_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: knowledge_maintenance_runs knowledge_maintenance_runs_requested_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.knowledge_maintenance_runs
+    ADD CONSTRAINT knowledge_maintenance_runs_requested_by_fkey FOREIGN KEY (requested_by) REFERENCES public.users(id);
 
 --
 -- Name: local_auth_grants local_auth_grants_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

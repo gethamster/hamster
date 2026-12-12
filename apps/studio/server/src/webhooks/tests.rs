@@ -459,3 +459,49 @@ async fn loopback_and_private_callbacks_are_refused_up_front() {
         .unwrap_err();
     assert_eq!(refused(error).failure, Failure::Address);
 }
+
+#[tokio::test]
+async fn permanent_client_errors_and_private_addresses_are_not_retried() {
+    let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([6u8; 32]))).unwrap();
+    let sender = Sender::loopback();
+
+    for status in [400_u16, 401, 403, 404, 422, 307] {
+        let (url, receiver) = serve(vec![status, 200]).await;
+        assert_eq!(
+            sender.deliver(&url, "evt_perm", &secret, &[], b"{}").await,
+            Delivery::Failed(Failure::Status(status)),
+            "status {status}"
+        );
+        assert_eq!(
+            receiver.seen.lock().unwrap().len(),
+            1,
+            "status {status} must not be retried"
+        );
+    }
+
+    for status in [408_u16, 429] {
+        let (url, receiver) = serve(vec![status, 200]).await;
+        assert_eq!(
+            sender.deliver(&url, "evt_retry", &secret, &[], b"{}").await,
+            Delivery::Delivered,
+            "status {status} should retry and succeed"
+        );
+        assert_eq!(
+            receiver.seen.lock().unwrap().len(),
+            2,
+            "status {status} should retry"
+        );
+    }
+
+    let started = std::time::Instant::now();
+    assert_eq!(
+        Sender::default()
+            .deliver("https://127.0.0.1/hook", "evt_addr", &secret, &[], b"{}")
+            .await,
+        Delivery::Failed(Failure::Address)
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "non-public address should fail immediately without waiting on retry backoff"
+    );
+}

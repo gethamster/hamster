@@ -1396,3 +1396,125 @@ async fn postgres_an_answer_past_one_history_page_still_reads_as_completed() -> 
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_chief_start_confirms_delivery_past_short_settle_wait() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chief_start_confirm_min", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        s.up().await?;
+        s.harness
+            .scripted
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        // Initial ask: delivery takes ~250ms while settle hold `wait` is only 50ms.
+        // Confirmation must use `CHIEF_START_CONFIRM_MIN` (>=30s) rather than failing at 50ms.
+        s.harness
+            .hold_next
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let held = s.harness.held.clone();
+        let release = s.harness.release.clone();
+        let releaser = tokio::spawn(async move {
+            held.notified().await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            release.notify_one();
+        });
+        let guard = agent_access::operation_guard(&s.state, s.grant.id).await?;
+        let initial = call(
+            &s.state,
+            guard,
+            &s.grant,
+            "chief.start",
+            &json!({"message": STARTUP_ASK, "idempotencyKey": "slow-confirm-initial"}),
+            Duration::from_millis(50),
+            |_, _| async {},
+        )
+        .await?;
+        releaser.await?;
+        assert_eq!(initial["status"], "working", "{initial}");
+        let invocation_id = initial["invocationId"].clone();
+        assert!(invocation_id.is_string(), "{initial}");
+
+        // Finish the initial turn so a follow-up can be sent cleanly.
+        let session = received(&s.harness, 1).await;
+        s.harness.emit(
+            &session,
+            json!({"type":"message.completed","data":{"message":"Initial answer."}}),
+        );
+        s.harness.emit(
+            &session,
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+        );
+
+        // Follow-up ask (`continueInvocationId`) with `Duration::ZERO` settle wait and a ~250ms
+        // delivery delay: must still confirm delivery and return `Ok(...)`.
+        s.harness
+            .hold_next
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let held = s.harness.held.clone();
+        let release = s.harness.release.clone();
+        let releaser = tokio::spawn(async move {
+            held.notified().await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            release.notify_one();
+        });
+        let guard = agent_access::operation_guard(&s.state, s.grant.id).await?;
+        let followup = call(
+            &s.state,
+            guard,
+            &s.grant,
+            "chief.start",
+            &json!({
+                "message": "Follow-up question",
+                "idempotencyKey": "slow-confirm-followup",
+                "continueInvocationId": invocation_id,
+            }),
+            Duration::ZERO,
+            |_, _| async {},
+        )
+        .await?;
+        releaser.await?;
+        assert_eq!(followup["status"], "working", "{followup}");
+        assert_eq!(followup["invocationId"], invocation_id);
+
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_starting_workspace_with_short_wait_queues_at_settle_deadline() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("starting_short_settle_wait", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        // Workspace is still starting; with a short settle wait (300ms), `call` must stop
+        // retrying at `settle_deadline` and queue promptly instead of blocking for 30s.
+        let started = Instant::now();
+        let guard = agent_access::operation_guard(&s.state, s.grant.id).await?;
+        let result = call(
+            &s.state,
+            guard,
+            &s.grant,
+            "chief.start",
+            &json!({"message": STARTUP_ASK, "idempotencyKey": "starting-short-wait"}),
+            Duration::from_millis(300),
+            |_, _| async {},
+        )
+        .await?;
+        let elapsed = started.elapsed();
+        assert_eq!(result["status"], "working", "{result}");
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "starting workspace with 300ms wait must queue promptly at settle_deadline, took {elapsed:?}"
+        );
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}

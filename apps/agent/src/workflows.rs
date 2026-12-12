@@ -136,12 +136,16 @@ impl WorkspaceCommand {
 pub enum ContextQuery {
     Projects {},
     Threads {
-        /// Words matched against every thread's title and brief, including Done threads
-        /// older than the newest 100. Omit it to list those newest 100.
+        /// Only for `kind: "threads"`: words matched against every thread's title and brief,
+        /// including Done threads older than the newest 100. Omit it to list those newest 100.
+        /// `kind: "threads"` has no `cursor` pagination; use `q` to search older threads.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         q: Option<String>,
     },
     Thread {
+        /// Resource UUID. Required for `kind: "thread"`, `"thread_delivery"`, `"document"`,
+        /// `"thread_events"`, `"document_revisions"`, and `"document_revision"`.
+        /// Not used for `kind: "projects"` or `"threads"`.
         id: String,
     },
     ThreadDelivery {
@@ -152,6 +156,9 @@ pub enum ContextQuery {
     },
     ThreadEvents {
         id: String,
+        /// Only for `kind: "thread_events"`: integer event sequence cursor from a previous
+        /// `thread_events` page. Not supported for `kind: "threads"` (use `q` instead).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<i64>,
     },
     DocumentRevisions {
@@ -159,9 +166,38 @@ pub enum ContextQuery {
     },
     DocumentRevision {
         id: String,
+        /// Only for `kind: "document_revision"`: the checkpoint/revision UUID to read.
         #[serde(rename = "checkpointId")]
         checkpoint_id: String,
     },
+}
+
+/// Known optional/sibling fields across [`ContextQuery`] variants that appear together after
+/// `object_root` flattens the tagged enum schema.
+const CONTEXT_QUERY_SIBLING_FIELDS: [&str; 4] = ["q", "id", "cursor", "checkpointId"];
+
+/// Sanitize flattened `context` tool inputs before strict [`ContextQuery`] deserialization:
+/// - Rejects non-null `cursor` on `kind: "threads"` with an actionable error instead of a raw
+///   serde `unknown field 'cursor', expected 'q'` failure.
+/// - Strips explicit `null` values only for the known sibling variant fields above so models
+///   filling unused nullable properties of the flattened schema do not fail deserialization,
+///   while preserving `deny_unknown_fields` for any unknown key (even when `null`).
+pub(crate) fn sanitize_context_input(mut input: Value) -> anyhow::Result<Value> {
+    if let Some(map) = input.as_object_mut() {
+        if map.get("kind").and_then(Value::as_str) == Some("threads")
+            && map.get("cursor").is_some_and(|v| !v.is_null())
+        {
+            anyhow::bail!(
+                "`cursor` is only supported for kind \"thread_events\". kind \"threads\" returns up to 100 newest threads and has no cursor pagination; pass `q` to search older threads by title or brief."
+            );
+        }
+        for key in CONTEXT_QUERY_SIBLING_FIELDS {
+            if map.get(key).is_some_and(Value::is_null) {
+                map.remove(key);
+            }
+        }
+    }
+    Ok(input)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -230,7 +266,7 @@ pub struct ResearchSearch {
     /// Limit the search to a directory or glob, such as `apps/studio` or `**/*.rs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// Read `query` as an extended regular expression.
+    /// Read `query` as a POSIX extended regular expression (PCRE syntax like `(?:...)` or `(?i)` is unsupported).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regex: Option<bool>,
     /// Most results: 10 lines when omitted and 50 at most; 50 paths when omitted and 200 at most.
@@ -758,4 +794,43 @@ pub struct ProjectsRead {
     pub kind: String,
     /// Document or thread UUID from `search`.
     pub id: String,
+}
+
+#[cfg(test)]
+mod context_query_tests {
+    use super::*;
+
+    #[test]
+    fn threads_with_null_cursor_deserializes_cleanly() {
+        let sanitized =
+            sanitize_context_input(json!({"kind": "threads", "cursor": null, "q": null})).unwrap();
+        let parsed: ContextQuery = serde_json::from_value(sanitized).unwrap();
+        assert!(matches!(parsed, ContextQuery::Threads { q: None }));
+    }
+
+    #[test]
+    fn threads_with_non_null_cursor_returns_actionable_error() {
+        let err = sanitize_context_input(json!({"kind": "threads", "cursor": 42}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("thread_events"), "{err}");
+        assert!(err.contains("`q`"), "{err}");
+    }
+
+    #[test]
+    fn thread_events_keeps_cursor_and_rejects_unknown_null_fields() {
+        let sanitized =
+            sanitize_context_input(json!({"kind": "thread_events", "id": "t1", "cursor": 7}))
+                .unwrap();
+        let parsed: ContextQuery = serde_json::from_value(sanitized).unwrap();
+        assert!(matches!(
+            parsed,
+            ContextQuery::ThreadEvents { ref id, cursor: Some(7) } if id == "t1"
+        ));
+
+        // Unknown fields must NOT be stripped even when null (deny_unknown_fields preserved).
+        let forged =
+            sanitize_context_input(json!({"kind": "threads", "actorId": null})).unwrap();
+        assert!(serde_json::from_value::<ContextQuery>(forged).is_err());
+    }
 }

@@ -180,6 +180,10 @@ fn link_entry(label: &str, url: String, requires_org_admin: bool) -> Value {
     })
 }
 
+fn md_link(label: &str, url: &str) -> String {
+    format!("[{label}]({url})")
+}
+
 fn overview(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions) -> Value {
     let mut topics = vec![
         json!({
@@ -252,10 +256,14 @@ fn overview(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions) ->
 fn slack_help(origin: &str, perms: MemberPermissions) -> Value {
     let org_agents_url = links::settings(origin, Some(SettingsPage::OrganizationAgents));
     let personal_agents_url = links::settings(origin, Some(SettingsPage::PersonalAgents));
+    let org_agents_link = md_link(SettingsPage::OrganizationAgents.label(), &org_agents_url);
+    let personal_agents_link = md_link(SettingsPage::PersonalAgents.label(), &personal_agents_url);
     let permission_note = if perms.can_manage_org {
-        "You have organization admin access and can connect Slack now."
+        "You have organization admin access and can connect Slack now.".to_owned()
     } else {
-        "Connecting Slack requires an organization admin. Share the link below with an organization admin to finish setup."
+        format!(
+            "Connecting Slack requires an organization admin. Share {org_agents_link} with an organization admin to finish setup."
+        )
     };
     json!({
         "topic": "slack",
@@ -269,10 +277,10 @@ fn slack_help(origin: &str, perms: MemberPermissions) -> Value {
         "memberCanConfigure": perms.can_manage_org,
         "permissionNote": permission_note,
         "steps": [
-            "Open Settings → Organization → Agents using the link above (organization admin required).",
+            format!("Open {org_agents_link} (organization admin required)."),
             "Under Slack, start guided setup with a Slack configuration token, or set it up by hand with the app manifest, bot token, and signing secret.",
             "Approve the app in Slack so Chief can answer in channels and direct messages.",
-            "Optionally pick a default thread-list channel there, and link your personal Slack DMs in Settings → Personal → Agents."
+            format!("Optionally pick a default thread-list channel there, and link your personal Slack DMs in {personal_agents_link}.")
         ],
     })
 }
@@ -281,6 +289,8 @@ fn agent_kit_help(origin: &str, client: Option<AgentClient>) -> Value {
     let agents_url = links::settings(origin, Some(SettingsPage::PersonalAgents));
     let mcp_url = format!("{origin}/mcp");
     let connect_guide_url = agent_connect::connect_guide_url(&mcp_url);
+    let agents_link = md_link(SettingsPage::PersonalAgents.label(), &agents_url);
+    let connect_guide_link = md_link("connect guide", &connect_guide_url);
     let server = agent_connect::server_name(&agent_connect::instance_name(&mcp_url));
     let claude_cmd = agent_connect::claude_code_command(&server, &mcp_url);
     let codex_cmd = agent_connect::codex_command(&server, &mcp_url);
@@ -291,40 +301,44 @@ fn agent_kit_help(origin: &str, client: Option<AgentClient>) -> Value {
             "Connect Claude Code",
             Some("claude-code"),
             format!(
-                "Run `{claude_cmd}` in your terminal (or copy the connect prompt from Settings → Personal → Agents)."
+                "Run `{claude_cmd}` in your terminal (or copy the connect prompt from {agents_link})."
             ),
         ),
         Some(AgentClient::Codex) => (
             "Connect Codex",
             Some("codex"),
             format!(
-                "Run `{codex_cmd}` in your terminal (or copy the connect prompt from Settings → Personal → Agents)."
+                "Run `{codex_cmd}` in your terminal (or copy the connect prompt from {agents_link})."
             ),
         ),
         Some(AgentClient::Cursor) => (
             "Connect Cursor",
             Some("cursor"),
             format!(
-                "Add the MCP server `{server}` (`{mcp_url}`) to Cursor's `mcpServers` config: `{config_entry}`, or follow the connect guide."
+                "Add the MCP server `{server}` (`{mcp_url}`) to Cursor's `mcpServers` config: `{config_entry}`, or follow the {connect_guide_link}."
             ),
         ),
         Some(AgentClient::Antigravity) => (
             "Connect Antigravity",
             Some("antigravity"),
             format!(
-                "Add the MCP server `{server}` (`{mcp_url}`) to Antigravity's `mcpServers` config: `{config_entry}`, or follow the connect guide."
+                "Add the MCP server `{server}` (`{mcp_url}`) to Antigravity's `mcpServers` config: `{config_entry}`, or follow the {connect_guide_link}."
             ),
         ),
         Some(AgentClient::Capy) => (
             "Connect Capy",
             Some("capy"),
-            format!("Install the Capy plugin (`~/.capy/plugins/hamster-oss`) via the connect guide and save it in a Capy thread (`plugin_save`), or add `{mcp_url}` in Capy Settings → MCP & plugins (`{config_entry}` under Advanced)."),
+            format!(
+                "Add `{mcp_url}` in Capy Settings → MCP & plugins (`{config_entry}` under Advanced), install the agent kit from `{connect_guide_url}?client=capy` (its install names this instance), then add the Hamster OSS plugin in any Capy thread from {}.",
+                studio_core::agent_connect::CAPY_PLUGIN_REPOSITORY
+            ),
         ),
         None => (
             "Connect local coding agents (Claude Code, Codex, Cursor, Antigravity, Capy)",
             None,
             format!(
-                "Add the MCP server `{server}` at `{mcp_url}` — for Claude Code run `{claude_cmd}`; for Codex run `{codex_cmd}`; for Cursor, Antigravity or Capy add `{config_entry}` to `mcpServers` (or save the Capy plugin)."
+                "Add the MCP server `{server}` at `{mcp_url}` — for Claude Code run `{claude_cmd}`; for Codex run `{codex_cmd}`; for Cursor, Antigravity or Capy add `{config_entry}` to `mcpServers`; Capy then adds the Hamster OSS plugin from {}.",
+                studio_core::agent_connect::CAPY_PLUGIN_REPOSITORY
             ),
         ),
     };
@@ -352,7 +366,7 @@ fn agent_kit_help(origin: &str, client: Option<AgentClient>) -> Value {
         "memberCanConfigure": true,
         "permissionNote": "Any signed-in member can connect their own coding agent. The connection uses your own project permissions.",
         "steps": [
-            "Open Settings → Personal → Agents to copy the one-paste connect prompt, or open the connect guide link for full agent-kit steps.",
+            format!("Open {agents_link} to copy the one-paste connect prompt, or open the {connect_guide_link} for full agent-kit steps."),
             primary_step,
             "Sign in when the browser consent prompt opens and choose the projects this agent can access.",
             "Restart your coding agent session once if it installed the Hamster agent-kit hooks, then confirm the connection in your new session."
@@ -364,6 +378,10 @@ fn invite_help(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions)
     let people_url = links::settings(origin, Some(SettingsPage::OrganizationPeople));
     let project_access_url = project_id
         .map(|project| links::project_settings(origin, project, ProjectSettingsPage::Access));
+    let people_link = md_link(SettingsPage::OrganizationPeople.label(), &people_url);
+    let project_access_link = project_access_url
+        .as_deref()
+        .map(|url| md_link("Settings → Project → Access", url));
     let mut page_links = vec![link_entry(
         "Settings → Organization → People (Invitations)",
         people_url.clone(),
@@ -377,16 +395,30 @@ fn invite_help(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions)
         ));
     }
     let permission_note = if perms.can_manage_org {
-        "Chief cannot send invitations directly, but you have organization admin access and can invite teammates in Settings → Organization → People."
+        format!(
+            "Chief cannot send invitations directly, but you have organization admin access and can invite teammates in {people_link}."
+        )
     } else if perms.can_manage_project_access {
-        "Only an organization admin can invite new people to the workspace in Settings → Organization → People. Once they join, you can grant them roles on this project in Settings → Project → Access."
+        match &project_access_link {
+            Some(access_link) => format!(
+                "Only an organization admin can invite new people to the workspace in {people_link}. Once they join, you can grant them roles on this project in {access_link}."
+            ),
+            None => format!(
+                "Only an organization admin can invite new people to the workspace in {people_link}. Once they join, you can grant them roles on this project in Settings → Project → Access."
+            ),
+        }
     } else {
-        "Only an organization admin can invite new people to the workspace. Ask an organization admin to open Settings → Organization → People and invite your teammate."
+        format!(
+            "Only an organization admin can invite new people to the workspace. Ask an organization admin to open {people_link} and invite your teammate."
+        )
     };
-    let access_step = if project_access_url.is_some() {
-        "To grant project-specific roles (such as Approver or Git Merge), open Settings → Project → Access using the project access link above."
-    } else {
-        "To grant project-specific roles (such as Approver or Git Merge), open Settings → Project → Access for that project."
+    let access_step = match &project_access_link {
+        Some(access_link) => {
+            format!("To grant project-specific roles (such as Approver or Git Merge), open {access_link}.")
+        }
+        None => {
+            "To grant project-specific roles (such as Approver or Git Merge), open Settings → Project → Access for that project.".to_owned()
+        }
     };
     json!({
         "topic": "invite",
@@ -399,7 +431,7 @@ fn invite_help(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions)
         "memberCanManageProjectAccess": perms.can_manage_project_access,
         "permissionNote": permission_note,
         "steps": [
-            "An organization admin opens Settings → Organization → People, then chooses Invitations → Invite a member.",
+            format!("An organization admin opens {people_link}, then chooses Invitations → Invite a member."),
             "Enter the teammate's email (and optionally their name). Hamster sends an invitation email, or returns a private 7-day join link when email is not configured.",
             "The teammate opens the link to join the workspace (new members join as Contributor by default).",
             access_step
@@ -410,6 +442,8 @@ fn invite_help(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions)
 fn models_help(origin: &str) -> Value {
     let personal_url = links::settings(origin, Some(SettingsPage::PersonalInference));
     let instance_url = links::settings(origin, Some(SettingsPage::InstanceInference));
+    let personal_link = md_link(SettingsPage::PersonalInference.label(), &personal_url);
+    let instance_link = md_link(SettingsPage::InstanceInference.label(), &instance_url);
     json!({
         "topic": "models",
         "title": "Configure models & inference providers",
@@ -422,9 +456,9 @@ fn models_help(origin: &str) -> Value {
         "memberCanConfigure": true,
         "permissionNote": "Any member can connect personal coding subscriptions or API keys. Workspace-wide provider defaults are managed by an instance administrator.",
         "steps": [
-            "Open Settings → Personal → Inference and connect your coding subscription or model provider API key on the Connections tab.",
+            format!("Open {personal_link} and connect your coding subscription or model provider API key on the Connections tab."),
             "Switch to the Models tab on that same page to choose your default models.",
-            "For shared workspace-wide provider keys or defaults, an instance administrator configures Settings → Instance → Inference."
+            format!("For shared workspace-wide provider keys or defaults, an instance administrator configures {instance_link}.")
         ],
     })
 }
@@ -432,6 +466,7 @@ fn models_help(origin: &str) -> Value {
 fn webhooks_help(origin: &str) -> Value {
     let agents_url = links::settings(origin, Some(SettingsPage::PersonalAgents));
     let alerts_url = links::settings(origin, Some(SettingsPage::InstanceAlerts));
+    let agents_link = md_link(SettingsPage::PersonalAgents.label(), &agents_url);
     json!({
         "topic": "webhooks",
         "title": "Configure agent webhooks & notifications",
@@ -444,7 +479,7 @@ fn webhooks_help(origin: &str) -> Value {
         "memberCanConfigure": true,
         "permissionNote": "Any member can manage webhooks and notification levels for their own connected agents.",
         "steps": [
-            "Open Settings → Personal → Agents.",
+            format!("Open {agents_link}."),
             "Expand a connected agent row and choose Webhook to add or update its callback URL and bearer token.",
             "Set your notification level on that page (or link Slack direct messages) to control which updates are delivered."
         ],
@@ -457,6 +492,18 @@ fn source_help(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions)
     let org_source_url = links::settings(origin, Some(SettingsPage::OrganizationSource));
     let instance_source_url = links::settings(origin, Some(SettingsPage::InstanceSource));
     let personal_source_url = links::settings(origin, Some(SettingsPage::PersonalSource));
+    let project_source_link = project_source_url
+        .as_deref()
+        .map(|url| md_link("Settings → Project → Source", url));
+    let org_source_link = md_link(SettingsPage::OrganizationSource.label(), &org_source_url);
+    let instance_source_link = md_link(
+        SettingsPage::InstanceSource.label(),
+        &instance_source_url,
+    );
+    let personal_source_link = md_link(
+        SettingsPage::PersonalSource.label(),
+        &personal_source_url,
+    );
     let primary_url = project_source_url
         .clone()
         .unwrap_or_else(|| org_source_url.clone());
@@ -485,9 +532,19 @@ fn source_help(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions)
         false,
     ));
     let permission_note = if perms.can_manage_org {
-        "You have organization admin access and can connect the organization's GitHub account as well as link your own."
+        "You have organization admin access and can connect the organization's GitHub account as well as link your own.".to_owned()
     } else {
-        "Connecting the organization's GitHub account requires an organization admin. You can link your own GitHub account in Settings → Personal → Source."
+        format!(
+            "Connecting the organization's GitHub account requires an organization admin. You can link your own GitHub account in {personal_source_link}."
+        )
+    };
+    let project_step = match &project_source_link {
+        Some(link) => format!(
+            "For this project's repositories, open {link} (or use the inline Source step in chat via source_readiness)."
+        ),
+        None => {
+            "For this project's repositories, open Settings → Project → Source (or use the inline Source step in chat via source_readiness).".to_owned()
+        }
     };
     json!({
         "topic": "source",
@@ -499,10 +556,10 @@ fn source_help(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions)
         "permissionNote": permission_note,
         "note": "To connect GitHub or choose/create repositories right inside this chat, call source_readiness (or source_repositories_new) as well.",
         "steps": [
-            "For this project's repositories, open Settings → Project → Source (or use the inline Source step in chat via source_readiness).",
-            "To connect the organization's GitHub installation, an organization admin opens Settings → Organization → Source.",
-            "To configure the instance's GitHub App, an instance administrator opens Settings → Instance → Source.",
-            "To link your personal GitHub account so delivery can push branches and open pull requests as you, open Settings → Personal → Source."
+            project_step,
+            format!("To connect the organization's GitHub installation, an organization admin opens {org_source_link}."),
+            format!("To configure the instance's GitHub App, an instance administrator opens {instance_source_link}."),
+            format!("To link your personal GitHub account so delivery can push branches and open pull requests as you, open {personal_source_link}.")
         ],
     })
 }
@@ -688,6 +745,144 @@ mod tests {
                 .unwrap()
                 .contains("Chief cannot send invitations directly")
         );
+    }
+
+    #[test]
+    fn settings_steps_and_notes_embed_inline_links_without_redundant_plain_paths() {
+        let project = Uuid::new_v4();
+        let perms = MemberPermissions {
+            can_manage_org: false,
+            can_manage_project_access: true,
+        };
+
+        // Models topic embeds both Personal and Instance Inference links inline.
+        let models = build_help(ORIGIN, Some(project), Some("models"), perms).unwrap();
+        let model_steps: Vec<&str> = models["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(
+            model_steps[0].contains("[Settings → Personal → Inference](https://noodler.tryhamster.dev/#settings/personal-inference)"),
+            "expected inline personal inference link, got: {}",
+            model_steps[0]
+        );
+        assert!(
+            model_steps[2].contains("[Settings → Instance → Inference](https://noodler.tryhamster.dev/#settings/instance-inference)"),
+            "expected inline instance inference link, got: {}",
+            model_steps[2]
+        );
+
+        // Every topic embeds inline Markdown links in steps and never uses "using the ... link above" indirection.
+        for topic in [
+            "slack",
+            "agent_kit",
+            "claude_code",
+            "codex",
+            "cursor",
+            "antigravity",
+            "invite",
+            "models",
+            "webhooks",
+            "source",
+        ] {
+            let result = build_help(ORIGIN, Some(project), Some(topic), perms).unwrap();
+            let steps: Vec<&str> = result["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            assert!(
+                steps.iter().any(|step| step.contains("](https://noodler.tryhamster.dev/")),
+                "topic {topic} should embed inline Hamster links in steps: {steps:?}"
+            );
+            for step in &steps {
+                assert!(
+                    !step.contains("using the link above")
+                        && !step.contains("using the project access link above"),
+                    "topic {topic} still has redundant link indirection: {step}"
+                );
+                // Every Hamster Settings path mentioned in a step (excluding Capy's own Settings UI)
+                // must be inside `[Settings → ...](https://...)` rather than bare plain text.
+                for (idx, _) in step.match_indices("Settings → ") {
+                    let prefix = &step[..idx];
+                    if prefix.ends_with("Capy ") {
+                        continue;
+                    }
+                    assert!(
+                        prefix.ends_with('['),
+                        "topic {topic} has bare plain-text Settings path in step: {step}"
+                    );
+                }
+            }
+            let note = result["permissionNote"].as_str().unwrap();
+            assert!(
+                !note.contains("link below"),
+                "topic {topic} permissionNote still has link-below indirection: {note}"
+            );
+            for (idx, _) in note.match_indices("Settings → ") {
+                assert!(
+                    note[..idx].ends_with('['),
+                    "topic {topic} has bare plain-text Settings path in permissionNote: {note}"
+                );
+            }
+        }
+
+        // Without a project_id, project-scoped Settings paths remain plain text rather than broken links.
+        let invite_no_project = build_help(ORIGIN, None, Some("invite"), perms).unwrap();
+        let invite_note = invite_no_project["permissionNote"].as_str().unwrap();
+        assert!(invite_note.contains("[Settings → Organization → People](https://noodler.tryhamster.dev/#settings/people)"));
+        assert!(invite_note.contains("in Settings → Project → Access."));
+        let source_no_project = build_help(ORIGIN, None, Some("source"), perms).unwrap();
+        assert!(
+            source_no_project["steps"][0]
+                .as_str()
+                .unwrap()
+                .contains("open Settings → Project → Source")
+        );
+    }
+
+    #[test]
+    fn settings_steps_render_cleanly_to_slack_mrkdwn() {
+        let project = Uuid::new_v4();
+        let perms = MemberPermissions {
+            can_manage_org: false,
+            can_manage_project_access: true,
+        };
+        let models = build_help(
+            "https://foundry.tryhamster.dev/",
+            Some(project),
+            Some("models"),
+            perms,
+        )
+        .unwrap();
+        let steps: Vec<String> = models["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| crate::chat::slack::markdown::gfm_to_slack_mrkdwn(v.as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            steps[0],
+            "Open <https://foundry.tryhamster.dev/#settings/personal-inference|Settings → Personal → Inference> and connect your coding subscription or model provider API key on the Connections tab."
+        );
+        assert_eq!(
+            steps[1],
+            "Switch to the Models tab on that same page to choose your default models."
+        );
+        assert_eq!(
+            steps[2],
+            "For shared workspace-wide provider keys or defaults, an instance administrator configures <https://foundry.tryhamster.dev/#settings/instance-inference|Settings → Instance → Inference>."
+        );
+        for step in &steps {
+            assert!(
+                step.matches("Settings → Personal → Inference").count() <= 1
+                    && step.matches("Settings → Instance → Inference").count() <= 1,
+                "rendered Slack mrkdwn duplicated a Settings path: {step}"
+            );
+        }
     }
 
     #[test]

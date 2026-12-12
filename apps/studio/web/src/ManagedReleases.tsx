@@ -184,7 +184,8 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
 
   const changes = changesQuery.data?.changes ?? [];
   const warnings = changesQuery.data?.errors ?? [];
-  const loading = changesQuery.isPending && !changesQuery.data && !loadError;
+  const loading = changesQuery.data == null && !loadError;
+  const reviewLoading = Boolean(selected && !detail && !detailMissing && !detailError && !loadError);
 
   const refresh = useCallback(async (started: boolean | ChangeAction) => {
     startedRead.current = started;
@@ -322,14 +323,14 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           else setDetailCycle(value => value + 1);
         }}>Review latest revision</Button>}>A newer revision is available.</ReleaseNotice>}
         {rejecting && detail.canReject && <ConfirmInline label={`Reject ${detail.title}`}
-          message={`Reject ${detail.title}? ${PRODUCT_NAME} records the rejection and deletes ${detail.branch}. Its unmerged commits are discarded.`}
+          message={`Reject ${detail.title}? ${PRODUCT_NAME} closes this change without merging.`}
           confirmLabel={busy ? 'Rejecting…' : 'Reject change'} busy={busy} onCancel={() => setRejecting(false)} onConfirm={() => void act('reject')} />}
         {acceptable && <p className="text-sm text-muted-foreground">{detail.state === 'held'
           ? `Accept this change and ${PRODUCT_NAME} brings its thread up to date with ${detail.baseBranch}, then returns it for approval. Someone with Merge Git approves and merges it.`
           : 'Accept submits this exact revision for approval. Someone with Merge Git approves and merges it.'}</p>}
         {detail.blockers.map((blocker, i) => <ReleaseNotice key={i} role="status" tone="destructive">{blocker}</ReleaseNotice>)}
         {(() => { const note = mergeNote(detail); return note && !(note.conflict && detail.blockers.length) ? <p role="status" className={note.conflict ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{note.text}</p> : null; })()}
-        {detail.state === 'rejected' && <p role="status" className="text-sm text-muted-foreground">Rejected. {PRODUCT_NAME} retired {detail.branch}.</p>}
+        {detail.state === 'rejected' && <p role="status" className="text-sm text-muted-foreground">Rejected.</p>}
         <div className="grid gap-4 [&[hidden]]:hidden" hidden={section !== 'overview'}>
         <EvidenceCheckNotice check={detail.evidenceCheck} onOpen={() => setSection('evidence')} />
         {(detail.checks.length > 0 || detail.url || detail.mergeSha) && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
@@ -362,7 +363,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           : detailError || loadError ? <ReleaseNotice action={<Button variant="outline" size="sm" onClick={() => { if (loadError) void refresh(true); setDetailCycle(value => value + 1); }}>Try again</Button>}>{detailError || loadError}</ReleaseNotice> : <LoadingPulse label="Loading review…" />}</>
       : null, reviewHost)}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <ChangeCollection changes={changes} loading={loading && !(selected && !detail && !detailMissing && !detailError && !loadError)} error={!!loadError} projectId={projectId} orgId={orgId} selectedId={selected} onPrefetch={prefetchChange}
+      <ChangeCollection changes={changes} loading={loading} hideLoadingIndicator={reviewLoading} error={!!loadError} projectId={projectId} orgId={orgId} selectedId={selected} onPrefetch={prefetchChange}
         actions={sourceProvider === 'our_git' ? <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { imported: true, change: null, file: null })}>Review imported source</Button> : undefined} />
     </div>
   </div>;

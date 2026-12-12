@@ -697,6 +697,30 @@ impl SystemMcp {
             Ok(tools::Resolved::Call(call)) if call.operation() == crate::agent_kit::READ => {
                 tools::outcome(&call, crate::agent_kit::read(&self.state, &call.arguments))
             }
+            Ok(tools::Resolved::Call(call))
+                if call.operation() == crate::agent_kit::setup::READ =>
+            {
+                let client_info = context
+                    .meta
+                    .client_info()
+                    .map(|info| info.name)
+                    .or_else(|| {
+                        context
+                            .peer
+                            .peer_info()
+                            .map(|info| info.client_info.name.clone())
+                    });
+                tools::outcome(
+                    &call,
+                    super::connect_setup::read(
+                        &self.state,
+                        &access.grant,
+                        &call.arguments,
+                        client_info,
+                    )
+                    .await,
+                )
+            }
             Ok(tools::Resolved::Call(call)) if call.operation() == crate::agent_kit::DECLINE => {
                 tools::outcome(
                     &call,
@@ -761,7 +785,7 @@ impl SystemMcp {
             {
                 tools::outcome(&call, self.project_feedback(&call, access).await?)
             }
-            Ok(tools::Resolved::Call(call))
+            Ok(tools::Resolved::Call(mut call))
                 if [
                     source::READINESS_OPERATION,
                     source::LIST_OPERATION,
@@ -769,16 +793,10 @@ impl SystemMcp {
                 ]
                 .contains(&call.operation()) =>
             {
-                let outcome = self.project_repositories(&call, access).await?;
-                match source::settled(
-                    &call,
-                    outcome,
-                    &self.state.pool,
-                    (access.grant.org_id, access.grant.actor_id),
-                    || source::is_admin(&self.state, &access.grant),
-                )
-                .await
-                {
+                if call.operation() == source::READINESS_OPERATION && self.routed(context).await {
+                    call.arguments[crate::source::readiness::SIGN_IN_BY_CARD] = Value::Bool(true);
+                }
+                match self.source(&call, access).await? {
                     Ok(body) => {
                         let finished = call.operation() == source::READINESS_OPERATION
                             && tools::setup_finished(&body);
@@ -863,13 +881,28 @@ impl SystemMcp {
                     || models::OPERATIONS.contains(&call.operation())
                     || source_export::OPERATIONS.contains(&call.operation()) =>
             {
-                tools::outcome_recorded(
+                let card_service =
+                    match mcp_apps::sign_in_service(call.operation(), &call.arguments) {
+                        Some(service) if self.routed(context).await => Some(service),
+                        _ => None,
+                    };
+                if let Some(service) =
+                    card_service.filter(|_| !mcp_apps::from_card(&call.arguments))
+                {
+                    return Ok(mcp_apps::sign_in_pointer(service));
+                }
+                let result = tools::outcome_recorded(
                     &self.state.pool,
                     &access.grant,
                     &call,
                     self.setup(&call, access).await?,
                 )
-                .await
+                .await;
+                if card_service.is_some() && result["isError"] == false {
+                    mcp_apps::sign_in_for_card(result)
+                } else {
+                    result
+                }
             }
             Ok(tools::Resolved::Call(call)) => {
                 let outcome = self.perform(&call, access, context, None).await?;
@@ -1291,12 +1324,17 @@ impl SystemMcp {
                 }
             }
         }
-        let outcome = self.perform(&call, access, context, card.wait()).await?;
-        if let Some(refused) = self.thread_elsewhere(&call, access, &outcome).await {
-            return Ok(refused);
-        }
-        let outcome = self.with_listed_media(&call, access, outcome).await;
-        let result = match tools::settle(&call, outcome) {
+        let settled = if card == mcp_apps::Card::ShowSource {
+            self.source(&call, access).await?
+        } else {
+            let outcome = self.perform(&call, access, context, card.wait()).await?;
+            if let Some(refused) = self.thread_elsewhere(&call, access, &outcome).await {
+                return Ok(refused);
+            }
+            let outcome = self.with_listed_media(&call, access, outcome).await;
+            tools::settle(&call, outcome)
+        };
+        let result = match settled {
             Ok(content) => {
                 // A proposal's card, and a decision list's proposal rows, say whether the person
                 // decides here: this host decides on cards and the member holds approve.
@@ -1880,6 +1918,24 @@ impl SystemMcp {
         })
     }
 
+    /// `read source` and `source/repositories`, settled the same for the path tool and
+    /// `show_source`.
+    async fn source(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+    ) -> Result<Result<Value, Value>, ErrorData> {
+        let outcome = self.project_repositories(call, access).await?;
+        Ok(source::settled(
+            call,
+            outcome,
+            &self.state.pool,
+            (access.grant.org_id, access.grant.actor_id),
+            || source::is_admin(&self.state, &access.grant),
+        )
+        .await)
+    }
+
     /// `read`/`update source/repositories`: under the member's own `manage_org`, for the
     /// grant's project only, audited as an agent operation (`source.rs`).
     async fn project_repositories(
@@ -2016,6 +2072,9 @@ impl ServerHandler for SystemMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, ErrorData> {
         context.peer.set_peer_info(request.clone());
+        if let Some(access) = access(&context) {
+            super::connect_setup::remember(access.grant.id, &request.client_info.name);
+        }
         let mut result = self.negotiate_initialize(&request)?;
         if self.routed(&context).await {
             result.instructions = Some(mcp_apps::instructions(self.managed()));
@@ -2096,8 +2155,7 @@ impl ServerHandler for SystemMcp {
             if let Some(obs) = &observation
                 && let Some(path) = arguments.get("path").and_then(Value::as_str)
             {
-                let base = path.split('?').next().unwrap_or(path);
-                obs.set_route(format!("{} {base}", request.name));
+                obs.set_path_route(&request.name, path);
             }
             let unknown = || ErrorData::invalid_params(tools::unknown_tool(&request.name), None);
             let result = match tools::Verb::parse(&request.name) {

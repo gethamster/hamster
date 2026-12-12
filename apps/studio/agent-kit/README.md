@@ -26,7 +26,7 @@ that adds the repository's own rules) and runs these hooks from its own
 | `codex/hooks.json` | The four Codex hooks (session start, the pre-edit gate, after each tool, stop), merged into `~/.codex/hooks.json` at install. |
 | `cursor/hooks.json` | The Cursor hooks (session start, the pre-edit gate on `Write`, stop), merged into `~/.cursor/hooks.json` at install. |
 | `antigravity/hooks.json` | The five Antigravity hooks (session start, before each invocation, the pre-edit gate on its file-editing tools, after each tool, stop), added to `~/.gemini/config/hooks.json` at install. |
-| `capy/` | The Capy plugin (`plugin.json`, `mcp.json`, and native TypeScript `hooks.ts` using `@capy/plugin-sdk`), written to `~/.capy/plugins/hamster-oss` with the skill at install. |
+| `capy/` | The Capy plugin (`plugin.json` and native TypeScript `hooks.ts` using `@capy/plugin-sdk`), with the skill. It names no instance and no machine path: its hooks run the kit installed at `~/.hamster-oss/agent-kit/current`. Published as the public repository `gethamster/hamster-oss-capy-plugin` (see "Publish the Capy plugin"), and written to `~/.capy/plugins/hamster-oss` at install for `plugin_save`. |
 
 ## When the hooks speak
 
@@ -77,7 +77,23 @@ collapsed at the bottom, never the main evidence. Two reminders, each given at m
   before and an after).
 
 Prose, tests, lock files, ignore and licence files, pictures and fonts need nothing. A
-`live-check-blocked: <why>` line in the work file answers either reminder.
+`live-check-blocked: external: <service>; <why>` line in the work file, naming the outside
+service the check needs, answers either reminder; a bare `live-check-blocked: <why>` does not.
+
+## Lessons on runtime signals
+
+`scripts/lesson_triggers.py` injects at most two lessons when a shell command fails with a
+lesson's error or command, or when the session first edits a lesson's code area (decision
+7fa5b838). It matches against `.hamster-oss/lesson-index.json`, which the session-start hook
+keeps current itself, for every client: in a checkout whose remote is the instance's Our Git,
+it reads the member's Git connection token from the kit's store (never starting a sign-in) and
+asks `GET <origin>/agent-kit/lesson-index?repository=<owner/name>&revision=<cached>` with a
+2-second timeout, at most once every 10 minutes. An unchanged revision answers without the
+lessons. Without a Git sign-in, or for a repository on another host, the agent's own
+`read knowledge/lesson-index` still fills the cache. No Studio call runs on the tool hot path.
+Each refresh and each fired trigger adds a line to `.hamster-oss/lessons.log` (time, kind,
+lesson ids, the matched signal; never a token or command output), so `tail` shows whether
+triggers fire.
 
 ## Progress on the thread
 
@@ -159,18 +175,49 @@ asked not to post). Inside delivery sandboxes all of this stays off, as every ho
 ## Build and install locally
 
 ```sh
-v=$(python3 apps/studio/agent-kit/scripts/build_kit.py --mcp-url https://<instance>.tryhamster.dev/mcp \
+v=$(python3 apps/studio/agent-kit/scripts/build_kit.py \
       --out ~/.hamster-oss/agent-kit/pending | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
 mv ~/.hamster-oss/agent-kit/pending ~/.hamster-oss/agent-kit/$v
-python3 ~/.hamster-oss/agent-kit/$v/scripts/hooks.py install --client claude   # or codex
+python3 ~/.hamster-oss/agent-kit/$v/scripts/hooks.py install --client claude \
+      --url https://<instance>.tryhamster.dev/mcp   # or codex, cursor, antigravity, capy
 python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py doctor --client claude
 ```
+
+The bundle names no instance, so every instance on a release serves the same bytes.
+`install --url` names the instance: it registers it in `instances.json`, points the Git helper
+at its Git address and, for Capy, counts it as connected. Without `--url`, install reuses the
+one instance the machine already knows (an update) and refuses with `url_required` when it
+knows none or several. `check` (offline) and `doctor` report one row per client the kit
+ships, each with its installed version, location and exact next step; an unknown client is
+`unsupported`, with the supported list. `install` and `doctor` say in `here` whether the
+hooks are active in the current checkout and, when dormant, why and which clone would
+switch them on. The instance's `read setup` gives the same picture from the server's side.
 
 `install --client claude` adds `~/.hamster-oss/agent-kit/current/claude` as the
 `hamster-oss` marketplace and installs `hamster-oss@hamster-oss`; `--client codex` copies
 the skill to `~/.agents/skills/hamster-oss` and merges the hooks into
 `~/.codex/hooks.json`, keeping the person's own hooks. Codex asks the person to approve
 new hooks in `/hooks` once.
+
+## Publish the Capy plugin
+
+Capy adds a plugin from a repository, so the Capy plugin lives in the public repository
+`https://github.com/gethamster/hamster-oss-capy-plugin` (`kit.CAPY_PLUGIN_REPOSITORY`). Its
+files are the kit's `capy/` folder with the skill and a README, and carry no instance or
+secret. After a change under `capy/` or `skills/hamster-oss/` lands on main:
+
+```sh
+python3 apps/studio/agent-kit/scripts/build_kit.py --release "$(git rev-parse --short=12 HEAD)" \
+      --capy-plugin "$TMPDIR/capy-plugin-files"
+git clone https://github.com/gethamster/hamster-oss-capy-plugin "$TMPDIR/capy-plugin"
+rsync -a --delete --exclude .git "$TMPDIR/capy-plugin-files/" "$TMPDIR/capy-plugin/"
+cd "$TMPDIR/capy-plugin" && git add -A \
+  && git commit -m "Kit $(python3 -c 'import json;print(json.load(open("plugin.json"))["version"])')" \
+  && git push
+```
+
+The plugin's hooks call whatever kit is installed, so an older plugin keeps working with a
+newer kit; publish again when the hooks or the skill change.
 
 ## Git sign-in
 

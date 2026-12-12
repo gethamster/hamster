@@ -236,6 +236,7 @@ pub fn router(app: App) -> Router {
         .route(route::DEVICE_LINK, post(github::device_link))
         .route(route::LINKS, get(github::links))
         .route(route::MEMBER, delete(github::unlink))
+        .route(route::MEMBER_SYNC, post(github::sync))
         .route(route::REPOSITORIES, get(github::repositories))
         .route(
             route::INSTALLATION,

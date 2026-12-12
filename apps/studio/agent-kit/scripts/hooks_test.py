@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -58,6 +59,8 @@ class Base(unittest.TestCase):
         self.saved_env = {k: os.environ.pop(k) for k in CLEARED if k in os.environ}
         os.environ["XDG_CONFIG_HOME"] = str(base / "config")
         os.environ["CODEX_HOME"] = str(self.home / ".codex")
+        # The kit's Git token store and state stay in the test's home too.
+        os.environ["HAMSTER_OSS_HOME"] = str(self.home / ".hamster-oss")
 
     def tearDown(self):
         for key in CLEARED:
@@ -1496,11 +1499,13 @@ class PreEditHookConfigTest(unittest.TestCase):
             self.assertIn("pre --client antigravity", gate["hooks"][0]["command"])
             post = entry["PostToolUse"][0]
             post_pattern = re.compile(post["matcher"])
-            for tool in ("run_command", "call_mcp_tool", "mcp__foundry__create"):
+            for tool in ("run_command", "call_mcp_tool", "mcp__foundry__create", "mcp__foundry__read"):
                 self.assertTrue(post_pattern.search(tool), (path, tool))
             for tool in ("read_file", "write_file"):
                 self.assertFalse(post_pattern.search(tool), (path, tool))
             self.assertIn("post --client antigravity", post["hooks"][0]["command"])
+            for marker in ("lesson-index", "exited with code", "lessons-pending"):
+                self.assertIn(marker, post["hooks"][0]["command"], (path, marker))
             pre_inv = entry["PreInvocation"][0]
             self.assertEqual(pre_inv["type"], "command")
             self.assertIn("pre-inv --client antigravity", pre_inv["command"])
@@ -1510,12 +1515,14 @@ class PreEditHookConfigTest(unittest.TestCase):
 class KitTest(Base):
     def build(self):
         version_dir = hooks.kit_home(self.home) / "pending"
-        result = build_kit.main(["--mcp-url", URL, "--release", "r1", "--out", str(version_dir)])
+        result = build_kit.main(["--release", "r1", "--out", str(version_dir)])
         final = version_dir.parent / result["version"]
         version_dir.rename(final)
         return result["version"], final
 
     def kit_command(self, kit_dir, *args):
+        if args and args[0] == "install" and "--url" not in args:
+            args = (*args, "--url", URL)
         done = subprocess.run(
             [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), *args],
             capture_output=True, text=True, cwd=self.repo,
@@ -1524,23 +1531,88 @@ class KitTest(Base):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
-    def test_build_is_stable_and_fills_in_only_the_instance(self):
+    def test_build_is_stable_and_names_no_instance(self):
         files = build_kit.source_files()
-        one = build_kit.bundle(files, build_kit.kit_version(files, "r1"),
-                               build_kit.instance(URL))
-        two = build_kit.bundle(files, build_kit.kit_version(files, "r1"),
-                               build_kit.instance("https://acme.tryhamster.dev/mcp"))
-        self.assertEqual(json.loads(one["manifest.json"])["version"],
-                         json.loads(two["manifest.json"])["version"])
-        self.assertEqual(json.loads(two["instance.json"])["name"], "acme")
+        one = build_kit.bundle(files, build_kit.kit_version(files, "r1"))
+        two = build_kit.bundle(files, build_kit.kit_version(files, "r1"))
+        self.assertEqual(one, two)
+        self.assertNotIn("instance.json", one)
+        self.assertNotIn("capy/mcp.json", one)
+        self.assertNotIn("instance", json.loads(one["manifest.json"]))
+        for name, data in one.items():
+            self.assertNotIn(b"{{MCP_", data, name)
+            if name.endswith(".json"):
+                self.assertNotIn(b"mcpServers", data, name)
         plugin = json.loads(one["claude/plugin/.claude-plugin/plugin.json"])
         self.assertEqual(plugin["name"], "hamster-oss")
         self.assertIn("claude/plugin/skills/hamster-oss/SKILL.md", one)
         self.assertIn("claude/plugin/scripts/hooks.py", one)
         self.assertNotIn("scripts/hooks_test.py", one)
         self.assertNotIn("scripts/build_kit.py", one)
-        with self.assertRaises(SystemExit):
-            build_kit.instance("https://acme.tryhamster.dev")
+
+    def test_fast_register_with_client_matches_install_for_a_second_instance(self):
+        _, kit_dir = self.build()
+        burn = "https://theburn.tryhamster.dev/mcp"
+        self.kit_command(kit_dir, "install", "--client", "capy", "--url", URL)
+        # read / on a second instance: missing_instance, so the agent fast-registers.
+        source = json.dumps({"provider": "our_git", "repositories": [
+            {"fullName": "burn/app", "cloneUrl": "https://theburn.tryhamster.dev/git/burn/app.git"}]})
+        done = subprocess.run(
+            [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), "repos",
+             "--client", "capy", "--url", burn],
+            input=source, capture_output=True, text=True, cwd=self.repo,
+            env={**os.environ, "HOME": str(self.home)})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.kit_command(kit_dir, "signed-in", "--client", "capy", "--url", burn)
+        self.assertEqual(hooks.load_instances(self.home)[burn]["clients"], ["capy"])
+        self.assertEqual(
+            hooks.find_instance("capy", self.repo, self.home, burn), ("hamster-theburn", burn))
+        # Without --client (older guidance), nothing is claimed for a client.
+        hooks.main(["signed-in", "--url", "https://other.tryhamster.dev/mcp"], home=self.home)
+        self.assertNotIn("https://other.tryhamster.dev/mcp", hooks.load_instances(self.home))
+
+    def test_capy_plugin_repository_is_the_kits_capy_folder(self):
+        files = build_kit.source_files()
+        version = build_kit.kit_version(files, "r1")
+        repo = build_kit.capy_plugin(files, version)
+        built = build_kit.bundle(files, version)
+        for name, data in repo.items():
+            if name != "README.md":
+                self.assertEqual(data, built[f"capy/{name}"], name)
+        self.assertIn("skills/hamster-oss/SKILL.md", repo)
+        self.assertIn("hooks.ts", repo)
+        self.assertNotIn("mcp.json", repo)
+        self.assertIn(b"install --client capy --url", repo["README.md"])
+        hooks_ts = repo["hooks.ts"].decode()
+        self.assertIn('"agent-kit", "current", "scripts", "hooks.py"', hooks_ts)
+        self.assertNotIn("{{", hooks_ts)
+
+    def test_install_registers_the_instance_it_is_given(self):
+        _, kit_dir = self.build()
+        burn = "https://theburn.tryhamster.dev/mcp"
+        refused = self.kit_command(kit_dir, "install", "--client", "capy", "--url", "")
+        self.assertEqual(refused["reason"], "url_required", refused)
+        self.assertFalse(hooks.instances_path(self.home).exists())
+        bad = self.kit_command(kit_dir, "install", "--client", "capy", "--url", "theburn")
+        self.assertEqual(bad["reason"], "bad_url", bad)
+        first = self.kit_command(kit_dir, "install", "--client", "capy", "--url", burn + "/")
+        self.assertEqual(first["instance"], burn)
+        self.assertEqual(first["git"]["gitAddress"], "https://theburn.tryhamster.dev/git")
+        self.assertEqual(list(hooks.load_instances(self.home)), [burn])
+        # One known instance: an update without --url keeps it.
+        again = self.kit_command(kit_dir, "install", "--client", "codex", "--url", "")
+        self.assertEqual(again["instance"], burn)
+        self.kit_command(kit_dir, "install", "--client", "capy", "--url", URL)
+        self.assertEqual(sorted(hooks.load_instances(self.home)), [URL, burn])
+        self.assertEqual(hooks.load_instances(self.home)[burn]["clients"], ["capy", "codex"])
+        # Two known: refuse rather than guess.
+        two = self.kit_command(kit_dir, "install", "--client", "codex", "--url", "")
+        self.assertEqual(two["reason"], "url_required", two)
+        self.assertEqual(two["known"], [URL, burn])
+        self.assertEqual(
+            hooks.find_instance("capy", self.repo, self.home, burn), ("hamster-theburn", burn))
+        unknown = self.kit_command(kit_dir, "install", "--client", "windsurf")
+        self.assertEqual(unknown["reason"], "unsupported", unknown)
 
     def test_codex_install_doctor_and_uninstall_keep_the_persons_hooks(self):
         version, kit_dir = self.build()
@@ -1635,23 +1707,19 @@ class KitTest(Base):
         self.assertTrue(installed["git"]["ok"], installed)
         self.assertEqual(installed["plugin"], str(plugin))
         self.assertTrue((plugin / "plugin.json").is_file())
-        self.assertTrue((plugin / "mcp.json").is_file())
+        self.assertFalse((plugin / "mcp.json").exists())
         self.assertTrue((plugin / "hooks.ts").is_file())
+        self.assertIn("gethamster/hamster-oss-capy-plugin", installed["next"])
         self.assertTrue((plugin / "skills" / "hamster-oss" / "SKILL.md").is_file())
         self.assertFalse((plugin / "skills" / "hamster-oss-coordinator").exists())
 
         manifest = json.loads((plugin / "plugin.json").read_text())
         self.assertEqual(manifest["version"], version)
         self.assertEqual(manifest["extensions"]["ai.capy"]["hooks"], "./hooks.ts")
-        self.assertEqual(
-            manifest["extensions"]["ai.capy"]["recipes"]["hamster-foundry"]["connection"],
-            "member",
-        )
-        mcp = json.loads((plugin / "mcp.json").read_text())
-        self.assertEqual(mcp["mcpServers"]["hamster-foundry"]["url"], URL)
+        self.assertNotIn("recipes", manifest["extensions"]["ai.capy"])
         hooks_ts = (plugin / "hooks.ts").read_text()
-        self.assertNotIn("{{HOOKS_PY}}", hooks_ts)
-        self.assertIn(str(hooks.kit_home(self.home) / "current" / "scripts" / "hooks.py"), hooks_ts)
+        self.assertEqual(hooks_ts.encode(), (kit_dir / "capy" / "hooks.ts").read_bytes())
+        self.assertNotIn(str(self.home), hooks_ts)
         for event_name in ("sessionStart", "userPrompt", "beforeTool", "afterTool", "stop"):
             self.assertIn(f"{event_name}:", hooks_ts)
         self.assertNotIn('match: ["bash"]', hooks_ts)
@@ -1669,7 +1737,7 @@ class KitTest(Base):
         self.assertTrue(report["ok"], report)
         self.assertEqual(
             report["client_setup"],
-            {"plugin": True, "skill": True, "hooks": True, "mcp": True},
+            {"plugin": True, "skill": True, "hooks": True},
         )
         self.assertTrue(all(g["helper"] for g in report["git"]), report)
 
@@ -1698,7 +1766,7 @@ class KitTest(Base):
         dirs = []
         for release in ("r1", "r2", "r3"):
             out = base / "pending"
-            result = build_kit.main(["--mcp-url", URL, "--release", release, "--out", str(out)])
+            result = build_kit.main(["--release", release, "--out", str(out)])
             out.rename(base / result["version"])
             dirs.append(base / result["version"])
             # Once per client: a second client's install keeps the same version before.
@@ -1745,7 +1813,8 @@ class KitTest(Base):
         fake_claude.chmod(0o755)
         env = {**os.environ, "HOME": str(self.home), "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}
         done = subprocess.run(
-            [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), "install", "--client", "claude"],
+            [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), "install", "--client", "claude",
+             "--url", URL],
             capture_output=True, text=True, cwd=self.repo, env=env, check=True)
         result = json.loads(done.stdout)
         self.assertTrue(result["ok"], result)
@@ -1763,19 +1832,6 @@ class KitTest(Base):
         report = json.loads(doc.stdout)
         self.assertTrue(report["client_setup"]["plugin"], report)
         self.assertTrue(report["ok"], report)
-
-    def test_register_seeds_repositories_when_instance_json_provides_them(self):
-        version, kit_dir = self.build()
-        inst_path = kit_dir / "instance.json"
-        own = json.loads(inst_path.read_text())
-        own["provider"] = "our_git"
-        own["repositories"] = [{"fullName": "gethamster/oss-system", "cloneUrl": OUR_GIT}]
-        inst_path.write_text(json.dumps(own, indent=2) + "\n")
-        self.kit_command(kit_dir, "install", "--client", "codex")
-        entry = hooks.load_instances(self.home)[URL]
-        self.assertEqual([r["fullName"] for r in entry["repositories"]], ["gethamster/oss-system"])
-        self.assertTrue(entry.get("refreshedAt"))
-
 
 
 class FakeStudio(BaseHTTPRequestHandler):
@@ -2398,9 +2454,39 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         hooks._write_json(base / "installed.json", installed)
         hooks._write_json(hooks.instances_path(self.home), instances)
 
+    def check(self, argv):
+        """The check's state for the named client, without its rows and next step."""
+        res = hooks.main(argv, home=self.home)
+        self.assertEqual([r["client"] for r in res["clients"]],
+                         ["claude-code", "codex", "cursor", "antigravity", "capy"])
+        return {k: res[k] for k in ("ok", "version", "installedVersion", "reason")}
+
+    def test_check_has_a_row_per_shipped_client_and_refuses_an_unknown_one(self):
+        self._write_kit("1.0.0+aaaa", {"capy": "1.0.0+aaaa", "codex": "0.9.0+zzzz"},
+                        {self.url: {"name": "foundry", "repositories": ["acme/app"]}})
+        res = hooks.main(["check", "--client", "capy", "--url", self.url], home=self.home)
+        self.assertEqual(res["reason"], "ok", res)
+        rows = {r["client"]: r for r in res["clients"]}
+        self.assertEqual(rows["capy"]["state"], "installed")
+        self.assertEqual(rows["capy"]["installedVersion"], "1.0.0+aaaa")
+        self.assertIn(".capy/plugins/hamster-oss", rows["capy"]["location"])
+        self.assertEqual(rows["codex"]["state"], "outdated")
+        self.assertEqual(rows["cursor"]["state"], "not_installed")
+        self.assertIn(f"install --client cursor --url {self.url}", rows["cursor"]["next"])
+        missing = hooks.main(["check", "--client", "cursor", "--url", self.url], home=self.home)
+        self.assertEqual(missing["reason"], "missing_client")
+        self.assertIn(f"install --client cursor --url {self.url}", missing["next"])
+        unknown = hooks.main(["check", "--client", "windsurf"], home=self.home)
+        self.assertEqual((unknown["ok"], unknown["reason"]), (False, "unsupported"))
+        self.assertEqual(unknown["supported"],
+                         ["claude-code", "codex", "cursor", "antigravity", "capy"])
+        # A hook named with an unknown client stays quiet instead of failing.
+        self.assertIsNone(hooks.main(["start", "--client", "windsurf"], stdin=io.StringIO("{}"),
+                                     home=self.home))
+
     def test_check_covers_all_offline_states_without_subprocesses(self):
         # 1. missing_kit on empty HOME
-        res = hooks.main(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+aaaa"], home=self.home)
+        res = self.check(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+aaaa"])
         self.assertEqual(res, {
             "ok": False,
             "version": "1.0.0+aaaa",
@@ -2414,7 +2500,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
             {"codex": "1.0.0+aaaa"},
             {self.url: {"name": "foundry", "repositories": ["acme/app"]}},
         )
-        res = hooks.main(["check", "--client", "claude-code", "--url", self.url, "--version", "1.0.0+aaaa"], home=self.home)
+        res = self.check(["check", "--client", "claude-code", "--url", self.url, "--version", "1.0.0+aaaa"])
         self.assertEqual(res, {
             "ok": False,
             "version": "1.0.0+aaaa",
@@ -2428,7 +2514,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
             {"claude": "1.0.0+aaaa"},
             {self.url: {"name": "foundry", "repositories": ["acme/app"]}},
         )
-        res = hooks.main(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+bbbb"], home=self.home)
+        res = self.check(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+bbbb"])
         self.assertEqual(res, {
             "ok": False,
             "version": "1.0.0+bbbb",
@@ -2437,7 +2523,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         })
 
         # 4. missing_instance when checking a 2nd instance not in instances.json
-        res = hooks.main(["check", "--client", "claude", "--url", self.other_url, "--version", "1.0.0+aaaa"], home=self.home)
+        res = self.check(["check", "--client", "claude", "--url", self.other_url, "--version", "1.0.0+aaaa"])
         self.assertEqual(res, {
             "ok": False,
             "version": "1.0.0+aaaa",
@@ -2451,7 +2537,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
             {"claude": "1.0.0+aaaa"},
             {self.url: {"name": "foundry", "kit": {"installed": "1.0.0+aaaa"}}},
         )
-        res = hooks.main(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+aaaa"], home=self.home)
+        res = self.check(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+aaaa"])
         self.assertEqual(res, {
             "ok": False,
             "version": "1.0.0+aaaa",
@@ -2466,7 +2552,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
             self.home,
             self.now,
         )
-        res = hooks.main(["check", "--client", "claude", "--url", self.url + "/", "--version", "1.0.0+aaaa"], home=self.home)
+        res = self.check(["check", "--client", "claude", "--url", self.url + "/", "--version", "1.0.0+aaaa"])
         self.assertEqual(res, {
             "ok": True,
             "version": "1.0.0+aaaa",
@@ -2581,6 +2667,185 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         self.assertIn("&number=", skill)
         self.assertIn("&base=", skill)
 
+
+
+class FakeReply(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+INDEX = {"revision": "rev-1", "count": 2, "lessons": [
+    {"id": "9ca2cbbe-0000-4000-8000-000000000001", "shortId": "9ca2cbbe",
+     "path": "lessons/sqlite-lock.md", "title": "SQLite writer queue returns database is locked",
+     "paths": ["apps/studio/server/src/knowledge_files"], "errors": ["database is locked"],
+     "commands": ["cargo test"], "fix": "Serialize SQLite writes through the single writer queue."},
+    {"id": "af1fd001-0000-4000-8000-000000000002", "shortId": "af1fd001",
+     "path": "lessons/kata-symlink.md", "title": "Move to Kata refused with absolute symlink",
+     "paths": ["apps/agent/src"], "errors": ["a path led outside of the filesystem"],
+     "commands": ["docker run"], "fix": "Carry normalized absolute symlink targets as link text."},
+]}
+
+
+class LessonIndexRefreshTest(Base):
+    """The session-start hook caches the lesson index itself with the member's Git token, so
+    failing-command and first-edit triggers fire without the agent reading the index."""
+
+    TOKEN = "hog_" + "a" * 43
+
+    def setUp(self):
+        super().setUp()
+        self.connect_claude()
+        self.link_project()
+        self.requests = []
+        self.answer = INDEX
+
+    def sign_in_git(self, expires=None):
+        git_credential.FileStore().put("https://foundry.tryhamster.dev", {
+            "token": self.TOKEN, "scope": "git:write",
+            "expiresAt": int((expires or NOW + dt.timedelta(days=30)).timestamp())})
+
+    def opener(self, request, timeout):
+        self.requests.append((request.full_url, request.get_header("Authorization"), timeout))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return FakeReply(json.dumps(self.answer).encode())
+
+    def start(self, client="claude", now=NOW):
+        refresh = lambda root, url, home, at: hooks.refresh_lessons(  # noqa: E731
+            root, url, home, at, opener=self.opener)
+        return hooks.start_context(client, self.repo, self.home, now, refresh=refresh,
+                                   fetch=lambda origin: None)
+
+    def index(self):
+        path = self.repo / ".hamster-oss" / "lesson-index.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def log(self):
+        path = self.repo / ".hamster-oss" / "lessons.log"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_start_caches_the_index_and_both_triggers_fire(self):
+        self.sign_in_git()
+        self.assertIn("Hamster instance 'foundry'", self.start())
+        self.assertEqual(len(self.requests), 1)
+        url, auth, timeout = self.requests[0]
+        self.assertTrue(url.startswith("https://foundry.tryhamster.dev/agent-kit/lesson-index?"))
+        self.assertIn("repository=gethamster%2Foss-system", url)
+        self.assertNotIn("revision=", url)
+        self.assertEqual(auth, git_credential._basic(self.TOKEN))
+        self.assertLessEqual(timeout, 2)
+        self.assertEqual(self.index()["revision"], "rev-1")
+        self.assertEqual(len(self.index()["lessons"]), 2)
+
+        # A failing command whose output names a lesson's error injects it, at most 2.
+        out = self.run_hook("post", hook_event_name="PostToolUseFailure", tool_name="Bash",
+                            tool_input={"command": "cargo test -p studio"},
+                            error="Exit code 101\nError: database is locked")
+        text = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("[Lesson 9ca2cbbe", text)
+        self.assertIn("Serialize SQLite writes", text)
+        self.assertNotIn("af1fd001", text)
+
+        # The first edit in a lesson's code area injects it.
+        self.write(".hamster-oss/work.md", "scale: small\n")
+        out = self.run_hook("pre", tool_name="Edit",
+                            tool_input={"file_path": str(self.repo / "apps/agent/src/run.rs")})
+        text = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("[Lesson af1fd001", text)
+        self.assertLessEqual(text.count("[Lesson "), 2)
+
+        log = self.log()
+        self.assertEqual([(e["event"], e.get("outcome") or e.get("kind")) for e in log],
+                         [("index", "cached"), ("fired", "error"), ("fired", "path")])
+        self.assertEqual(log[1]["lessonIds"], ["9ca2cbbe-0000-4000-8000-000000000001"])
+        self.assertEqual(log[2]["lessonIds"], ["af1fd001-0000-4000-8000-000000000002"])
+        self.assertNotIn(self.TOKEN, (self.repo / ".hamster-oss" / "lessons.log").read_text())
+
+    def test_refresh_runs_once_per_window_and_sends_the_cached_revision(self):
+        self.sign_in_git()
+        self.start()
+        self.start(now=NOW + dt.timedelta(minutes=5))
+        self.assertEqual(len(self.requests), 1)
+        self.answer = {"revision": "rev-1", "unchanged": True}
+        self.start(now=NOW + dt.timedelta(minutes=11))
+        self.assertEqual(len(self.requests), 2)
+        self.assertIn("revision=rev-1", self.requests[1][0])
+        self.assertEqual(len(self.index()["lessons"]), 2)
+        self.assertEqual(self.log()[-1]["outcome"], "unchanged")
+        self.answer = {**INDEX, "revision": "rev-2", "lessons": INDEX["lessons"][:1], "count": 1}
+        self.start(now=NOW + dt.timedelta(minutes=22))
+        self.assertEqual(self.index()["revision"], "rev-2")
+        self.assertEqual(len(self.index()["lessons"]), 1)
+
+    def test_every_client_refreshes_at_start(self):
+        self.sign_in_git()
+        for client in hooks.HOOK_CLIENTS:
+            for name in ("lesson-index.json", "lesson-index-attempt.json"):
+                (self.repo / ".hamster-oss" / name).unlink(missing_ok=True)
+            self.start(client=client)
+            self.assertIsNotNone(self.index(), client)
+        self.assertEqual(len(self.requests), len(hooks.HOOK_CLIENTS))
+
+    def test_no_sign_in_or_a_failure_never_blocks_the_session(self):
+        self.assertIn("Hamster instance 'foundry'", self.start())
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.log()[-1]["outcome"], "no-git-sign-in")
+        self.sign_in_git(expires=NOW + dt.timedelta(minutes=1))  # about to expire: not used
+        self.start()
+        self.assertEqual(self.requests, [])
+        self.sign_in_git()
+        for error, outcome in (
+            (urllib.error.HTTPError("u", 404, "Not Found", {}, None), "refused"),
+            (urllib.error.URLError("timed out"), "unreachable"),
+        ):
+            self.answer = error
+            asked = len(self.requests)
+            at = NOW + dt.timedelta(minutes=20 * (asked + 1))
+            self.assertIn("Hamster instance 'foundry'", self.start(now=at))
+            self.assertEqual(self.log()[-1]["outcome"], outcome)
+            # A failed ask is not repeated at every session start: once per window.
+            self.start(now=at + dt.timedelta(minutes=5))
+            self.assertEqual(len(self.requests), asked + 1)
+        self.assertIsNone(self.index())
+
+    def test_antigravity_run_command_failure_fires_from_its_result(self):
+        """Antigravity sends a command's output as `result` (seen in agy on 12 Dec 2026)."""
+        self.sign_in_git()
+        self.start(client="antigravity")
+        payload = {
+            "hookEventName": "PostToolUse", "error": "", "conversationId": "c1",
+            "result": "Command exited with code 2.\n\nCommand output:\nError: database is locked\r\n",
+            "toolCall": {"args": {"CommandLine": "cargo test -p studio"}, "name": "run_command"},
+        }
+        self.assertEqual(self.run_hook("post", client="antigravity", **payload), {})
+        staged = json.loads((self.repo / ".hamster-oss" / ".pending-nudge.json").read_text())
+        self.assertIn("[Lesson 9ca2cbbe", json.dumps(staged))
+        self.assertEqual(self.log()[-1]["kind"], "error")
+        passed = {**payload, "result": "Command exited with code 0.\n\nCommand output:\nerror: 0 found\r\n",
+                  "toolCall": {"args": {"CommandLine": "cargo build"}, "name": "run_command"}}
+        self.run_hook("post", client="antigravity", **passed)
+        self.assertEqual(sum(1 for e in self.log() if e["event"] == "fired"), 1)
+
+    def test_exit_code_words_inside_other_output_do_not_hide_a_failure(self):
+        """Only Antigravity's leading header names the exit code; a step that printed
+        "exited with code 0" earlier in another client's output is not a pass."""
+        self.sign_in_git()
+        self.start(client="codex")
+        out = self.run_hook("post", client="codex", tool_name="Bash",
+                            tool_input={"command": "cargo test -p studio"},
+                            tool_response="setup exited with code 0\nError: database is locked")
+        self.assertIn("[Lesson 9ca2cbbe", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_a_repository_outside_our_git_is_not_asked_for(self):
+        self.sign_in_git()
+        sh(self.repo, "git", "remote", "set-url", "origin", "https://github.com/gethamster/oss-system")
+        hooks.save_repositories(URL, {"provider": "github", "repositories": [
+            {"fullName": "gethamster/oss-system", "provider": "github"}]}, self.home, NOW)
+        self.start()
+        self.assertEqual(self.requests, [])
 
 class LessonTriggersTest(unittest.TestCase):
     """Local hooks cache `lesson-index` on read and inject <=2 lessons on failing commands
@@ -2732,6 +2997,32 @@ class LessonTriggersTest(unittest.TestCase):
                 "create threads/5b4c9a43-bc41-4e81-986c-91ece12f865b/lesson-uses",
                 commit_msg or "",
             )
+
+    def test_claude_failure_event_injects_and_marker_lets_passing_retry_count(self):
+        import lesson_triggers  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".hamster-oss").mkdir()
+            (root / ".hamster-oss/lesson-index.json").write_text(json.dumps({"lessons": [{
+                "id": "9ca2cbbe-0000-4000-8000-000000000001", "shortId": "9ca2cbbe",
+                "path": "lessons/sqlite-lock.md", "title": "SQLite returns database is locked",
+                "paths": [], "errors": ["database is locked"], "commands": [], "fix": "Retry."}]}))
+            # Claude Code sends a failing command to PostToolUseFailure, output in `error`.
+            failure = {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+                       "tool_input": {"command": "./check.sh"},
+                       "error": "Exit code 1\nError: database is locked"}
+            self.assertIn("9ca2cbbe", lesson_triggers.match_command(root, failure) or "")
+            marker = root / ".hamster-oss/lessons-pending"
+            self.assertTrue(marker.exists(), "the shell pre-filter needs the marker")
+            # The passing retry arrives on PostToolUse; "0 failed" there is not a failure.
+            passed = {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                      "tool_input": {"command": "./check.sh"},
+                      "tool_response": {"stdout": "3 passed; 0 failed", "stderr": ""}}
+            self.assertIsNone(lesson_triggers.match_command(root, passed))
+            state = json.loads((root / ".hamster-oss/lessons-injected.json").read_text())
+            self.assertEqual(state["recoveries"], 1)
+            self.assertFalse(marker.exists())
 
 
 def kit_module():

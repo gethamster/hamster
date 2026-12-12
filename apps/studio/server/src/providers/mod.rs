@@ -24,14 +24,18 @@ use crate::{
     auth::CurrentUser,
     error::{AppError, AppResult},
 };
+#[cfg(test)]
+pub(crate) use oauth::attempts_for;
 pub(crate) use oauth::{
-    rollout_hold_seconds, start_for_member, status_for_member, submit_for_member,
+    SUBSCRIPTIONS, rollout_hold_seconds, start_for_member, status_for_member, submit_for_member,
+    subscription,
 };
 pub(crate) use oauth_codex::models as codex_models;
 pub(crate) use recipes::refresh_selected;
 pub(crate) use repository::can_detach;
 pub(crate) use repository::{
-    authorize_credential, coding_subscriptions, selected, selected_codex_account, selected_on,
+    authorize_credential, coding_subscription_providers, coding_subscriptions, selected,
+    selected_codex_account, selected_on,
 };
 pub fn router() -> axum::Router<AppState> {
     routes::router().merge(infrastructure::router())
