@@ -79,6 +79,7 @@ export function ImageLightbox<T extends LightboxImage>({ image, images = [], onC
   image: T | null; images?: T[]; onChange?: (image: T) => void; onClose: () => void;
 }) {
   const swipeFrom = useRef<number | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const isHtml = image?.kind === "html";
   const index = image && !isHtml ? images.findIndex(item => item.src === image.src) : -1;
   const step = onChange && index >= 0 && images.length > 1
@@ -87,7 +88,7 @@ export function ImageLightbox<T extends LightboxImage>({ image, images = [], onC
   return <Dialog.Root open={!!image} onOpenChange={value => { if (!value) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Backdrop className="attachment-lightbox-backdrop" />
-      <Dialog.Popup className={cn("attachment-lightbox flex flex-col gap-2", isHtml && "h-[90dvh] w-[94vw] max-w-7xl sm:h-[88vh] sm:w-[92vw]")}
+      <Dialog.Popup initialFocus={closeButtonRef} className={cn("attachment-lightbox flex flex-col gap-2", isHtml && "h-[90dvh] w-[94vw] max-w-7xl sm:h-[88vh] sm:w-[92vw]")}
         aria-label={image?.name}
         onKeyDown={event => {
           if (step && event.key === "ArrowLeft") step(-1);
@@ -114,7 +115,7 @@ export function ImageLightbox<T extends LightboxImage>({ image, images = [], onC
             <Button variant="ghost" size="icon-sm" aria-label="Next image" onClick={() => step(1)}><ChevronRight aria-hidden="true" /></Button>
           </>}
         </div>}
-        <Dialog.Close render={<Button variant="ghost" size="icon" className="attachment-lightbox-close" />} aria-label={isHtml ? "Close preview" : "Close image"}>
+        <Dialog.Close ref={closeButtonRef} render={<Button variant="ghost" size="icon" className="attachment-lightbox-close" />} aria-label={isHtml ? "Close preview" : "Close image"}>
           <X size={20} aria-hidden="true" />
         </Dialog.Close>
       </Dialog.Popup>
