@@ -2,9 +2,11 @@
 //! it runs isolated from Studio.
 //!
 //! A page is never run in Studio's origin, and never served as the response itself. Studio
-//! serves a small shell ([`shell`]) that holds the page in a nested `<iframe sandbox=
-//! "allow-scripts" srcdoc>`. Both carry [`POLICY`] (a `srcdoc` document inherits its
-//! parent's policy):
+//! serves a small shell ([`shell`]) that carries the escaped page HTML on `<body data-page>`
+//! and mounts it after `window` `load` into a nested `<iframe sandbox="allow-scripts" srcdoc>`.
+//! Deferring the mount with a fresh random `name` prevents browser tab restore
+//! (`TabRestoreService`) from replaying a stale `about:srcdoc` child frame entry without its
+//! payload. Both carry [`POLICY`] (a `srcdoc` document inherits its parent's policy):
 //!
 //! - `sandbox allow-scripts` without `allow-same-origin` gives each a fresh, opaque origin
 //!   wherever it opens (in Studio's frame or as its own tab), so the page's scripts cannot
@@ -45,14 +47,17 @@ pub(crate) const MAX_HEIGHT: u32 = 4_000;
 /// whenever the page's height changes.
 pub(crate) const HEIGHT_SCRIPT: &str = "(()=>{let h=0;const s=()=>{const n=Math.ceil(document.documentElement.getBoundingClientRect().height);if(n!==h){h=n;parent.postMessage({hamsterMediaHeight:n},'*')}};addEventListener('load',s);if(window.ResizeObserver){new ResizeObserver(s).observe(document.documentElement)}s()})()";
 
-/// The shell's script. It takes a height only from the page's own frame and only in the
-/// shape `{hamsterMediaHeight: <number>}`, caps it at [`MAX_HEIGHT`], sizes the frame and
-/// passes it on to Studio. On the frame's second load (the page moved it elsewhere), it
-/// removes the frame and says so.
+/// The shell's script. After `window` `load`, it reads the escaped page HTML from
+/// `document.body.dataset.page`, clears the attribute, and mounts a sandboxed `<iframe
+/// id="page" sandbox="allow-scripts">` with a fresh random `name` so browser tab restore
+/// does not replay a stale `about:srcdoc` child frame entry. It takes a height only from
+/// that frame and only in the shape `{hamsterMediaHeight: <number>}`, caps it at
+/// [`MAX_HEIGHT`], sizes the frame and passes it on to Studio. On the frame's second load
+/// (the page moved it elsewhere), it removes the frame and says so.
 const SHELL_SCRIPT: &str = concat!(
-    "(()=>{const f=document.getElementById('page');let h=0,loads=0;const tell=n=>{if(n!==h){h=n;if(parent!==window)parent.postMessage({hamsterMediaHeight:n},'*')}};f.addEventListener('load',()=>{loads+=1;if(loads<2)return;f.remove();const p=document.createElement('p');p.id='stopped';p.textContent='\\u201c'+f.title+'\\u201d tried to open another address, so ",
+    "(()=>{let f=null,h=0,loads=0;const tell=n=>{if(n!==h){h=n;if(parent!==window)parent.postMessage({hamsterMediaHeight:n},'*')}};const mount=()=>{const html=document.body.dataset.page;delete document.body.dataset.page;if(html===undefined)return;f=document.createElement('iframe');f.id='page';f.title=document.title;f.name='p-'+Math.random().toString(36).slice(2);f.setAttribute('sandbox','allow-scripts');f.addEventListener('load',()=>{loads+=1;if(loads<2)return;f.remove();const p=document.createElement('p');p.id='stopped';p.textContent='\\u201c'+f.title+'\\u201d tried to open another address, so ",
     studio_core::product_name!(),
-    " stopped it.';document.body.append(p);tell(Math.ceil(document.documentElement.getBoundingClientRect().height))});addEventListener('message',e=>{if(!f.isConnected||e.source!==f.contentWindow)return;const d=e.data;if(typeof d!=='object'||d===null||Array.isArray(d))return;const k=Object.keys(d);if(k.length!==1||k[0]!=='hamsterMediaHeight'||typeof d.hamsterMediaHeight!=='number'||!Number.isFinite(d.hamsterMediaHeight))return;const n=Math.max(1,Math.min(4000,Math.ceil(d.hamsterMediaHeight)));f.style.height=n+'px';tell(n)})})()",
+    " stopped it.';document.body.append(p);tell(Math.ceil(document.documentElement.getBoundingClientRect().height))});f.srcdoc=html;document.body.append(f)};addEventListener('load',()=>setTimeout(mount,0));addEventListener('message',e=>{if(!f||!f.isConnected||e.source!==f.contentWindow)return;const d=e.data;if(typeof d!=='object'||d===null||Array.isArray(d))return;const k=Object.keys(d);if(k.length!==1||k[0]!=='hamsterMediaHeight'||typeof d.hamsterMediaHeight!=='number'||!Number.isFinite(d.hamsterMediaHeight))return;const n=Math.max(1,Math.min(4000,Math.ceil(d.hamsterMediaHeight)));f.style.height=n+'px';tell(n)})})()",
 );
 
 /// Studio's theme, which a page follows through `data-theme` on its root element. Browsers
@@ -108,8 +113,7 @@ pub(crate) fn shell(page: &[u8], caption: &str, theme: Option<Theme>) -> Vec<u8>
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title>\
          <style>:root{{color-scheme:light dark}}html,body{{margin:0;padding:0;background:transparent}}\
          iframe{{display:block;border:0;width:100%;height:150px}}\
-         p{{margin:0;padding:12px;font:14px system-ui,sans-serif}}</style></head><body>\
-         <iframe id=\"page\" title=\"{title}\" sandbox=\"allow-scripts\" srcdoc=\"{escaped}\"></iframe>\
+         p{{margin:0;padding:12px;font:14px system-ui,sans-serif}}</style></head><body data-page=\"{escaped}\">\
          <script>{SHELL_SCRIPT}</script></body></html>"
     )
     .into_bytes()
@@ -185,19 +189,22 @@ mod tests {
         let page = b"<!doctype html><p title=\"a&b\">Hi</p><script>parent.x=1</script>";
         let shell = String::from_utf8(shell(page, "Timings <before & after>", None)).unwrap();
         assert!(shell.starts_with("<!doctype html>"));
-        assert_eq!(shell.matches("<iframe").count(), 1);
-        assert!(shell.contains("sandbox=\"allow-scripts\" srcdoc=\""));
+        // The iframe is mounted dynamically after load so tab restore never replays a stale srcdoc entry.
+        assert_eq!(shell.matches("<iframe").count(), 0);
+        assert!(shell.contains("<body data-page=\""));
         // The page's quotes and ampersands cannot end the attribute.
         assert!(shell.contains("<p title=&quot;a&amp;b&quot;>Hi</p>"));
         assert!(!shell.contains("title=\"a&b\""));
-        // The caption names the frame and the document, escaped; nothing names the kind.
+        // The caption names the document (and the mounted frame via document.title), escaped; nothing names the kind.
         assert!(shell.contains("<title>Timings &lt;before &amp; after></title>"));
-        assert!(shell.contains("title=\"Timings &lt;before &amp; after>\" sandbox"));
         assert!(!shell.to_ascii_lowercase().contains("html page"));
-        let srcdoc = shell.split("srcdoc=\"").nth(1).unwrap();
-        let srcdoc = &srcdoc[..srcdoc.find('"').unwrap()];
-        assert!(srcdoc.ends_with(&format!("<script>{HEIGHT_SCRIPT}</script>\n")));
+        let page_attr = shell.split("data-page=\"").nth(1).unwrap();
+        let page_attr = &page_attr[..page_attr.find('"').unwrap()];
+        assert!(page_attr.ends_with(&format!("<script>{HEIGHT_SCRIPT}</script>\n")));
         assert!(shell.contains(SHELL_SCRIPT));
+        assert!(SHELL_SCRIPT.contains("setAttribute('sandbox','allow-scripts')"));
+        assert!(SHELL_SCRIPT.contains("addEventListener('load',()=>setTimeout(mount,0))"));
+        assert!(SHELL_SCRIPT.contains("delete document.body.dataset.page"));
         assert!(SHELL_SCRIPT.contains(&MAX_HEIGHT.to_string()));
         assert!(SHELL_SCRIPT.contains("e.source!==f.contentWindow"));
         assert!(SHELL_SCRIPT.contains("loads<2"));
@@ -208,11 +215,11 @@ mod tests {
         let dark = String::from_utf8(shell(b"\n<!DOCTYPE html><p>Hi</p>", "c", Some(Theme::Dark)))
             .unwrap();
         assert!(dark.contains(
-            "srcdoc=\"\n<!DOCTYPE html><script>document.documentElement.dataset.theme='dark';"
+            "data-page=\"\n<!DOCTYPE html><script>document.documentElement.dataset.theme='dark';"
         ));
         let bare =
             String::from_utf8(shell(b"<html><p>Hi</p></html>", "c", Some(Theme::Light))).unwrap();
-        assert!(bare.contains("srcdoc=\"<script>document.documentElement.dataset.theme='light';"));
+        assert!(bare.contains("data-page=\"<script>document.documentElement.dataset.theme='light';"));
         assert_eq!(Theme::parse("dark"), Some(Theme::Dark));
         assert_eq!(Theme::parse("light"), Some(Theme::Light));
         assert_eq!(Theme::parse("x';alert(1)"), None);
