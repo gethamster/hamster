@@ -3114,7 +3114,6 @@ class LessonTriggersTest(unittest.TestCase):
         self.assertEqual(t._pipe_masked_head("cargo build | tail", reply), "cargo build")
 
 
-
 def kit_module():
     import kit  # noqa: PLC0415
 
