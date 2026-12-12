@@ -753,6 +753,13 @@ fn started_threads(turn: &[Value], origin: &str) -> Vec<Value> {
             continue;
         };
         let mut started = json!({"threadId": thread, "state": result["output"]["state"]});
+        if let Some(title) = result["output"]["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        {
+            started["title"] = json!(title);
+        }
         if let Ok(id) = Uuid::parse_str(thread) {
             started["studioUrl"] = json!(links::thread(origin, &id.to_string()));
         }
@@ -777,12 +784,33 @@ pub(crate) async fn observed_threads(
     origin: &str,
 ) -> AppResult<Vec<Value>> {
     let mut started = Vec::new();
-    for thread in crate::team_work::started_by(&state.pool, org, invocation).await? {
-        started.push(json!({
+    let thread_ids = crate::team_work::started_by(&state.pool, org, invocation).await?;
+    let titles: std::collections::HashMap<Uuid, String> = if thread_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT id, title FROM workspace_threads WHERE id = ANY($1)",
+        )
+        .bind(&thread_ids)
+        .fetch_all(&state.pool)
+        .await?
+        .into_iter()
+        .collect()
+    };
+    for thread in thread_ids {
+        let mut entry = json!({
             "threadId": thread,
             "state": crate::team_work::observed_state(&state.pool, thread).await?,
             "studioUrl": links::thread(origin, &thread.to_string()),
-        }));
+        });
+        if let Some(title) = titles
+            .get(&thread)
+            .map(|title| title.trim())
+            .filter(|title| !title.is_empty())
+        {
+            entry["title"] = json!(title);
+        }
+        started.push(entry);
     }
     for reported in started_threads(turn, origin) {
         if !started
