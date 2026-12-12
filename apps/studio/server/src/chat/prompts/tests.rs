@@ -5873,4 +5873,68 @@ async fn postgres_approval_card_updates_in_place_across_pushes_instead_of_postin
     .await
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_taking_a_reviewer_off_one_change_leaves_their_card_for_another()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_prompt_withdraw_one", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "UBOB", &bob).await?;
+        let subscription = chat_subscription(&bob);
+        let thread = Uuid::new_v4();
+        let asked = |change: &str| {
+            json!({"name": "thread.activity", "data": {
+                "change": "review_requested", "threadId": thread, "summary": "Asked to review.",
+                "about": {"kind": "change", "id": change},
+                "reviewWith": {"tool": "read"},
+                "data": {"state": "pending", "headSha": "abc", "title": change,
+                    "studioUrl": "https://s/#releases", "threadTitle": "Two changes"},
+            }})
+        };
+        let withdrawn = |about: Value, member: String| {
+            json!({"name": "thread.activity", "data": {
+                "change": "review_withdrawn", "threadId": thread, "summary": "Taken off.",
+                "about": about, "to": [{"memberId": member, "name": "Someone"}],
+            }})
+        };
+        let change = |id: &str| json!({"kind": "change", "id": id});
+        let states = || async {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT request_id,state FROM chat_prompts WHERE kind='approval' ORDER BY request_id",
+            )
+            .fetch_all(&pool)
+            .await
+        };
+        let row = |id: &str, state: &str| (id.to_owned(), state.to_owned());
+        for id in ["submission:a", "submission:b"] {
+            record(&state, &subscription, &asked(id).to_string()).await?;
+        }
+        let bob_id = bob.actor_id.to_string();
+        let off_a = withdrawn(change("submission:a"), bob_id.clone()).to_string();
+        record(&state, &subscription, &off_a).await?;
+        assert_eq!(
+            states().await?,
+            [row("submission:a", "closed"), row("submission:b", "open")]
+        );
+        // Taking someone else off B leaves Bob's card for B alone.
+        let other = withdrawn(change("submission:b"), Uuid::new_v4().to_string()).to_string();
+        record(&state, &subscription, &other).await?;
+        assert_eq!(states().await?[1], row("submission:b", "open"));
+        // A card recorded before cards named their change still closes on any withdrawal.
+        sqlx::query("UPDATE chat_prompts SET detail=detail-'changeId' WHERE request_id='submission:b'")
+            .execute(&pool)
+            .await?;
+        record(&state, &subscription, &off_a).await?;
+        assert_eq!(states().await?[1], row("submission:b", "closed"));
+        // A withdrawal that names no change closes every card on the thread.
+        record(&state, &subscription, &asked("submission:c").to_string()).await?;
+        record(&state, &subscription, &withdrawn(Value::Null, bob_id).to_string()).await?;
+        assert_eq!(states().await?[2], row("submission:c", "closed"));
+        Ok(())
+    })
+    .await
+}
+
 mod burst;
