@@ -1029,6 +1029,48 @@ mod tests {
         .await
     }
 
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_quiet_set_after_buffering_stops_unasked_replies_to_that_persons_messages()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_ambient_quiet_late", |pool| async move {
+            let (_, install) = super::super::worker::tests::install(&pool).await?;
+            // U1's own top-level burst in C1 is the oldest due burst. In C2, U1 replied last in U2's
+            // Slack thread, so U1's reply is that burst's newest message. U3's burst is a control.
+            for (event, channel, thread, ts, user, text, age) in [
+                ("E1", "C1", "1.1", "1.1", "U1", "quiet person top level", "4 minutes"),
+                ("E2", "C2", "2.2", "2.2", "U2", "other person root", "3 minutes"),
+                ("E3", "C2", "2.2", "2.5", "U1", "quiet person reply", "3 minutes"),
+                ("E4", "C1", "3.3", "3.3", "U3", "control person top level", "2 minutes"),
+            ] {
+                sqlx::query(&format!("INSERT INTO chat_ambient_messages(install_id,event_id,conversation_id,thread_id,message_id,external_user_id,text,received_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()-interval '{age}')"))
+                    .bind(install).bind(event).bind(channel).bind(thread).bind(ts).bind(user).bind(text).execute(&pool).await?;
+            }
+            channels::set_quiet(&pool, install, "U1", true).await?;
+            // U1's own burst is never claimed. U2's thread still is, with U1's reply kept as context
+            // but not as a new message, so a reaction goes on U2's message and never on U1's.
+            let thread = claim(&pool).await?.expect("U2's thread is due");
+            assert_eq!((thread.conversation.as_str(), thread.thread.as_str()), ("C2", "2.2"));
+            assert_eq!((thread.last_event.as_str(), thread.last_message.as_str()), ("E2", "2.2"));
+            assert_eq!(thread.lines, ["(new) Person 1 (not linked): other person root", "Person 2 (not linked): quiet person reply"]);
+            assert!(!thread.burst_text.contains("quiet person"), "{}", thread.burst_text);
+            let control = claim(&pool).await?.expect("U3 is not quiet");
+            assert_eq!((control.conversation.as_str(), control.thread.as_str()), ("C1", "3.3"));
+            assert!(claim(&pool).await?.is_none(), "U1 ran quiet on before the decision");
+            // U1's messages stay stored and settled: turning quiet off does not make them due again.
+            let undecided: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_ambient_messages WHERE decided_at IS NULL")
+                .fetch_one(&pool).await?;
+            assert_eq!(undecided, 0);
+            channels::set_quiet(&pool, install, "U1", false).await?;
+            assert!(claim(&pool).await?.is_none());
+            let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_ambient_messages WHERE external_user_id='U1'")
+                .fetch_one(&pool).await?;
+            assert_eq!(stored, 2);
+            Ok(())
+        })
+        .await
+    }
+
     fn burst_in(org: Uuid, install: Uuid, conversation: &str) -> Burst {
         Burst {
             install,
