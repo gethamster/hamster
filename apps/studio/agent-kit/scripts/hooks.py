@@ -1118,7 +1118,59 @@ def _unpopulated_instance_nudge(client, root, home):
     return None
 
 
-def start_context(client, root, home, now, project_hook=False, fetch=fetch_manifest):
+def our_git_repository(root, url, home):
+    """The `owner/name` of the checkout's Our Git remote on the instance at `url`, or None."""
+    found = remotes(root)
+    entry = load_instances(home).get(normal_url(url)) or {}
+    for repository in entry.get("repositories") or []:
+        if (isinstance(repository, dict)
+                and str(repository.get("provider") or "").lower() not in ("github", "gitlab")
+                and repository_keys(url, repository) & found):
+            return str(repository["fullName"]).strip("/")
+    own = instance_host(url)
+    for host, path in sorted(found):
+        if host == own and is_our_git(path):
+            return path[len("git/"):]
+    return None
+
+
+def stored_git_token(origin, now):
+    """The member's live Git connection token for `origin` from the kit's store, or None.
+    Never signs in: a missing or expiring token waits for the next Git command to renew it."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import git_credential  # noqa: PLC0415 - only a session start that refreshes needs it
+
+        record = git_credential.token_store().get(git_credential.normal_origin(origin))
+        if record is None or git_credential._expired(record, now):
+            return None
+        return record["token"]
+    except Exception:  # noqa: BLE001 - the refresh never fails a session start
+        return None
+
+
+def refresh_lessons(root, url, home, now, token_for=stored_git_token, opener=None):
+    """Keeps the checkout's lesson trigger index current at session start (decision 7fa5b838):
+    one request with the member's Git token, at most once every few minutes, quiet on any
+    failure. Returns what happened, or None when it did not ask."""
+    triggers = _lesson_triggers()
+    if triggers is None or triggers.index_fresh(root, now):
+        return None
+    repository = our_git_repository(root, url, home)
+    if not repository:
+        return None
+    origin = normal_url(url)[: -len("/mcp")] if normal_url(url).endswith("/mcp") else normal_url(url)
+    token = token_for(origin, now)
+    if not token:
+        triggers.log_event(root, {"event": "index", "via": "session-start",
+                                  "repository": repository, "outcome": "no-git-sign-in"}, now)
+        return "no-git-sign-in"
+    kwargs = {"opener": opener} if opener is not None else {}
+    return triggers.refresh_index(root, origin, repository, token, now, **kwargs)
+
+
+def start_context(client, root, home, now, project_hook=False, fetch=fetch_manifest,
+                  refresh=refresh_lessons):
     """The session-start context, or None where the hooks stay silent."""
     ignore_work_dir(root)
     on, want, why = switched_on(root, home, project_hook)
@@ -1129,6 +1181,12 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
     if project_hook and client in installed_clients(home):
         return None  # the user-level kit speaks here; do not say it twice
     found = find_instance(client, root, home, want)
+    instance = normal_url(found[1]) if found else want
+    if instance and refresh is not None:
+        try:
+            refresh(root, instance, home, now)
+        except Exception:  # noqa: BLE001 - the lesson index never fails a session start
+            pass
     if not found:
         return (
             f"This repository belongs to your Hamster instance, but the instance is not "

@@ -731,6 +731,58 @@ async fn permitted(
     Ok(false)
 }
 
+/// The member a Git connection token names on a request outside Git, and the projects that
+/// connect one Our Git repository in which that member may read Git: the agent kit's session
+/// start fetch of the lesson index (decision 7fa5b838). It runs the same checks as a Git read:
+/// the token's live connection, the failure limit, the tenant role, then Read Git on each
+/// project. The caller still runs the knowledge read checks of each project.
+pub async fn git_token_reader(
+    state: &AppState,
+    headers: &HeaderMap,
+    address: Option<&str>,
+    repository: &str,
+) -> Result<(Uuid, Vec<(Uuid, Uuid)>), StatusCode> {
+    let token = member::presented(headers).ok_or(StatusCode::UNAUTHORIZED)??;
+    let target = Target {
+        repository: Some(repository.to_owned()),
+        access: Access::Read,
+    };
+    let member = member::authenticate(state, &token, &target, address).await?;
+    match tenant_roles::recheck_agent(state, member.user).await {
+        Ok(_) => {}
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        Err(_) => return Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+    let mut transaction = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let rows = sqlx::query("SELECT p.org_id,p.id,r.access_project_id FROM our_git_repositories r JOIN projects p ON p.id=r.project_id JOIN provider_connections c ON c.id=r.id AND c.org_id=p.org_id WHERE r.full_name=$1 AND c.state='active' AND c.library_id='our-git' ORDER BY r.created_at,r.id")
+        .bind(repository)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut projects = Vec::new();
+    for row in rows {
+        let one = [(
+            row.get::<Uuid, _>("org_id"),
+            row.get::<Uuid, _>("id"),
+            row.get::<Option<Uuid>, _>("access_project_id"),
+        )];
+        if permitted(state, &mut transaction, member.user, &one, "git_read").await? {
+            projects.push((one[0].0, one[0].1));
+        }
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok((member.user, projects))
+}
+
 /// Every active project connection of the target repository, or the organization
 /// itself for installation-wide requests.
 async fn scope(
