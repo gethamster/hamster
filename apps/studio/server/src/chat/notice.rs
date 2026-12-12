@@ -6,7 +6,7 @@
 //! card vocabulary; a provider supplies only its conventions (escaping, mentions, times) and the
 //! rendering (decision f02c7a99).
 use adam_channel_slack::card::{
-    ActionsChild, ButtonStyle, CardChild, CardElement, FieldElement, LinkButtonElement, TextStyle,
+    ActionsChild, ButtonStyle, CardChild, CardElement, LinkButtonElement, TextStyle,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,43 +36,55 @@ pub(crate) fn route(change: &str) -> Option<Route> {
     }
 }
 
-/// The card's stage name and status line for a change. Fixed words, never the event summary,
-/// which carries a raw link.
+/// The card's stage name, tone-matched status dot, and fallback status line for a change.
+/// Fixed words, never the event summary, which carries a raw link.
+/// Tone dots: ⚪ active/ended, 🔵 waiting/question/review, 🟠 held/blocked/failed, 🟢 done/merged.
 fn stage(change: &str, data: &Value) -> (&'static str, &'static str, &'static str) {
     match change {
-        "started" | "progress" => ("Working", "🛠️", "work is in progress."),
-        "ready" => ("Waiting", "💬", "it waits for your next message."),
+        "started" | "progress" => ("Working", "⚪", "work is in progress."),
+        "ready" => ("Waiting", "🔵", "it waits for your next message."),
         "question" => (
             "Question",
-            "❓",
+            "🔵",
             "the delivery has a question for you. Reply in this thread to answer it.",
         ),
-        "answered" => ("Working", "💬", "the question has an answer."),
+        "answered" => ("Working", "⚪", "the question has an answer."),
         "blocked" => (
             "Blocked",
-            "⛔",
+            "🟠",
             "the delivery is blocked and needs a retry.",
         ),
-        "completed" => ("Done", "🏁", "the work is finished."),
-        "stopped" => ("Stopped", "⏹️", "the delivery was stopped."),
+        "completed" => ("Done", "🟢", "the work is finished."),
+        "stopped" => ("Stopped", "⚪", "the delivery was stopped."),
         "available" => (
             "Change ready",
-            "📦",
+            "🔵",
             "a change is ready. Submit it for review.",
         ),
-        "submitted" => ("In review", "👀", "a change is ready for review."),
-        "approved" => ("Approved", "👍", "the change is approved."),
-        "merged" => ("Merged", "✅", "the change is merged."),
+        "submitted" => ("In review", "🔵", "a change is ready for review."),
+        "approved" => ("Approved", "🟢", "the change is approved."),
+        "merged" => ("Merged", "🟢", "the change is merged."),
         "held" if data["sourceChange"]["heldReason"] == "conflict" => {
-            ("Held", "⏸️", "the change conflicts with its base branch.")
+            ("Held", "🟠", "the change conflicts with its base branch.")
         }
         "held" => (
             "Held",
-            "⏸️",
+            "🟠",
             "the change is held until its branch is up to date.",
         ),
-        _ => ("Failed", "❌", "the delivery failed."),
+        _ => ("Failed", "🟠", "the delivery failed."),
     }
+}
+
+/// Collapses whitespace/newlines and strips raw `http(s)://` URLs from live progress text.
+fn sanitize_progress(raw: &str) -> String {
+    raw.split_whitespace()
+        .filter(|token| {
+            let lower = token.to_ascii_lowercase();
+            !lower.contains("http://") && !lower.contains("https://")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn words(value: &Value) -> Option<&str> {
@@ -162,27 +174,43 @@ impl CardState {
     }
 }
 
-/// The card for a change. `full` is the live card, with fields and the timeline; otherwise the
-/// short card posted for one event. `starter` is the chat user who started the work.
+/// The compact card for a change. `full` is the live card, with the single muted context footer
+/// carrying metadata and timeline; otherwise the short card posted for one event. `starter` is
+/// the chat user who started the work (omitted when `is_dm` is true).
 pub(crate) fn card(
     provider: Provider,
     change: &str,
     data: &Value,
     state: &CardState,
     starter: Option<&str>,
+    is_dm: bool,
     full: bool,
 ) -> CardElement {
-    let (stage_name, emoji, line) = stage(change, data);
-    let mut children = vec![
-        CardChild::Text {
-            content: provider.escape(&cut(heading(data), 200)),
-            style: TextStyle::Bold,
-        },
-        CardChild::Text {
-            content: format!("{emoji} {}", capitalized(line)),
-            style: TextStyle::Plain,
-        },
-    ];
+    let (stage_name, dot, line) = stage(change, data);
+    let status_line = match change {
+        "started" | "progress" => {
+            let progress = words(&data["progress"])
+                .map(sanitize_progress)
+                .filter(|cleaned| !cleaned.is_empty());
+            match progress {
+                Some(cleaned) => {
+                    format!("{dot} *{stage_name}* — {}", provider.escape(&cut(&cleaned, 180)))
+                }
+                None if change == "started" => {
+                    format!("{dot} *{stage_name}* — Starting delivery…")
+                }
+                None => format!("{dot} *{stage_name}*"),
+            }
+        }
+        _ => format!("{dot} *{stage_name}* — {}", capitalized(line)),
+    };
+    let mut children = vec![CardChild::Text {
+        content: format!(
+            "*{}*\n{status_line}",
+            provider.escape(&cut(heading(data), 200))
+        ),
+        style: TextStyle::Plain,
+    }];
     if change == "question"
         && let Some(question) = data["questions"]
             .as_array()
@@ -194,27 +222,18 @@ pub(crate) fn card(
             style: TextStyle::Plain,
         });
     }
-    if full {
-        let fields = fields(provider, stage_name, data, starter);
-        if !fields.is_empty() {
-            children.push(CardChild::Fields { children: fields });
-        }
-    }
     let buttons = buttons(change, data);
     if !buttons.is_empty() {
         children.push(CardChild::Actions { children: buttons });
     }
-    if full && !state.timeline.is_empty() {
-        let line = state
-            .timeline
-            .iter()
-            .map(|(name, at)| format!("{name} {}", provider.time(*at)))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        children.push(CardChild::Text {
-            content: line,
-            style: TextStyle::Muted,
-        });
+    if full {
+        let footer = footer(provider, change, stage_name, data, state, starter, is_dm);
+        if !footer.is_empty() {
+            children.push(CardChild::Text {
+                content: footer,
+                style: TextStyle::Muted,
+            });
+        }
     }
     CardElement {
         title: None,
@@ -231,51 +250,53 @@ fn capitalized(line: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Stage, Commit, Started by, then the thread or repository: at most four, so they stay
-/// readable where a narrow screen shows them in one column.
-fn fields(
+/// Single muted context footer combining non-redundant metadata (short commit SHA, repository or
+/// parent thread title, `Started by` in shared channels) and the compact stage timeline.
+fn footer(
     provider: Provider,
+    change: &str,
     stage_name: &str,
     data: &Value,
+    state: &CardState,
     starter: Option<&str>,
-) -> Vec<FieldElement> {
-    let change = &data["sourceChange"];
-    let mut fields = vec![FieldElement {
-        label: "Stage".into(),
-        value: stage_name.into(),
-    }];
-    let sha = if data["change"] == "merged" {
-        words(&change["mergeSha"]).or_else(|| words(&change["headSha"]))
+    is_dm: bool,
+) -> String {
+    let source_change = &data["sourceChange"];
+    let mut parts = Vec::new();
+    let sha = if change == "merged" || data["change"] == "merged" {
+        words(&source_change["mergeSha"]).or_else(|| words(&source_change["headSha"]))
     } else {
-        words(&change["headSha"])
+        words(&source_change["headSha"])
     };
     if let Some(sha) = sha {
-        fields.push(FieldElement {
-            label: "Commit".into(),
-            value: provider.escape(&sha.chars().take(7).collect::<String>()),
-        });
-    }
-    if let Some(user) = starter {
-        fields.push(FieldElement {
-            label: "Started by".into(),
-            value: provider.mention(user),
-        });
+        parts.push(provider.escape(&sha.chars().take(7).collect::<String>()));
     }
     if let Some(repository) = words(&data["repository"]) {
-        fields.push(FieldElement {
-            label: "Repository".into(),
-            value: provider.escape(&cut(repository, 100)),
-        });
-    } else if let (Some(_), Some(thread)) = (words(&change["title"]), words(&data["title"]))
+        parts.push(provider.escape(&cut(repository, 100)));
+    } else if let (Some(_), Some(thread)) = (words(&source_change["title"]), words(&data["title"]))
         && thread != heading(data)
     {
-        fields.push(FieldElement {
-            label: "Thread".into(),
-            value: provider.escape(&cut(thread, 150)),
-        });
+        parts.push(provider.escape(&cut(thread, 150)));
     }
-    fields.truncate(4);
-    fields
+    let single_same_stage = state.timeline.len() == 1 && state.timeline[0].0 == stage_name;
+    let shared_starter = (!is_dm).then_some(starter).flatten();
+    if single_same_stage {
+        let at = state.timeline[0].1;
+        if let Some(user) = shared_starter {
+            parts.push(format!("Started by {}", provider.mention(user)));
+            parts.push(provider.time(at));
+        } else {
+            parts.push(format!("Started {}", provider.time(at)));
+        }
+    } else {
+        if let Some(user) = shared_starter {
+            parts.push(format!("Started by {}", provider.mention(user)));
+        }
+        for (name, at) in &state.timeline {
+            parts.push(format!("{name} {}", provider.time(*at)));
+        }
+    }
+    parts.join(" · ")
 }
 
 /// The change link while it waits for review, and the Studio link.
@@ -506,10 +527,11 @@ async fn show(
     let provider = install.provider;
     let text = fallback(change, data);
     let starter = origin.starter.as_deref();
-    let live = self::card(provider, change, data, card, starter, true);
+    let is_dm = provider.private_conversation(&origin.conversation);
+    let live = self::card(provider, change, data, card, starter, is_dm, true);
     if let Some(ts) = card.ts.clone() {
         if route == Route::Post {
-            let short = self::card(provider, change, data, card, starter, false);
+            let short = self::card(provider, change, data, card, starter, is_dm, false);
             provider
                 .post_card(
                     install,
