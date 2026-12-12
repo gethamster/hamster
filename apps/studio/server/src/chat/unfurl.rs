@@ -896,9 +896,10 @@ async fn refresh_next_inner(state: &AppState, test_install: Option<&Install>) ->
         Err(error) => {
             tracing::debug!(%error, unfurl_id = %id, "live unfurl refresh deferred");
             let _ = sqlx::query(
-                "UPDATE chat_unfurls SET dirty_at = now() + interval '30 seconds' WHERE id = $1 AND dirty_at IS NULL",
+                "UPDATE chat_unfurls SET dirty_at = now() + make_interval(secs => $2) WHERE id = $1 AND dirty_at IS NULL",
             )
             .bind(id)
+            .bind(super::slack::api::retry_secs(&error, 30))
             .execute(&state.pool)
             .await;
         }
