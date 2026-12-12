@@ -830,7 +830,7 @@ async fn execute_observed(
 
 mod chief;
 #[cfg(test)]
-pub(crate) use chief::observed_threads;
+pub(crate) use chief::{created_media as chief_created_media, observed_threads};
 pub(crate) mod decisions;
 pub(crate) mod features;
 #[cfg(test)]
