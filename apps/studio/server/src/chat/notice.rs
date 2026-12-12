@@ -174,9 +174,18 @@ impl CardState {
     }
 }
 
+fn first_question(data: &Value) -> Option<&str> {
+    data["questions"]
+        .as_array()
+        .and_then(|questions| questions.first())
+        .and_then(|question| words(&question["question"]))
+}
+
 /// The compact card for a change. `full` is the live card, with the single muted context footer
-/// carrying metadata and timeline; otherwise the short card posted for one event. `starter` is
-/// the chat user who started the work (omitted when `is_dm` is true).
+/// carrying metadata and timeline; otherwise the short card posted for one event. For `"question"`,
+/// the posted short notice is a lightweight conversational prompt (quoted question + reply hint)
+/// while the live card stays a compact status summary without repeating the question body.
+/// `starter` is the chat user who started the work (omitted when `is_dm` is true).
 pub(crate) fn card(
     provider: Provider,
     change: &str,
@@ -186,6 +195,24 @@ pub(crate) fn card(
     is_dm: bool,
     full: bool,
 ) -> CardElement {
+    if change == "question" && !full {
+        let mut children = Vec::new();
+        if let Some(question) = first_question(data) {
+            children.push(CardChild::Text {
+                content: format!("> {}", provider.escape(&cut(question, 1000))),
+                style: TextStyle::Plain,
+            });
+        }
+        children.push(CardChild::Text {
+            content: "Reply in this thread to answer.".to_owned(),
+            style: TextStyle::Plain,
+        });
+        return CardElement {
+            title: None,
+            subtitle: None,
+            children,
+        };
+    }
     let (stage_name, dot, line) = stage(change, data);
     let status_line = match change {
         "started" | "progress" => {
@@ -202,6 +229,7 @@ pub(crate) fn card(
                 None => format!("{dot} *{stage_name}*"),
             }
         }
+        "question" => format!("{dot} *{stage_name}* — Waiting for your answer."),
         _ => format!("{dot} *{stage_name}* — {}", capitalized(line)),
     };
     let mut children = vec![CardChild::Text {
@@ -211,17 +239,6 @@ pub(crate) fn card(
         ),
         style: TextStyle::Plain,
     }];
-    if change == "question"
-        && let Some(question) = data["questions"]
-            .as_array()
-            .and_then(|questions| questions.first())
-            .and_then(|question| words(&question["question"]))
-    {
-        children.push(CardChild::Text {
-            content: format!("> {}", provider.escape(&cut(question, 1000))),
-            style: TextStyle::Plain,
-        });
-    }
     let buttons = buttons(change, data);
     if !buttons.is_empty() {
         children.push(CardChild::Actions { children: buttons });
@@ -574,6 +591,18 @@ async fn show(
         .await?;
     card.ts = Some(ts);
     card.edited = Some(now);
+    if change == "question" {
+        let short = self::card(provider, change, data, card, starter, is_dm, false);
+        provider
+            .post_card(
+                install,
+                &origin.conversation,
+                Some(&origin.thread),
+                &short,
+                &text,
+            )
+            .await?;
+    }
     Ok(())
 }
 
