@@ -2853,6 +2853,58 @@ class LessonIndexRefreshTest(Base):
         self.assertEqual(state["recoveries"], 1)
         self.assertEqual(state["pendingCommands"], {})
 
+    def test_a_failure_piped_through_tail_or_head_still_fires(self):
+        """Seen on Foundry on 12 Dec 2026: `cargo test ... | tail -30` exited 0, so Claude Code
+        sent it to PostToolUse as a pass and no lesson fired."""
+        self.sign_in_git()
+        self.start()
+        out = self.run_hook("post", hook_event_name="PostToolUse", tool_name="Bash",
+                            tool_input={"command": "cargo test -p studio --lib | tail -20"},
+                            tool_response={"stdout": "   Compiling studio\nerror: database is locked",
+                                           "stderr": "", "interrupted": False})
+        self.assertIn("[Lesson 9ca2cbbe", out["hookSpecificOutput"]["additionalContext"])
+        # The same command passing through the pipe now counts as the recovery.
+        self.run_hook("post", hook_event_name="PostToolUse", tool_name="Bash",
+                      tool_input={"command": "cargo test -p studio --lib | tail -20"},
+                      tool_response={"stdout": "test result: ok. 3 passed; 0 failed",
+                                     "stderr": "", "interrupted": False})
+        state = json.loads((self.repo / ".hamster-oss" / "lessons-injected.json").read_text())
+        self.assertEqual(state["recoveries"], 1)
+
+    def test_antigravity_piped_failure_fires_despite_exit_code_zero(self):
+        self.sign_in_git()
+        self.start(client="antigravity")
+        payload = {
+            "hookEventName": "PostToolUse", "error": "", "conversationId": "c1",
+            "result": "Command exited with code 0.\n\nCommand output:\n"
+                      "error: database is locked\r\n",
+            "toolCall": {"args": {"CommandLine": "cargo test -p studio 2>&1 | head -40"},
+                         "name": "run_command"},
+        }
+        self.assertEqual(self.run_hook("post", client="antigravity", **payload), {})
+        staged = json.loads((self.repo / ".hamster-oss" / ".pending-nudge.json").read_text())
+        self.assertIn("[Lesson 9ca2cbbe", json.dumps(staged))
+
+    def test_a_passing_or_unrelated_pipeline_does_not_fire(self):
+        self.sign_in_git()
+        self.start()
+        for command, stdout in (
+            # Passing: a summary that names failures is not a failure line.
+            ("cargo test -p studio | tail -20", "test result: ok. 3 passed; 0 failed\n"
+                                                "database is locked retried and passed"),
+            # Failing lines from a command no lesson names: reading a log is not running it.
+            ("cat build.log | tail -5", "error: database is locked"),
+            ("grep -h error: notes.txt | head", "error: database is locked"),
+            # `||` is not a pipe.
+            ("cargo test -p studio || true", "error: database is locked"),
+        ):
+            out = self.run_hook("post", hook_event_name="PostToolUse", tool_name="Bash",
+                                tool_input={"command": command},
+                                tool_response={"stdout": stdout, "stderr": "",
+                                               "interrupted": False})
+            self.assertIsNone(out, command)
+        self.assertFalse(any(e["event"] == "fired" for e in self.log()))
+
     def test_a_repository_outside_our_git_is_not_asked_for(self):
         self.sign_in_git()
         sh(self.repo, "git", "remote", "set-url", "origin", "https://github.com/gethamster/oss-system")
@@ -3037,6 +3089,30 @@ class LessonTriggersTest(unittest.TestCase):
             state = json.loads((root / ".hamster-oss/lessons-injected.json").read_text())
             self.assertEqual(state["recoveries"], 1)
             self.assertFalse(marker.exists())
+
+    def test_pipeline_head_and_failure_lines(self):
+        import lesson_triggers as t  # noqa: PLC0415
+
+        self.assertEqual(t._pipeline_head("cargo test -p studio | tail -20"), "cargo test -p studio")
+        self.assertEqual(t._pipeline_head("make 2>&1 |& tee log | head"), "make 2>&1")
+        self.assertEqual(t._pipeline_head("cd x && cargo test|tail"), "cd x && cargo test")
+        for plain in ("a || b", 'echo "x|y"', "echo 'a|b' && ls", "ls"):
+            self.assertIsNone(t._pipeline_head(plain), plain)
+        failing = ("error: could not compile", "error[E0425]: cannot find value",
+                   "fatal: not a git repository", "thread 'main' panicked at src/x.rs",
+                   "test result: FAILED. 1 passed; 2 failed", "FAILED tests/a.py::b",
+                   "Traceback (most recent call last):", "npm ERR! code 1", "Exit code 2")
+        for text in failing:
+            self.assertIsNotNone(t._pipe_masked_head("x | tail", "ok\n" + text), text)
+        passing = ("test result: ok. 3 passed; 0 failed", "warning: unused import",
+                   "not found in cache, fetching", "0 errors", "exit code 0",
+                   "Some tests failed earlier but were retried")
+        for text in passing:
+            self.assertIsNone(t._pipe_masked_head("x | tail", text), text)
+        # Claude Code's reply is a dict: its lines are read, not its JSON.
+        reply = json.dumps({"stdout": "Compiling\nerror: boom", "stderr": ""})
+        self.assertEqual(t._pipe_masked_head("cargo build | tail", reply), "cargo build")
+
 
 
 def kit_module():

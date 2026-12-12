@@ -62,6 +62,15 @@ FAILURE_MARKERS = (
     "forbidden",
 )
 
+# A failing command piped into another (`cargo test | tail -20`) exits with the last command's
+# status, so the client reports a pass. Only these lines, which a failing tool prints and a
+# passing run does not, mark such a pipeline as failed; "0 failed" or "not found" do not.
+PIPED_FAILURE_LINE = re.compile(
+    r"^\s*(?:error(?:\[[a-z0-9]+\])?:|fatal:|npm err!|traceback \(most recent call last\))"
+    r"|panicked at|^test result: failed|^(?-i:FAILED)\b|\bexit (?:code|status):? [1-9]",
+    re.IGNORECASE | re.MULTILINE,
+)
+
 
 def _work_dir(root):
     preferred = Path(root) / ".hamster-oss"
@@ -488,9 +497,60 @@ def _output_failed(payload, response_text):
     return any(marker in lower for marker in FAILURE_MARKERS)
 
 
+def _pipeline_head(command):
+    """The part of `command` before its first pipe (`|` or `|&`, not `||`, not quoted), or
+    None when it has no pipe."""
+    quote = ""
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 1
+            elif ch == quote:
+                quote = ""
+        elif ch == "\\":
+            i += 1
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "|":
+            if command[i + 1:i + 2] == "|":
+                i += 2
+                continue
+            return command[:i].strip() or None
+        i += 1
+    return None
+
+
+def _pipe_masked_head(command, response_text):
+    """When a passing pipeline's output still shows a failure line, returns the pipeline's
+    first part: the command that failed, whose lessons may fire."""
+    head = _pipeline_head(command)
+    if head and PIPED_FAILURE_LINE.search(_plain_text(response_text)):
+        return head
+    return None
+
+
+def _plain_text(reply):
+    """A tool reply's own text, its lines intact: a dict's or list's strings joined (Claude
+    sends `{"stdout": ..., "stderr": ...}`), so line-start patterns see real lines."""
+    if isinstance(reply, str):
+        try:
+            parsed = json.loads(reply)
+        except ValueError:
+            return reply
+        return reply if isinstance(parsed, str) else _plain_text(parsed)
+    if isinstance(reply, dict):
+        return "\n".join(_plain_text(v) for v in reply.values())
+    if isinstance(reply, list):
+        return "\n".join(_plain_text(v) for v in reply)
+    return reply if isinstance(reply, str) else ""
+
+
 def match_command(root, payload):
-    """Matches a failing shell command against cached `lesson-index.json` (<= 2 lessons)
-    and tracks post-trigger command recoveries when a retried command passes."""
+    """Matches a failing shell command against cached `lesson-index.json` (<= 2 lessons),
+    including one whose failure a pipe hid, and tracks post-trigger command recoveries when
+    a retried command passes."""
     _, given, reply = _extract_tool_call(payload)
     if reply is None and isinstance(payload.get("error"), str):
         # Claude Code's PostToolUseFailure carries the output as `error`.
@@ -504,7 +564,10 @@ def match_command(root, payload):
     response_text = reply if isinstance(reply, str) else json.dumps(reply, default=str)
     key = _command_key(command)
     failed = _output_failed(payload, response_text)
-    if not failed:
+    # A pipe hides a failure's exit code: such a failure matches only the lessons for the
+    # pipeline's own first command, so a passing pipeline's output never fires another's.
+    masked_head = None if failed else _pipe_masked_head(command, response_text)
+    if not failed and not masked_head:
         # Fast path: only read state if a pending recovery might exist.
         state_path = _work_dir(root) / STATE_FILE
         if not state_path.exists():
@@ -546,6 +609,10 @@ def match_command(root, payload):
     candidates = []
     for entry in lessons:
         if str(entry.get("id") or "") in injected:
+            continue
+        if masked_head and not any(
+                str(cmd) and str(cmd).lower() in masked_head.lower()
+                for cmd in entry.get("commands") or []):
             continue
         matched_err = ""
         for sig in entry.get("errors") or []:
