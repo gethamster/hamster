@@ -396,10 +396,202 @@ fn finalize_truncated_mrkdwn(
     out
 }
 
+/// Checks whether byte offset `i` is at the start of a line with at most 3 leading spaces.
+fn is_fence_line_start(text: &str, i: usize) -> bool {
+    let line_start = text[..i].rfind('\n').map_or(0, |p| p + 1);
+    let indent = &text[line_start..i];
+    indent.len() <= 3 && indent.bytes().all(|b| b == b' ')
+}
+
+/// Checks whether a single line (without trailing `\n`) is a valid CommonMark closing fence
+/// for `fence_byte` (`b'`'` or `b'~'`) of at least `fence_len` characters.
+fn is_closing_fence_line(line: &str, fence_byte: u8, fence_len: usize) -> bool {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let bytes = line.as_bytes();
+    let indent = bytes.iter().take_while(|&&b| b == b' ').count();
+    if indent > 3 {
+        return false;
+    }
+    let rest = &bytes[indent..];
+    let run = rest.iter().take_while(|&&b| b == fence_byte).count();
+    if run < fence_len {
+        return false;
+    }
+    rest[run..].iter().all(|&b| b == b' ' || b == b'\t')
+}
+
+/// Finds the byte offset of the first exact run of `count` backticks in `s` (not part of a
+/// longer run of backticks).
+fn find_exact_backtick_run(s: &str, count: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        if bytes[pos] == b'`' {
+            let run = bytes[pos..].iter().take_while(|&&b| b == b'`').count();
+            if run == count {
+                return Some(pos);
+            }
+            pos += run;
+        } else {
+            pos += 1;
+        }
+    }
+    None
+}
+
+/// A parsed multi-line CommonMark fenced code block starting at `start`.
+struct MultiLineFence {
+    fence_byte: u8,
+    fence_len: usize,
+    /// Byte offset of the `\n` ending the opening fence line.
+    open_nl: usize,
+    /// Byte offset where the body starts (`open_nl + 1`).
+    body_start: usize,
+    /// Byte offset where the body ends (start of closing fence line if closed, else `text.len()`).
+    body_end: usize,
+    /// Byte offset right after the closing fence line (before its `\n`, or EOF), if closed.
+    block_end: Option<usize>,
+}
+
+/// Parses a multi-line CommonMark fenced code block (` ``` ` or `~~~`, >= 3 chars) at byte
+/// offset `start`. Returns `None` if `start` is not a valid multi-line fence opening.
+fn parse_multiline_fence_at(text: &str, start: usize) -> Option<MultiLineFence> {
+    let bytes = text.as_bytes();
+    let fence_byte = *bytes.get(start)?;
+    if fence_byte != b'`' && fence_byte != b'~' {
+        return None;
+    }
+    let fence_len = bytes[start..]
+        .iter()
+        .take_while(|&&b| b == fence_byte)
+        .count();
+    if fence_len < 3 || !is_fence_line_start(text, start) {
+        return None;
+    }
+    let open_nl = start + fence_len + text[start + fence_len..].find('\n')?;
+    let info = text[start + fence_len..open_nl]
+        .strip_suffix('\r')
+        .unwrap_or(&text[start + fence_len..open_nl]);
+    // CommonMark: backtick fence info strings cannot contain backticks.
+    if fence_byte == b'`' && info.contains('`') {
+        return None;
+    }
+
+    let body_start = open_nl + 1;
+    let mut pos = body_start;
+    while pos <= bytes.len() {
+        let line_end = text[pos..].find('\n').map_or(bytes.len(), |n| pos + n);
+        let line = &text[pos..line_end];
+        if is_closing_fence_line(line, fence_byte, fence_len) {
+            return Some(MultiLineFence {
+                fence_byte,
+                fence_len,
+                open_nl,
+                body_start,
+                body_end: pos,
+                block_end: Some(line_end),
+            });
+        }
+        if line_end == bytes.len() {
+            break;
+        }
+        pos = line_end + 1;
+    }
+
+    Some(MultiLineFence {
+        fence_byte,
+        fence_len,
+        open_nl,
+        body_start,
+        body_end: bytes.len(),
+        block_end: None,
+    })
+}
+
+/// Selects a bounded, non-empty preview of a fenced code block's body within `body_budget`
+/// UTF-16 code units. Prefers complete lines; falls back to a UTF-8/UTF-16 char-boundary
+/// prefix of the first non-whitespace line when it overflows. Returns `None` if no meaningful
+/// content fits safely.
+fn truncate_fenced_body(
+    body: &str,
+    body_budget: usize,
+    fence_byte: u8,
+    fence_len: usize,
+) -> Option<String> {
+    if body_budget == 0 || body.is_empty() {
+        return None;
+    }
+
+    let raw = body.strip_suffix('\n').unwrap_or(body);
+    let mut lines: Vec<&str> = Vec::new();
+    let mut used_u16 = 0usize;
+
+    for line in raw.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let line_u16 = line.encode_utf16().count();
+        let needed = if lines.is_empty() {
+            line_u16
+        } else {
+            1 + line_u16
+        };
+        if used_u16 + needed <= body_budget {
+            lines.push(line);
+            used_u16 += needed;
+        } else {
+            break;
+        }
+    }
+
+    // Drop trailing blank/whitespace-only lines so the closing fence follows real content.
+    while lines.last().is_some_and(|l| {
+        l.trim_matches(|c: char| c.is_whitespace() || c == '\u{200b}')
+            .is_empty()
+    }) {
+        lines.pop();
+    }
+
+    if !lines.is_empty() {
+        return Some(lines.join("\n"));
+    }
+
+    // No complete non-whitespace line fit: take a UTF-16-safe char-boundary prefix of the
+    // first non-whitespace line against the full `body_budget`.
+    let first_non_ws = raw
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .find(|l| {
+            !l.trim_matches(|c: char| c.is_whitespace() || c == '\u{200b}')
+                .is_empty()
+        })?;
+
+    let mut prefix = String::new();
+    let mut prefix_u16 = 0usize;
+    for ch in first_non_ws.chars() {
+        let w = ch.len_utf16();
+        if prefix_u16 + w > body_budget {
+            break;
+        }
+        prefix.push(ch);
+        prefix_u16 += w;
+    }
+
+    let trimmed = prefix.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}');
+    if trimmed.is_empty() || is_closing_fence_line(trimmed, fence_byte, fence_len) {
+        return None;
+    }
+
+    Some(trimmed.to_owned())
+}
+
 /// Truncates GFM Markdown (as sent to Slack `markdown` blocks or `bounded_answer` previews) to at
 /// most `max_utf16` UTF-16 code units (matching Slack's `js_length` limit) without cutting inside
-/// Markdown links `[label](url)`, Slack `<url|label>` tokens, fenced code blocks, inline code
-/// spans, HTML entities, or leaving unmatched `**`/`__`/`~~`/`*`/`_`/`~` spans.
+/// Markdown links `[label](url)`, Slack `<url|label>` tokens, inline code spans, HTML entities,
+/// or leaving unmatched `**`/`__`/`~~`/`*`/`_`/`~` spans.
+///
+/// Oversized multi-line fenced code blocks (` ``` ` or `~~~`) are shortened on a line boundary
+/// (or UTF-16-safe char boundary if the first content line overflows) and closed cleanly with a
+/// matching closing fence before `\n…` when enough budget remains for meaningful content;
+/// otherwise we safely back out before the opening fence.
 pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
     if max_utf16 == 0 {
         return String::new();
@@ -418,6 +610,10 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
     let mut emphasis: Vec<(usize, &'static str)> = Vec::new();
     let mut cut_byte = 0usize;
     let mut cut_emphasis: Vec<(usize, &'static str)> = Vec::new();
+    // True when `text[..cut_byte]` (after trimming trailing whitespace) ends on a closing fence
+    // line, so finalization must separate `…` onto its own line (`\n…`) instead of breaking the
+    // closing fence (` ```… `).
+    let mut cut_ends_with_fence = false;
 
     let closing_utf16 = |stack: &[(usize, &'static str)]| -> usize {
         stack.iter().map(|(_, d)| d.len()).sum()
@@ -432,7 +628,8 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
         // Newline resets inline emphasis.
         if bytes[i] == b'\n' {
             emphasis.clear();
-            if utf16_so_far + 1 + 1 <= max_utf16 {
+            let extra = usize::from(cut_ends_with_fence);
+            if utf16_so_far + 1 + 1 + extra <= max_utf16 {
                 i += 1;
                 utf16_so_far += 1;
                 cut_byte = i;
@@ -442,30 +639,103 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
             break;
         }
 
-        // Fenced code block: ```...```
+        // Multi-line fenced code block: ``` or ~~~ (>= 3 chars) at line start.
+        if (bytes[i] == b'`' || bytes[i] == b'~')
+            && let Some(fence) = parse_multiline_fence_at(text, i)
+        {
+            if let Some(block_end) = fence.block_end {
+                let span_u16 = text[i..block_end].encode_utf16().count();
+                // Reserve 1 UTF-16 unit for `\n` before `…` in case truncation happens right after this fence.
+                if utf16_so_far + span_u16 + overhead < max_utf16 {
+                    i = block_end;
+                    utf16_so_far += span_u16;
+                    cut_byte = i;
+                    cut_emphasis = emphasis.clone();
+                    cut_ends_with_fence = true;
+                    continue;
+                }
+            }
+
+            // Overflowing (closed or unclosed) multi-line fenced code block: try emitting a
+            // shortened, cleanly closed preview `<prefix><open_line>\n<preview>\n<close>\n…`.
+            let open_line = text[i..fence.open_nl]
+                .strip_suffix('\r')
+                .unwrap_or(&text[i..fence.open_nl]);
+            let open_line_u16 = open_line.encode_utf16().count();
+            // Fixed cost: prefix + open_line + "\n" + "\n" + close_fence + "\n" + "…".
+            let fixed_u16 = utf16_so_far + open_line_u16 + 4 + fence.fence_len;
+            if let Some(body_budget) = max_utf16.checked_sub(fixed_u16)
+                && let Some(preview_body) = truncate_fenced_body(
+                    &text[fence.body_start..fence.body_end],
+                    body_budget,
+                    fence.fence_byte,
+                    fence.fence_len,
+                )
+            {
+                let close_fence = &text[i..i + fence.fence_len];
+                let mut out = String::with_capacity(
+                    i + open_line.len() + 1 + preview_body.len() + 1 + close_fence.len() + 4,
+                );
+                out.push_str(&text[..i]);
+                out.push_str(open_line);
+                out.push('\n');
+                out.push_str(&preview_body);
+                out.push('\n');
+                out.push_str(close_fence);
+                out.push_str("\n…");
+                return out;
+            }
+
+            // Not enough budget for opening fence + meaningful content + closing fence:
+            // fall back to safe back-out before the opening fence.
+            if cut_byte > 0 {
+                break;
+            }
+            return "…".to_owned();
+        }
+
+        // Single-line / unclosed `~~~` fence at line start without `\n`: never fall through to
+        // `~~` strikethrough.
+        if bytes[i..].starts_with(b"~~~") && is_fence_line_start(text, i) {
+            if cut_byte > 0 {
+                break;
+            }
+            return "…".to_owned();
+        }
+
+        // Single-line / inline backtick fence: ```...``` (>= 3 backticks).
         if bytes[i..].starts_with(b"```") {
-            let after_open = &text[i + 3..];
-            if let Some(rel_close) = after_open.find("```") {
-                let end = i + 3 + rel_close + 3;
+            let fence_len = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+            let fence_delim = &text[i..i + fence_len];
+            let after_open = &text[i + fence_len..];
+            let rel_close = find_exact_backtick_run(after_open, fence_len);
+            if let Some(rel_close) = rel_close {
+                let end = i + fence_len + rel_close + fence_len;
                 let span_u16 = text[i..end].encode_utf16().count();
                 if utf16_so_far + span_u16 + overhead <= max_utf16 {
                     i = end;
                     utf16_so_far += span_u16;
                     cut_byte = i;
                     cut_emphasis = emphasis.clone();
+                    cut_ends_with_fence = false;
                     continue;
                 }
             }
             if cut_byte > 0 {
                 break;
             }
-            if max_utf16 < 7 {
+            let min_needed = 2 * fence_len + 1; // open + close + `…`
+            if max_utf16 <= min_needed {
                 return "…".to_owned();
             }
-            let budget = max_utf16 - 7;
+            let budget = max_utf16 - min_needed;
+            let inner_src = match rel_close {
+                Some(rc) => &after_open[..rc],
+                None => after_open,
+            };
             let mut inner = String::new();
             let mut used = 0usize;
-            for ch in text[i + 3..].chars() {
+            for ch in inner_src.chars() {
                 let w = ch.len_utf16();
                 if used + w > budget {
                     break;
@@ -473,11 +743,12 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
                 inner.push(ch);
                 used += w;
             }
-            let trimmed = inner.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}');
-            return if trimmed.is_empty() {
+            let trimmed = inner
+                .trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}' || c == '`');
+            return if trimmed.is_empty() || find_exact_backtick_run(trimmed, fence_len).is_some() {
                 "…".to_owned()
             } else {
-                format!("```{trimmed}```…")
+                format!("{fence_delim}{trimmed}{fence_delim}…")
             };
         }
 
@@ -494,6 +765,7 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
                     utf16_so_far += span_u16;
                     cut_byte = i;
                     cut_emphasis = emphasis.clone();
+                    cut_ends_with_fence = false;
                     continue;
                 }
                 if cut_byte > 0 {
@@ -534,6 +806,7 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
                 utf16_so_far += link_u16;
                 cut_byte = i;
                 cut_emphasis = emphasis.clone();
+                cut_ends_with_fence = false;
                 continue;
             }
             // Never slice mid-link or mid-URL: back out before `[`.
@@ -551,6 +824,7 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
                     utf16_so_far += token_u16;
                     cut_byte = i;
                     cut_emphasis = emphasis.clone();
+                    cut_ends_with_fence = false;
                     continue;
                 }
                 break;
@@ -569,6 +843,7 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
                 utf16_so_far += entity_len;
                 cut_byte = i;
                 cut_emphasis = emphasis.clone();
+                cut_ends_with_fence = false;
                 continue;
             }
             break;
@@ -588,6 +863,7 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
                     utf16_so_far += dlen;
                     cut_byte = i;
                     cut_emphasis = emphasis.clone();
+                    cut_ends_with_fence = false;
                     continue;
                 }
                 break;
@@ -635,6 +911,7 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
                     utf16_so_far += 1;
                     cut_byte = i;
                     cut_emphasis = emphasis.clone();
+                    cut_ends_with_fence = false;
                     continue;
                 }
                 break;
@@ -660,11 +937,16 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
 
         let ch = text[i..].chars().next().unwrap();
         let w = ch.len_utf16();
-        if utf16_so_far + w + overhead <= max_utf16 {
+        let is_ws = ch.is_whitespace() || ch == '\u{200b}';
+        let extra = usize::from(cut_ends_with_fence && is_ws);
+        if utf16_so_far + w + overhead + extra <= max_utf16 {
             i += ch.len_utf8();
             utf16_so_far += w;
             cut_byte = i;
             cut_emphasis = emphasis.clone();
+            if !is_ws {
+                cut_ends_with_fence = false;
+            }
         } else {
             break;
         }
@@ -684,10 +966,16 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
         break;
     }
 
-    let mut out = String::with_capacity(cut_byte + closing_utf16(&cut_emphasis) + 3);
+    let needs_fence_sep = cut_ends_with_fence && cut_byte > 0 && cut_emphasis.is_empty();
+    let mut out = String::with_capacity(
+        cut_byte + closing_utf16(&cut_emphasis) + usize::from(needs_fence_sep) + 3,
+    );
     out.push_str(&text[..cut_byte]);
     for &(_, delim) in cut_emphasis.iter().rev() {
         out.push_str(delim);
+    }
+    if needs_fence_sep {
+        out.push('\n');
     }
     out.push('…');
     out
@@ -912,26 +1200,38 @@ pub(crate) fn parse_gfm_segments(input: &str) -> Vec<MdSegment> {
     let mut segments: Vec<MdSegment> = Vec::new();
     let mut prose_lines: Vec<&str> = Vec::new();
     let mut in_fence = false;
-    let mut fence_char = '`';
+    let mut fence_byte = b'`';
+    let mut fence_len = 3usize;
     let mut i = 0usize;
 
     while i < lines.len() {
         let line = lines[i];
-        let trimmed = line.trim_start();
         if !in_fence {
-            if trimmed.starts_with("```") {
-                in_fence = true;
-                fence_char = '`';
-                prose_lines.push(line);
-                i += 1;
-                continue;
-            }
-            if trimmed.starts_with("~~~") {
-                in_fence = true;
-                fence_char = '~';
-                prose_lines.push(line);
-                i += 1;
-                continue;
+            let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+            if leading_spaces <= 3 {
+                let after_indent = &line[leading_spaces..];
+                if after_indent.starts_with("```") {
+                    let run = after_indent.bytes().take_while(|&b| b == b'`').count();
+                    let info = after_indent[run..]
+                        .strip_suffix('\r')
+                        .unwrap_or(&after_indent[run..]);
+                    if !info.contains('`') {
+                        in_fence = true;
+                        fence_byte = b'`';
+                        fence_len = run;
+                        prose_lines.push(line);
+                        i += 1;
+                        continue;
+                    }
+                }
+                if after_indent.starts_with("~~~") {
+                    in_fence = true;
+                    fence_byte = b'~';
+                    fence_len = after_indent.bytes().take_while(|&b| b == b'~').count();
+                    prose_lines.push(line);
+                    i += 1;
+                    continue;
+                }
             }
             // Check for GFM table: header row + delimiter row + at least 1 data row.
             if i + 2 < lines.len()
@@ -972,8 +1272,7 @@ pub(crate) fn parse_gfm_segments(input: &str) -> Vec<MdSegment> {
             i += 1;
         } else {
             prose_lines.push(line);
-            let close_fence = if fence_char == '`' { "```" } else { "~~~" };
-            if trimmed.starts_with(close_fence) {
+            if is_closing_fence_line(line, fence_byte, fence_len) {
                 in_fence = false;
             }
             i += 1;
@@ -1575,27 +1874,52 @@ fn convert_comment_prose(input: &str) -> String {
     out
 }
 
-/// Runs `f` on every non-fenced region while keeping ` ```...``` ` fenced code blocks verbatim.
+/// Runs `f` on every non-fenced region while keeping fenced code blocks (` ``` ` or `~~~`)
+/// verbatim.
 fn map_outside_code_fences(input: &str, f: impl Fn(&str) -> String) -> String {
     let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find("```") {
-        if start > 0 {
-            out.push_str(&f(&rest[..start]));
+    let bytes = input.as_bytes();
+    let mut seg_start = 0usize;
+    let mut pos = 0usize;
+
+    while pos < bytes.len() {
+        if (bytes[pos] == b'`' || bytes[pos] == b'~')
+            && let Some(fence) = parse_multiline_fence_at(input, pos)
+        {
+            if pos > seg_start {
+                out.push_str(&f(&input[seg_start..pos]));
+            }
+            let end = fence.block_end.unwrap_or(bytes.len());
+            out.push_str(&input[pos..end]);
+            pos = end;
+            seg_start = pos;
+            continue;
         }
-        let after_open = &rest[start + 3..];
-        if let Some(end) = after_open.find("```") {
-            let fence_end = start + 3 + end + 3;
-            out.push_str(&rest[start..fence_end]);
-            rest = &rest[fence_end..];
-        } else {
+
+        if bytes[pos..].starts_with(b"```") {
+            let fence_len = bytes[pos..].iter().take_while(|&&b| b == b'`').count();
+            let after_open = &input[pos + fence_len..];
+            if pos > seg_start {
+                out.push_str(&f(&input[seg_start..pos]));
+            }
+            if let Some(rel_close) = find_exact_backtick_run(after_open, fence_len) {
+                let end = pos + fence_len + rel_close + fence_len;
+                out.push_str(&input[pos..end]);
+                pos = end;
+                seg_start = pos;
+                continue;
+            }
             // Unclosed code fence: leave the rest verbatim.
-            out.push_str(&rest[start..]);
+            out.push_str(&input[pos..]);
             return out;
         }
+
+        let ch = input[pos..].chars().next().unwrap();
+        pos += ch.len_utf8();
     }
-    if !rest.is_empty() {
-        out.push_str(&f(rest));
+
+    if seg_start < bytes.len() {
+        out.push_str(&f(&input[seg_start..]));
     }
     out
 }
@@ -2340,5 +2664,162 @@ Second table:
         let cut_bold = truncate_markdown_utf16(bold, 30);
         assert!(cut_bold.ends_with("**…"), "{cut_bold}");
         assert!(cut_bold.encode_utf16().count() <= 30, "{cut_bold}");
+    }
+
+    #[test]
+    fn truncate_markdown_utf16_emits_shortened_closed_diff_preview_after_intro() {
+        // Reproduces live Slack DM QA (T6): ~360-char intro followed by an ~8 KB fenced diff block
+        // exceeding `PREVIEW_MAX = 6_000` UTF-16 code units.
+        let intro = "Here is the diff from the latest rollout pass. It updates the preview truncation path so oversized fenced code blocks emit a bounded, cleanly closed preview instead of backing out before the fence and leaving only the intro prose. All span-aware guarantees for links, inline code, emphasis, and UTF-16 surrogate pairs remain intact across Slack surfaces.";
+        assert!(intro.len() >= 340 && intro.len() <= 380, "intro len={}", intro.len());
+
+        let mut diff_lines = Vec::new();
+        for idx in 0..160 {
+            diff_lines.push(format!(
+                "-old line {idx:03}: **keep raw** [link](https://example.com/{idx})"
+            ));
+            diff_lines.push(format!(
+                "+new line {idx:03}: `keep_code_{idx}` & <stay_verbatim>"
+            ));
+        }
+        let full = format!("{intro}\n\n```diff\n{}\n```", diff_lines.join("\n"));
+        assert!(full.len() > 8_000, "full len={}", full.len());
+
+        let preview = truncate_markdown_utf16(&full, 6_000);
+        let preview_u16 = preview.encode_utf16().count();
+        assert!(preview_u16 <= 6_000, "exceeded max_utf16: {preview_u16}");
+        assert!(
+            preview_u16 > 5_800,
+            "should fill most of the 6_000 budget instead of backing out to intro: {preview_u16}"
+        );
+        assert!(preview.starts_with(intro), "{preview}");
+        assert!(preview.contains("\n\n```diff\n-old line 000:"), "{preview}");
+        assert!(
+            preview.ends_with("\n```\n…"),
+            "closing fence must sit on its own line before `…`: tail={:?}",
+            &preview[preview.len().saturating_sub(40)..]
+        );
+        // Must have cut cleanly on a line boundary (last line before closing fence is complete).
+        let before_close = preview.strip_suffix("\n```\n…").unwrap();
+        let last_line = before_close.rsplit('\n').next().unwrap();
+        assert!(
+            last_line.ends_with(')') || last_line.ends_with('>'),
+            "expected line-boundary cut, got: {last_line:?}"
+        );
+
+        // Slack `gfm_to_slack_mrkdwn` renders the truncated preview cleanly with the fence intact
+        // and the trailing "Read the full answer" link outside the code block.
+        let with_footer = format!(
+            "{preview}\n\n[Read the full answer in Hamster](https://foundry.tryhamster.dev/#system&conversation=00000000-0000-0000-0000-000000000001)"
+        );
+        let rendered = gfm_to_slack_mrkdwn(&with_footer);
+        assert!(rendered.contains("```diff\n-old line 000: **keep raw**"), "{rendered}");
+        assert!(
+            rendered.contains("<https://foundry.tryhamster.dev/#system&conversation=00000000-0000-0000-0000-000000000001|Read the full answer in Hamster>"),
+            "footer link must render outside the closed code fence: {rendered}"
+        );
+    }
+
+    #[test]
+    fn truncate_markdown_utf16_handles_tilde_fences_unclosed_and_4_backticks() {
+        // Closed `~~~rust` fence.
+        let tilde = "Intro **bold**\n\n~~~rust\nlet a = **raw**;\nlet b = ~~stay~~;\nlet c = 3;\nlet d = 4;\n~~~";
+        let cut = truncate_markdown_utf16(tilde, 60);
+        assert!(cut.encode_utf16().count() <= 60, "{cut}");
+        assert!(cut.contains("~~~rust\nlet a = **raw**;"), "{cut}");
+        assert!(cut.ends_with("\n~~~\n…"), "{cut}");
+        // `gfm_to_slack_mrkdwn` converts intro bold but leaves `~~~` body verbatim.
+        let mrkdwn = gfm_to_slack_mrkdwn(&cut);
+        assert!(mrkdwn.starts_with("Intro *bold*\n\n~~~rust\nlet a = **raw**;"), "{mrkdwn}");
+        assert!(mrkdwn.ends_with("\n~~~\n…"), "{mrkdwn}");
+
+        // Unclosed `~~~` fence at EOF.
+        let unclosed = "Intro\n~~~diff\n- line one\n+ line two\n+ line three\n+ line four";
+        let cut_unclosed = truncate_markdown_utf16(unclosed, 45);
+        assert!(cut_unclosed.encode_utf16().count() <= 45, "{cut_unclosed}");
+        assert!(cut_unclosed.contains("~~~diff\n- line one"), "{cut_unclosed}");
+        assert!(cut_unclosed.ends_with("\n~~~\n…"), "{cut_unclosed}");
+
+        // 4-backtick fence containing inner 3-backtick lines must not close early.
+        let four = "Docs:\n````markdown\n```rust\nfn demo() {}\n```\nmore text that overflows\n````";
+        let cut_four = truncate_markdown_utf16(four, 55);
+        assert!(cut_four.encode_utf16().count() <= 55, "{cut_four}");
+        assert!(cut_four.contains("````markdown\n```rust\nfn demo() {}"), "{cut_four}");
+        assert!(cut_four.ends_with("\n````\n…"), "{cut_four}");
+
+        // Unclosed `~~~` without any newline must not panic or fall through to `~~`.
+        let no_nl = "Intro\n~~~rust_no_newline_here";
+        let cut_no_nl = truncate_markdown_utf16(no_nl, 12);
+        assert_eq!(cut_no_nl, "Intro…");
+        assert!(cut_no_nl.encode_utf16().count() <= 12);
+    }
+
+    #[test]
+    fn truncate_markdown_utf16_handles_emoji_surrogate_pairs_in_fenced_block() {
+        // Each emoji is 2 UTF-16 code units (surrogate pair) and 4 UTF-8 bytes.
+        // Single huge line 1 forces UTF-16-safe char-boundary truncation inside the fence.
+        let emojis = "🚀😀🧪".repeat(20); // 120 UTF-16 units
+        let input = format!("Log:\n```\n{emojis}\n```");
+        // Prefix "Log:\n" (5) + "```" (3) + "\n" (1) + "\n" (1) + "```" (3) + "\n" (1) + "…" (1) = 15 fixed.
+        // Budget 22 -> body_budget = 7 -> fits 3 emojis (6 UTF-16 units), must NOT split the 4th!
+        let cut = truncate_markdown_utf16(&input, 22);
+        assert!(cut.encode_utf16().count() <= 22, "u16={}: {cut:?}", cut.encode_utf16().count());
+        assert_eq!(cut, "Log:\n```\n🚀😀🧪\n```\n…");
+
+        // Multi-line block with emoji: cuts cleanly on line boundary.
+        let multi = "Log:\n```\n🚀 line 1\n😀 line 2\n🧪 line 3\n```";
+        let cut_multi = truncate_markdown_utf16(multi, 28);
+        assert!(cut_multi.encode_utf16().count() <= 28, "{cut_multi:?}");
+        assert_eq!(cut_multi, "Log:\n```\n🚀 line 1\n```\n…");
+    }
+
+    #[test]
+    fn truncate_markdown_utf16_backs_out_cleanly_on_tiny_budget_or_empty_fence() {
+        // Tiny remaining budget after intro: cannot fit opening fence + content + closing fence.
+        let input = "Short intro.\n\n```diff\n- old\n+ new\n```";
+        // "Short intro.\n\n" = 14, "```diff" = 7, fixed = 14 + 7 + 4 + 3 = 28 -> need >= 29 for 1 char.
+        for limit in [15, 20, 27, 28] {
+            let cut = truncate_markdown_utf16(input, limit);
+            assert_eq!(cut, "Short intro.…", "limit={limit}");
+            assert!(cut.encode_utf16().count() <= limit, "limit={limit}");
+            assert!(!cut.contains("```"), "must not emit partial/empty fence at limit={limit}: {cut}");
+        }
+        // At limit 29, 1 char (`-`) fits inside the closed fence preview.
+        let cut_29 = truncate_markdown_utf16(input, 29);
+        assert!(cut_29.encode_utf16().count() <= 29, "{cut_29:?}");
+        assert_eq!(cut_29, "Short intro.\n\n```diff\n-\n```\n…");
+
+        // Fence at index 0 with tiny budget returns `…` cleanly.
+        let leading = "```diff\n- old\n+ new\n```";
+        for limit in [1, 5, 10, 14] {
+            let cut = truncate_markdown_utf16(leading, limit);
+            assert_eq!(cut, "…", "limit={limit}");
+            assert!(cut.encode_utf16().count() <= limit);
+        }
+
+        // Leading blank lines before an overflowing line still produce a preview using full budget.
+        let leading_blanks = "Note:\n```\n\n   \nvery_long_first_real_line_here\n```";
+        let cut_blanks = truncate_markdown_utf16(leading_blanks, 26);
+        assert!(cut_blanks.encode_utf16().count() <= 26, "{cut_blanks:?}");
+        assert_eq!(cut_blanks, "Note:\n```\nvery_long_\n```\n…");
+
+        // Fitting fence followed by a later overflowing link keeps closing fence on its own line.
+        let fitting_then_link = "```rust\nlet x = 1;\n```\n[very long link label](https://example.com/very/long/path)";
+        let cut_after_fence = truncate_markdown_utf16(fitting_then_link, 30);
+        assert!(cut_after_fence.encode_utf16().count() <= 30, "{cut_after_fence:?}");
+        assert_eq!(cut_after_fence, "```rust\nlet x = 1;\n```\n…");
+
+        // Pathological char-boundary prefix that would form a closing fence backs out safely.
+        let tricky = "Intro\n```\n```not_a_closer_very_long_line\n```";
+        // Prefix "Intro\n" (6) + "```" (3) + 4 + 3 = 16 fixed; limit 19 -> body_budget = 3 -> "```"
+        let cut_tricky = truncate_markdown_utf16(tricky, 19);
+        assert_eq!(cut_tricky, "Intro…");
+        assert!(cut_tricky.encode_utf16().count() <= 19);
+
+        // Single-line backtick fence must not merge a trailing backtick into the closing delimiter.
+        let inline_bt = "```foo`bar_very_long```";
+        let cut_inline_bt = truncate_markdown_utf16(inline_bt, 11);
+        assert_eq!(cut_inline_bt, "```foo```…");
+        assert!(cut_inline_bt.encode_utf16().count() <= 11);
     }
 }
