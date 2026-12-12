@@ -49,7 +49,9 @@ pub(super) fn one_time_token() -> AppResult<String> {
 
 /// A new offer for `chat_user`, as the Studio URL to send privately. `None` when an offer
 /// went out in the last two minutes, so a burst of messages sends one link. `event` is the
-/// message that needed the link: confirming the link answers it ([`resume`]).
+/// message that needed the link: confirming the link answers it ([`resume`]). A retry of that
+/// same event gets a new offer anyway, because its earlier send failed or its answer was lost;
+/// the earlier link keeps working until one of them is confirmed, in case Slack showed it.
 pub(crate) async fn offer(
     state: &AppState,
     install: Uuid,
@@ -58,7 +60,7 @@ pub(crate) async fn offer(
 ) -> AppResult<Option<String>> {
     let token = one_time_token()?;
     let inserted = sqlx::query(
-        "INSERT INTO chat_link_offers(token_hash,install_id,external_user_id,expires_at,event_id) SELECT $1,$2,$3,now()+make_interval(mins=>$4),$5 WHERE NOT EXISTS (SELECT 1 FROM chat_link_offers WHERE install_id=$2 AND external_user_id=$3 AND created_at>now()-interval '2 minutes')",
+        "INSERT INTO chat_link_offers(token_hash,install_id,external_user_id,expires_at,event_id) SELECT $1,$2,$3,now()+make_interval(mins=>$4),$5 WHERE NOT EXISTS (SELECT 1 FROM chat_link_offers WHERE install_id=$2 AND external_user_id=$3 AND created_at>now()-interval '2 minutes' AND ($5::text IS NULL OR event_id IS DISTINCT FROM $5))",
     )
     .bind(digest(&token))
     .bind(install)
@@ -200,8 +202,13 @@ async fn confirm(
                 .into(),
         ));
     }
-    sqlx::query("UPDATE chat_link_offers SET used_at=now() WHERE token_hash=$1")
+    // Other links sent for the same message are used up with it, so a second confirm cannot
+    // replace this link.
+    sqlx::query("UPDATE chat_link_offers SET used_at=now() WHERE token_hash=$1 OR (install_id=$2 AND external_user_id=$3 AND event_id=$4 AND used_at IS NULL)")
         .bind(digest(&token))
+        .bind(install)
+        .bind(&chat_user)
+        .bind(&event)
         .execute(&mut *tx)
         .await?;
     // A chat user links to one member at a time; the earlier link's connection ends with it.

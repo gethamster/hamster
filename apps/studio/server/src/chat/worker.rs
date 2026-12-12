@@ -4163,6 +4163,97 @@ pub(in crate::chat) mod tests {
         Ok(())
     }
 
+    /// Slack may show a private link and still answer with an error. The retry sends a new link
+    /// and the first one keeps working; other messages still get no second link.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_retried_link_send_leaves_the_first_link_working() -> anyhow::Result<()> {
+        use std::sync::{Arc, Mutex};
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
+        let sends = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&sends);
+        let stub = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let counted = Arc::clone(&counted);
+            async move {
+                if !uri.path().ends_with("chat.postEphemeral") {
+                    return axum::Json(json!({"ok": true}));
+                }
+                let mut sends = counted.lock().unwrap();
+                *sends += 1;
+                if *sends == 1 {
+                    axum::Json(json!({"ok": false, "error": "internal_error"}))
+                } else {
+                    axum::Json(json!({"ok": true, "message_ts": "2.1"}))
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+        let result = studio_db::test_util::isolated("chat_link_retry", |pool| async move {
+            let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+            let (_, install_id) = install(&pool).await?;
+            let install = crate::chat::Install {
+                id: install_id,
+                provider: crate::chat::Provider::Slack,
+                app_user_id: "UBOT".into(),
+                token: "xoxb-test".into(),
+                project_id: None,
+                app_version: crate::chat::slack::MANIFEST_VERSION,
+            };
+            let message = crate::chat::Message {
+                user: "U1".into(),
+                conversation: "C1".into(),
+                thread: "1.0".into(),
+                in_thread: true,
+                text: "hello".into(),
+                direct: false,
+                mention: true,
+                mentions_other: false,
+                files: Vec::new(),
+            };
+            let live = || {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM chat_link_offers WHERE event_id='Ev1' AND used_at IS NULL AND expires_at>now()")
+                    .fetch_one(&pool)
+            };
+            assert!(
+                super::active_link(&state, &install, &message, Some("Ev1"), false)
+                    .await
+                    .is_err(),
+                "the unanswered send fails the try, so the event is tried again"
+            );
+            assert_eq!(live().await?, 1);
+            assert!(
+                super::active_link(&state, &install, &message, Some("Ev1"), false)
+                    .await?
+                    .is_none()
+            );
+            assert_eq!(*sends.lock().unwrap(), 2, "the retry sends a new link");
+            assert_eq!(live().await?, 2, "the first link still works");
+            assert!(
+                super::active_link(&state, &install, &message, Some("Ev2"), false)
+                    .await?
+                    .is_none()
+            );
+            assert_eq!(*sends.lock().unwrap(), 2, "another message in the burst gets no link");
+            assert!(
+                super::super::link::offer(&state, install_id, "U1", None)
+                    .await?
+                    .is_none(),
+                "a link offered without an event keeps the two-minute rule"
+            );
+            Ok(())
+        })
+        .await;
+        // SAFETY: restore process environment after the stub calls complete.
+        unsafe { std::env::remove_var("STUDIO_SLACK_API_URL") };
+        result
+    }
+
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_a_teammate_who_addresses_the_app_joins_the_threads_one_ask()
