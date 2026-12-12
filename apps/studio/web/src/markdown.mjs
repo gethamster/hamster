@@ -100,3 +100,39 @@ export function safeMarkdownImageSrc(src) {
     return null;
   }
 }
+
+const SETTINGS_PROJECT_HASH =
+  /^#settings\/projects\/([^/]+)\/(source|delivery|knowledge|build|dependencies|variables|telemetry|access)(?:\?.*)?$/;
+const SETTINGS_PAGE_HASH = /^#settings(?:\/([\w-]+))?(?:\?.*)?$/;
+
+function isSettingsModalHash(hash) {
+  const project = SETTINGS_PROJECT_HASH.exec(hash);
+  if (project) {
+    try { return decodeURIComponent(project[1]).length > 0; } catch { return false; }
+  }
+  const page = SETTINGS_PAGE_HASH.exec(hash);
+  return Boolean(page && page[1] !== "releases");
+}
+
+/** Returns the `#settings` hash when `href` is a same-origin Studio Settings modal link
+ * (e.g. `https://<origin>/#settings/agents` or `/#settings/agents`), or `null` otherwise.
+ * Bare `#fragment` links return `null` so GFM footnotes and in-document anchors stay in place.
+ * Matches the Settings modal route grammar (`settings-route.ts`) and excludes legacy `#settings/releases`
+ * routes (which navigate the workspace to Releases instead of opening the modal). */
+export function sameOriginSettingsHash(href, currentLocation = typeof window !== "undefined" ? window.location : null) {
+  if (typeof href !== "string" || !currentLocation?.origin) return null;
+  const raw = href.trim();
+  if (!raw || raw.startsWith("#")) return null;
+  let url;
+  try {
+    url = new URL(raw, currentLocation.href || `${currentLocation.origin}${currentLocation.pathname || "/"}`);
+  } catch {
+    return null;
+  }
+  if (url.origin !== currentLocation.origin) return null;
+  const currentPathname = currentLocation.pathname || "/";
+  if (url.pathname !== "/" && url.pathname !== currentPathname) return null;
+  if (url.search !== "") return null;
+  if (!isSettingsModalHash(url.hash)) return null;
+  return url.hash;
+}
