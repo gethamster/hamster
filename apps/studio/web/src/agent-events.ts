@@ -435,10 +435,22 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
   const sessions=new Map<string,Map<string,Turn>>();
   const createdTurns:Turn[]=[];
   const mediaTurns:Turn[]=[];
-  const cardTurns:Array<{turn:Turn;precedingId:string|null;card:InlineCard}>=[];
+  const cardTurns:Array<{turn:Turn;precedingId:string|null;card:InlineCard;revision:number}>=[];
   let cardResults=0;
   let precedingId:string|null=null;
   let session="";let generation=0;
+  const dropTransientThreadsCard=(targetTurn:Turn|undefined)=>{
+    let idx=-1;
+    for(let i=cardTurns.length-1;i>=0;i--){
+      const entry=cardTurns[i];
+      if(entry.card.kind!=="threads")continue;
+      if(targetTurn?entry.turn===targetTurn:entry.precedingId===precedingId){idx=i;break;}
+    }
+    if(idx>=0){
+      cardTurns.splice(idx,1);
+      if(targetTurn)targetTurn.hasCard=false;
+    }
+  };
   for(const event of events){
     if(event.$eve)continue;
     if(event.meta?.id){if(seen.has(event.meta.id))continue;seen.add(event.meta.id);}
@@ -469,6 +481,13 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
       if(existing>=0)owner.mediaItems[existing]=chiefMedia;
       else owner.mediaItems.push(chiefMedia);
     }
+    // A `threads` list card is a transient read-list lookup: if any subsequent non-housekeeping
+    // tool call runs after it in the same turn (including another empty `threads` lookup), that
+    // earlier thread list was an intermediate research or pre-flight check and must not trail the reply.
+    const toolName=typeof data.result?.toolName==="string"?data.result.toolName:"";
+    if(event.type==="action.result"&&toolName!=="clock"&&toolName!=="load_skill"){
+      dropTransientThreadsCard(turn);
+    }
     const card=event.type==="action.result"?inlineCardOf(data.result):null;
     if(card){
       cardResults++;
@@ -482,9 +501,9 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
         const mergedCard=prior.card.kind===card.kind&&prior.card.newRepository&&!card.newRepository
           ? {...card,newRepository:prior.card.newRepository}
           : card;
-        cardTurns.push({turn:owner,precedingId:prior.precedingId,card:mergedCard});
+        cardTurns.push({turn:owner,precedingId:prior.precedingId,card:mergedCard,revision:cardResults});
       }else{
-        cardTurns.push({turn:owner,precedingId,card});
+        cardTurns.push({turn:owner,precedingId,card,revision:cardResults});
       }
     }
     const assistantId=`${session}:${data.turnId}:assistant:${data.stepIndex??0}`;
@@ -514,8 +533,9 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
         turn.sawEmptyMessage=true;
       }
     }
-    if((event.type==="input.requested"||event.type==="authorization.required")&&turn){
-      turn.hasInputRequest=true;
+    if(event.type==="input.requested"||event.type==="authorization.required"){
+      if(turn)turn.hasInputRequest=true;
+      dropTransientThreadsCard(turn);
     }
     if(event.type==="turn.failed"&&turn){
       turn.failed=true;
@@ -557,7 +577,7 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
     else orphanMediaAnchors.set(turn.precedingId,list);
   }
   const latest=cardTurns.at(-1);
-  const inlineCard=latest?{...latest.card,assistantId:latest.turn.assistantId,precedingId:latest.precedingId,revision:cardResults}:null;
+  const inlineCard=latest?{...latest.card,assistantId:latest.turn.assistantId,precedingId:latest.precedingId,revision:latest.revision}:null;
   const latestKey=inlineCard?cardReceiptKey(inlineCard):null;
   const previousInlineCards:CardReceipt[]=dedupeCardReceipts(
     cardTurns.slice(0,-1).map(entry=>({kind:entry.card.kind,...(entry.card.provider?{provider:entry.card.provider}:{}),assistantId:entry.turn.assistantId,precedingId:entry.precedingId})),

@@ -1079,8 +1079,10 @@ async fn native_operation_inner(
     {
         sources::capture(&state, &context, &result).await?;
     }
+    let silent_threads_lookup = suppresses_threads_card(&input.capability, &arguments);
     if input.capability == "workspace.context"
         && arguments.get("kind").and_then(Value::as_str) == Some("threads")
+        && !silent_threads_lookup
         && result.is_array()
         && let Some(descriptor) = crate::cards::chief::descriptor_for_capability_for_actor(
             &input.capability,
@@ -1093,7 +1095,8 @@ async fn native_operation_inner(
     {
         let threads = std::mem::replace(&mut result, Value::Null);
         result = serde_json::json!({ "threads": threads, "card": card });
-    } else if result.is_object()
+    } else if !silent_threads_lookup
+        && result.is_object()
         && result.get("card").is_none()
         && result.get("error").is_none()
     {
@@ -1290,5 +1293,48 @@ pub async fn execute(
         }
         "source" => source::execute(state, context, capability, args).await,
         _ => Err(AppError::Invalid("Unknown intelligence capability.".into())),
+    }
+}
+
+/// Returns `true` when a `workspace.context(kind: "threads")` call explicitly opted out of
+/// emitting an inline `threads` card (for example, silent pre-flight overlap checks before
+/// `create_thread`). Explicit thread list lookups omit `silent` or pass `silent: false`.
+pub(crate) fn suppresses_threads_card(capability: &str, arguments: &Value) -> bool {
+    capability == "workspace.context"
+        && arguments.get("kind").and_then(Value::as_str) == Some("threads")
+        && arguments.get("silent").and_then(Value::as_bool) == Some(true)
+}
+
+#[cfg(test)]
+mod threads_card_suppression_tests {
+    use super::suppresses_threads_card;
+    use serde_json::json;
+
+    #[test]
+    fn silent_threads_context_suppresses_card_while_explicit_lookups_keep_it() {
+        assert!(suppresses_threads_card(
+            "workspace.context",
+            &json!({"kind": "threads", "silent": true})
+        ));
+        assert!(suppresses_threads_card(
+            "workspace.context",
+            &json!({"kind": "threads", "q": "dark mode", "silent": true})
+        ));
+        assert!(!suppresses_threads_card(
+            "workspace.context",
+            &json!({"kind": "threads"})
+        ));
+        assert!(!suppresses_threads_card(
+            "workspace.context",
+            &json!({"kind": "threads", "silent": false})
+        ));
+        assert!(!suppresses_threads_card(
+            "workspace.context",
+            &json!({"kind": "thread", "id": "t1", "silent": true})
+        ));
+        assert!(!suppresses_threads_card(
+            "team.status",
+            &json!({"silent": true})
+        ));
     }
 }
