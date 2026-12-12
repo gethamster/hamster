@@ -436,6 +436,27 @@ async fn serve(
         Ok(item) => item,
         Err((refusal, project)) => {
             audit(state, &record, project, rendition, Some(refusal)).await?;
+            if refusal == Refusal::Expired
+                && rendition == Rendition::Original
+                && read::is_document_navigation(request)
+            {
+                return Ok((
+                    StatusCode::SEE_OTHER,
+                    [
+                        (
+                            header::LOCATION,
+                            HeaderValue::from_str(&format!("/api/v1/media/{media}"))
+                                .map_err(anyhow::Error::from)?,
+                        ),
+                        (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                        (
+                            header::REFERRER_POLICY,
+                            HeaderValue::from_static("no-referrer"),
+                        ),
+                    ],
+                )
+                    .into_response());
+            }
             return Err(AppError::NotFound);
         }
     };
@@ -532,9 +553,9 @@ async fn audit(
     Ok(())
 }
 
-/// Deletes link records a day after they expired. Returns how many went.
+/// Deletes link records 90 days after they expired. Returns how many went.
 pub(super) async fn sweep(state: &AppState, batch: i64) -> AppResult<u64> {
-    Ok(sqlx::query("DELETE FROM media_links WHERE id IN (SELECT id FROM media_links WHERE expires_at<now()-interval '1 day' ORDER BY expires_at LIMIT $1)")
+    Ok(sqlx::query("DELETE FROM media_links WHERE id IN (SELECT id FROM media_links WHERE expires_at<now()-interval '90 days' ORDER BY expires_at LIMIT $1)")
         .bind(batch)
         .execute(&state.pool)
         .await?

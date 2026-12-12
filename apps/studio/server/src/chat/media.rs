@@ -242,30 +242,42 @@ pub(crate) async fn created_section(
         media::issue_member_links(state, grant.id, &link_ids).await?
     };
     let origin = state.config.origin().trim_end_matches('/');
-    let mut text = String::from("\n\n**Interactive prototypes** (sign in to Hamster to open):");
+    let all_member = items.iter().all(|(item, reach)| {
+        *reach == Reach::Member && member_links.iter().any(|l| l.media_id == item.id)
+    });
+    let mut text = String::from(if all_member {
+        "\n\n**Interactive prototypes**:"
+    } else {
+        "\n\n**Interactive prototypes** (sign in to Hamster to open):"
+    });
     let mut images = Vec::new();
     for (item, reach) in items {
-        text.push_str(&format!(
-            "\n• [{}]({origin}/api/v1/media/{})",
-            escape(&item.caption),
-            item.id
-        ));
-        if *reach != Reach::Shared
-            && let Some(link) = member_links.iter().find(|l| l.media_id == item.id)
+        let link = (*reach != Reach::Shared)
+            .then(|| member_links.iter().find(|l| l.media_id == item.id))
+            .flatten();
+        if *reach == Reach::Member
+            && let Some(link) = link
         {
-            if *reach == Reach::Member {
-                text.push_str(&format!(
-                    " · [your link]({}), for you only, for 24 hours",
-                    link.url
-                ));
-            }
-            if let Some(preview) = &link.preview_url {
-                images.push(Image {
-                    media_id: Some(item.id),
-                    url: preview.clone(),
-                    caption: item.caption.clone(),
-                });
-            }
+            text.push_str(&format!(
+                "\n• [{}]({}) · private link, 24h",
+                escape(&item.caption),
+                link.url
+            ));
+        } else {
+            text.push_str(&format!(
+                "\n• [{}]({origin}/api/v1/media/{})",
+                escape(&item.caption),
+                item.id
+            ));
+        }
+        if let Some(link) = link
+            && let Some(preview) = &link.preview_url
+        {
+            images.push(Image {
+                media_id: Some(item.id),
+                url: preview.clone(),
+                caption: item.caption.clone(),
+            });
         }
     }
     Ok(Some(Section { text, images }))
