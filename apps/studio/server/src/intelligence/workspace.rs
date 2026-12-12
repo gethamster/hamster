@@ -11,6 +11,8 @@ use sqlx::Row;
 use uuid::Uuid;
 mod delivery;
 #[cfg(test)]
+mod github_warning_smoke;
+#[cfg(test)]
 mod listing_scale_smoke;
 #[cfg(test)]
 mod orientation_smoke;
@@ -450,7 +452,13 @@ pub async fn execute(
             };
             let input = serde_json::from_value(request)
                 .map_err(|_| AppError::Invalid("Invalid work creation request.".into()))?;
-            crate::workspace::create_thread_in_context(state, context.actor_id, input, parent).await
+            let mut created =
+                crate::workspace::create_thread_in_context(state, context.actor_id, input, parent)
+                    .await?;
+            if let Some(project) = project {
+                add_unlinked_github_warning(state, context, project, &mut created).await;
+            }
+            Ok(created)
         }
         "workspace.command" => {
             let mut request = args;
@@ -935,6 +943,51 @@ pub(super) async fn audience_visible(
     Ok(ids.into_iter().filter(|id| !hidden.contains(id)).collect())
 }
 
+const UNLINKED_GITHUB_WARNING: &str = "Your personal GitHub account is not connected yet. Delivery can start, but opening a pull request on GitHub requires connecting your GitHub account in Settings -> Personal -> Source.";
+
+/// Attaches the non-blocking GitHub connection warning only when authorization is known false.
+fn apply_unlinked_github_warning(created: &mut Value, authorized: Option<bool>) {
+    if authorized == Some(false)
+        && let Some(obj) = created.as_object_mut()
+    {
+        obj.insert("mustConnectGitHub".into(), json!(true));
+        obj.insert("warning".into(), json!(UNLINKED_GITHUB_WARNING));
+    }
+}
+
+/// Non-blocking pre-flight warning when starting a thread on a GitHub-backed project
+/// without a linked personal GitHub account. Uses only the local DB and authority links
+/// cache (never the external GitHub API).
+async fn add_unlinked_github_warning(
+    state: &AppState,
+    context: &ExecutionContext,
+    project: Uuid,
+    created: &mut Value,
+) {
+    let uses_github: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM project_repositories WHERE project_id=$1 AND org_id=$2)
+         AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected)",
+    )
+    .bind(project)
+    .bind(context.organization_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false);
+    if !uses_github {
+        return;
+    }
+    let app = crate::github::GitHubApp::current().await.ok();
+    if let Ok(authorized) = crate::github::repositories::member_authorized(
+        &state.pool,
+        app.as_deref(),
+        context.actor_id,
+    )
+    .await
+    {
+        apply_unlinked_github_warning(created, authorized);
+    }
+}
+
 #[cfg(test)]
 mod summary_tests {
     use super::*;
@@ -1048,5 +1101,23 @@ mod summary_tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn unlinked_github_warning_applies_only_when_unauthorized() {
+        let mut unauthorized = json!({"id": "t1", "title": "Ship fix"});
+        apply_unlinked_github_warning(&mut unauthorized, Some(false));
+        assert_eq!(unauthorized["mustConnectGitHub"], json!(true));
+        assert_eq!(unauthorized["warning"], json!(UNLINKED_GITHUB_WARNING));
+
+        let mut authorized = json!({"id": "t2", "title": "Ship fix"});
+        apply_unlinked_github_warning(&mut authorized, Some(true));
+        assert!(authorized.get("mustConnectGitHub").is_none());
+        assert!(authorized.get("warning").is_none());
+
+        let mut unknown = json!({"id": "t3", "title": "Ship fix"});
+        apply_unlinked_github_warning(&mut unknown, None);
+        assert!(unknown.get("mustConnectGitHub").is_none());
+        assert!(unknown.get("warning").is_none());
     }
 }
