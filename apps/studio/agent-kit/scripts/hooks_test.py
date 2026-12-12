@@ -2839,6 +2839,20 @@ class LessonIndexRefreshTest(Base):
                             tool_response="setup exited with code 0\nError: database is locked")
         self.assertIn("[Lesson 9ca2cbbe", out["hookSpecificOutput"]["additionalContext"])
 
+    def test_a_chained_retry_that_passes_counts_as_a_recovery(self):
+        """Seen live: Claude applied the lesson as `make widget-cache && make widgets`."""
+        self.sign_in_git()
+        self.start()
+        self.run_hook("post", hook_event_name="PostToolUseFailure", tool_name="Bash",
+                      tool_input={"command": "cargo test -p studio"},
+                      error="Exit code 101\nError: database is locked")
+        self.run_hook("post", tool_name="Bash",
+                      tool_input={"command": "cargo clean -p studio && cargo test -p studio"},
+                      tool_response={"stdout": "test result: ok", "stderr": "", "interrupted": False})
+        state = json.loads((self.repo / ".hamster-oss" / "lessons-injected.json").read_text())
+        self.assertEqual(state["recoveries"], 1)
+        self.assertEqual(state["pendingCommands"], {})
+
     def test_a_repository_outside_our_git_is_not_asked_for(self):
         self.sign_in_git()
         sh(self.repo, "git", "remote", "set-url", "origin", "https://github.com/gethamster/oss-system")

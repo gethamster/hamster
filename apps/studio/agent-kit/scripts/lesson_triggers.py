@@ -510,14 +510,19 @@ def match_command(root, payload):
         if not state_path.exists():
             return None
         state = _load_state(root)
-        if key in state["pendingCommands"]:
-            pending = state["pendingCommands"].pop(key, None) or {}
+        # A retry often chains the lesson's fix first (`make widget-cache && make widgets`):
+        # each passing part of a chain counts as that command passing.
+        passed = [key] + [_command_key(part) for part in re.split(r"&&|;|\n", command)]
+        recovered = [k for k in dict.fromkeys(passed) if k in state["pendingCommands"]]
+        for done in recovered:
+            pending = state["pendingCommands"].pop(done, None) or {}
             state["recoveries"] += 1
             lessons_meta = pending.get("lessons") or [
                 {"lessonId": lid, "path": "", "title": ""}
                 for lid in (pending.get("lessonIds") or [])
             ]
             state["recoveredEvents"].extend(lessons_meta)
+        if recovered:
             _save_state(root, state)
         return None
     lessons = _load_index(root)
