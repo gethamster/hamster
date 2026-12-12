@@ -189,6 +189,17 @@ fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
 }
 
 #[test]
+fn chief_instructions_embed_settings_links_inline() {
+    let chief = flat("agent/instructions.md");
+    assert!(
+        chief.contains(
+            "embedding each link inline as `[Settings → …](url)` instead of repeating the Settings path in plain text before the link"
+        ),
+        "Chief instructions must require inline Settings links without repeating the plain-text path"
+    );
+}
+
+#[test]
 fn chief_asks_one_short_line_and_does_not_relay_a_session_to_its_own_member() {
     // Foundry, 24 to 25 November 2026: local sessions asked Chief to "ask Max for his
     // feedback", and Chief put several-hundred-word reports to Max as questions that piled up
