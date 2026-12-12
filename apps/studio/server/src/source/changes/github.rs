@@ -1089,6 +1089,16 @@ async fn compare_preflight(
     project_files(&compare["files"])
 }
 
+/// Outcome of [`verify_adoption`] for GitHub: either a verified pull request to adopt, or an
+/// early delivery-sandbox response (`deferred` when evidence is short, or `openUnsupported` when
+/// self-hosted Key mode cannot open PRs on Studio's side).
+#[derive(Debug)]
+pub(super) enum AdoptionOutcome {
+    Verified(Verified),
+    Deferred { evidence_check: Value },
+    OpenUnsupported { evidence_check: Value },
+}
+
 /// Verifies an open GitHub pull request before adopting it on a thread, or opens one as `actor`
 /// via sandbox access when none exists, no `number` was passed, and `title` was supplied.
 #[allow(clippy::too_many_arguments)]
@@ -1103,7 +1113,8 @@ pub(super) async fn verify_adoption(
     title: Option<&str>,
     description: Option<&str>,
     thread_url: &str,
-) -> AppResult<Verified> {
+    mode: external::AdoptMode,
+) -> AppResult<AdoptionOutcome> {
     let repository = selected(state, org, project, id).await?;
     let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
@@ -1117,10 +1128,11 @@ pub(super) async fn verify_adoption(
         title,
         description,
         thread_url,
+        mode,
     )
     .await?
     {
-        Ok(verified) => Ok(verified),
+        Ok(outcome) => Ok(outcome),
         Err((number, merged_at, title, head)) => {
             // Reconcile if this merged PR is already linked to this thread, then refuse.
             if let Some(link) = change_link(&state.pool, project, id, number).await?
@@ -1158,7 +1170,8 @@ async fn verify_adoption_with(
     title: Option<&str>,
     description: Option<&str>,
     thread_url: &str,
-) -> AppResult<Result<Verified, (u64, DateTime<Utc>, String, String)>> {
+    mode: external::AdoptMode,
+) -> AppResult<Result<AdoptionOutcome, (u64, DateTime<Utc>, String, String)>> {
     let full_name = &repository.binder.full_name;
     let mut opened = false;
     let (requested_number, row) = if let Some(num_str) = adopt.number.as_deref() {
@@ -1203,8 +1216,16 @@ async fn verify_adoption_with(
                 });
             }
             _ => {
-                let Some(title) = title else {
-                    return Err(no_open_pr_refusal(&adopt.branch, full_name));
+                let title = match title {
+                    Some(title) => title,
+                    None if matches!(mode, external::AdoptMode::DeliverySandbox { .. }) => {
+                        description
+                            .and_then(|d| d.lines().next())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&adopt.branch)
+                    }
+                    None => return Err(no_open_pr_refusal(&adopt.branch, full_name)),
                 };
                 let target_base = adopt.base_branch.as_deref().unwrap_or(&repository.branch);
                 if target_base == adopt.branch {
@@ -1243,12 +1264,37 @@ async fn verify_adoption_with(
                     .iter()
                     .filter_map(|file| file["path"].as_str())
                     .collect();
-                crate::source::evidence_check::refusal(
-                    &compare_paths,
-                    adopt.media.len(),
-                    0,
-                    description,
-                )?;
+                let pre_open_check = match mode {
+                    external::AdoptMode::MemberMcp => {
+                        crate::source::evidence_check::refusal(
+                            &compare_paths,
+                            adopt.media.len(),
+                            0,
+                            description,
+                        )?;
+                        None
+                    }
+                    external::AdoptMode::DeliverySandbox {
+                        defer_if_short_of_evidence,
+                    } => {
+                        let check = crate::source::evidence_check::assess(
+                            "pending",
+                            &compare_paths,
+                            adopt.media.len(),
+                            description,
+                        );
+                        let short = match (check["attached"].as_u64(), check["required"].as_u64()) {
+                            (Some(attached), Some(required)) => attached < required,
+                            _ => false,
+                        };
+                        if defer_if_short_of_evidence && short {
+                            return Ok(Ok(AdoptionOutcome::Deferred {
+                                evidence_check: check,
+                            }));
+                        }
+                        Some(check)
+                    }
+                };
                 let pr_body = pr_body_with_thread_link(description, thread_url);
                 let request = system_github_authority::wire::OpenPullRequest {
                     member: actor,
@@ -1332,6 +1378,11 @@ async fn verify_adoption_with(
                         });
                     }
                     OpenPullOutcome::Unsupported => {
+                        if let Some(check) = pre_open_check {
+                            return Ok(Ok(AdoptionOutcome::OpenUnsupported {
+                                evidence_check: check,
+                            }));
+                        }
                         return Err(no_open_pr_refusal(&adopt.branch, full_name));
                     }
                     OpenPullOutcome::Refused => {
@@ -1398,7 +1449,7 @@ async fn verify_adoption_with(
             app.web().trim_end_matches('/')
         )
     });
-    Ok(Ok(Verified {
+    Ok(Ok(AdoptionOutcome::Verified(Verified {
         number: number.to_string(),
         url,
         title: projected.title,
@@ -1408,7 +1459,7 @@ async fn verify_adoption_with(
         blockers: projected.blockers,
         files,
         opened,
-    }))
+    })))
 }
 
 /// Read the final commit of a merged pull request from this thread's bound branch or an adopted
@@ -2677,7 +2728,7 @@ mod tests {
 
         // Scenario (a): Raised branch with no PR + title -> compare pre-flight -> POST /v1/github/pulls with Thread: footer -> adopted!
         let adopt = make_adopt("chowed/feat-a", None, None);
-        let verified = verify_adoption_with(
+        let AdoptionOutcome::Verified(verified) = verify_adoption_with(
             &app,
             &repo,
             "tok",
@@ -2687,10 +2738,14 @@ mod tests {
             Some("Add Phase 3a PR creation"),
             Some("Opens PR as member."),
             &thread_url,
+            external::AdoptMode::MemberMcp,
         )
         .await
         .expect("open ok")
-        .expect("not merged");
+        .expect("not merged")
+        else {
+            panic!("expected Verified");
+        };
         assert!(verified.opened, "should report opened=true");
         assert_eq!(verified.base_branch, "main");
         assert_eq!(verified.number, "101");
@@ -2711,7 +2766,7 @@ mod tests {
         // Scenario (a2): Stacked PR with explicit base -> targets stacked base branch!
         state.lock().unwrap().pulls.clear();
         let stacked = make_adopt("chowed/part-2", Some("chowed/part-1"), None);
-        let verified_stacked = verify_adoption_with(
+        let AdoptionOutcome::Verified(verified_stacked) = verify_adoption_with(
             &app,
             &repo,
             "tok",
@@ -2721,10 +2776,14 @@ mod tests {
             Some("Part 2 stacked"),
             None,
             &thread_url,
+            external::AdoptMode::MemberMcp,
         )
         .await
         .expect("stacked ok")
-        .expect("not merged");
+        .expect("not merged")
+        else {
+            panic!("expected Verified");
+        };
         assert!(verified_stacked.opened);
         assert_eq!(verified_stacked.base_branch, "chowed/part-1");
         assert!(
@@ -2739,7 +2798,7 @@ mod tests {
 
         // Scenario (b): Already-existing PR -> adopts immediately without calling POST /v1/github/pulls!
         let calls_before = state.lock().unwrap().open_calls;
-        let adopted_existing = verify_adoption_with(
+        let AdoptionOutcome::Verified(adopted_existing) = verify_adoption_with(
             &app,
             &repo,
             "tok",
@@ -2749,10 +2808,14 @@ mod tests {
             Some("Part 2 stacked"),
             None,
             &thread_url,
+            external::AdoptMode::MemberMcp,
         )
         .await
         .expect("adopt existing ok")
-        .expect("not merged");
+        .expect("not merged")
+        else {
+            panic!("expected Verified");
+        };
         assert!(!adopted_existing.opened, "existing PR must be adopted, not opened");
         assert_eq!(state.lock().unwrap().open_calls, calls_before);
 
@@ -2762,7 +2825,7 @@ mod tests {
             st.pulls.clear();
             st.open_mode = "race_422";
         }
-        let raced = verify_adoption_with(
+        let AdoptionOutcome::Verified(raced) = verify_adoption_with(
             &app,
             &repo,
             "tok",
@@ -2772,10 +2835,14 @@ mod tests {
             Some("Race title"),
             None,
             &thread_url,
+            external::AdoptMode::MemberMcp,
         )
         .await
         .expect("422 race adopted")
-        .expect("not merged");
+        .expect("not merged")
+        else {
+            panic!("expected Verified");
+        };
         assert!(!raced.opened);
         assert_eq!(raced.number, "77");
 
@@ -2785,7 +2852,7 @@ mod tests {
             st.pulls.clear();
             st.open_mode = "timeout_503_created";
         }
-        let recovered = verify_adoption_with(
+        let AdoptionOutcome::Verified(recovered) = verify_adoption_with(
             &app,
             &repo,
             "tok",
@@ -2795,10 +2862,14 @@ mod tests {
             Some("Timeout title"),
             None,
             &thread_url,
+            external::AdoptMode::MemberMcp,
         )
         .await
         .expect("503 re-list adopted")
-        .expect("not merged");
+        .expect("not merged")
+        else {
+            panic!("expected Verified");
+        };
         assert!(!recovered.opened);
         assert_eq!(recovered.number, "88");
 
@@ -2819,6 +2890,7 @@ mod tests {
             Some("Need write"),
             None,
             &thread_url,
+            external::AdoptMode::MemberMcp,
         )
         .await;
         assert!(
@@ -2839,6 +2911,7 @@ mod tests {
             Some("Empty branch"),
             None,
             &thread_url,
+            external::AdoptMode::MemberMcp,
         )
         .await;
         assert!(
@@ -2860,6 +2933,7 @@ mod tests {
             Some("Unpushed"),
             None,
             &thread_url,
+            external::AdoptMode::MemberMcp,
         )
         .await;
         assert!(
@@ -2887,6 +2961,7 @@ mod tests {
             Some("UI change"),
             Some("Changed button."),
             &thread_url,
+            external::AdoptMode::MemberMcp,
         )
         .await;
         assert!(
@@ -2913,6 +2988,7 @@ mod tests {
             None,
             None,
             &thread_url,
+            external::AdoptMode::MemberMcp,
         )
         .await;
         assert!(
@@ -2933,6 +3009,7 @@ mod tests {
             Some("Legacy fallback"),
             None,
             &thread_url,
+            external::AdoptMode::MemberMcp,
         )
         .await;
         assert!(
@@ -2952,6 +3029,7 @@ mod tests {
             Some("Token expired"),
             None,
             &thread_url,
+            external::AdoptMode::MemberMcp,
         )
         .await;
         assert!(
@@ -2976,12 +3054,105 @@ mod tests {
             Some("Moved head"),
             None,
             &thread_url,
+            external::AdoptMode::MemberMcp,
         )
         .await;
         assert!(
             matches!(&moved_err, Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("is now at") && message.contains(&moved_head)),
             "{moved_err:?}"
         );
+
+        // Scenario (d1): DeliverySandbox with defer_if_short_of_evidence=true + .tsx + 0 media -> Deferred without opening PR!
+        {
+            let mut st = state.lock().unwrap();
+            st.pulls.clear();
+            st.pr_head_override = None;
+            st.open_mode = "create";
+            st.compare_files = vec![json!({
+                "filename": "apps/studio/web/src/Banner.tsx",
+                "status": "modified",
+                "additions": 4,
+                "deletions": 1,
+                "patch": "@@ -1 +1 @@\n-a\n+b"
+            })];
+        }
+        let open_before = state.lock().unwrap().open_calls;
+        let deferred = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Write,
+            &adopt,
+            Some("Update banner"),
+            Some("Updated banner copy."),
+            &thread_url,
+            external::AdoptMode::DeliverySandbox {
+                defer_if_short_of_evidence: true,
+            },
+        )
+        .await
+        .expect("deferred ok")
+        .expect("not merged");
+        match deferred {
+            AdoptionOutcome::Deferred { evidence_check } => {
+                assert_eq!(evidence_check["state"], "missing");
+                assert_eq!(evidence_check["required"], 2);
+                assert_eq!(evidence_check["attached"], 0);
+            }
+            other => panic!("expected Deferred, got {other:?}"),
+        }
+        assert_eq!(
+            state.lock().unwrap().open_calls,
+            open_before,
+            "must not open PR when deferred"
+        );
+
+        // Scenario (d2): DeliverySandbox with defer_if_short_of_evidence=false -> opens PR even with 0 media!
+        let opened = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Write,
+            &adopt,
+            Some("Update banner"),
+            Some("Updated banner copy."),
+            &thread_url,
+            external::AdoptMode::DeliverySandbox {
+                defer_if_short_of_evidence: false,
+            },
+        )
+        .await
+        .expect("delivery open ok")
+        .expect("not merged");
+        assert!(matches!(opened, AdoptionOutcome::Verified(v) if v.opened));
+        assert_eq!(state.lock().unwrap().open_calls, open_before + 1);
+
+        // Scenario (d3): DeliverySandbox + legacy_404 (OpenPullOutcome::Unsupported) -> OpenUnsupported!
+        {
+            let mut st = state.lock().unwrap();
+            st.pulls.clear();
+            st.open_mode = "legacy_404";
+        }
+        let unsupported = verify_adoption_with(
+            &app,
+            &repo,
+            "tok",
+            actor,
+            crate::github::repositories::Reach::Write,
+            &adopt,
+            Some("Legacy delivery"),
+            Some("Updated banner."),
+            &thread_url,
+            external::AdoptMode::DeliverySandbox {
+                defer_if_short_of_evidence: false,
+            },
+        )
+        .await
+        .expect("unsupported ok")
+        .expect("not merged");
+        assert!(matches!(unsupported, AdoptionOutcome::OpenUnsupported { .. }));
 
         gh_server.abort();
         sa_server.abort();

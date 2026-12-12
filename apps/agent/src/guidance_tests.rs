@@ -320,7 +320,8 @@ fn the_minion_delivers_through_delivery_run_and_the_session_gets_the_rules_of_th
     }
     let guide = flat("delivery/session.md");
     for needle in [
-        "gh pr create --base",
+        "Do not run `gh pr create` yourself",
+        "System opens (or updates) the pull request targeting the thread's base branch",
         "threads/<thread-id>",
         "merge, never force-push",
         "$AGENT_BROWSER_ARGS",
@@ -360,11 +361,11 @@ fn the_minion_delivers_through_delivery_run_and_the_session_gets_the_rules_of_th
 
 #[test]
 fn delivery_works_from_and_targets_the_base_branch_the_thread_cloned() {
-    // The thread clones Studio's base branch and points origin/HEAD at it. The remote's
-    // default branch is a different branch when the project sets one, and `gh pr create`
-    // without --base targets that default.
-    let guide = source("delivery/session.md");
-    assert!(guide.contains("gh pr create --base"));
+    // The thread clones Studio's base branch and points origin/HEAD at it. System opens the
+    // pull request targeting the thread's base branch after checks and evidence pass.
+    let guide = flat("delivery/session.md");
+    assert!(guide.contains("origin/HEAD"));
+    assert!(guide.contains("targeting the thread's base branch"));
     assert!(!guide.contains("from the default branch"));
 }
 

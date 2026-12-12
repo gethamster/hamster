@@ -41,6 +41,8 @@ struct Fake {
     screenshot_refusal: Option<(reqwest::StatusCode, &'static str)>,
     /// The summary of each `team.complete`, in order.
     summaries: Mutex<Vec<String>>,
+    /// The full arguments of each `team.complete`, in order.
+    completions: Mutex<Vec<Value>>,
     /// Where the session saves screenshots; `/sandbox/.coding/screenshots` when unset.
     screenshots: Option<PathBuf>,
     /// What Studio stored, in order: (operationId, index, data). Studio replays an
@@ -435,6 +437,7 @@ impl Effects for Fake {
             .lock()
             .unwrap()
             .push(arguments["summary"].as_str().unwrap().to_owned());
+        self.completions.lock().unwrap().push(arguments);
         match self.refusal {
             Some(refusal) => anyhow::bail!(refusal),
             None => Ok(json!({"published":true})),
@@ -533,6 +536,8 @@ fn one_repository() -> Vec<Repository> {
         full_name: "gethamster/oss-system".into(),
         push: None,
         directory: None,
+        provider: None,
+        base_branch: None,
     }]
 }
 
@@ -734,7 +739,7 @@ async fn a_turn_without_a_report_is_asked_for_one_once() {
         offered: one_repository(),
         ..Fake::default()
     }
-    .with_sessions(&["idle", "idle"]);
+    .with_sessions(&["idle", "idle", "idle"]);
     let result = run(&silent, &input("round-1", Some("Fix the tabs.")), LONG)
         .await
         .unwrap();
@@ -787,6 +792,8 @@ fn five_repositories(names: [&str; 5]) -> Fake {
                 full_name: format!("tessera/{name}"),
                 push: None,
                 directory: None,
+                provider: None,
+                base_branch: None,
             })
             .collect(),
         existing: vec!["/sandbox/repos/web".into()],
@@ -1453,6 +1460,8 @@ async fn a_project_with_many_repositories_asks_which_and_checks_out_only_those()
             full_name: format!("tessera/{name}"),
             push: None,
             directory: None,
+            provider: None,
+            base_branch: None,
         })
         .collect();
     let fake = Fake {
@@ -1512,6 +1521,8 @@ fn on_github(name: &str, push: Option<Push>) -> Repository {
         full_name: format!("gethamster/{name}"),
         push,
         directory: None,
+        provider: Some("github".into()),
+        base_branch: Some("main".into()),
     }
 }
 
@@ -4355,4 +4366,218 @@ fn many_applied_lessons_fill_the_line_up_to_its_size() {
     );
     assert!(line.len() <= APPLIED_CHARS - 2, "{line}");
     assert!(line.split(' ').count() > 40, "{line}");
+}
+
+#[test]
+fn report_parse_defaults_missing_check_directory_for_single_repo_and_accepts_aliases() {
+    // Replicates the exact d938a8c4 failure where a coding session omitted `checks[].directory`
+    // while reporting a single repository checkout.
+    let single_repo_omitted = r#"{
+        "status": "delivered",
+        "title": "Fix checkout banner",
+        "summary": "Updated banner copy and verified with bun check.",
+        "repositories": [{"path": "/sandbox/repos/app", "branch": "system/d938a8c4-banner", "commit": "149fbd3f1d61d3a722f6149fbd3f1d61d3a722f6"}],
+        "checks": [{"argv": ["bun", "run", "check"]}]
+    }"#;
+    let parsed = Report::parse(single_repo_omitted).expect("single-repo missing directory defaults");
+    assert_eq!(parsed.checks.len(), 1);
+    assert_eq!(parsed.checks[0].directory, PathBuf::from("/sandbox/repos/app"));
+    assert_eq!(parsed.checks[0].argv, vec!["bun", "run", "check"]);
+
+    // Empty string directory also defaults when single repo is present.
+    let empty_dir = r#"{
+        "status": "delivered",
+        "summary": "Done.",
+        "repositories": [{"path": "/sandbox/repos/app", "branch": "main", "commit": "149fbd3f1d61d3a722f6149fbd3f1d61d3a722f6"}],
+        "checks": [{"directory": "", "argv": ["npm", "test"]}]
+    }"#;
+    let parsed = Report::parse(empty_dir).expect("empty directory defaults for single repo");
+    assert_eq!(parsed.checks[0].directory, PathBuf::from("/sandbox/repos/app"));
+
+    // Aliases: path / cwd / dir for directory, command / cmd for argv.
+    for (dir_key, cmd_key) in [("path", "command"), ("cwd", "cmd"), ("dir", "argv")] {
+        let json = format!(
+            r#"{{"status":"delivered","summary":"Done.","checks":[{{"{dir_key}":"/sandbox/repos/web","{cmd_key}":["cargo","test"]}}]}}"#
+        );
+        let parsed = Report::parse(&json).expect("aliases parse");
+        assert_eq!(parsed.checks[0].directory, PathBuf::from("/sandbox/repos/web"));
+        assert_eq!(parsed.checks[0].argv, vec!["cargo", "test"]);
+    }
+}
+
+#[test]
+fn report_parse_rejects_multi_repo_omitted_directory_with_actionable_hint_and_two_retries() {
+    assert_eq!(REPORT_RETRIES, 2);
+    let multi_repo = r#"{
+        "status": "delivered",
+        "summary": "Updated two repos.",
+        "repositories": [
+            {"path": "/sandbox/repos/web", "branch": "system/d938a8c4-a", "commit": "149fbd3f1d61d3a722f6149fbd3f1d61d3a722f6"},
+            {"path": "/sandbox/repos/api", "branch": "system/d938a8c4-a", "commit": "249fbd3f1d61d3a722f6149fbd3f1d61d3a722f6"}
+        ],
+        "checks": [{"argv": ["bun", "run", "check"]}]
+    }"#;
+    let err = Report::parse(multi_repo).unwrap_err();
+    assert!(
+        err.starts_with("The report names no check System can run"),
+        "{err}"
+    );
+    assert!(err.contains("checks[].directory"), "{err}");
+    assert!(err.contains("checks[].argv"), "{err}");
+    assert!(err.contains(r#""status":"delivered""#), "{err}");
+
+    let bad_json = Report::parse("{not valid json").unwrap_err();
+    assert!(
+        bad_json.starts_with("The report is not the JSON the guide describes:"),
+        "{bad_json}"
+    );
+    assert!(bad_json.contains("checks[].directory"), "{bad_json}");
+}
+
+#[tokio::test]
+async fn github_delivery_defers_pr_until_evidence_then_merges_pr_url_into_completion() {
+    let report = || {
+        Report::parse(
+            r#"{
+                "status": "delivered",
+                "title": "Fix checkout banner",
+                "summary": "Updated the checkout banner and verified tests.",
+                "repositories": [{
+                    "path": "/sandbox/repos/web",
+                    "branch": "system/0c69d7a4-banner",
+                    "commit": "149fbd3f1d61d3a722f6149fbd3f1d61d3a722f6"
+                }],
+                "checks": [{"argv": ["bun", "run", "check"]}]
+            }"#,
+        )
+    };
+    let fake = Fake {
+        offered: vec![Repository {
+            repository_id: "9001".into(),
+            full_name: "acme/web".into(),
+            push: Some(Push::Write),
+            directory: Some("web".into()),
+            provider: Some("github".into()),
+            base_branch: Some("main".into()),
+        }],
+        existing: vec!["/sandbox/repos/web".into()],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![report(), report()])
+    .with_checks(&[true, true])
+    .with_submit_responses(vec![
+        json!({
+            "state": "deferred",
+            "evidenceCheck": {
+                "state": "missing",
+                "needs": ["screens"],
+                "required": 2,
+                "attached": 0,
+                "missing": "This change touches what people see (src/Banner.tsx), so it needs a before and an after screenshot; it has 0."
+            }
+        }),
+        json!({
+            "changeId": "github:9001:42",
+            "state": "pending",
+            "action": "opened",
+            "prUrl": "https://github.com/acme/web/pull/42",
+            "pullRequest": "https://github.com/acme/web/pull/42",
+            "evidenceCheck": {
+                "state": "attached",
+                "needs": ["screens"],
+                "required": 2,
+                "attached": 2
+            }
+        }),
+    ]);
+
+    let result = run(&fake, &input("round-gh-1", Some("Fix the banner.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("steer:"), 1, "should steer once for missing evidence");
+    let submits = fake.writes("submit");
+    assert_eq!(submits.len(), 2, "two submit calls: deferred then opened");
+    assert_eq!(submits[0]["repositoryId"], "9001");
+    assert_eq!(submits[0]["branch"], "system/0c69d7a4-banner");
+    assert_eq!(submits[0]["baseBranch"], "main");
+    assert_eq!(submits[0]["deferIfShortOfEvidence"], true);
+    assert_eq!(submits[1]["deferIfShortOfEvidence"], false);
+
+    let completions = fake.completions.lock().unwrap();
+    assert_eq!(completions.len(), 1);
+    let summary_text = completions[0]["summary"].as_str().unwrap();
+    assert!(
+        summary_text.contains("- Pull request: https://github.com/acme/web/pull/42"),
+        "{summary_text}"
+    );
+    assert_eq!(
+        completions[0]["repositories"][0]["pullRequest"],
+        "https://github.com/acme/web/pull/42"
+    );
+}
+
+#[tokio::test]
+async fn failed_report_or_failed_check_on_github_repo_never_calls_submit() {
+    let gh_repo = || {
+        vec![Repository {
+            repository_id: "9001".into(),
+            full_name: "acme/web".into(),
+            push: Some(Push::Write),
+            directory: Some("web".into()),
+            provider: Some("github".into()),
+            base_branch: Some("main".into()),
+        }]
+    };
+
+    // Case 1: report parse fails through all REPORT_RETRIES (2) -> never submits.
+    let bad_reports = Fake {
+        offered: gh_repo(),
+        existing: vec!["/sandbox/repos/web".into()],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle", "idle"])
+    .with_reports(vec![
+        Report::parse("{bad"),
+        Report::parse("{bad"),
+        Report::parse("{bad"),
+    ]);
+    let res = run(&bad_reports, &input("round-gh-bad-report", Some("Work")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(res["state"], "failed", "{res}");
+    assert_eq!(bad_reports.writes("submit").len(), 0);
+    assert_eq!(bad_reports.count("complete:"), 0);
+
+    // Case 2: check fails through all FIX_ROUNDS (2) -> never submits.
+    let good_report = || {
+        Report::parse(
+            r#"{
+                "status": "delivered",
+                "title": "Fix checkout banner",
+                "summary": "Updated banner.",
+                "repositories": [{
+                    "path": "/sandbox/repos/web",
+                    "branch": "system/0c69d7a4-banner",
+                    "commit": "149fbd3f1d61d3a722f6149fbd3f1d61d3a722f6"
+                }],
+                "checks": [{"argv": ["bun", "run", "check"]}]
+            }"#,
+        )
+    };
+    let bad_checks = Fake {
+        offered: gh_repo(),
+        existing: vec!["/sandbox/repos/web".into()],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle", "idle"])
+    .with_reports(vec![good_report(), good_report(), good_report()])
+    .with_checks(&[false, false, false]);
+    let res = run(&bad_checks, &input("round-gh-bad-check", Some("Work")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(res["state"], "failed", "{res}");
+    assert_eq!(bad_checks.writes("submit").len(), 0);
+    assert_eq!(bad_checks.count("complete:"), 0);
 }
