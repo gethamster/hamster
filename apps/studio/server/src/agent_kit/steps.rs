@@ -8,6 +8,7 @@
 //! person's computer through Grok Bot's access to it.
 
 use serde_json::{Value, json};
+use studio_core::agent_connect::SETUP_REPORT;
 
 use super::Kit;
 use crate::{AppState, error::AppResult};
@@ -95,7 +96,7 @@ pub(super) fn result(kit: &Kit, client: Option<&str>) -> Value {
     out["supported"] = json!(studio_core::agent_connect::CODING_CLIENTS);
     out["steps"] = steps;
     out["guidance"] = json!(format!(
-        "Run one step at a time and tell the person what each step does in plain words. \
+        "Run one step at a time. {SETUP_REPORT} \
          When the person asked for setup (for example by pasting the connect prompt), or the kit \
          is already installed on this machine (an update, or this instance added to it), do not \
          ask for permission: run the steps and say afterward what was set up. Ask once, before \
@@ -105,8 +106,8 @@ pub(super) fn result(kit: &Kit, client: Option<&str>) -> Value {
          uninstall to remove it, and doctor to check it. If kit {version} is already installed \
          (for example from /connect.md in Session 1), do not reinstall it or ask for another \
          restart: run only the authenticated finish steps (save the repository list with \
-         read source and hooks.py repos, record hooks.py signed-in, run git ls-remote when a \
-         repository has a cloneUrl, and offer updates if read updates returns a suggestion). \
+         read source and hooks.py repos, record hooks.py signed-in, check repository access, \
+         and offer updates if read updates returns a suggestion). \
          Never show internal check names, raw JSON fields, or script flags to the person (such as \
          doctor, ok: false, client_setup.plugin: false, or hooks.py flags); translate any \
          remaining action into plain English (for example, \"Start a new Claude Code session to \
@@ -166,10 +167,6 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         ),
         _ => format!("{HOME} and the Claude Code plugin hamster-oss"),
     };
-    let origin = &kit.instance.origin;
-    let writes = format!(
-        "{writes}, and a Git sign-in helper scoped only to {origin}/git (GitHub and other Git remotes are untouched)"
-    );
     let mcp = if flag == "codex" {
         let cmd = studio_core::agent_connect::codex_command(&server, mcp_url);
         format!(
@@ -186,7 +183,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     } else if flag == "capy" {
         let repository = studio_core::agent_connect::CAPY_PLUGIN_REPOSITORY;
         format!(
-            "When Capy has no MCP server with {mcp_url}, add one in Capy Settings → MCP & plugins: a Streamable HTTP server named {server} with the URL {mcp_url} (or paste {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under Advanced), then click Connect to sign in. A server already set up for {mcp_url} under any other name stays as it is. Then, in any Capy thread, add the Hamster OSS plugin from its repository {repository} (the skill and the native TypeScript hooks; it names no instance, and its hooks run the kit installed above)."
+            "When Capy has no MCP server with {mcp_url}, add one in Capy Settings → MCP & plugins: a Streamable HTTP server named {server} with the URL {mcp_url} (or paste {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under Advanced), then click Connect to sign in. A server already set up for {mcp_url} under any other name stays as it is. Only if the plugin is missing, add the Hamster OSS plugin in a Capy thread from {repository} (the skill and the native TypeScript hooks; it names no instance, and its hooks run the kit installed above)."
         )
     } else {
         let cmd = studio_core::agent_connect::claude_code_command(&server, mcp_url);
@@ -208,7 +205,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     } else if flag == "antigravity" {
         "Ask the person to restart Antigravity, so its hooks and the skill load."
     } else if flag == "capy" {
-        "Ask the person to approve the plugin's hooks for this device in Capy Settings → Devices → Plugin hooks, then start a new Capy thread."
+        "If the session hook already ran, this step is complete. Otherwise ask the person to approve its hooks in Capy Settings → Devices → Plugin hooks and start a new thread."
     } else {
         "Ask the person to start a new Claude Code session, so the plugin loads."
     };
@@ -231,6 +228,19 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             "{label} must be version {minimum} or newer. When it is older, say so and stop for {label}. {missing}"
         ),
     );
+    let repos = step(
+        "Save the repository list",
+        Some(&format!("{hooks} repos --client {flag} --url {mcp_url}")),
+        "Silently call read source and pass the full result as JSON on stdin. This saves each repository's provider and cloneUrl. Stop if git.ok is false.",
+    );
+    let sign_in = step(
+        "Check repository access",
+        None,
+        &format!(
+            "Only for provider our_git, check this instance's doctor result silently. Use one such repository's cloneUrl. {} Never ask for a token in chat or put one in an address.",
+            super::setup::approval_step("<cloneUrl>")
+        ),
+    );
     json!({
         "install": [
             check,
@@ -241,21 +251,18 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
                 "Downloads kit {version}, checks it against the sha256 this instance serves and unpacks it to {folder}. Stop when the check fails."
             )),
             step("Install it", Some(&install), &format!(
-                "Points {HOME}/current at this version, installs the skill and the session hooks for {label}, and points Git's credential helper for {origin}/git at the kit. The result is JSON; it must have no failed step, and its git.ok must be true."
+                "Points {HOME}/current at this version and installs the skill and session hooks for {label}. Stop if any step fails."
             )),
             step("Connect this instance", None, &mcp),
-            step("Save the repository list", Some(&format!("{hooks} repos --client {flag} --url {mcp_url}")), &format!(
-                "Call read source, and pass that result as JSON on stdin to this command. Then run `{hooks} signed-in --client {flag} --url {mcp_url}`. The hooks speak only in these repositories. It keeps each Our Git repository's cloneUrl, where the person clones and pushes it."
-            )),
-            step("Sign Git in", None, &format!(
-                "When read source gives a repository a cloneUrl (the project keeps its code in Our Git), tell the person a browser tab opens once to approve Git access, then run `git ls-remote <cloneUrl>` for one of them. The person approves on {origin}; the kit keeps the 30-day Git token in the system keychain. Never ask for a token in the chat and never put one in an address. Skip this step when no repository has a cloneUrl."
-            )),
-            step("Check the install", Some(&format!("{hooks} doctor --client {flag} --url {mcp_url}")), "Its ok must be true. It also says whether the current checkout is switched on, and its git entry says whether Git is signed in (state ok). Never quote doctor, raw JSON fields (like ok: false or client_setup.plugin: false), or hooks.py flags to the person; translate any remaining action into plain English (for example, \"Start a new Claude Code session to load the plugin and sign in via /mcp.\")."),
+            repos,
+            step("Record sign-in", Some(&format!("{hooks} signed-in --client {flag} --url {mcp_url}")), "Record this connection on the machine."),
+            step("Check the install", Some(&format!("{hooks} doctor --client {flag} --url {mcp_url}")), "Its ok must be true. It also says whether the current checkout is switched on, and lists Git checks only for repositories hosted by this instance. Never quote doctor, raw JSON fields (like ok: false or client_setup.plugin: false), or hooks.py flags to the person; translate any remaining action into plain English (for example, \"Start a new Claude Code session to load the plugin and sign in via /mcp.\")."),
+            sign_in,
             step("Try one session", Some(session), &format!(
                 "Run it in a checkout of one of the project's repositories, with <server name> the name `claude mcp list` or `codex mcp list` gives this instance: a session without a person cannot approve its read. It passes when the answer gives the message count. {restart}"
             )),
             step("Report", None, &format!(
-                "Tell the person in one plain-English message: kit {version} is installed for {label} (it wrote {writes}), which repositories it is on in, the test session's answer, any single remaining user action in plain English (for example, \"Start a new {label} session to load the plugin and sign in via /mcp.\"), and how to turn it off: a file named off in the checkout's .hamster-oss folder for one repository, HAMSTER_OSS_LOCAL_DEV=off for all of them, or uninstall. Never mention doctor, raw JSON fields (such as ok: false or client_setup.plugin: false), or raw hooks.py flags."
+                "Give only a short setup report in plain English. Say Hamster OSS kit {version} is installed for {label}. Name the repositories the hooks cover and give the test session's message count. Include one remaining action only if needed. Say how to turn the hooks off for one checkout (.hamster-oss/off), everywhere (HAMSTER_OSS_LOCAL_DEV=off), or uninstall. Leave out checkout status, branches, files, links and other clients. {SETUP_REPORT} Never mention doctor, raw JSON fields (such as ok: false or client_setup.plugin: false), or raw hooks.py flags."
             )),
             step("Offer updates", None,
                 "Call read updates. Only when it returns a suggestion (the person has nowhere for updates yet and did not decline), ask its question once and follow it, ending with its test round trip. A no is recorded there, so it is never asked again."
@@ -269,9 +276,11 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             step("Install it", Some(&install), &format!(
                 "Moves {HOME}/current to {version} and updates the skill and hooks for {label}. It keeps the version before and removes older ones."
             )),
+            repos,
             step("Check the install", Some(&format!("{hooks} doctor --client {flag} --url {mcp_url}")), &format!("Its kit version must be {version}. {reload}")),
+            sign_in,
             step("Report", None, &format!(
-                "The kit was already installed, so the update runs without asking. Tell the person in one plain line that the Hamster OSS agent kit for {label} is now {version}."
+                "The kit was already installed, so the update runs without asking. Tell the person in one plain line that the Hamster OSS agent kit for {label} is now {version}. {SETUP_REPORT}"
             )),
         ],
         "uninstall": [
@@ -279,12 +288,12 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
                 "Ask once: remove the Hamster OSS agent kit from {label}. The connection to this instance stays."
             )),
             step("Remove it", Some(&format!("{hooks} uninstall --client {flag}")), &format!(
-                "Removes the skill and the kit's hooks from {label}. When no other client uses the kit, it also revokes this machine's Git token, forgets it and removes the Git sign-in helper for {origin}/git; then also remove {HOME}."
+                "Removes the skill and the kit's hooks from {label}. When no other client uses the kit, it removes any kit-managed Git access. Then remove {HOME}."
             )),
         ],
         "doctor": [
             step("Check the install", Some(&format!("{hooks} doctor --client {flag} --url {mcp_url}")), &format!(
-                "Reports the installed kit version, the {label} setup, the instances and repositories the hooks know, whether the current checkout is switched on, and for each instance under git: whether the Git helper is configured, whether a live Git token is stored (expiresAt), and whether `git ls-remote` of one repository works. It never opens the browser or pushes. Never surface internal check names, raw JSON fields, or script flags (such as doctor, ok: false, client_setup.plugin: false, or hooks.py flags) to the person: translate any remaining setup or Git action into plain English (for example, \"Start a new {label} session to load the plugin and sign in via /mcp.\"). When ok is false, or the kit version is older than {version}, follow update; when the kit is missing, follow install."
+                "Reports the installed kit version, the {label} setup, the instances and repositories the hooks know, whether the current checkout is switched on, and only for repositories hosted by this instance: whether the Git helper is configured, whether a live Git token is stored (expiresAt), and whether `git ls-remote` of one repository works. It never opens the browser or pushes. {SETUP_REPORT} Never surface internal check names, raw JSON fields, or script flags (such as doctor, ok: false, client_setup.plugin: false, or hooks.py flags) to the person: translate any remaining setup action into plain English (for example, \"Start a new {label} session to load the plugin and sign in via /mcp.\"). When ok is false, or the kit version is older than {version}, follow update; when the kit is missing, follow install."
             )),
         ],
     })

@@ -184,8 +184,8 @@ python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py doctor --client claude
 ```
 
 The bundle names no instance, so every instance on a release serves the same bytes.
-`install --url` names the instance: it registers it in `instances.json`, points the Git helper
-at its Git address and, for Capy, counts it as connected. Without `--url`, install reuses the
+`install --url` names the instance: it registers it in `instances.json` and, for Capy,
+counts it as connected. Without `--url`, install reuses the
 one instance the machine already knows (an update) and refuses with `url_required` when it
 knows none or several. `check` (offline) and `doctor` report one row per client the kit
 ships, each with its installed version, location and exact next step; an unknown client is
@@ -221,8 +221,10 @@ newer kit; publish again when the hooks or the skill change.
 
 ## Git sign-in
 
-Decision `c54d5743` section 4. `install` (either client) writes, in the person's global Git
-config, for the instance's Git address only:
+Save the full `read source` response with `hooks.py repos` after sign-in. A GitHub
+repository uses the developer's GitHub credentials. Only a repository with
+`provider: our_git` needs the kit's helper (decision `c54d5743` section 4). Saving the list
+or updating a kit with a saved list configures this entry in the person's global Git config:
 
 ```ini
 [credential "https://<instance>/git"]
@@ -258,7 +260,7 @@ Secret Service on Linux (`secret-tool`, attributes `service=hamster-oss-git`,
 `origin=<origin>`), else `~/.hamster-oss/git-credentials.json` with mode 0600 (a machine
 with neither, or `HAMSTER_OSS_GIT_STORE=file`). Doctor's `git` entry names the store.
 
-`doctor` reports, for each instance, `helper` (configured as above), `token`, `expiresAt`,
+`doctor` reports, for each instance with built-in repositories, `helper` (configured as above), `token`, `expiresAt`,
 `expired`, `expiresSoon` (3 days), and, when the repository list has a `cloneUrl`, a dry
 `git ls-remote` of it and `canPush` (Studio's answer to `info/refs?service=git-receive-pack`).
 `state` is one of `not_configured`, `not_signed_in`, `signed_in`, `ok`, `expired`, `revoked`
