@@ -85,7 +85,7 @@ fn verify_key(
     if claims
         .dream_run
         .as_deref()
-        .is_some_and(|run| !matches!(run, "memory" | "vocabulary" | "signals"))
+        .is_some_and(|run| !matches!(run, "memory" | "vocabulary" | "knowledge" | "signals"))
     {
         return Err(denied());
     }
@@ -332,7 +332,7 @@ mod tests {
         )
         .unwrap();
         assert!(!plain.attributes.contains_key("studio_dream_run"));
-        for run in ["memory", "vocabulary", "signals"] {
+        for run in ["memory", "vocabulary", "knowledge", "signals"] {
             claims["dream_run"] = json!(run);
             let auth = verify(
                 &token(&claims, &secret),

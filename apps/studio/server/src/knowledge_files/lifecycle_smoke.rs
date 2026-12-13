@@ -626,6 +626,74 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Drive the actual knowledge read and publication callbacks without a model.
+/// Model accounting and the signed session are exercised on the running stack.
+async fn review_fixture(
+    state: &AppState,
+    run_id: Uuid,
+    project: Uuid,
+    _window: chrono::DateTime<chrono::Utc>,
+    trigger: &'static str,
+) -> AppResult<maintenance::TickOutcome> {
+    let (actor,org):(Uuid,Uuid)=sqlx::query_as("SELECT granted_by,org_id FROM knowledge_maintenance_projects g JOIN projects p ON p.id=g.project_id WHERE g.project_id=$1")
+        .bind(project).fetch_one(&state.pool).await?;
+    let mut context =
+        crate::intelligence::browser_context(state, actor, org, Some(project)).await?;
+    let conversation = Uuid::new_v4();
+    context.conversation_id = Some(conversation);
+    context.capabilities = maintenance::CAPABILITIES.map(String::from).to_vec();
+    sqlx::query("UPDATE knowledge_maintenance_runs SET conversation_id=$2 WHERE id=$1")
+        .bind(run_id)
+        .bind(conversation)
+        .execute(&state.pool)
+        .await?;
+    let read = maintenance::execute(state, &context, "knowledge.dream_read", json!({})).await?;
+    let docs = read["documents"].as_array().unwrap();
+    if trigger == "manual" {
+        let prior:Uuid = sqlx::query_scalar(
+            "SELECT id FROM knowledge_maintenance_reviews WHERE project_id=$1 AND result_revision IS NOT NULL"
+        ).bind(project).fetch_one(&state.pool).await?;
+        assert!(matches!(
+            maintenance::execute(
+                state,
+                &context,
+                "knowledge.dream_undo",
+                json!({"receipt":prior})
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ));
+    }
+    let mut changes = Vec::new();
+    if trigger == "scheduled" && docs.iter().any(|d| d["id"] == json!(Uuid::from_u128(21))) {
+        let a = Uuid::from_u128(21);
+        let b = Uuid::from_u128(22);
+        assert!(!docs.iter().any(|d| d["id"] == json!(Uuid::from_u128(23))));
+        changes.push(json!({"action":"consolidate","document":a,"evidence":b,"reason":"Both lessons cover bucket versioning."}));
+    }
+    maintenance::execute(
+        state,
+        &context,
+        "knowledge.dream_publish",
+        json!({"changes":changes}),
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE knowledge_maintenance_runs SET state='completed',finished_at=now() WHERE id=$1",
+    )
+    .bind(run_id)
+    .execute(&state.pool)
+    .await?;
+    Ok(maintenance::TickOutcome::Ran {
+        project,
+        run_id,
+        trigger,
+        compared: changes.len() as i64,
+        repaired: changes.len(),
+        model_calls: 0,
+    })
+}
+
 /// An ungranted project is untouched. With a grant the original URLs work,
 /// the ordinary search has one answer, and undo is idempotent.
 async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
@@ -633,9 +701,9 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
     let b = Uuid::from_u128(22);
     let hidden = Uuid::from_u128(23);
     let bytes = okf(
-        "reference",
+        "Lesson",
         "Quokka storage versioning",
-        "",
+        "  applies_to: [bucket]\n",
         "Enable versioning on the repaired bucket.",
     );
     let docs = [a, b, hidden]
@@ -693,28 +761,24 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
         serde_json::from_slice(&to_bytes(granted.into_body(), 1024 * 1024).await?)?;
     assert!(status.is_success(), "{receipt}");
     assert_eq!(receipt["enabled"], true);
-    let mut other_review = w.state.pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('studio.knowledge-maintenance',0))")
-        .execute(&mut *other_review)
-        .await?;
-    maintenance::tick(&w.state).await?;
-    assert_eq!(w.head().await?, base);
-    let deferred: bool = sqlx::query_scalar(
-        "SELECT next_review BETWEEN now() AND now()+interval '2 minutes' FROM knowledge_maintenance_projects WHERE project_id=$1"
-    ).bind(w.project).fetch_one(&w.state.pool).await?;
-    assert!(
-        deferred,
-        "a competing maintenance job only postpones this project briefly"
-    );
-    other_review.rollback().await?;
-    sqlx::query("UPDATE knowledge_maintenance_projects SET next_review=now() WHERE project_id=$1")
-        .bind(w.project)
-        .execute(&w.state.pool)
-        .await?;
     let prior_graph = system_graph(&w.state, w.project).await?;
-    let (x, y) = tokio::join!(maintenance::tick(&w.state), maintenance::tick(&w.state));
-    x?;
-    y?;
+    let fingerprint = maintenance::fingerprint(&prior_graph.nodes[&a], &prior_graph.nodes[&b]);
+    sqlx::query("INSERT INTO knowledge_maintenance_reviews(id,project_id,survivor,other_id,fingerprint,reviewed_revision,reason,model_used) VALUES($1,$2,$3,$4,$5,$6,'The accepted evidence did not establish a complete passage replacement.',true)")
+        .bind(Uuid::new_v4()).bind(w.project).bind(a).bind(b).bind(fingerprint).bind(base).execute(&w.state.pool).await?;
+    let (x, y) = tokio::join!(
+        maintenance::run_due(&w.state, None, review_fixture),
+        maintenance::run_due(&w.state, None, review_fixture)
+    );
+    assert!(matches!(
+        (x?, y?),
+        (
+            maintenance::TickOutcome::Ran { .. },
+            maintenance::TickOutcome::NoDueProject
+        ) | (
+            maintenance::TickOutcome::NoDueProject,
+            maintenance::TickOutcome::Ran { .. }
+        )
+    ));
     let old = w.agent(&w.a, "knowledge.get", json!({"id":b})).await?;
     assert_eq!(old["document"]["standing"], "historical", "{old}");
     assert_eq!(old["document"]["successor"]["id"], json!(a));
@@ -732,12 +796,12 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
         .agent(
             &w.b,
             "knowledge.search",
-            json!({"query":"quokka","types":["reference"]}),
+            json!({"query":"quokka","types":["Lesson"]}),
         )
         .await?;
     assert_eq!(hits["results"].as_array().unwrap().len(), 1, "{hits}");
     let review: Uuid =
-        sqlx::query_scalar("SELECT id FROM knowledge_maintenance_reviews WHERE project_id=$1")
+        sqlx::query_scalar("SELECT id FROM knowledge_maintenance_reviews WHERE project_id=$1 AND result_revision IS NOT NULL")
             .bind(w.project)
             .fetch_one(&w.state.pool)
             .await?;
@@ -751,7 +815,7 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
         .oneshot(http("GET", &path, String::new()))
         .await?;
     let metrics: Value = serde_json::from_slice(&to_bytes(read.into_body(), 1024 * 1024).await?)?;
-    assert_eq!(metrics["compared"], 1, "{metrics}");
+    assert_eq!(metrics["compared"], 2, "{metrics}");
     assert_eq!(metrics["modelCalls"], 0);
     assert_eq!(metrics["repairs"][0]["id"], json!(review));
     let repaired = w.head().await?;
@@ -884,7 +948,7 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
         .connect(&db_url)
         .await?;
     let held_conn = live_pool.acquire().await?;
-    let backed = maintenance::tick_with_contention(&w.state, Some(&live_pool)).await?;
+    let backed = maintenance::run_due(&w.state, Some(&live_pool), review_fixture).await?;
     assert!(matches!(
         backed,
         maintenance::TickOutcome::BackedOff {
@@ -894,7 +958,7 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
     ));
     drop(held_conn);
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let ran = maintenance::tick_with_contention(&w.state, Some(&live_pool)).await?;
+    let ran = maintenance::run_due(&w.state, Some(&live_pool), review_fixture).await?;
     match ran {
         maintenance::TickOutcome::Ran {
             project,
@@ -2604,9 +2668,10 @@ async fn postgres_knowledge_dreaming_high_load_and_chat_latency() -> anyhow::Res
 
         // 1. Fresh start under 400+ tx/s: review completes on the first tick with zero warm-up.
         let fresh_start = Instant::now();
-        let mut warmed = std::collections::HashSet::new();
-        let mut last_logged = None;
-        let backed = maintenance::step(&bg_state, Some(&live_pool), &mut warmed, &mut last_logged).await?;
+        let step = || async {
+            Ok::<_, AppError>(matches!(maintenance::run_due(&bg_state,Some(&live_pool),review_fixture).await?,maintenance::TickOutcome::BackedOff{..}))
+        };
+        let backed = step().await?;
         let fresh_ms = fresh_start.elapsed().as_millis() as u64;
         assert!(!backed, "steady high tx/s must not trigger contention backoff");
         let completed_after_fresh: i64 = sqlx::query_scalar(
@@ -2624,9 +2689,7 @@ async fn postgres_knowledge_dreaming_high_load_and_chat_latency() -> anyhow::Res
             .execute(&live_pool)
             .await?;
         let restart_start = Instant::now();
-        let mut warmed_restart = std::collections::HashSet::new();
-        let mut last_logged_restart = None;
-        let backed_restart = maintenance::step(&bg_state, Some(&live_pool), &mut warmed_restart, &mut last_logged_restart).await?;
+        let backed_restart = step().await?;
         let restart_ms = restart_start.elapsed().as_millis() as u64;
         assert!(!backed_restart);
         let completed_after_restart: i64 = sqlx::query_scalar(
@@ -2646,11 +2709,11 @@ async fn postgres_knowledge_dreaming_high_load_and_chat_latency() -> anyhow::Res
         for _ in 0..12 {
             held.push(live_pool.acquire().await?);
         }
-        let backed_contended = maintenance::step(&bg_state, Some(&live_pool), &mut warmed_restart, &mut last_logged_restart).await?;
+        let backed_contended = step().await?;
         assert!(backed_contended, "saturated live pool must make dreaming back off");
         drop(held);
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let backed_recovered = maintenance::step(&bg_state, Some(&live_pool), &mut warmed_restart, &mut last_logged_restart).await?;
+        let backed_recovered = step().await?;
         assert!(!backed_recovered, "dreaming resumes immediately once live contention clears");
 
         // 4. Measure live request-path latency (dreaming idle vs dreaming active on 2-conn bg_pool).
@@ -2710,7 +2773,7 @@ async fn postgres_knowledge_dreaming_high_load_and_chat_latency() -> anyhow::Res
                     .execute(&bg_state.pool)
                     .await;
                     if let Ok(maintenance::TickOutcome::Ran { .. }) =
-                        maintenance::tick_with_contention(&bg_state, Some(&live_pool)).await
+                        maintenance::run_due(&bg_state, Some(&live_pool), review_fixture).await
                     {
                         runs += 1;
                     }

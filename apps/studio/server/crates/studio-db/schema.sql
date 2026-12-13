@@ -2504,7 +2504,9 @@ CREATE TABLE public.knowledge_maintenance_reviews (
     undone_revision uuid,
     reason text NOT NULL,
     model_used boolean NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    run_id uuid,
+    action text
 );
 
 --
@@ -2523,6 +2525,11 @@ CREATE TABLE public.knowledge_maintenance_runs (
     repaired bigint DEFAULT 0 NOT NULL,
     model_calls bigint DEFAULT 0 NOT NULL,
     error text,
+    conversation_id uuid,
+    review_revision uuid,
+    review_documents uuid[],
+    next_cursor uuid,
+    submitted_at timestamp with time zone,
     CONSTRAINT knowledge_maintenance_runs_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'completed'::text, 'failed'::text]))),
     CONSTRAINT knowledge_maintenance_runs_trigger_check CHECK ((trigger = ANY (ARRAY['scheduled'::text, 'manual'::text])))
 );
