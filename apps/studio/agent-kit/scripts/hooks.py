@@ -951,7 +951,7 @@ def save_repositories(url, source, home, now, add=False):
         if not isinstance(item, dict) or not item.get("fullName"):
             continue
         entry = {"fullName": item["fullName"], "provider": item.get("provider") or provider}
-        # `cloneUrl` is where an Our Git repository is cloned and pushed; `repositoryId`
+        # `cloneUrl` is where this repository is cloned and pushed; `repositoryId`
         # is what raising a pushed branch on a thread names.
         for extra in ("host", "remote", "cloneUrl", "repositoryId"):
             if item.get(extra):
@@ -967,6 +967,11 @@ def save_repositories(url, source, home, now, add=False):
                   "repositories": repositories, "refreshedAt": now.isoformat()})
     _write_json(path, {**cache, url: entry})
     return {"saved": url, "repositories": [r["fullName"] for r in repositories]}
+
+
+def has_builtin_git(entry):
+    return any(isinstance(repo, dict) and repo.get("provider") == "our_git"
+               for repo in (entry or {}).get("repositories") or [])
 
 
 def repositories_saved(entry):
@@ -1214,7 +1219,9 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
         UPDATES_LINE,
         RELAY_LINE,
     ]
-    lines += signin_lines(url, home, now) + git_lines(url, now)
+    lines += signin_lines(url, home, now)
+    if has_builtin_git(entry):
+        lines += git_lines(url, now)
     lines.append(
         "If a call is refused as unauthorized, the sign-in has expired: help the "
         "developer reconnect, then continue."
@@ -1270,8 +1277,8 @@ def work_context(root, home=None):
     branch = current_branch(root)
     label = work_label(root)
     if branch in MAIN_BRANCHES or not branch:
-        return ("This checkout is on the main branch: skip the thread. Suggest a branch "
-                "before feature work.")
+        return ("This checkout is on the main branch: skip the thread. "
+                "Only suggest a branch when feature work starts. Leave branch advice out of setup.")
     work = read_work(root)
     if work is None:
         return (
@@ -2291,6 +2298,10 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
         saved = save_repositories(args.url or "", source, home, now, args.add)
         if named:
             register_client(args.url or "", args.client, home)
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import kit  # noqa: PLC0415
+
+        saved["git"] = kit.sync_git(home, saved["saved"])
         return saved
     if args.event == "check":
         sys.path.insert(0, str(Path(__file__).resolve().parent))

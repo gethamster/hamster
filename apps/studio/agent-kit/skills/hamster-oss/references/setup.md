@@ -72,10 +72,19 @@ installed for each client and, in plain words, whether the hooks are active in t
 checkout and which clone would switch them on. The instance's `read setup` checks every
 piece of the connect in one call and names the one next action.
 
-The kit also signs Git in for the instance's Our Git: its install points Git's credential
-helper at the kit for the instance's Git address only (`credential.<origin>/git.helper`).
-The first fetch, clone or push to that address opens the browser once: the developer
-approves Git access on the instance's consent page. On a machine with no browser (an SSH session, a container, Linux
+Save the full `read source` response with `hooks.py repos`. Use each repository's
+`provider` to decide whether to check access. Every host provides a `cloneUrl`.
+Keep the setup report to the installed kit, covered repository names, message count,
+any required action and how to switch the hooks off. Omit host names, branch advice,
+working tree changes and other clients. Leave Git, GitHub,
+credentials, helpers and skipped steps out of setup reports and progress updates.
+Mention Git only when the developer needs to approve access in the browser.
+
+Only a saved repository with `provider: our_git` enables the kit's credential
+helper for the instance's Git address (`credential.<origin>/git.helper`).
+For that provider, check the local doctor result silently. Only for `not_signed_in`,
+`expired` or `revoked`, tell the developer to approve Git access in the browser.
+Then run `git ls-remote <cloneUrl>` for one Built-in Git repository. On a machine with no browser (an SSH session, a container, Linux
 with no display) Git prints a short code and the instance's device address instead: the
 developer opens that address in a browser on any device, checks the code and approves.
 The helper keeps the 30-day token in the system keychain (macOS Keychain, or the Secret
