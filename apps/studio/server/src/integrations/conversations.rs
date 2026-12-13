@@ -1328,25 +1328,30 @@ async fn send_upstream_once(
             thread_opening = Some((thread, opening));
         }
     }
-    let project_directory = if conversation.thread.is_none() && conversation.dream_run.is_none() {
-        crate::intelligence::projects::directory_for_conversation(
-            state,
-            conversation.org,
-            actor,
-            conversation.project,
-            conversation.id,
-            state.authz.external_grant_id(),
-        )
-        .await?
-    } else {
-        Vec::new()
-    };
+    let (project_directory, conversation_media) =
+        if conversation.thread.is_none() && conversation.dream_run.is_none() {
+            let projects = crate::intelligence::projects::directory_for_conversation(
+                state,
+                conversation.org,
+                actor,
+                conversation.project,
+                conversation.id,
+                state.authz.external_grant_id(),
+            )
+            .await?;
+            let media =
+                conversation_media_entries(&state.pool, conversation.org, conversation.id).await?;
+            (projects, media)
+        } else {
+            (Vec::new(), Vec::new())
+        };
     let stable = host_context::stable(
         actor,
         conversation.org,
         conversation.id,
         thread_opening.as_ref().map(|(t, o)| (*t, o.as_str())),
         &project_directory,
+        &conversation_media,
     );
     let stable_digest = host_context::digest(&stable);
     // The session already holds this exact context unless it changed since, or this is a retry
@@ -1450,6 +1455,41 @@ async fn send_upstream_once(
     Ok(Upstream::Sent(
         json!({"conversationId":conversation.id,"agentSessionId":returned,"delivery":receipt,"authorId":actor,"operationId":operation,"provenance":provenance}),
     ))
+}
+
+pub(crate) async fn conversation_media_entries(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    conversation: Uuid,
+) -> AppResult<Vec<host_context::ConversationMediaEntry>> {
+    let rows: Vec<(Uuid, String, String, String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+        "SELECT m.id, m.kind, a.source, m.caption, a.attached_at \
+         FROM media_attachments a \
+         JOIN media m ON m.id = a.media_id \
+         WHERE a.target_kind = 'conversation' \
+           AND a.target_id = $1 \
+           AND a.removed_at IS NULL \
+           AND m.org_id = $2 \
+           AND m.state = 'ready' \
+         ORDER BY a.attached_at ASC, a.id ASC \
+         LIMIT 20",
+    )
+    .bind(conversation.to_string())
+    .bind(org)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, kind, source, caption, attached_at)| {
+            host_context::ConversationMediaEntry {
+                id,
+                kind,
+                source,
+                caption,
+                attached_at,
+            }
+        })
+        .collect())
 }
 /// Delivers one message, waiting out a session the agent is still starting.
 ///
