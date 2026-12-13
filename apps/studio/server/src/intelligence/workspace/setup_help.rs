@@ -441,15 +441,26 @@ fn invite_help(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions)
 
 fn models_help(origin: &str) -> Value {
     let personal_url = links::settings(origin, Some(SettingsPage::PersonalInference));
+    let personal_models_url = format!("{personal_url}?tab=models");
     let instance_url = links::settings(origin, Some(SettingsPage::InstanceInference));
+    let instance_models_url = format!("{instance_url}?tab=models");
     let personal_link = md_link(SettingsPage::PersonalInference.label(), &personal_url);
-    let instance_link = md_link(SettingsPage::InstanceInference.label(), &instance_url);
+    let personal_models_link = md_link(
+        "Settings → Personal → Inference → Models",
+        &personal_models_url,
+    );
+    let instance_models_link = md_link(
+        "Settings → Instance → Inference → Models",
+        &instance_models_url,
+    );
     json!({
         "topic": "models",
         "title": "Configure models & inference providers",
-        "studioUrl": personal_url,
+        "studioUrl": personal_models_url,
         "links": [
+            link_entry("Settings → Personal → Inference → Models", personal_models_url, false),
             link_entry("Settings → Personal → Inference", personal_url, false),
+            link_entry("Settings → Instance → Inference → Models", instance_models_url, false),
             link_entry("Settings → Instance → Inference", instance_url, false),
         ],
         "requiresOrgAdmin": false,
@@ -457,8 +468,8 @@ fn models_help(origin: &str) -> Value {
         "permissionNote": "Any member can connect personal coding subscriptions or API keys. Workspace-wide provider defaults are managed by an instance administrator.",
         "steps": [
             format!("Open {personal_link} and connect your coding subscription or model provider API key on the Connections tab."),
-            "Switch to the Models tab on that same page to choose your default models.",
-            format!("For shared workspace-wide provider keys or defaults, an instance administrator configures {instance_link}.")
+            format!("Open {personal_models_link} to choose your default models."),
+            format!("For shared workspace-wide provider keys or model defaults, an instance administrator configures {instance_models_link}.")
         ],
     })
 }
@@ -619,7 +630,7 @@ mod tests {
             ("access", "https://noodler.tryhamster.dev/#settings/people"),
             (
                 "models",
-                "https://noodler.tryhamster.dev/#settings/personal-inference",
+                "https://noodler.tryhamster.dev/#settings/personal-inference?tab=models",
             ),
             (
                 "webhooks",
@@ -769,8 +780,13 @@ mod tests {
             model_steps[0]
         );
         assert!(
-            model_steps[2].contains("[Settings → Instance → Inference](https://noodler.tryhamster.dev/#settings/instance-inference)"),
-            "expected inline instance inference link, got: {}",
+            model_steps[1].contains("[Settings → Personal → Inference → Models](https://noodler.tryhamster.dev/#settings/personal-inference?tab=models)"),
+            "expected inline personal inference models link, got: {}",
+            model_steps[1]
+        );
+        assert!(
+            model_steps[2].contains("[Settings → Instance → Inference → Models](https://noodler.tryhamster.dev/#settings/instance-inference?tab=models)"),
+            "expected inline instance inference models link, got: {}",
             model_steps[2]
         );
 
@@ -870,11 +886,11 @@ mod tests {
         );
         assert_eq!(
             steps[1],
-            "Switch to the Models tab on that same page to choose your default models."
+            "Open <https://foundry.tryhamster.dev/#settings/personal-inference?tab=models|Settings → Personal → Inference → Models> to choose your default models."
         );
         assert_eq!(
             steps[2],
-            "For shared workspace-wide provider keys or defaults, an instance administrator configures <https://foundry.tryhamster.dev/#settings/instance-inference|Settings → Instance → Inference>."
+            "For shared workspace-wide provider keys or model defaults, an instance administrator configures <https://foundry.tryhamster.dev/#settings/instance-inference?tab=models|Settings → Instance → Inference → Models>."
         );
         for step in &steps {
             assert!(

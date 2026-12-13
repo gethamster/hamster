@@ -19,9 +19,19 @@ export function settingsPageFromHash(hash = window.location.hash): SettingsPage 
   return match ? (match[1] ? canonicalSettingsPage(match[1] as SettingsPage) : "") : null;
 }
 
+export type SettingsTab = "connections" | "models";
+
 export function settingsProjectFromHash(hash = window.location.hash): string | null {
   const match = /^#settings\/projects\/([^/]+)\/(source|delivery|knowledge|build|dependencies|variables|telemetry|access)(?:\?.*)?$/.exec(hash);
   try { return match ? decodeURIComponent(match[1]) : null; } catch { return null; }
+}
+
+export function settingsTabFromHash(hash = window.location.hash): SettingsTab | null {
+  if (settingsPageFromHash(hash) === null) return null;
+  const queryIndex = hash.indexOf("?");
+  if (queryIndex < 0) return null;
+  const tab = new URLSearchParams(hash.slice(queryIndex + 1)).get("tab");
+  return tab === "connections" || tab === "models" ? tab : null;
 }
 
 // Hash of the page beneath the open panel. One panel per app, so module state is enough.
