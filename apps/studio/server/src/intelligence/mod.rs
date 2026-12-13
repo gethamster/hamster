@@ -456,7 +456,7 @@ async fn native_context(
         .as_deref()
         .unwrap_or(&claims.session_id);
     let current = || {
-        sqlx::query("SELECT thread_id,project_id,creator_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND (harness_session_id=$3 OR $4) AND application_id='system-agent'").bind(id).bind(claims.organization_id).bind(root).bind(runtime)
+        sqlx::query("SELECT thread_id,project_id,creator_id,isolated,creation_operation FROM agent_conversations WHERE id=$1 AND org_id=$2 AND (harness_session_id=$3 OR $4) AND application_id='system-agent'").bind(id).bind(claims.organization_id).bind(root).bind(runtime)
     };
     let mut row = current().fetch_optional(&state.pool).await?;
     // `binding`: the verified current thread binding. A replacement sandbox can resume the
@@ -519,6 +519,15 @@ async fn native_context(
     channels::validate_native_context(state, &context).await?;
     crate::team_work::scope(state, &mut context).await?;
     sources::revalidate(state, &context).await?;
+    if crate::integrations::conversations::dream_run(
+        row.get("isolated"),
+        row.get("creation_operation"),
+    ) == Some("knowledge")
+    {
+        context.capabilities = crate::knowledge_files::maintenance::CAPABILITIES
+            .map(String::from)
+            .to_vec();
+    }
     Ok(context)
 }
 
@@ -1075,6 +1084,7 @@ async fn native_operation_inner(
     // knowledge_files call once a project's tree passed the per-result source limit.
     if input.capability != "team.delegate"
         && input.capability != "knowledge.read"
+        && !crate::knowledge_files::maintenance::CAPABILITIES.contains(&input.capability.as_str())
         && !crate::vocabulary::dreaming::is_run_capability(&input.capability)
     {
         sources::capture(&state, &context, &result).await?;
@@ -1244,6 +1254,12 @@ pub async fn execute(
     if capability == "collaboration.decisions" {
         return crate::integrations::external_agents::decisions::read_native(state, context, &args)
             .await;
+    }
+    if crate::knowledge_files::maintenance::CAPABILITIES.contains(&capability) {
+        let review: futures::future::BoxFuture<'_, AppResult<Value>> = Box::pin(
+            crate::knowledge_files::maintenance::execute(state, context, capability, args),
+        );
+        return review.await;
     }
     if capability.starts_with("knowledge.")
         || matches!(

@@ -20,6 +20,7 @@ pub(crate) mod lesson_uses;
 mod lesson_uses_smoke;
 mod lessons;
 pub(crate) mod maintenance;
+pub use maintenance::run as run_maintenance;
 pub(crate) use decisions::{SameDecision, find_same_decision};
 #[cfg(test)]
 mod lifecycle_smoke;

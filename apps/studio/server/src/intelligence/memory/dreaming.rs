@@ -56,7 +56,7 @@ pub(crate) async fn confine(
     let Some(conversation) = context.conversation_id else {
         return Ok(());
     };
-    let operation: Option<String> = sqlx::query_scalar("SELECT creation_operation FROM agent_conversations WHERE id=$1 AND creator_id=$2 AND isolated AND (creation_operation LIKE 'memory-dream:%' OR creation_operation LIKE 'vocabulary-dream:%')")
+    let operation: Option<String> = sqlx::query_scalar("SELECT creation_operation FROM agent_conversations WHERE id=$1 AND creator_id=$2 AND isolated AND (creation_operation LIKE 'memory-dream:%' OR creation_operation LIKE 'vocabulary-dream:%' OR creation_operation LIKE 'knowledge-dream:%')")
         .bind(conversation).bind(context.initiating_actor_id).fetch_optional(&state.pool).await?.flatten();
     let memory_run = operation
         .as_deref()
@@ -64,15 +64,21 @@ pub(crate) async fn confine(
     let vocabulary_run = operation
         .as_deref()
         .is_some_and(|o| o.starts_with(crate::vocabulary::dreaming::RUN_PREFIX));
-    // Each kind of run holds its own two tools and nothing else; no other conversation
+    let knowledge_run = operation
+        .as_deref()
+        .is_some_and(|o| o.starts_with(crate::knowledge_files::maintenance::RUN_PREFIX));
+    // Each kind of run holds its own tools and nothing else; no other conversation
     // holds any run tool.
     let allowed = |cap: &str| {
-        if memory_run {
+        if knowledge_run {
+            cap == "context" || crate::knowledge_files::maintenance::CAPABILITIES.contains(&cap)
+        } else if memory_run {
             cap == "context" || RUN_CAPABILITIES.contains(&cap)
         } else if vocabulary_run {
             cap == "context" || crate::vocabulary::dreaming::is_run_capability(cap)
         } else {
             cap != "memory.dreaming"
+                && !crate::knowledge_files::maintenance::CAPABILITIES.contains(&cap)
                 && !RUN_CAPABILITIES.contains(&cap)
                 && !crate::vocabulary::dreaming::is_run_capability(cap)
         }
