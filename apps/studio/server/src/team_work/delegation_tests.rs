@@ -439,13 +439,23 @@ async fn browser_chief(
     org: Uuid,
     project: Uuid,
 ) -> anyhow::Result<ExecutionContext> {
+    browser_chief_key(state, actor, org, project, &format!("browser-chief:{actor}")).await
+}
+
+async fn browser_chief_key(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    key: &str,
+) -> anyhow::Result<ExecutionContext> {
     let conversation = conversations::ensure_isolated(
         state,
         actor,
         org,
         None,
         Some(project),
-        &format!("browser-chief:{actor}"),
+        key,
     )
     .await?;
     let mut context =
@@ -555,7 +565,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let none = native(&state, &approver.context, "team.get", json!({})).await?;
     assert_eq!(none, json!({"threads": [], "truncated": false}));
 
-    // A browser-only member with no agent connection is told how to delegate.
+    // A browser-only member with no external MCP connection delegates under a Studio-held
+    // `studio-web` grant, never under the incident hand-off connection.
     let visitor = Uuid::new_v4();
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Browser only')")
@@ -572,15 +583,33 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .grant_invited_member_in_tx(&mut tx, org, visitor)
         .await?;
     tx.commit().await?;
-    // The incident hand-off's connection Studio holds for the visitor is not one to delegate under.
+    let handoff_id = Uuid::new_v4();
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,'Incident hand-off',md5($1::text),now()+interval '30 days')")
-        .bind(Uuid::new_v4()).bind(visitor).bind(org).bind(project).bind(crate::signal_discovery::HANDOFF_CLIENT).execute(&state.pool).await?;
+        .bind(handoff_id).bind(visitor).bind(org).bind(project).bind(crate::signal_discovery::HANDOFF_CLIENT).execute(&state.pool).await?;
     let unconnected = browser_chief(&state, visitor, org, project).await?;
-    let refused = delegate(&state, &unconnected, &request).await;
-    let Err(AppError::Conflict(message)) = refused else {
-        anyhow::bail!("expected a connect-an-agent conflict, got {refused:?}");
-    };
-    assert!(message.contains("Settings > Agents"), "{message}");
+    let visitor_started = delegate(
+        &state,
+        &unconnected,
+        &json!({
+            "operationId": "browser-only-record",
+            "title": "Browser-only Web Chief idea",
+            "message": "Record this idea from Web Chief without an external MCP connection.",
+            "startDelivery": false,
+        }),
+    )
+    .await?;
+    assert!(visitor_started["threadId"].is_string(), "{visitor_started}");
+    let web_grants: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM agent_connections WHERE actor_id=$1 AND org_id=$2 AND project_id=$3 AND client_id=$4 AND revoked_at IS NULL",
+    )
+    .bind(visitor)
+    .bind(org)
+    .bind(project)
+    .bind(agent_access::WEB_CLIENT)
+    .fetch_all(&state.pool)
+    .await?;
+    assert_eq!(web_grants.len(), 1);
+    assert_ne!(web_grants[0], handoff_id);
 
     // The request becomes an accepted scope and a thread without a coding subscription.
     let started = delegate_as(&state, &approver, request.clone()).await?;
@@ -1475,4 +1504,343 @@ async fn workless(pool: PgPool, url: String) -> anyhow::Result<()> {
     .await?;
     assert_eq!(again["threadId"], json!(orphan), "{again}");
     Ok(())
+}
+
+/// A member with 2+ active MCP grants and Slack delegating from Web Chief succeeds under a
+/// single Studio-held `studio-web` grant, reusing it across repeated and concurrent delegations.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_web_chief_delegation_with_multiple_grants_reuses_studio_web()
+-> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("web_chief_multi_grant", move |pool| async move {
+        let identity = crate::identity_fixture::Fixture::start().await?;
+        identity.enable_management();
+        let state = state(
+            &pool,
+            url,
+            crate::authz::Authorization::new(pool.clone()).await?,
+        );
+        let owner = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Multi-grant member')")
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'WebChief','webchief')")
+            .bind(project)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        // SAFETY: database tests run one per process (scripts/database_tests.py).
+        unsafe {
+            std::env::set_var(
+                "STUDIO_ORGANIZATION_EXECUTION_JSON",
+                json!({org.to_string():{"tenantId":"auto-scope","projectId":"chief","runtimeUrl":"http://127.0.0.1:1/","applicationId":"system-agent","revision":"auto-scope"}}).to_string(),
+            );
+        }
+
+        // Two active external MCP grants + Slack + incident hand-off: previously this failed
+        // with "Select one connected client to delegate under; several grants are active."
+        for (client, label) in [
+            ("claude", "Claude Code"),
+            ("openai", "Codex"),
+            ("slack", "Slack"),
+            (crate::signal_discovery::HANDOFF_CLIENT, "Incident hand-off"),
+        ] {
+            sqlx::query(
+                "INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) \
+                 VALUES($1,$2,$3,$4,$5,$6,md5($1::text),now()+interval '30 days')",
+            )
+            .bind(Uuid::new_v4())
+            .bind(owner)
+            .bind(org)
+            .bind(project)
+            .bind(client)
+            .bind(label)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Two concurrent Web Chief delegations serialize via pg_advisory_xact_lock and mint
+        // only one `studio-web` row.
+        let chief_a = browser_chief_key(&state, owner, org, project, "web-chief-a").await?;
+        let chief_b = browser_chief_key(&state, owner, org, project, "web-chief-b").await?;
+        let req_a = json!({
+            "operationId": "web-chief-concurrent-a",
+            "title": "First Web Chief thread",
+            "message": "Track first idea from Web Chief.",
+            "startDelivery": false,
+        });
+        let req_b = json!({
+            "operationId": "web-chief-concurrent-b",
+            "title": "Second Web Chief thread",
+            "message": "Track second idea from Web Chief.",
+            "startDelivery": false,
+        });
+        let (res_a, res_b) = tokio::join!(
+            delegate(&state, &chief_a, &req_a),
+            delegate(&state, &chief_b, &req_b),
+        );
+        let first = res_a?;
+        let second = res_b?;
+        assert!(first["threadId"].is_string(), "{first}");
+        assert!(second["threadId"].is_string(), "{second}");
+        assert_ne!(first["threadId"], second["threadId"]);
+
+        // A third sequential delegation reuses the same single `studio-web` row.
+        let chief_c = browser_chief_key(&state, owner, org, project, "web-chief-c").await?;
+        let third = delegate(
+            &state,
+            &chief_c,
+            &json!({
+                "operationId": "web-chief-sequential-c",
+                "title": "Third Web Chief thread",
+                "message": "Track third idea from Web Chief.",
+                "startDelivery": false,
+            }),
+        )
+        .await?;
+        assert!(third["threadId"].is_string(), "{third}");
+
+        let web_grants: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id,label FROM agent_connections \
+             WHERE actor_id=$1 AND org_id=$2 AND project_id=$3 AND client_id=$4 AND revoked_at IS NULL",
+        )
+        .bind(owner)
+        .bind(org)
+        .bind(project)
+        .bind(agent_access::WEB_CLIENT)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(web_grants.len(), 1);
+        assert_eq!(web_grants[0].1, agent_access::WEB_CLIENT_LABEL);
+        Ok(())
+    })
+    .await
+}
+
+/// A lapsed (`expires_at < now()`, `revoked_at IS NULL`) `studio-web` grant is automatically
+/// revived on reuse, `owner_can_run`, and `thread_grant`, while deactivated users or revoked
+/// roles still fail execution checks immediately.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_studio_web_grant_revives_when_lapsed_and_blocks_inactive_or_revoked()
+-> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("web_chief_grant_revive", move |pool| async move {
+        let identity = crate::identity_fixture::Fixture::start().await?;
+        identity.enable_management();
+        let state = state(
+            &pool,
+            url,
+            crate::authz::Authorization::new(pool.clone()).await?,
+        );
+        let owner = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Web owner')")
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Revive','revive')")
+            .bind(project)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        // SAFETY: database tests run one per process (scripts/database_tests.py).
+        unsafe {
+            std::env::set_var(
+                "STUDIO_ORGANIZATION_EXECUTION_JSON",
+                json!({org.to_string():{"tenantId":"auto-scope","projectId":"chief","runtimeUrl":"http://127.0.0.1:1/","applicationId":"system-agent","revision":"auto-scope"}}).to_string(),
+            );
+        }
+
+        let chief = browser_chief(&state, owner, org, project).await?;
+        let created = delegate(
+            &state,
+            &chief,
+            &json!({
+                "operationId": "revive-initial",
+                "title": "Long-idle Web Chief thread",
+                "message": "Create thread to test 30-day grant revival.",
+                "startDelivery": false,
+            }),
+        )
+        .await?;
+        let thread: Uuid = serde_json::from_value(created["threadId"].clone())?;
+        let grant_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM agent_connections WHERE actor_id=$1 AND org_id=$2 AND project_id=$3 AND client_id=$4",
+        )
+        .bind(owner)
+        .bind(org)
+        .bind(project)
+        .bind(agent_access::WEB_CLIENT)
+        .fetch_one(&pool)
+        .await?;
+
+        // Attach a team_work row to test `recheck_owner` + `owner_can_run` and `thread_grant`.
+        let work_conversation = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
+            .bind(work_conversation)
+            .bind(org)
+            .bind(project)
+            .bind(thread)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+            .bind(work_conversation)
+            .bind(org)
+            .bind(thread)
+            .bind(project)
+            .bind(owner)
+            .bind(thread.to_string())
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) \
+             VALUES($1,$2,$3,$4,$5,$6,'start','fixture','waiting')",
+        )
+        .bind(thread)
+        .bind(org)
+        .bind(project)
+        .bind(work_conversation)
+        .bind(owner)
+        .bind(grant_id)
+        .execute(&pool)
+        .await?;
+
+        // 1. Lapse the `studio-web` grant (unrevoked, expires_at in the past) and verify
+        // `recheck_owner` + `owner_can_run` revives it and succeeds.
+        sqlx::query("UPDATE agent_connections SET expires_at = now() - interval '2 days' WHERE id=$1")
+            .bind(grant_id)
+            .execute(&pool)
+            .await?;
+        let rechecked = recheck_owner(&state, thread).await;
+        owner_can_run(&state, rechecked, grant_id, thread).await?;
+        let revived: bool = sqlx::query_scalar(
+            "SELECT expires_at > now() + interval '15 days' FROM agent_connections WHERE id=$1",
+        )
+        .bind(grant_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(revived, "owner_can_run should revive lapsed studio-web grant");
+
+        // 2. Lapse again and verify `thread_grant` (used by resume.rs & preview.rs) revives it.
+        sqlx::query("UPDATE agent_connections SET expires_at = now() - interval '2 days' WHERE id=$1")
+            .bind(grant_id)
+            .execute(&pool)
+            .await?;
+        let active = thread_grant(&state, grant_id, thread).await?;
+        assert_eq!(active.id, grant_id);
+        let revived: bool = sqlx::query_scalar(
+            "SELECT expires_at > now() + interval '15 days' FROM agent_connections WHERE id=$1",
+        )
+        .bind(grant_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(revived, "thread_grant should revive lapsed studio-web grant");
+
+        // 3. Lapse again and verify another Web Chief delegation reuses and revives the same row.
+        sqlx::query("UPDATE agent_connections SET expires_at = now() - interval '2 days' WHERE id=$1")
+            .bind(grant_id)
+            .execute(&pool)
+            .await?;
+        let chief_again = browser_chief_key(&state, owner, org, project, "revive-again").await?;
+        let second = delegate(
+            &state,
+            &chief_again,
+            &json!({
+                "operationId": "revive-reuse",
+                "title": "Second thread after 30d lapse",
+                "message": "Verify lapsed studio-web row is reused and revived.",
+                "startDelivery": false,
+            }),
+        )
+        .await?;
+        assert!(second["threadId"].is_string(), "{second}");
+        let total_web_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_connections WHERE actor_id=$1 AND org_id=$2 AND project_id=$3 AND client_id=$4",
+        )
+        .bind(owner)
+        .bind(org)
+        .bind(project)
+        .bind(agent_access::WEB_CLIENT)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(total_web_rows, 1);
+        let revived: bool = sqlx::query_scalar(
+            "SELECT expires_at > now() + interval '15 days' FROM agent_connections WHERE id=$1",
+        )
+        .bind(grant_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(revived, "delegate_thread should revive lapsed studio-web grant");
+
+        // 4. Deactivating the user MUST still block execution (and must not revive a lapsed grant).
+        sqlx::query("UPDATE users SET active = false WHERE id=$1")
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        let rechecked = recheck_owner(&state, thread).await;
+        let blocked = owner_can_run(&state, rechecked, grant_id, thread).await;
+        assert!(
+            matches!(blocked, Err(AppError::Conflict(_))),
+            "deactivated user must be blocked, got {blocked:?}"
+        );
+
+        // 5. Re-activate user, then deactivate their org membership (role revocation) -> MUST fail.
+        sqlx::query("UPDATE users SET active = true WHERE id=$1")
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE memberships SET active = false WHERE org_id=$1 AND user_id=$2")
+            .bind(org)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        let rechecked = recheck_owner(&state, thread).await;
+        let role_revoked = owner_can_run(&state, rechecked, grant_id, thread).await;
+        assert!(
+            matches!(role_revoked, Err(AppError::Conflict(_))),
+            "revoked org membership must be blocked, got {role_revoked:?}"
+        );
+
+        // 6. Restore membership, then revoke the grant explicitly -> MUST still fail.
+        sqlx::query("UPDATE memberships SET active = true WHERE org_id=$1 AND user_id=$2")
+            .bind(org)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE agent_connections SET revoked_at = now(), token_hash = NULL WHERE id=$1")
+            .bind(grant_id)
+            .execute(&pool)
+            .await?;
+        let rechecked = recheck_owner(&state, thread).await;
+        let revoked = owner_can_run(&state, rechecked, grant_id, thread).await;
+        assert!(
+            matches!(revoked, Err(AppError::Conflict(_))),
+            "revoked studio-web grant must be blocked, got {revoked:?}"
+        );
+        Ok(())
+    })
+    .await
 }

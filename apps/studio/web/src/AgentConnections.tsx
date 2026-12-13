@@ -21,7 +21,7 @@ import { AgentUpdates } from './AgentUpdates';
 import { ConnectAgentPanel } from './ConnectAgentPanel';
 import { SlackDirectMessages } from './SlackDirectMessages';
 import { loadSlackDirectMessages, type SlackDirectMessages as SlackDirectMessagesState } from './chat';
-import { shownAgentConnections } from './agent-connection-list.mjs';
+import { isStudioHeldConnection, shownAgentConnections } from './agent-connection-list.mjs';
 import { levelMeaning, NotificationLevel, type NotificationProfile } from './NotificationLevel';
 import { ProjectChecks } from './components/ProjectChecks';
 import {
@@ -217,7 +217,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   }
   function rowActions(connection: AgentConnection) {
     const button = (mode: RowMode, text: string, prefetch?: () => void) => <Button onPointerEnter={prefetch} onFocus={prefetch} variant="secondary" size="sm" disabled={busy} aria-expanded={open?.id === connection.id && open.mode === mode} onClick={() => toggle(connection, mode)}>{text}</Button>;
-    const editable = connection.status !== 'expired' && connection.clientId !== 'incident-handoff';
+    const editable = connection.status !== 'expired' && !isStudioHeldConnection(connection.clientId);
     const profile = connection.profile ?? 'all';
     return <>
       <NotificationLevel id={`connection-notifications-${connection.id}`} levels={data?.levels} value={profile} disabled={busy || connection.status === 'revoked'}

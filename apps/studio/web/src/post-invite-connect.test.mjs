@@ -32,6 +32,7 @@ test('activeAgentConnections ignores Studio-held, revoked, expired, and other-or
   const list = [
     conn('slack', 'connected'),
     conn('incident-handoff', 'connected'),
+    conn('studio-web', 'connected'),
     conn('claude', 'revoked'),
     conn('codex', 'expired'),
     conn('cursor', 'connected', 'org-2'),
