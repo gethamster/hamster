@@ -4234,7 +4234,9 @@ fn agent_kit_declination_route_and_root_helper() {
             && text.contains(
                 "hooks.py signed-in --client <client> --url https://acme.tryhamster.dev/mcp"
             )
+            && text.contains("Omit Git, GitHub")
             && text.contains("Only for `our_git`")
+            && text.contains("not_signed_in, expired or revoked")
             && text.contains("git ls-remote <cloneUrl>"),
         "{text}"
     );

@@ -188,7 +188,25 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         assert!(!install.contains("https://acme.tryhamster.dev/git"));
         assert!(!one.to_string().contains("Our Git"));
         assert!(install.contains("Only for provider our_git"));
-        assert!(install.contains("existing GitHub credentials"));
+        for flow in ["install", "update"] {
+            let steps = one["steps"][flow].as_array().unwrap();
+            let report = steps.iter().find(|s| s["step"] == "Report").unwrap();
+            let text = report["detail"].as_str().unwrap();
+            assert!(text.contains("Omit Git, GitHub"));
+            assert!(!text.contains("where they are hosted"));
+            let check = steps
+                .iter()
+                .position(|s| s["step"] == "Check the install")
+                .unwrap();
+            let access = &steps[check + 1];
+            assert_eq!(access["step"], "Check repository access");
+            assert!(
+                access["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("not_signed_in, expired or revoked")
+            );
+        }
         assert!(!install.contains("global Git settings"), "{install}");
         // Only a first install the person did not ask for is confirmed; an update is not.
         let update = one["steps"]["update"].to_string();
@@ -215,8 +233,7 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         let doctor = one["steps"]["doctor"].to_string();
         assert!(
             doctor.contains("Never surface internal check names, raw JSON fields, or script flags")
-                && doctor
-                    .contains("translate any remaining setup or Git action into plain English"),
+                && doctor.contains("translate any remaining setup action into plain English"),
             "{doctor}"
         );
     }
@@ -264,6 +281,7 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         capy_install.contains("install --client capy --url https://acme.tryhamster.dev/mcp"),
         "{capy_install}"
     );
+    assert!(capy_install.contains("If the session hook already ran, this step is complete"));
     assert!(
         capy_install.contains("Settings → Devices → Plugin hooks"),
         "{capy_install}"

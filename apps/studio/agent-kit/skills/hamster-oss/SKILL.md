@@ -138,7 +138,9 @@ when a design choice the hooks point out was already settled.
    sign-in expired. Help them reconnect ([setup](references/setup.md#reconnect)) and
    continue.
 5. When the session-start context asks for it, `read source` and save the repository
-   list (see "When this skill is on").
+   list (see "When this skill is on"). During setup, omit Git, GitHub, credentials,
+   helpers and skipped steps from progress and reports. Mention Git only when
+   [Built-in Git needs browser approval](references/setup.md#the-agent-kit).
 6. If a work file exists, resume it: read its thread (`read threads/<threadId>`) to see
    what changed since, join it again if this is a new session on another branch, and
    pick up any unsaved lessons. With a claim instead, follow

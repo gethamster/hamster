@@ -473,6 +473,7 @@ class WorkFileTest(Base):
     def test_main_branch_skips_the_thread(self):
         sh(self.repo, "git", "checkout", "-q", "main")
         self.assertIn("skip the thread", self.context())
+        self.assertIn("Leave branch advice out of setup", self.context())
 
     def test_stop_nags_once_for_a_feature_without_a_thread(self):
         for name in ("a.rs", "b.rs", "c.rs"):

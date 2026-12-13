@@ -1277,8 +1277,8 @@ def work_context(root, home=None):
     branch = current_branch(root)
     label = work_label(root)
     if branch in MAIN_BRANCHES or not branch:
-        return ("This checkout is on the main branch: skip the thread. Suggest a branch "
-                "before feature work.")
+        return ("This checkout is on the main branch: skip the thread. "
+                "Only suggest a branch when feature work starts. Leave branch advice out of setup.")
     work = read_work(root)
     if work is None:
         return (
