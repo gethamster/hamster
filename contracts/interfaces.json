@@ -76,9 +76,9 @@
       }
     },
     "agent-harness": {
-      "summary": "Studio calls /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers; all levels accept session cancellation. L3: turn.failed data.failure. L4: ES384 session proofs bound to tagged P384 keys. L5: compatible endpoint chat/responses selections, brokered when hosted.",
+      "summary": "Studio calls /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers; all levels accept session cancellation. L3: turn.failed data.failure. L4: ES384 session proofs bound to tagged P384 keys. L5: compatible endpoint chat/responses selections, brokered when hosted. L6: signed knowledge review with a confined Chief tool catalog.",
       "provider": "agent",
-      "serves": {"min": 4, "max": 5},
+      "serves": {"min": 4, "max": 6},
       "consumers": {
         "studio": {"speaks": 4}
       }
@@ -164,9 +164,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio native ops & model auth. L30: ES384 proofs; L31: team.pickup; L32: web.search/fetch; L33: endpointCapable transport; L34: web.search.report; L35: projects.search/read & optional projectId on research.list/team.delegate; L36: optional triggers on team.knowledge.used.",
+      "summary": "Studio native ops & model auth. L30: ES384 proofs; L31: team.pickup; L32: web.search/fetch; L33: endpointCapable transport; L34: web.search.report; L35: projects.search/read & optional projectId on research.list/team.delegate; L36: optional triggers on team.knowledge.used. L37: isolated Chief knowledge review read, publish and undo.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 36},
+      "serves": {"min": 30, "max": 37},
       "consumers": {
         "agent": {"speaks": 35}
       }

@@ -120,7 +120,8 @@ pub(super) async fn publish_contention(
     Ok(None)
 }
 
-pub(crate) async fn run(state: AppState, live_pool: sqlx::PgPool) {
+/// Run the project knowledge schedule on Studio’s background pool.
+pub async fn run(state: AppState, live_pool: sqlx::PgPool) {
     let interval = sample_interval();
     let mut warmed = HashSet::new();
     let mut last_logged: Option<DecisionKey> = None;

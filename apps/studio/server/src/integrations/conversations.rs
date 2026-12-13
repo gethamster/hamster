@@ -333,6 +333,8 @@ pub(crate) fn dream_run(isolated: bool, operation: Option<&str>) -> Option<&'sta
         Some("memory")
     } else if operation.starts_with(crate::vocabulary::dreaming::RUN_PREFIX) {
         Some("vocabulary")
+    } else if operation.starts_with(crate::knowledge_files::maintenance::RUN_PREFIX) {
+        Some("knowledge")
     } else if operation.starts_with(crate::signal_discovery::CONVERSATION_PREFIX) {
         Some("signals")
     } else {
@@ -883,7 +885,7 @@ async fn send_scoped(
         MessageOrigin::Team => "external_agent",
     };
     let conversation = authorized(state, actor, id, "comment").await?;
-    if conversation.dream_run == Some("signals") && source_kind != "system" {
+    if matches!(conversation.dream_run, Some("signals" | "knowledge")) && source_kind != "system" {
         return Err(AppError::Forbidden);
     }
     // A follow-up carries the conversation on: its ended questions leave the person's list.
@@ -2090,6 +2092,8 @@ mod dream_run_tests {
             dream_run(true, Some("signals-discovery:r")),
             Some("signals")
         );
+        assert_eq!(dream_run(true, Some("knowledge-dream:r")), Some("knowledge"));
+        assert_eq!(dream_run(false, Some("knowledge-dream:r")), None);
         assert_eq!(dream_run(false, Some("signals-discovery:r")), None);
         assert_eq!(dream_run(false, Some("memory-dream:p:r")), None);
         assert_eq!(dream_run(true, Some("wl-chat")), None);
