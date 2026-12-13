@@ -80,7 +80,7 @@
       "provider": "agent",
       "serves": {"min": 4, "max": 6},
       "consumers": {
-        "studio": {"speaks": 4}
+        "studio": {"speaks": 6}
       }
     },
     "model-broker-api": {

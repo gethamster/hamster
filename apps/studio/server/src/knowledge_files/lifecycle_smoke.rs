@@ -650,6 +650,7 @@ async fn review_fixture(
     let read = maintenance::execute(state, &context, "knowledge.dream_read", json!({})).await?;
     let docs = read["documents"].as_array().unwrap();
     if trigger == "manual" {
+        assert_eq!(read["priorityPairs"], json!([]), "An undo remains settled");
         let prior:Uuid = sqlx::query_scalar(
             "SELECT id FROM knowledge_maintenance_reviews WHERE project_id=$1 AND result_revision IS NOT NULL"
         ).bind(project).fetch_one(&state.pool).await?;
@@ -668,6 +669,32 @@ async fn review_fixture(
     if trigger == "scheduled" && docs.iter().any(|d| d["id"] == json!(Uuid::from_u128(21))) {
         let a = Uuid::from_u128(21);
         let b = Uuid::from_u128(22);
+        assert_eq!(read["priorityPairs"], json!([]));
+        assert!(read.to_string().len() < 64 * 1024);
+        assert_eq!(read["nextBatchOffset"], 1);
+        // Neither skipping a page nor submitting early may settle the pair.
+        assert!(
+            maintenance::execute(state, &context, "knowledge.dream_read", json!({"offset":2}))
+                .await
+                .is_err()
+        );
+        assert!(
+            maintenance::execute(
+                state,
+                &context,
+                "knowledge.dream_publish",
+                json!({"changes":[]})
+            )
+            .await
+            .is_err()
+        );
+        let last =
+            maintenance::execute(state, &context, "knowledge.dream_read", json!({"offset":1}))
+                .await?;
+        assert_eq!(last["priorityPairs"], json!([[a, b]]));
+        assert!(last.to_string().len() < 64 * 1024);
+        assert_eq!(last["documents"][0]["id"], json!(b));
+        assert!(last.get("nextBatchOffset").is_none());
         assert!(!docs.iter().any(|d| d["id"] == json!(Uuid::from_u128(23))));
         changes.push(json!({"action":"consolidate","document":a,"evidence":b,"reason":"Both lessons cover bucket versioning."}));
     }
@@ -704,7 +731,7 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
         "Lesson",
         "Quokka storage versioning",
         "  applies_to: [bucket]\n",
-        "Enable versioning on the repaired bucket.",
+        &"Enable versioning on the repaired bucket.\n".repeat(800),
     );
     let docs = [a, b, hidden]
         .into_iter()
@@ -765,6 +792,12 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
     let fingerprint = maintenance::fingerprint(&prior_graph.nodes[&a], &prior_graph.nodes[&b]);
     sqlx::query("INSERT INTO knowledge_maintenance_reviews(id,project_id,survivor,other_id,fingerprint,reviewed_revision,reason,model_used) VALUES($1,$2,$3,$4,$5,$6,'The accepted evidence did not establish a complete passage replacement.',true)")
         .bind(Uuid::new_v4()).bind(w.project).bind(a).bind(b).bind(fingerprint).bind(base).execute(&w.state.pool).await?;
+    // Even with the normal sweep past both documents, the missed pair comes first.
+    sqlx::query("UPDATE knowledge_maintenance_projects SET cursor_id=$2 WHERE project_id=$1")
+        .bind(w.project)
+        .bind(hidden)
+        .execute(&w.state.pool)
+        .await?;
     let (x, y) = tokio::join!(
         maintenance::run_due(&w.state, None, review_fixture),
         maintenance::run_due(&w.state, None, review_fixture)
@@ -779,6 +812,9 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
             maintenance::TickOutcome::Ran { .. }
         )
     ));
+    let repaired = w.head().await?;
+    let current_graph = graph::cached_graph(w.project, repaired, w.storage.identity())
+        .expect("publication warms the new index before the first reader arrives");
     let old = w.agent(&w.a, "knowledge.get", json!({"id":b})).await?;
     assert_eq!(old["document"]["standing"], "historical", "{old}");
     assert_eq!(old["document"]["successor"]["id"], json!(a));
@@ -818,9 +854,6 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
     assert_eq!(metrics["compared"], 2, "{metrics}");
     assert_eq!(metrics["modelCalls"], 0);
     assert_eq!(metrics["repairs"][0]["id"], json!(review));
-    let repaired = w.head().await?;
-    let current_graph = graph::cached_graph(w.project, repaired, w.storage.identity())
-        .expect("maintenance prepares the committed revision in its own process");
     assert!(Arc::ptr_eq(
         &prior_graph.nodes[&hidden],
         &current_graph.nodes[&hidden]

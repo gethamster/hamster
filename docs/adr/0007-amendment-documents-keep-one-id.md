@@ -48,7 +48,17 @@ grant, audience and revision before applying the batch.
 Studio counts completed model steps from the conversation and records each change with
 its action, documents and before and after revisions. Older receipts without a published
 revision remain in history and no longer prevent Chief from reviewing the same pair.
-An undo still protects the restored pair from the same change.
+Chief retries missed passage comparisons before the ordinary sweep, without advancing its
+cursor. Only unchanged, still eligible pairs qualify. Those pairs counted toward earlier
+windows, so a recovery review can retry up to 32 pairs within a 180 KiB document budget
+(one oversized pair can run alone). The project limit still caps new comparisons and
+changes. Chief reads the shared documents in pages, then submits a batch. Only that
+submission records the rechecks. An undo still protects the restored pair from the same
+change.
+
+If a review fails, Studio saves and logs the cause. Once Chief submits with an answered
+model step, a failed summary leaves the review completed with a warning. The publishing
+process warms search after the commit.
 
 Serving processes check committed repair heads and warm one search index per pass when
 the database is free of contention. A reader that arrives earlier can reuse documents
