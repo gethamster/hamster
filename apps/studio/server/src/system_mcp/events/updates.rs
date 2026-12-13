@@ -257,13 +257,14 @@ async fn destinations(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppResult
         "SELECT s.grant_id,s.origin,s.url,s.last_delivery_at,s.last_delivery_error FROM mcp_event_subscriptions s \
          JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL \
-         AND c.client_id<>$4 AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now()) \
+         AND c.client_id NOT IN ($4,$5) AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now()) \
          ORDER BY s.last_delivery_at DESC NULLS LAST,s.created_at",
     )
     .bind(member)
     .bind(org)
     .bind(MESSAGE_UPDATED)
     .bind(crate::signal_discovery::HANDOFF_CLIENT)
+    .bind(crate::agent_access::WEB_CLIENT)
     .fetch_all(pool)
     .await?;
     Ok(rows

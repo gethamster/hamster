@@ -163,6 +163,7 @@ async fn authorize(state: &AppState, grant: &Grant, thread: Uuid, action: &str) 
 /// Re-reads the owner's tenant role: never call while this request holds an organization
 /// row; use `rechecked_thread_grant` there.
 pub(crate) async fn thread_grant(state: &AppState, grant: Uuid, thread: Uuid) -> AppResult<Grant> {
+    agent_access::renew_internal(&state.pool, &[grant], agent_access::WEB_CLIENT).await?;
     agent_access::active_grant(state, grant, thread_project(state, thread).await?).await
 }
 /// `thread_grant` for an owner whose role `recheck_member` re-read before the transaction:
@@ -217,10 +218,22 @@ async fn recheck_owner(state: &AppState, thread: Uuid) -> OwnerRecheck {
         .fetch_optional(&state.pool)
         .await;
     match grant {
-        Ok(Some(grant)) => OwnerRecheck {
-            grant: Some(grant),
-            rechecked: agent_access::recheck_member(state, grant).await,
-        },
+        Ok(Some(grant)) => {
+            let rechecked = match agent_access::renew_internal(
+                &state.pool,
+                &[grant],
+                agent_access::WEB_CLIENT,
+            )
+            .await
+            {
+                Ok(_) => agent_access::recheck_member(state, grant).await,
+                Err(error) => Err(error),
+            };
+            OwnerRecheck {
+                grant: Some(grant),
+                rechecked,
+            }
+        }
         Ok(None) => OwnerRecheck {
             grant: None,
             rechecked: Err(AppError::Forbidden),
@@ -2200,7 +2213,15 @@ pub(crate) async fn native(
     // a role sync takes (`completion::complete`).
     let owner = if operation == "team.complete" {
         Some(match binding.as_ref() {
-            Some(binding) => agent_access::recheck_member(state, binding.grant).await,
+            Some(binding) => {
+                agent_access::renew_internal(
+                    &state.pool,
+                    &[binding.grant],
+                    agent_access::WEB_CLIENT,
+                )
+                .await?;
+                agent_access::recheck_member(state, binding.grant).await
+            }
             None => Err(AppError::Forbidden),
         })
     } else {
@@ -3065,29 +3086,46 @@ async fn delegate_thread(
         None => true,
     };
     let requested_agent = coding_agent(args)?;
-    // The member's own live grant: the session's, or their single active grant in
-    // this project. Ambiguity is refused rather than choosing another authority.
+    // The member's own live grant: the session's external grant when present, or the
+    // Studio-held internal `"studio-web"` grant for browser/Web Chief delegation.
     let grant_id = match context.external_grant_id {
         Some(id) => id,
         None => {
             let project = context.project_id.ok_or(AppError::Forbidden)?;
-            // The incident hand-off's connection is Studio's, never a client to delegate under.
-            let grants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agent_connections WHERE actor_id=$1 AND org_id=$2 AND agent_connection_covers(id,$3) AND revoked_at IS NULL AND expires_at>now() AND client_id<>$4")
-                .bind(context.actor_id).bind(context.organization_id).bind(project).bind(crate::signal_discovery::HANDOFF_CLIENT).fetch_all(&state.pool).await?;
-            match grants.as_slice() {
-                [only] => *only,
-                [] => {
-                    return Err(AppError::Conflict(
-                        "Delegated threads run under your own agent connection; connect an agent to this project in Settings > Agents, then delegate again."
-                            .into(),
-                    ));
-                }
-                _ => {
-                    return Err(AppError::Conflict(
-                        "Select one connected client to delegate under; several grants are active."
-                            .into(),
-                    ));
-                }
+            let mut tx = state.pool.begin().await?;
+            let lock_key = format!("studio-web-grant:{}:{project}", context.actor_id);
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(&lock_key)
+                .execute(&mut *tx)
+                .await?;
+            let existing: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM agent_connections \
+                 WHERE actor_id = $1 AND org_id = $2 AND project_id = $3 \
+                   AND client_id = $4 AND revoked_at IS NULL AND token_hash IS NOT NULL \
+                 ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(context.actor_id)
+            .bind(context.organization_id)
+            .bind(project)
+            .bind(agent_access::WEB_CLIENT)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(id) = existing {
+                tx.commit().await?;
+                agent_access::renew_internal(&state.pool, &[id], agent_access::WEB_CLIENT).await?;
+                id
+            } else {
+                let id = agent_access::create_internal(
+                    state,
+                    context.actor_id,
+                    project,
+                    agent_access::WEB_CLIENT,
+                    agent_access::WEB_CLIENT_LABEL,
+                )
+                .await?
+                .id;
+                tx.commit().await?;
+                id
             }
         }
     };
@@ -4227,6 +4265,7 @@ async fn owner_can_run(
     grant: Uuid,
     thread: Uuid,
 ) -> AppResult<()> {
+    agent_access::renew_internal(&state.pool, &[grant], agent_access::WEB_CLIENT).await?;
     let refused = match owner_may_execute(state, owner, grant, thread).await {
         Ok(()) => return Ok(()),
         Err(error) => error,
