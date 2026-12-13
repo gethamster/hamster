@@ -17,6 +17,9 @@ const INVITATION_OTHER_ACCOUNT = 'This invitation is for another account. Sign i
 const SIGN_IN_EXPIRED = 'Your sign-in expired. Start sign-in again.';
 const PASSKEY_CANCELLED = 'Passkey sign-in cancelled or timed out. Try again, or use your password.';
 const SSO_ACCESS_DENIED_KEY = 'studio:sso-access-denied';
+const AUTO_SSO_ATTEMPTED_KEY = 'studio:auto-sso-attempted';
+const LAST_SIGN_IN_METHOD_KEY = 'studio:last-sign-in-method';
+type SignInMethod = 'sso' | 'passkey' | 'password';
 function readSsoAccessDenied(): boolean {
   try { return sessionStorage.getItem(SSO_ACCESS_DENIED_KEY) === '1'; } catch { return false; }
 }
@@ -25,6 +28,27 @@ function markSsoAccessDenied() {
 }
 function clearSsoAccessDenied() {
   try { sessionStorage.removeItem(SSO_ACCESS_DENIED_KEY); } catch {}
+}
+function readAutoSsoAttempted(): boolean {
+  try { return sessionStorage.getItem(AUTO_SSO_ATTEMPTED_KEY) === '1'; } catch { return false; }
+}
+function markAutoSsoAttempted() {
+  try { sessionStorage.setItem(AUTO_SSO_ATTEMPTED_KEY, '1'); } catch {}
+}
+function clearAutoSsoAttempted() {
+  try { sessionStorage.removeItem(AUTO_SSO_ATTEMPTED_KEY); } catch {}
+}
+function readLastSignInMethod(): SignInMethod | null {
+  try {
+    const value = localStorage.getItem(LAST_SIGN_IN_METHOD_KEY);
+    return value === 'sso' || value === 'passkey' || value === 'password' ? value : null;
+  } catch { return null; }
+}
+function saveLastSignInMethod(method: SignInMethod) {
+  try { localStorage.setItem(LAST_SIGN_IN_METHOD_KEY, method); } catch {}
+}
+function clearLastSignInMethod() {
+  try { localStorage.removeItem(LAST_SIGN_IN_METHOD_KEY); } catch {}
 }
 function providerFailureMessage(code: string): string {
   switch (code) {
@@ -44,7 +68,7 @@ function signInReturnPath(): string {
   if (next?.startsWith('/') && !next.startsWith('//') && !next.includes('\\')
     && !/^\/(?:%2f|%5c)/i.test(next) && !/[\u0000-\u001f\u007f-\u009f]/.test(next)
     && new URL(next, url.origin).origin === url.origin) return next;
-  for (const key of ['identityError', 'mfa', 'enroll']) url.searchParams.delete(key);
+  for (const key of ['identityError', 'mfa', 'enroll', 'sso']) url.searchParams.delete(key);
   const fragment = /(?:^#|&)(?:invite|reset|setup|join)=/.test(url.hash) ? '' : url.hash;
   return url.pathname + url.search + fragment;
 }
@@ -119,6 +143,17 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
 }) {
   const [config, setConfig] = useState<LoginConfig | null>(null);
   const [providerFailure, setProviderFailure] = useState(() => new URLSearchParams(window.location.search).get('identityError') || '');
+  const [wantAutoSso] = useState(() => new URLSearchParams(window.location.search).get('sso') === '1');
+  const [autoSsoAlreadyAttempted] = useState(() => readAutoSsoAttempted());
+  const [lastMethod] = useState<SignInMethod | null>(() => {
+    const hasIdentityError = Boolean(new URLSearchParams(window.location.search).get('identityError'));
+    const saved = readLastSignInMethod();
+    if (saved === 'sso' && (hasIdentityError || readSsoAccessDenied())) {
+      clearLastSignInMethod();
+      return null;
+    }
+    return saved;
+  });
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(() => providerFailureMessage(new URLSearchParams(window.location.search).get('identityError') || '')), [notice, setNotice] = useState('');
   const [passwordLoginFailed, setPasswordLoginFailed] = useState(false);
   const [loginName, setLoginName] = useState(''), [password, setPassword] = useState(''), [setupToken, setSetupToken] = useState(setupLink);
@@ -168,8 +203,9 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
     alive.current = true;
     if (!openLink() && setupToken) clearFragment();
     void reload();
-    // The provider failure is now held in state, so reloading the page does not show it again.
-    dropFromAddress('identityError');
+    if (!wantAutoSso) clearAutoSsoAttempted();
+    // The provider failure and auto-SSO handoff are now held in state, so reloading does not replay them.
+    dropFromAddress('identityError', 'sso');
     // A link pasted into this open tab changes only the fragment.
     const openPastedLink = () => { openLink(); };
     window.addEventListener('hashchange', openPastedLink);
@@ -198,7 +234,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
     setPasswordError('');
     setCodeError('');
 
-    dropFromAddress('mfa', 'enroll', 'identityError');
+    dropFromAddress('mfa', 'enroll', 'identityError', 'sso');
   }
   useEffect(() => {
     if (!flow) return;
@@ -249,6 +285,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
       return;
     }
     clearSsoAccessDenied();
+    clearAutoSsoAttempted();
     if (invitation || joinCode.current) markInviteAccepted(window.sessionStorage);
     setLink(noLink); restart(); forgetJoin();
     await onAuthenticated();
@@ -304,7 +341,10 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
         await finish(await send('/auth/signup', { email: loginName, password, setupToken: setupToken || undefined, loginToken: binding.loginToken }), binding);
       } else {
         try {
-          await finish(await send('/auth/password', { loginName, password, authRequest, returnPath: signInReturnPath(), loginToken: binding.loginToken }), binding);
+          const result = await send('/auth/password', { loginName, password, authRequest, returnPath: signInReturnPath(), loginToken: binding.loginToken });
+          saveLastSignInMethod('password');
+          clearAutoSsoAttempted();
+          await finish(result, binding);
         } catch (e) {
           if (alive.current && !bindingExpired(e) && !(e instanceof IdentityError && e.code === 'access_denied')) {
             setPasswordLoginFailed(true);
@@ -332,7 +372,10 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
   async function finishPasskey(attempt: Awaited<ReturnType<typeof requestPasskey>>, signal?: AbortSignal) {
     await freshBinding(attempt.binding.loginToken);
     signal?.throwIfAborted();
-    await finish(await send('/auth/passkeys/finish', { flowId: attempt.flowId, loginToken: attempt.binding.loginToken, credential: credentialJson(attempt.credential) }), attempt.binding);
+    const result = await send('/auth/passkeys/finish', { flowId: attempt.flowId, loginToken: attempt.binding.loginToken, credential: credentialJson(attempt.credential) });
+    saveLastSignInMethod('passkey');
+    clearAutoSsoAttempted();
+    await finish(result, attempt.binding);
   }
   async function passkey() {
     await act(async () => {
@@ -353,15 +396,22 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
   const passkeyEnabled = Boolean(config?.configured && config.methods?.passkey !== false);
   const accessDenied = providerFailure === 'accessDenied';
   const ssoOnly = Boolean(config?.configured && !passwordEnabled && !passkeyEnabled && config.providers.length === 1);
-  const onlyProvider = ssoOnly ? config!.providers[0] : undefined;
+  const onlyProvider = config?.configured && config.providers.length === 1 ? config.providers[0] : undefined;
   const hybridHosted = Boolean(normalLogin && config?.configured && config.identityMode === 'hosted' && config.providers.length > 0 && (passwordEnabled || passkeyEnabled));
   const showSignedOut = Boolean(signedOut && ssoOnly && onlyProvider && normalLogin && !joining && !invalidRecovery && !invalidJoin && !providerFailure && !error);
   const canAutoRedirect = Boolean(!loading && ssoOnly && onlyProvider && normalLogin && !joining && !invalidRecovery && !invalidJoin && !providerFailure && !error && !signedOut);
+  const canAutoSso = Boolean(
+    !loading && wantAutoSso && !autoSsoAlreadyAttempted
+    && onlyProvider && (hybridHosted || ssoOnly || config?.providers.length === 1)
+    && normalLogin && !joining && !invalidRecovery && !invalidJoin
+    && !providerFailure && !error && !readSsoAccessDenied() && !signedOut,
+  );
+  const autoRedirecting = canAutoRedirect || canAutoSso;
   const autoRedirected = useRef(false);
   useEffect(() => {
     if (ssoOnly && accessDenied) markSsoAccessDenied();
   }, [ssoOnly, accessDenied]);
-  const offerPasskey = Boolean(passkeyEnabled && !loading && normalLogin && !busy && !providerFailure);
+  const offerPasskey = Boolean(passkeyEnabled && !loading && normalLogin && !busy && !providerFailure && !autoRedirecting);
   useEffect(() => {
     if (!offerPasskey) return;
     const controller = new AbortController();
@@ -401,6 +451,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
   const hamster = normalLogin ? config?.providers.find(provider => provider.name === 'Hamster') : undefined;
   const continueWithProvider = (provider: { id: string; kind?: string }, useAnotherAccount = false) => {
     clearSsoAccessDenied();
+    saveLastSignInMethod('sso');
     if (provider.kind === 'federation') {
       if (joinCode.current) markInviteAccepted(window.sessionStorage);
       window.location.assign(`/auth/login?provider=${encodeURIComponent(provider.id)}&next=${encodeURIComponent(signInReturnPath())}`);
@@ -409,10 +460,22 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
     void act(async () => { const binding = await freshBinding(); await finish(await send(`/auth/providers/${encodeURIComponent(provider.id)}`, { loginToken: binding.loginToken, authRequest, returnPath: signInReturnPath(), ...(useAnotherAccount ? { useAnotherAccount: true } : {}) }), binding); });
   };
   useEffect(() => {
-    if (!canAutoRedirect || !onlyProvider || autoRedirected.current || operating.current) return;
+    if (!autoRedirecting || !onlyProvider || autoRedirected.current || operating.current) return;
     autoRedirected.current = true;
-    continueWithProvider(onlyProvider, config?.useAnotherAccount === true);
-  }, [canAutoRedirect, onlyProvider, config?.useAnotherAccount]);
+    if (canAutoSso) {
+      markAutoSsoAttempted();
+      continueWithProvider(onlyProvider, false);
+    } else {
+      continueWithProvider(onlyProvider, config?.useAnotherAccount === true);
+    }
+  }, [autoRedirecting, canAutoSso, onlyProvider, config?.useAnotherAccount]);
+  const effectiveLastMethod: SignInMethod | null = lastMethod === 'sso' && (providerFailure || readSsoAccessDenied()) ? null : lastMethod;
+  const canPromote = Boolean(normalLogin && !joining && !showSignedOut && !accessDenied && config?.configured);
+  const promoteSso = Boolean(canPromote && effectiveLastMethod === 'sso' && config!.providers.length > 0 && passwordEnabled);
+  const promotePasskey = Boolean(canPromote && effectiveLastMethod === 'passkey' && passkeyEnabled && passwordEnabled);
+  const workspaceOwnerDivider = Boolean(hybridHosted && config?.providers.length === 1 && hamster);
+  const providerDividerLabel = workspaceOwnerDivider ? 'Workspace owner?' : 'or';
+  const lastUsedBadge = <span className="ml-0.5 rounded-full bg-primary-foreground/15 px-2 py-0.5 text-xs font-medium text-primary-foreground">Last used</span>;
   const showForm = config?.configured && !accessDenied && !showSignedOut && (!normalLogin || passwordEnabled);
   const alternatives = normalLogin && config && !showSignedOut && (passkeyEnabled || config.providers.length > 0 || authority);
   const showHostedSsoHint = Boolean(passwordLoginFailed && error && hybridHosted && !accessDenied);
@@ -444,7 +507,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
           hint={codeError} hintError={!!codeError} />
         <Button type="submit" size="lg" className={submitButton} disabled={flow.enrollment && !flow.secret}>{busy ? 'Verifying…' : 'Verify'}</Button>
       </> : <>
-        {!recovery && <AuthField label="Email" type="email" name="email" inputMode="email" autoFocus={normalLogin} autoComplete={normalLogin ? 'username webauthn' : 'username'} autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required />}
+        {!recovery && <AuthField label="Email" type="email" name="email" inputMode="email" autoFocus={normalLogin && !promoteSso && !promotePasskey} autoComplete={normalLogin ? 'username webauthn' : 'username'} autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required />}
         {/* Keyed by screen so a password revealed on sign-in is masked again on sign-up. */}
         {screen !== 'recover' && <AuthField
           key={screen}
@@ -465,7 +528,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
           hintError={!!passwordError || policyFailed} />}
         {policyFailed && <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => void readPasswordPolicy()}>Try again</Button>}
         {screen === 'setup' && config.setupTokenRequired && <AuthField label="Setup code" type="password" name="setup-token" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required />}
-        <Button type="submit" size="lg" className={submitButton} disabled={newPassword && !passwordPolicy}>{busy ? 'Working…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
+        <Button type="submit" variant={normalLogin && (promoteSso || promotePasskey) ? 'outline' : 'default'} size="lg" className={submitButton} disabled={newPassword && !passwordPolicy}>{busy ? 'Working…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
       </>}
     </fieldset>
   </form> : null;
@@ -485,8 +548,8 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
         {showHostedSsoHint && (
           <span className="mt-1 block text-xs text-muted-foreground">
             {hamster
-              ? 'Have a Hamster platform account? Use Continue with Hamster below.'
-              : `Have a ${config!.providers[0].name} account? Use Continue with ${config!.providers[0].name} below.`}
+              ? `Have a Hamster platform account? Use Continue with Hamster ${promoteSso ? 'above' : 'below'}.`
+              : `Have a ${config!.providers[0].name} account? Use Continue with ${config!.providers[0].name} ${promoteSso ? 'above' : 'below'}.`}
           </span>
         )}
       </AuthMessage>}
@@ -502,7 +565,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
         <Button size="lg" autoFocus disabled={busy} onClick={() => { onClearSignedOut?.(); continueWithProvider(onlyProvider, false); }}>Sign in</Button>
         <Button variant="outline" size="lg" disabled={busy} onClick={() => { onClearSignedOut?.(); continueWithProvider(onlyProvider, true); }}>Switch account</Button>
       </div>}
-      {canAutoRedirect && busy && onlyProvider && <LoadingPulse label={`Redirecting to ${onlyProvider.name}…`} />}
+      {autoRedirecting && busy && onlyProvider && <LoadingPulse label={`Redirecting to ${onlyProvider.name}…`} />}
       {accessDenied && <div className="grid gap-3">
         {ssoOnly && onlyProvider ? (
           <Button size="lg" autoFocus disabled={busy} onClick={() => continueWithProvider(onlyProvider, true)}>Switch account</Button>
@@ -511,20 +574,52 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
           <Button variant="outline" size="lg" disabled={busy} onClick={() => changeScreen('login')}>Back to sign in</Button>
         </>}
       </div>}
-      {hybridHosted && !accessDenied ? <>
+      {!(autoRedirecting && busy) && (promoteSso ? <>
+        <div className="grid gap-3">
+          {config.providers.map((provider, index) => (
+            <Button key={`${provider.kind}:${provider.id}`} variant={index === 0 ? 'default' : 'outline'} size="lg" disabled={busy} onClick={() => continueWithProvider(provider, config.useAnotherAccount === true)}>
+              Continue with {provider.name}
+              {index === 0 && lastUsedBadge}
+            </Button>
+          ))}
+          {authority && <Button variant="outline" size="lg" disabled={busy} onClick={() => window.location.assign(`/auth/login?next=${encodeURIComponent(signInReturnPath())}`)}>Sign in with your authority</Button>}
+        </div>
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or sign in with email<Separator aria-hidden="true" /></div>
+        <div className="grid gap-3">
+          {signInForm}
+          {passkeyEnabled && <Button variant="outline" size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey</Button>}
+          {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
+        </div>
+      </> : promotePasskey ? <>
+        <div className="grid gap-3">
+          <Button variant="default" size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey{lastUsedBadge}</Button>
+          {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
+        </div>
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or sign in with password<Separator aria-hidden="true" /></div>
+        <div className="grid gap-3">
+          {signInForm}
+        </div>
+        {(config.providers.length > 0 || authority) && <>
+          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />{providerDividerLabel}<Separator aria-hidden="true" /></div>
+          <div className="grid gap-3">
+            {config.providers.map(provider => <Button key={`${provider.kind}:${provider.id}`} variant="outline" size="lg" disabled={busy} onClick={() => continueWithProvider(provider, config.useAnotherAccount === true)}>Continue with {provider.name}</Button>)}
+            {authority && <Button variant="outline" size="lg" disabled={busy} onClick={() => window.location.assign(`/auth/login?next=${encodeURIComponent(signInReturnPath())}`)}>Sign in with your authority</Button>}
+          </div>
+        </>}
+      </> : hybridHosted && !accessDenied ? <>
         <div className="grid gap-3">
           {signInForm}
           {passkeyEnabled && <Button variant={passwordEnabled ? 'outline' : 'default'} size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey</Button>}
           {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
         </div>
-        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or<Separator aria-hidden="true" /></div>
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />{providerDividerLabel}<Separator aria-hidden="true" /></div>
         <div className="grid gap-3">
           {config.providers.map(provider => <Button key={`${provider.kind}:${provider.id}`} variant="outline" size="lg" disabled={busy} onClick={() => continueWithProvider(provider, config.useAnotherAccount === true)}>Continue with {provider.name}</Button>)}
           {authority && <Button variant="outline" size="lg" disabled={busy} onClick={() => window.location.assign(`/auth/login?next=${encodeURIComponent(signInReturnPath())}`)}>Sign in with your authority</Button>}
         </div>
       </> : <>
         {signInForm}
-        {alternatives && !accessDenied && !(canAutoRedirect && busy) && <>
+        {alternatives && !accessDenied && <>
           {showForm && <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or<Separator aria-hidden="true" /></div>}
           <div className="grid gap-3">
             {passkeyEnabled && <Button variant={passwordEnabled ? 'outline' : 'default'} size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey</Button>}
@@ -533,7 +628,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
             {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
           </div>
         </>}
-      </>}
+      </>)}
       {config.configured && normalLogin && !accessDenied && !joining && (config.setupAvailable || config.signupAvailable) && <p className="text-center text-sm text-muted-foreground">Don’t have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('setup')}>Create an account</Button></p>}
       {screen === 'setup' && !flow && !recovery && <p className="text-center text-sm text-muted-foreground">Already have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('login')}>Sign in</Button></p>}
       {backToSignIn && <Button variant="ghost" size="sm" className="justify-self-center" disabled={busy}
