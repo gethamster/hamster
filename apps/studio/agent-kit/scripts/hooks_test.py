@@ -1578,6 +1578,7 @@ class KitTest(Base):
             env={**os.environ, "HOME": str(self.home)})
         self.assertEqual(done.returncode, 0, done.stderr)
         self.kit_command(kit_dir, "signed-in", "--client", "capy", "--url", burn)
+        self.assertTrue(git_credential.configured("https://theburn.tryhamster.dev"))
         self.assertEqual(hooks.load_instances(self.home)[burn]["clients"], ["capy"])
         self.assertEqual(
             hooks.find_instance("capy", self.repo, self.home, burn), ("hamster-theburn", burn))
@@ -1611,7 +1612,7 @@ class KitTest(Base):
         self.assertEqual(bad["reason"], "bad_url", bad)
         first = self.kit_command(kit_dir, "install", "--client", "capy", "--url", burn + "/")
         self.assertEqual(first["instance"], burn)
-        self.assertEqual(first["git"]["gitAddress"], "https://theburn.tryhamster.dev/git")
+        self.assertIsNone(first["git"])
         self.assertEqual(list(hooks.load_instances(self.home)), [burn])
         # One known instance: an update without --url keeps it.
         again = self.kit_command(kit_dir, "install", "--client", "codex", "--url", "")
@@ -1646,6 +1647,7 @@ class KitTest(Base):
         config = json.loads((self.home / ".codex" / "hooks.json").read_text())
         self.assertEqual(len(config["hooks"]["SessionStart"]), 2)
         self.assertEqual(len(config["hooks"]["Stop"]), 1)
+        hooks.main(["repos", "--url", URL], io.StringIO(json.dumps(SOURCE)), self.home, NOW)
         report = self.kit_command(kit_dir, "doctor", "--client", "codex")
         self.assertTrue(report["ok"], report)
         self.assertEqual(report["client_setup"], {"skill": True, "hooks": 4})
@@ -1712,13 +1714,38 @@ class KitTest(Base):
         self.assertTrue(report["client_setup"]["skill"], report)
         self.assertEqual(report["client_setup"]["hooks"], 5, report)
 
+    def test_github_clone_needs_no_instance_helper_even_when_creation_is_available(self):
+        _, kit_dir = self.build()
+        origin = URL.removesuffix("/mcp")
+        source = {"provider": "github", "ourGitCreationAvailable": True, "repositories": [
+            {"provider": "github", "fullName": "acme/app",
+             "cloneUrl": "https://github.com/acme/app.git"}]}
+        self.kit_command(kit_dir, "install", "--client", "capy")
+        self.assertEqual(git_credential.configured(origin), [])
+        # An earlier kit always installed this pair. Keep the person's other settings.
+        current = hooks.kit_home(self.home) / "current"
+        git_credential.configure(origin, current / "scripts" / "hooks.py")
+        key = f"credential.{origin}/git.username"
+        sh(self.repo, "git", "config", "--global", key, "mine")
+        hooks.main(["repos", "--client", "capy", "--url", URL],
+                   io.StringIO(json.dumps(source)), self.home, NOW)
+        self.assertEqual(git_credential.configured(origin), [])
+        self.assertEqual(git_credential._git_config("--get", key).stdout.strip(), "mine")
+        sh(self.repo, "git", "config", "--global", f"credential.{origin}/git.helper", "mine")
+        self.kit_command(kit_dir, "install", "--client", "capy")
+        report = self.kit_command(kit_dir, "doctor", "--client", "capy")
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["git"], [])
+        self.kit_command(kit_dir, "uninstall", "--client", "capy")
+        self.assertEqual(git_credential.configured(origin), ["mine"])
+
     def test_capy_install_update_doctor_and_uninstall(self):
         version, kit_dir = self.build()
         plugin = self.home / ".capy" / "plugins" / "hamster-oss"
         installed = self.kit_command(kit_dir, "install", "--client", "capy")
         self.assertEqual(installed["client"], "capy")
         self.assertEqual(installed["version"], version)
-        self.assertTrue(installed["git"]["ok"], installed)
+        self.assertIsNone(installed["git"])
         self.assertEqual(installed["plugin"], str(plugin))
         self.assertTrue((plugin / "plugin.json").is_file())
         self.assertFalse((plugin / "mcp.json").exists())
@@ -1753,7 +1780,7 @@ class KitTest(Base):
             report["client_setup"],
             {"plugin": True, "skill": True, "hooks": True},
         )
-        self.assertTrue(all(g["helper"] for g in report["git"]), report)
+        self.assertEqual(report["git"], [])
 
         removed = self.kit_command(kit_dir, "uninstall", "--client", "capy")
         self.assertTrue(removed["uninstalled"], removed)
@@ -2053,7 +2080,7 @@ class GitCredentialTest(Base):
     def doctor(self, ls_remote=None):
         url = f"{self.origin}/mcp"
         hooks._write_json(hooks.instances_path(self.home), {url: {"repositories": [
-            {"fullName": "a/b", "cloneUrl": f"{self.origin}/git/a/b.git"}]}})
+            {"fullName": "a/b", "provider": "our_git", "cloneUrl": f"{self.origin}/git/a/b.git"}]}})
         listed = ls_remote or (lambda clone_url: {"ok": True, "detail": ""})
         return kit_module().git_check(self.origin, self.home, ls_remote=listed)
 

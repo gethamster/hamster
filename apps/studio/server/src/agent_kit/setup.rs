@@ -353,7 +353,10 @@ pub fn result(kit: &Kit, inputs: &Inputs<'_>) -> Value {
         .collect();
     rows.push(match (our_git.first(), chat) {
         (_, Some(_)) => row("git", State::Skip, "A chat client does not clone.", ""),
-        (None, _) => row("git", State::Skip, "No project repository is in Our Git, so no Git sign-in is needed.", ""),
+        (None, _) if repositories.is_some_and(|list| list.iter().any(|r| r["provider"] == "github")) => {
+            row("git", State::Skip, "Use your existing GitHub credentials.", "")
+        }
+        (None, _) => row("git", State::Skip, "No repository needs a separate Git sign-in.", ""),
         (Some(clone), None) => row(
             "git",
             State::Unknown,
@@ -482,6 +485,27 @@ mod tests {
             ends_soon: false,
             repositories: Some(repos()),
         }
+    }
+
+    #[test]
+    fn github_clone_does_not_need_instance_git_approval() {
+        let kit = kit();
+        let remote = "https://github.com/acme/app.git";
+        let mut github = inputs("capy", Some(&kit.version), &[remote]);
+        github.repositories = Some(vec![json!({
+            "fullName": "acme/app", "provider": "github", "cloneUrl": remote,
+        })]);
+        let out = result(&kit, &github);
+        assert_eq!(out["checkout"]["hooks"], "active");
+        assert_eq!(out["steps"][6]["state"], "skip");
+        assert!(
+            out["steps"][6]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("GitHub")
+        );
+        assert!(!out.to_string().contains("Our Git"));
+        assert!(!out.to_string().contains("ls-remote"));
     }
 
     #[test]

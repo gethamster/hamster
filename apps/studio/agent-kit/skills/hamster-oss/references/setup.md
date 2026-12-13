@@ -72,8 +72,13 @@ installed for each client and, in plain words, whether the hooks are active in t
 checkout and which clone would switch them on. The instance's `read setup` checks every
 piece of the connect in one call and names the one next action.
 
-The kit also signs Git in for the instance's Our Git: its install points Git's credential
-helper at the kit for the instance's Git address only (`credential.<origin>/git.helper`).
+Save the full `read source` response with `hooks.py repos`. Use each repository's
+`provider`. GitHub repositories use the developer's GitHub credentials. For GitHub,
+skip Git approval and describe only GitHub when reporting the source. Every host
+provides a `cloneUrl`.
+
+Only a saved repository with `provider: our_git` enables the kit's credential
+helper for the instance's Git address (`credential.<origin>/git.helper`).
 The first fetch, clone or push to that address opens the browser once: the developer
 approves Git access on the instance's consent page. On a machine with no browser (an SSH session, a container, Linux
 with no display) Git prints a short code and the instance's device address instead: the

@@ -185,11 +185,10 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         );
         assert!(install.contains(&kit.bundle_url()), "{install}");
         assert!(install.contains("https://acme.tryhamster.dev/mcp"));
-        // The install points Git at the kit's helper for the instance's Git address only.
-        assert!(
-            install.contains("a Git sign-in helper scoped only to https://acme.tryhamster.dev/git (GitHub and other Git remotes are untouched)"),
-            "{install}"
-        );
+        assert!(!install.contains("https://acme.tryhamster.dev/git"));
+        assert!(!one.to_string().contains("Our Git"));
+        assert!(install.contains("Only for provider our_git"));
+        assert!(install.contains("existing GitHub credentials"));
         assert!(!install.contains("global Git settings"), "{install}");
         // Only a first install the person did not ask for is confirmed; an update is not.
         let update = one["steps"]["update"].to_string();

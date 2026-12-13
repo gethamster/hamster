@@ -138,7 +138,7 @@ pub const LAYERS: [Layer; 7] = [
         id: "kit",
         name: "Agent kit on this machine",
         required: false,
-        without: "No skill, session hooks or Git helper on this machine; the tools still work.",
+        without: "The tools still work without the skill and session hooks.",
     },
     Layer {
         id: "skill",
@@ -162,7 +162,7 @@ pub const LAYERS: [Layer; 7] = [
         id: "git",
         name: "Git sign-in helper",
         required: false,
-        without: "Needed only when the project keeps code in Our Git: clone and push to it fail. GitHub and other remotes are unaffected.",
+        without: "GitHub uses your existing GitHub credentials. Only repositories hosted by this instance need this helper.",
     },
 ];
 
@@ -228,7 +228,6 @@ impl<'a> GuideFor<'a> {
 
 struct Ctx<'a> {
     mcp_url: &'a str,
-    origin: &'a str,
     server: String,
     folder: String,
     kit: &'a AgentKitGuide<'a>,
@@ -328,7 +327,7 @@ fn coding_part(ctx: &Ctx<'_>, clients: &[&str]) -> String {
          {fetch_cmd}\n\
          ```\n\
          3. **Add the MCP server and install the kit** with your client's commands below. When a server for `{mcp_url}` is already set up under any name, skip adding it and keep it as it is. The install prints JSON: when a step in it failed, tell the person what failed and the one thing they can do, then stop. Its `here` line says in plain words whether the hooks are active in this checkout, and which clone switches them on when they are dormant.\n\
-         4. **Report and restart once.** Tell the person in plain words what was set up: the `{server}` MCP server, the Hamster OSS agent kit `{version}` with its plugin or skill and session hooks, and a Git sign-in helper scoped only to `{origin}/git` (GitHub and other Git remotes are untouched). Then give the restart step for their client below, and tell them to ask the new session to finish setting up Hamster. Do not ask for any other restart.\n\
+         4. **Report and restart once.** Tell the person in plain words what was set up: the `{server}` MCP server, the Hamster OSS agent kit `{version}` with its plugin or skill and session hooks. Leave Git setup until the project repositories are known. Then give the restart step for their client below, and tell them to ask the new session to finish setting up Hamster. Do not ask for any other restart.\n\
          \n",
         labels = labels.join(", "),
         sha256 = ctx.kit.sha256,
@@ -336,7 +335,6 @@ fn coding_part(ctx: &Ctx<'_>, clients: &[&str]) -> String {
         mcp_url = ctx.mcp_url,
         server = ctx.server,
         version = ctx.kit.version,
-        origin = ctx.origin,
     );
     for c in clients {
         out.push_str(&client_section(ctx, c));
@@ -365,7 +363,7 @@ fn next_session(ctx: &Ctx<'_>) -> String {
     format!(
         "## Next session (Session 2)\n\
          \n\
-         In the new session, call `read /` on `{server}`, then `read setup` to check every piece in one call: it lists each one as pass or fail with the one next action. When kit `{version}` is already installed from step 3, finish only the signed-in steps: save the project's repository list, record the sign-in, approve Our Git access when a repository uses it, and offer updates. Do not reinstall the kit or ask for another restart.\n",
+         In the new session, call `read /` on `{server}`, then `read setup` to check every piece in one call: it lists each one as pass or fail with the one next action. When kit `{version}` is already installed from step 3, finish only the signed-in steps: follow the repository steps in `read agent-kit?client=<client>` and record the sign-in. Use each repository's provider from `read source`. GitHub uses the person's existing GitHub credentials. Offer updates. Do not reinstall the kit or ask for another restart.\n",
         server = ctx.server,
         version = ctx.kit.version,
     )
@@ -388,7 +386,6 @@ pub fn connect_guide_markdown(
     let origin = mcp_url.strip_suffix("/mcp").unwrap_or(mcp_url);
     let ctx = Ctx {
         mcp_url,
-        origin,
         server: server_name(&instance_name(mcp_url)),
         folder: format!("~/.hamster-oss/agent-kit/{}", kit.version),
         kit,
@@ -495,10 +492,9 @@ mod tests {
         assert!(md.contains(kit.bundle_url), "{md}");
         assert!(md.contains(kit.sha256), "{md}");
         assert!(md.contains("'User-Agent':'hamster-oss-agent-kit'"), "{md}");
-        assert!(
-            md.contains("a Git sign-in helper scoped only to `https://acme.tryhamster.dev/git` (GitHub and other Git remotes are untouched)"),
-            "{md}"
-        );
+        assert!(!md.contains("https://acme.tryhamster.dev/git"), "{md}");
+        assert!(!md.contains("Our Git"), "{md}");
+        assert!(md.contains("existing GitHub credentials"), "{md}");
         // The person pasted the connect prompt: the guide never asks for permission again.
         assert!(md.contains("so do not ask for permission"), "{md}");
         assert!(
