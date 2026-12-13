@@ -188,11 +188,21 @@ try {
   assert.equal(await alertWith('Fixture webhook remove failure').count(), 0, 'A failed remove toasts and leaves no inline alert.');
   await webhook.getByRole('button', { name: 'Close', exact: true }).click();
 
-  // The incident hand-off's connection is Studio-held, so the Agents list does not show it.
-  list = { status: 200, body: { ...listed, connections: [{ ...connection, id: 'agent-handoff', clientId: 'incident-handoff', label: 'Incident hand-off' }] } };
+  // Studio-held connections (incident hand-off, Studio Web) are not shown in the Agents list.
+  list = {
+    status: 200,
+    body: {
+      ...listed,
+      connections: [
+        { ...connection, id: 'agent-handoff', clientId: 'incident-handoff', label: 'Incident hand-off' },
+        { ...connection, id: 'agent-web', clientId: 'studio-web', label: 'Studio Web' },
+      ],
+    },
+  };
   await poll();
   await agents.getByText('No agents connected', { exact: true }).waitFor();
   assert.equal(await agents.getByText('Incident hand-off', { exact: true }).count(), 0, 'The hand-off connection is not listed.');
+  assert.equal(await agents.getByText('Studio Web', { exact: true }).count(), 0, 'The Studio Web connection is not listed.');
   list = { status: 200, body: { ...listed, connections: [{ ...connection, status: 'expired' }] } };
   await poll();
   await row.waitFor();
