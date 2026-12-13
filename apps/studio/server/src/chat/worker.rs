@@ -3489,12 +3489,13 @@ impl Ask {
     ) -> AppResult<()> {
         if self.set(state, from, "posting").await? {
             // A post the provider refused leaves the ask as it was, to post at the next check.
+            let text = crate::system_mcp::links::linkify_settings(text, state.config.origin());
             let mut thread = self.thread.clone();
             let posted = post_ask(
                 install,
                 &self.conversation,
                 &thread,
-                text,
+                &text,
                 images,
                 action,
                 project_cue,
@@ -3534,7 +3535,7 @@ impl Ask {
                                 install,
                                 &self.conversation,
                                 &thread,
-                                text,
+                                &text,
                                 images,
                                 action,
                                 project_cue,
@@ -3587,10 +3588,11 @@ impl Ask {
 /// Keep a long answer useful in Slack, with the full, access-checked conversation one click away.
 fn bounded_answer(text: &str, origin: &str, invocation: Uuid) -> String {
     const PREVIEW_MAX: usize = 6_000;
-    if adam_channel_slack::limits::js_length(text) <= PREVIEW_MAX {
-        return text.to_owned();
+    let text = crate::system_mcp::links::linkify_settings(text, origin);
+    if adam_channel_slack::limits::js_length(&text) <= PREVIEW_MAX {
+        return text;
     }
-    let preview = super::slack::markdown::truncate_markdown_utf16(text, PREVIEW_MAX);
+    let preview = super::slack::markdown::truncate_markdown_utf16(&text, PREVIEW_MAX);
     format!(
         "{preview}\n\n[Read the full answer in Hamster]({}/#system&conversation={invocation})",
         origin.trim_end_matches('/')
@@ -6175,6 +6177,31 @@ pub(in crate::chat) mod tests {
         );
         assert!(preview.ends_with('…'));
         assert!(adam_channel_slack::limits::js_length(preview) <= 6_000);
+    }
+
+    #[test]
+    fn chief_slack_reply_linkifies_bare_settings_paths_in_blocks_and_mrkdwn() {
+        let origin = "https://foundry.tryhamster.dev";
+        let raw = "In Settings → Instance Inference → Models a local endpoint is configured.";
+        let bounded = super::bounded_answer(raw, origin, Uuid::nil());
+        assert_eq!(
+            bounded,
+            "In [Settings → Instance Inference → Models](https://foundry.tryhamster.dev/#settings/instance-inference?tab=models) a local endpoint is configured."
+        );
+
+        // Block Kit markdown block carries the real clickable markdown hyperlink.
+        let blocks = super::super::slack::ask_reply_blocks(&bounded, &[], None, Some("System"))
+            .expect("markdown block with project cue");
+        assert_eq!(blocks[0]["type"], "markdown");
+        assert_eq!(blocks[0]["text"], bounded);
+
+        // Slack mrkdwn fallback converts it into a real Slack `<url|label>` link.
+        let fallback = super::ask_reply_fallback(&bounded, None, None);
+        let mrkdwn = super::super::slack::markdown::gfm_to_slack_mrkdwn(&fallback);
+        assert_eq!(
+            mrkdwn,
+            "In <https://foundry.tryhamster.dev/#settings/instance-inference?tab=models|Settings → Instance Inference → Models> a local endpoint is configured."
+        );
     }
 
     /// A Slack 429 on a preview, a details panel or a live refresh queues the same work again no

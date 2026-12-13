@@ -828,7 +828,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
                 </>
               : <>
                   <ChatTimestamp at={message.at} previousAt={index?messages[index-1].at??null:undefined}/>
-                  <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{chiefMedia(mediaAnchors.get(message.id))}{threadReferences(threadAnchors.get(message.id))}{placedCard("reply",message.id)}</>:message.text}</MessageBubble>
+                  <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} linkifySettings content={message.text}/>{chiefMedia(mediaAnchors.get(message.id))}{threadReferences(threadAnchors.get(message.id))}{placedCard("reply",message.id)}</>:message.text}</MessageBubble>
                   {threadReferences(orphanThreadAnchors.get(message.id))}
                   {chiefMedia(orphanMediaAnchors.get(message.id))}
                   {placedCard("after",message.id)}

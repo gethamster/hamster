@@ -1,0 +1,27 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { transformWithOxc } from "vite";
+
+async function loadSettingsRoute() {
+  const sourceUrl = new URL("./settings-route.ts", import.meta.url);
+  const source = readFileSync(sourceUrl, "utf8");
+  const { code } = await transformWithOxc(source, "settings-route.ts", { lang: "ts" });
+  const navUrl = new URL("./navigation.mjs", import.meta.url).href;
+  const rewritten = code.replace(/"\.\/navigation\.mjs"/g, JSON.stringify(navUrl));
+  return import(`data:text/javascript;base64,${Buffer.from(rewritten).toString("base64")}`);
+}
+
+test("settingsTabFromHash parses ?tab=models and ?tab=connections from Settings hashes", async () => {
+  const { settingsPageFromHash, settingsTabFromHash } = await loadSettingsRoute();
+
+  assert.equal(settingsPageFromHash("#settings/instance-inference?tab=models"), "instance-inference");
+  assert.equal(settingsTabFromHash("#settings/instance-inference?tab=models"), "models");
+  assert.equal(settingsTabFromHash("#settings/personal-inference?tab=connections"), "connections");
+  assert.equal(settingsTabFromHash("#settings/personal-inference?foo=1&tab=models"), "models");
+
+  assert.equal(settingsTabFromHash("#settings/instance-inference"), null);
+  assert.equal(settingsTabFromHash("#settings/instance-inference?tab=other"), null);
+  assert.equal(settingsTabFromHash("#thread=123?tab=models"), null);
+  assert.equal(settingsTabFromHash(""), null);
+});

@@ -177,7 +177,7 @@ function ConversationTranscript({ id }: { id: string }) {
     <ol className="m-0 grid list-none gap-3 p-0 text-foreground" aria-label="Conversation with Chief">
       {shown.map(message => <li key={message.id} className="grid gap-0.5">
         <span className="block text-xs font-medium text-muted-foreground uppercase">{message.role === "assistant" ? "Chief" : message.author || "You"}</span>
-        <MarkdownView compact frontmatter={false} content={message.text} />
+        <MarkdownView compact frontmatter={false} linkifySettings={message.role === "assistant"} content={message.text} />
       </li>)}
     </ol>
   </div>;
