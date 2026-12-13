@@ -410,18 +410,20 @@ def uninstall(client, home, now, cwd=None, url=None):
     return {"client": client, "uninstalled": True, "git": git, **result}
 
 
-def _git_origins(home, url=None):
-    """Only the selected instance when doctor is scoped to one."""
+def _git_origins(home, url=None, *, builtin_only=True):
+    """Limit checks to Built-in Git unless cleaning up an older installation."""
     target = hooks.mcp_url(url) if url else None
     return sorted(origin for known, entry in hooks.load_instances(home).items()
-                  if (not target or known == target) and hooks.has_builtin_git(entry)
+                  if (not target or known == target)
+                  and (not builtin_only or hooks.has_builtin_git(entry))
                   and (origin := _origin(known)))
 
 
 def _git_uninstall(home):
     """The last client is gone: revoke and forget each Git token, and remove the helper."""
     out = []
-    for origin in _git_origins(home):
+    # Older kits installed the helper for every instance, even before the first sync.
+    for origin in _git_origins(home, builtin_only=False):
         logout = git_credential.logout(origin)
         script = hooks.kit_home(home) / "current" / "scripts" / "hooks.py"
         out.append({**logout, **git_credential.unconfigure(origin, script)})

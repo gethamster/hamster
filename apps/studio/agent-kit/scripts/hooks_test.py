@@ -1739,6 +1739,19 @@ class KitTest(Base):
         self.kit_command(kit_dir, "uninstall", "--client", "capy")
         self.assertEqual(git_credential.configured(origin), ["mine"])
 
+    def test_uninstall_clears_legacy_helper_before_github_sync(self):
+        _, kit_dir = self.build()
+        self.kit_command(kit_dir, "install", "--client", "capy")
+        origin = URL.removesuffix("/mcp")
+        script = hooks.kit_home(self.home) / "current" / "scripts" / "hooks.py"
+        git_credential.configure(origin, script)
+        # An older kit saved this list without syncing the helper to the provider.
+        hooks.save_repositories(URL, {"provider": "github", "repositories": [
+            {"fullName": "acme/app"}]}, self.home, NOW)
+        self.assertTrue(git_credential.configured(origin))
+        self.kit_command(kit_dir, "uninstall", "--client", "capy")
+        self.assertEqual(git_credential.configured(origin), [])
+
     def test_capy_install_update_doctor_and_uninstall(self):
         version, kit_dir = self.build()
         plugin = self.home / ".capy" / "plugins" / "hamster-oss"
