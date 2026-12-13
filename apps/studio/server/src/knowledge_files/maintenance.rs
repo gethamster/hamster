@@ -386,7 +386,8 @@ async fn has_pending_work(pool: &sqlx::PgPool) -> AppResult<bool> {
 }
 
 async fn fail_run(pool: &sqlx::PgPool, run_id: Uuid, reason: &str) {
-    let _ = sqlx::query(
+    tracing::warn!(%run_id, %reason, "Chief knowledge review failed");
+    if let Err(error) = sqlx::query(
         "UPDATE knowledge_maintenance_runs
          SET state = 'failed', finished_at = now(), error = $2
          WHERE id = $1 AND state IN ('queued', 'running')",
@@ -394,7 +395,10 @@ async fn fail_run(pool: &sqlx::PgPool, run_id: Uuid, reason: &str) {
     .bind(run_id)
     .bind(reason)
     .execute(pool)
-    .await;
+    .await
+    {
+        tracing::error!(%run_id, %error, "Could not record the failed knowledge review");
+    }
 }
 
 pub(super) async fn tick_with_contention(
