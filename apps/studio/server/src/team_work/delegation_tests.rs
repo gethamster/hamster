@@ -1476,3 +1476,374 @@ async fn workless(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(again["threadId"], json!(orphan), "{again}");
     Ok(())
 }
+
+#[test]
+fn requested_media_ids_validates_dedups_and_bounds() {
+    assert!(requested_media_ids(&json!({})).unwrap().is_empty());
+    assert!(
+        requested_media_ids(&json!({"mediaIds": null}))
+            .unwrap()
+            .is_empty()
+    );
+
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    assert_eq!(
+        requested_media_ids(&json!({"mediaIds": [a.to_string(), b.to_string(), a.to_string()]}))
+            .unwrap(),
+        vec![a, b]
+    );
+
+    assert!(matches!(
+        requested_media_ids(&json!({"mediaIds": "not-an-array"})),
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        requested_media_ids(&json!({"mediaIds": ["not-a-uuid"]})),
+        Err(AppError::Invalid(_))
+    ));
+    let nine: Vec<String> = (0..9).map(|_| Uuid::new_v4().to_string()).collect();
+    assert!(matches!(
+        requested_media_ids(&json!({"mediaIds": nine})),
+        Err(AppError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; run alone"]
+async fn postgres_delegate_hands_off_chief_prototypes_same_record_cross_project_and_rejects_invalid()
+-> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("delegate_media_handoff", move |pool| {
+        Box::pin(prototype_handoff(pool, url))
+    })
+    .await
+}
+
+async fn prototype_handoff(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    identity.enable_management();
+    let state = state(
+        &pool,
+        url,
+        crate::authz::Authorization::new(pool.clone()).await?,
+    );
+    let owner = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Prototype Owner')")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+    tx.commit().await?;
+
+    let project_a = Uuid::new_v4();
+    let project_b = Uuid::new_v4();
+    for (pid, name, slug) in [
+        (project_a, "Project A", "project-a"),
+        (project_b, "Project B", "project-b"),
+    ] {
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+            .bind(pid)
+            .bind(org)
+            .bind(name)
+            .bind(slug)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(pid)
+            .bind(org)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        let source = Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state,public_config) VALUES($1,'proto-handoff','our-git','token',$2,'organization',$3,'Our Git',$2,'default','active','{\"remote\":\"http://127.0.0.1:1/fixture.git\"}')")
+            .bind(source)
+            .bind(format!("source-{slug}"))
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,$3,'main',true)")
+            .bind(source)
+            .bind(pid)
+            .bind(format!("fixture/{slug}"))
+            .execute(&pool)
+            .await?;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let broker = format!("http://{}", listener.local_addr()?);
+    let app = axum::Router::new().route("/sessions/decision", axum::routing::post(|| async {
+        axum::Json(json!({"answers":{"source":{"noul":1.0},"complete":{"noul":1.0},"r0":{"noul":1.0}}}))
+    }));
+    let decision_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    // SAFETY: ignored database tests run one per process.
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "proto-handoff");
+        std::env::set_var("STUDIO_VERTEX_BROKER_URL", &broker);
+        std::env::set_var("STUDIO_VERTEX_BROKER_AUTHORITY", "isolated-proto-handoff");
+        std::env::set_var(
+            "STUDIO_ORGANIZATION_EXECUTION_JSON",
+            json!({org.to_string():{"tenantId":"proto-handoff","projectId":"chief","runtimeUrl":"http://127.0.0.1:1/","applicationId":"system-agent","revision":"proto-handoff"}}).to_string(),
+        );
+    }
+
+    let chief_a = member(&state, owner, org, project_a).await?;
+    let chief_b = member(&state, owner, org, project_b).await?;
+
+    const PROTO_HTML: &str = "<!doctype html><html><head><title>Pricing</title></head><body><h1>Approved Pricing Prototype</h1><p>Interactive calculator</p></body></html>";
+    // Valid 1x1 red PNG
+    const POSTER_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    // 1. Same-project delivery handoff (startDelivery: true) with poster.
+    let inv1 = invocation(&state, &chief_a, "proto-same-project").await?;
+    let proto1 = crate::media::chief::execute_native(
+        &state,
+        &inv1.context,
+        json!({
+            "caption": "Approved pricing prototype",
+            "html": PROTO_HTML,
+            "operationId": "proto-op-1",
+            "posterBase64": POSTER_B64,
+        }),
+    )
+    .await?;
+    let proto1_id: Uuid = proto1["mediaId"].as_str().unwrap().parse()?;
+
+    let del1 = delegate_as(
+        &state,
+        &inv1,
+        json!({
+            "operationId": "del-proto-1",
+            "title": "Build pricing calculator",
+            "message": "Implement the approved pricing calculator prototype.",
+            "separate": true,
+            "mediaIds": [proto1_id.to_string()],
+        }),
+    )
+    .await?;
+    let thread1: Uuid = serde_json::from_value(del1["threadId"].clone())
+        .map_err(|e| anyhow::anyhow!("del1 missing threadId ({e}): {del1}"))?;
+    assert_eq!(del1["startDelivery"], json!(true), "{del1}");
+    assert_eq!(
+        del1["attachedMediaIds"],
+        json!([proto1_id]),
+        "receipt must include attachedMediaIds: {del1}"
+    );
+
+    let att1: (String,) = sqlx::query_as(
+        "SELECT source FROM media_attachments WHERE media_id=$1 AND target_kind='thread' AND target_id=$2 AND removed_at IS NULL",
+    )
+    .bind(proto1_id)
+    .bind(thread1.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(att1.0, "chief");
+
+    let activity1: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND kind='media'",
+    )
+    .bind(thread1)
+    .fetch_one(&pool)
+    .await?;
+    assert!(activity1 >= 1, "expected thread_activity kind='media'");
+
+    let layout1 = super::delivery_media::owner_layout(&state, thread1).await?;
+    let item_paths1: Vec<&str> = layout1["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["path"].as_str())
+        .collect();
+    assert!(
+        item_paths1.contains(&format!("items/{proto1_id}.html").as_str()),
+        "owner_layout must place original HTML: {layout1}"
+    );
+    assert!(
+        item_paths1.contains(&format!("items/{proto1_id}.preview.jpg").as_str()),
+        "owner_layout must place preview JPEG: {layout1}"
+    );
+
+    // 2. Record-only thread (startDelivery: false) also attaches mediaIds.
+    let inv2 = invocation(&state, &chief_a, "proto-record-only").await?;
+    let proto2 = crate::media::chief::execute_native(
+        &state,
+        &inv2.context,
+        json!({
+            "caption": "Record thread mockup",
+            "html": PROTO_HTML,
+            "operationId": "proto-op-2",
+        }),
+    )
+    .await?;
+    let proto2_id: Uuid = proto2["mediaId"].as_str().unwrap().parse()?;
+
+    let del2 = delegate_as(
+        &state,
+        &inv2,
+        json!({
+            "operationId": "del-proto-2",
+            "title": "Record pricing mockup",
+            "message": "Record the approved mockup for local work.",
+            "startDelivery": false,
+            "separate": true,
+            "mediaIds": [proto2_id.to_string()],
+        }),
+    )
+    .await?;
+    let thread2: Uuid = serde_json::from_value(del2["threadId"].clone())
+        .map_err(|e| anyhow::anyhow!("del2 missing threadId ({e}): {del2}"))?;
+    assert_eq!(del2["startDelivery"], json!(false), "{del2}");
+    assert_eq!(del2["attachedMediaIds"], json!([proto2_id]), "{del2}");
+    let att2: (String,) = sqlx::query_as(
+        "SELECT source FROM media_attachments WHERE media_id=$1 AND target_kind='thread' AND target_id=$2 AND removed_at IS NULL",
+    )
+    .bind(proto2_id)
+    .bind(thread2.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(att2.0, "chief");
+
+    // 3. Cross-project handoff: prototype created in project A, delegated to project B.
+    let inv3 = invocation(&state, &chief_a, "proto-cross-project").await?;
+    let proto3 = crate::media::chief::execute_native(
+        &state,
+        &inv3.context,
+        json!({
+            "caption": "Cross-project prototype",
+            "html": PROTO_HTML,
+            "operationId": "proto-op-3",
+            "posterBase64": POSTER_B64,
+        }),
+    )
+    .await?;
+    let proto3_id: Uuid = proto3["mediaId"].as_str().unwrap().parse()?;
+
+    // Route delivery to project B while keeping conversation from project A.
+    let mut routed_ctx = inv3.context.clone();
+    routed_ctx.project_id = Some(project_b);
+    routed_ctx.resource_id = Some(project_b);
+    routed_ctx.external_grant_id = Some(chief_b.grant.id);
+    let routed_member = Member {
+        context: routed_ctx,
+        grant: Grant {
+            id: chief_b.grant.id,
+            actor_id: chief_b.grant.actor_id,
+            org_id: chief_b.grant.org_id,
+            project_id: project_b,
+            client_id: chief_b.grant.client_id.clone(),
+        },
+    };
+    let del3 = delegate_as(
+        &state,
+        &routed_member,
+        json!({
+            "operationId": "del-proto-3",
+            "title": "Build in project B",
+            "message": "Deliver the prototype approved in project A's conversation into project B.",
+            "separate": true,
+            "mediaIds": [proto3_id.to_string()],
+        }),
+    )
+    .await?;
+    let thread3: Uuid = serde_json::from_value(del3["threadId"].clone())
+        .map_err(|e| anyhow::anyhow!("del3 missing threadId ({e}): {del3}"))?;
+    let attached3: Vec<Uuid> = serde_json::from_value(del3["attachedMediaIds"].clone())?;
+    assert_eq!(attached3.len(), 1, "{del3}");
+    let copied_id = attached3[0];
+    assert_ne!(
+        copied_id, proto3_id,
+        "cross-project handoff must copy into target project with a distinct media ID"
+    );
+    let orig_item = crate::media::item(&state, proto3_id).await?;
+    let copied_item = crate::media::item(&state, copied_id).await?;
+    assert_eq!(copied_item.project, project_b);
+    assert_eq!(copied_item.sha256, orig_item.sha256);
+    assert_ne!(
+        serde_json::to_value(&copied_item.object)?["key"],
+        serde_json::to_value(&orig_item.object)?["key"],
+        "copied object must have an isolated storage key in project B"
+    );
+
+    let layout3 = super::delivery_media::owner_layout(&state, thread3).await?;
+    let item_paths3: Vec<&str> = layout3["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["path"].as_str())
+        .collect();
+    assert!(
+        item_paths3.contains(&format!("items/{copied_id}.html").as_str()),
+        "project B owner_layout must place copied HTML: {layout3}"
+    );
+    assert!(
+        item_paths3.contains(&format!("items/{copied_id}.preview.jpg").as_str()),
+        "project B owner_layout must place copied preview JPEG: {layout3}"
+    );
+
+    // 4. Negative cases: fail fast with zero orphan threads/scopes.
+    let inv_neg = invocation(&state, &chief_a, "proto-neg-cases").await?;
+    let neg_conv = inv_neg.context.conversation_id.unwrap();
+
+    // 4a. Media from another conversation rejected.
+    let err_other_conv = delegate_as(
+        &state,
+        &inv_neg,
+        json!({
+            "operationId": "del-neg-1",
+            "title": "Should fail",
+            "message": "Must reject media from another conversation.",
+            "mediaIds": [proto1_id.to_string()],
+        }),
+    )
+    .await;
+    assert!(
+        matches!(err_other_conv, Err(AppError::Invalid(_))),
+        "expected Invalid for media from another conversation, got: {err_other_conv:?}"
+    );
+
+    // 4b. >8 items rejected.
+    let nine: Vec<String> = (0..9).map(|_| Uuid::new_v4().to_string()).collect();
+    let err_too_many = delegate_as(
+        &state,
+        &inv_neg,
+        json!({
+            "operationId": "del-neg-2",
+            "title": "Should fail",
+            "message": "Must reject >8 mediaIds.",
+            "mediaIds": nine,
+        }),
+    )
+    .await;
+    assert!(
+        matches!(err_too_many, Err(AppError::Invalid(_))),
+        "expected Invalid for >8 items, got: {err_too_many:?}"
+    );
+
+    // 4c. Invalid UUID rejected.
+    let err_bad_uuid = delegate_as(
+        &state,
+        &inv_neg,
+        json!({
+            "operationId": "del-neg-3",
+            "title": "Should fail",
+            "message": "Must reject invalid UUID.",
+            "mediaIds": ["not-a-uuid"],
+        }),
+    )
+    .await;
+    assert!(
+        matches!(err_bad_uuid, Err(AppError::Invalid(_))),
+        "expected Invalid for bad UUID, got: {err_bad_uuid:?}"
+    );
+
+    // Verify no orphan threads were created for `inv_neg`.
+    assert!(
+        started_by(&pool, org, neg_conv).await?.is_empty(),
+        "failed mediaIds validations must not create orphan threads"
+    );
+
+    decision_server.abort();
+    Ok(())
+}

@@ -109,7 +109,7 @@ mod upload;
 
 pub(crate) use access::{
     Access, Attachment, Detached, Side, Source, Target, TargetRef, allows, attach,
-    attachment_media, attachments, detach,
+    attachment_media, attachments, can_read, detach,
 };
 pub(crate) use composer::{
     MAX_MESSAGE_MEDIA, agent_parts, attach_to_message, change_evidence, payload_ids, target_media,
@@ -124,7 +124,9 @@ pub(crate) use member_link::{
 pub(crate) use read::{
     Rendition, Served, Streamed, read, readable, stream_original, stream_slack_image,
 };
-pub(crate) use store::{Imported, NewMedia, create, create_with_id, finish, import};
+pub(crate) use store::{
+    Imported, NewMedia, copy_for_thread, create, create_with_id, finish, import,
+};
 pub use sweep::run;
 pub(crate) use sweep::sweep;
 pub(crate) use upload::{INLINE_BYTES, LINK_LIFE, Link, inline_image, link};
