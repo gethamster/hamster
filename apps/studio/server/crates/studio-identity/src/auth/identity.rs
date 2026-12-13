@@ -1901,8 +1901,13 @@ pub(super) async fn ensure_identity(
 }
 /// The live invitations a sign-in as `$2` admits: every one that needs no mailed link, and
 /// the proof-required one minted with the join token whose hash (`$3`) this sign-in carries.
+/// An invitation with projects or a non-default role is stored with `proof_required` and no
+/// `join_token_hash`, which a Studio that does not apply access reads as "admits nobody"; its
+/// proof is `scope_join_token_hash`. The same reading is in `identity_join`, recovery, People's
+/// list and the invitation edit.
 const ADMITTING: &str = "issuer=$1 AND subject=$2 AND revoked_at IS NULL \
-    AND (expires_at IS NULL OR expires_at>now()) AND (NOT proof_required OR join_token_hash=$3)";
+    AND (expires_at IS NULL OR expires_at>now()) \
+    AND (NOT (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash IS NOT NULL ELSE proof_required END) OR (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash ELSE join_token_hash END)=$3)";
 pub(super) async fn complete(
     s: &AppState,
     z: &ZitadelClient,
@@ -2108,8 +2113,9 @@ async fn complete_session_at(
     .await?;
     let recovery = known.as_ref().is_some_and(|r| r.get::<bool, _>("recovery"));
     let bootstrap = z.config.bootstrap_subject.as_deref() == Some(sub);
-    let invitations =
-        format!("SELECT id,org_id,invited_by FROM identity_invitations WHERE {ADMITTING}");
+    let invitations = format!(
+        "SELECT id,org_id,invited_by,projects,tier,note FROM identity_invitations WHERE {ADMITTING}"
+    );
     let invitations = sqlx::query(&invitations)
         .bind(&z.config.issuer)
         .bind(sub)
@@ -2275,7 +2281,30 @@ async fn admit_invited(
         .bind(user)
         .execute(&mut *tx)
         .await?;
-    s.authz.grant_invited_member_in_tx(tx, org, user).await?;
+    // The access the invitation names, in this transaction: a project invitation gives
+    // nothing on the organization, so the person never holds more than it names.
+    let access = crate::authz::InvitedAccess::stored(
+        invitation.get::<Option<Vec<Uuid>>, _>("projects"),
+        invitation.get::<Option<i16>, _>("tier"),
+    );
+    s.authz
+        .grant_invited_access_in_tx(tx, org, user, &access)
+        .await?;
+    // The inviter's note reaches the person once they are in (`welcome`): the invitation email's
+    // text is per message type, not per send, so it cannot carry it.
+    let note = invitation.get::<Option<String>, _>("note");
+    sqlx::query(
+        "INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) \
+         VALUES($1,$2,$1,'identity.invitation.accepted',$3)",
+    )
+    .bind(org)
+    .bind(user)
+    .bind(json!({
+        "invitationId": id, "invitedBy": sender, "note": note,
+        "projects": access.stored_projects(), "role": access.role_name(),
+    }))
+    .execute(&mut *tx)
+    .await?;
     let active = "SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2";
     Ok(sqlx::query_scalar(active)
         .bind(org)
@@ -3356,7 +3385,7 @@ async fn recovery_finish_inner(
         // is revoked, expired or consumed, its code admits nobody.
         let pending: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM identity_invitations WHERE issuer=$1 AND subject=$2 \
-             AND NOT proof_required AND revoked_at IS NULL \
+             AND NOT (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash IS NOT NULL ELSE proof_required END) AND revoked_at IS NULL \
              AND (expires_at IS NULL OR expires_at>now()))",
         )
         .bind(&z.config.issuer)

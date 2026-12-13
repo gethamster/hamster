@@ -1918,7 +1918,11 @@ CREATE TABLE public.identity_invitations (
     proof_required boolean DEFAULT false NOT NULL,
     email text,
     join_token_hash text,
-    issued_at timestamp with time zone DEFAULT now() NOT NULL
+    issued_at timestamp with time zone DEFAULT now() NOT NULL,
+    projects uuid[],
+    tier smallint,
+    note text,
+    scope_join_token_hash text
 );
 
 --
