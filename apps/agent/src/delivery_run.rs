@@ -808,6 +808,22 @@ fn task(
     unpushable: Option<&str>,
     message: Option<&str>,
 ) -> String {
+    task_with_media_root(
+        status,
+        places,
+        unpushable,
+        message,
+        Path::new(crate::sandbox_media::ROOT),
+    )
+}
+
+fn task_with_media_root(
+    status: &Value,
+    places: &[PathBuf],
+    unpushable: Option<&str>,
+    message: Option<&str>,
+    media_root: &Path,
+) -> String {
     let binding = &status["scopeBinding"];
     let thread = status["threadId"].as_str().unwrap_or("unknown");
     let places = places
@@ -819,6 +835,8 @@ fn task(
     let asked = message.map_or_else(String::new, |message| {
         format!("\n\nWhat was asked of this thread, as written:\n{message}")
     });
+    let media = crate::sandbox_media::initial_note(media_root, status["threadId"].as_str())
+        .map_or_else(String::new, |note| format!("\n\n{note}"));
     let preview = if previews_asked(status) {
         "\n\nThis project asks for a preview link: when the change has a web app, add \
          `preview` to the report as the guide says."
@@ -832,7 +850,7 @@ fn task(
          Scope (knowledge revision {revision}):\n{scope}\n\
          Decisions the scope requires:\n{decisions}\n\
          Methods to follow:\n{methods}\n{lessons}\n\
-         The code:\n{places}{unpushable}{asked}{preview}",
+         The code:\n{places}{unpushable}{asked}{media}{preview}",
         root = crate::coding::sandbox_dirs().0.display(),
         revision = binding["revision"].as_str().unwrap_or("unknown"),
         scope = pins(&binding["scope"]),

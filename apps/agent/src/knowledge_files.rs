@@ -1424,6 +1424,10 @@ pub struct Delegate {
     /// or `[HOST CONTEXT]`. Studio validates that the conversation's audience may access it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    /// Optional media IDs from this Chief conversation (such as an approved HTML prototype
+    /// created with `create_prototype`) to attach to the new thread and mount in `/sandbox/media`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media_ids: Vec<String>,
 }
 
 /// Explicit coding-agent override only when the member literally named Claude Code, Codex, or Cursor in their message.
