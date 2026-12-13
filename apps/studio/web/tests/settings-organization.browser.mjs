@@ -12,6 +12,8 @@ const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
 page.setDefaultTimeout(10000);
 const errors = [], writes = [];
 page.on('pageerror', error => errors.push(error.message));
+// What People sends for a workspace invitation with the default access.
+const workspaceAccess = { projects: [], role: 'Contributor', note: '' };
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 let canManageOrganization = true, canManageIdentity = true, canInviteNewIdentity = true, canInviteMembers = true, identityUnavailable = false, identityMode = 'local';
 let invitationPolicyError = null, identityActionFailure = null, identityReloadFailsAfterWrite = false, invitationEmailed = false;
@@ -295,7 +297,7 @@ try {
     assert.equal(await page.getByLabel('Invitation link', { exact: true }).inputValue(), 'https://identity.example.test/invitation/fixture-only');
     const shared = 'Invitation created.';
     await page.getByRole('status').getByText(shared, { exact: true }).waitFor();
-    assert.deepEqual(writes.filter(write => write.path.endsWith('/invitations') && write.method === 'POST').at(-1).body, { name: `${mode} invitee`, email: `${mode}@example.test` });
+    assert.deepEqual(writes.filter(write => write.path.endsWith('/invitations') && write.method === 'POST').at(-1).body, { name: `${mode} invitee`, email: `${mode}@example.test`, ...workspaceAccess });
     if (mode !== 'local') continue;
     // Without mail, an address that already has an account is refused on the Email field, in
     // the words the sign-in page already uses for it; the form-level line stays empty.
@@ -326,7 +328,7 @@ try {
     await page.getByText('Send this link to Ada Lovelace privately. It works once, for their account only, for 7 days.', { exact: true }).waitFor();
     await page.getByRole('status').getByText('Invitation created. Ada Lovelace already has an account. This instance sends no email.', { exact: true }).waitFor();
     assert.equal(await page.getByText('Invitation sent.', { exact: false }).count(), 0);
-    assert.deepEqual(writes.filter(write => write.path.endsWith('/invitations') && write.method === 'POST').at(-1).body, { name: 'Ada Lovelace', email: 'ada@example.test' });
+    assert.deepEqual(writes.filter(write => write.path.endsWith('/invitations') && write.method === 'POST').at(-1).body, { name: 'Ada Lovelace', email: 'ada@example.test', ...workspaceAccess });
     await page.getByText('ada@example.test · Existing account · Expires', { exact: false }).waitFor();
     await capture('people-join-link');
     invitationJoinLink = false;
@@ -352,7 +354,7 @@ try {
     await settle();
 
     const posted = writes.filter(write => write.path.endsWith('/invitations') && write.method === 'POST').at(-1);
-    assert.deepEqual(posted.body, { name: 'Emailed invitee', email: 'emailed@example.test' });
+    assert.deepEqual(posted.body, { name: 'Emailed invitee', email: 'emailed@example.test', ...workspaceAccess });
     assert.equal(await page.getByLabel('Invitation link', { exact: true }).count(), 0);
     const shareNotice = 'Invitation created.';
     assert.equal(await page.getByText(shareNotice, { exact: true }).count(), 0);
@@ -364,7 +366,7 @@ try {
     const isInvitation = request => request.method() === 'POST' && request.url().endsWith('/invitations');
     const unnamed = page.waitForRequest(isInvitation);
     await create.click();
-    assert.deepEqual((await unnamed).postDataJSON(), { name: '', email: 'unnamed@example.test' });
+    assert.deepEqual((await unnamed).postDataJSON(), { name: '', email: 'unnamed@example.test', ...workspaceAccess });
     await create.and(page.locator(':enabled')).waitFor();
     await settle();
 
@@ -447,7 +449,7 @@ try {
   await invite.getByLabel('Email', { exact: true }).fill('provisioned@example.test');
   await invite.getByRole('button', { name: 'Create', exact: true }).click();
   await page.getByLabel('Join link', { exact: true }).waitFor();
-  assert.deepEqual(writes.filter(write => write.path.endsWith('/invitations') && write.method === 'POST').at(-1).body, { name: 'Provisioned invitee', email: 'provisioned@example.test' });
+  assert.deepEqual(writes.filter(write => write.path.endsWith('/invitations') && write.method === 'POST').at(-1).body, { name: 'Provisioned invitee', email: 'provisioned@example.test', ...workspaceAccess });
   invitationJoinLink = false;
   invitations.splice(invitations.findIndex(invitation => invitation.id === 'join-link'), 1);
   await dismissMemberMenu();

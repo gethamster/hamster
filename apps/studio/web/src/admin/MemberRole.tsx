@@ -10,6 +10,7 @@ const tierName = (tiers: Tier[], tier: number | undefined) => tiers.find(item =>
 /** A person's workspace role as one line: "Read only (set here; account site: Member)". */
 export function roleSummary(person: Member, tiers: Tier[]): string {
   const access = person.access;
+  if (!access?.tier && access?.projects.length && !access.accountSite) return 'Chosen projects only';
   if (!access?.tier) return access?.accountSite ? `No role (account site: ${accountSiteLabels[access.accountSite]})` : 'No role';
   const name = tierName(tiers, access.tier.tier) ?? access.tier.name;
   if (access.tier.source === 'role' && access.accountSite) return `${name} (set here; account site: ${accountSiteLabels[access.accountSite]})`;

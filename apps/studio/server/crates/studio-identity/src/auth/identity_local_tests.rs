@@ -2797,6 +2797,9 @@ async fn postgres_registered_address_refused() -> anyhow::Result<()> {
 #[path = "identity_join_tests.rs"]
 mod join_tests;
 
+#[path = "identity_scope_tests.rs"]
+mod scope_tests;
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
 async fn postgres_tenant_invitation_selects_only_the_identity_holding_the_email()

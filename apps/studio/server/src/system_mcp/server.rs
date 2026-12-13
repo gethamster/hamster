@@ -140,14 +140,17 @@ pub(super) fn invitation_handoff(
     let installation_admin = "An installation administrator";
     let enters = "The administrator enters the teammate's email and, optionally, their name.";
     let accepts = "The teammate opens the link and sets a password. \
-        They join this instance as a Contributor: they can do everything except manage access, \
-        manage the organization and delegate their access to others.";
+        They join with the access the invitation names: by default a Contributor on every \
+        project, who can do everything except manage access, manage the organization and \
+        delegate their access to others. An invitation to chosen projects gives those only.";
     let agent_instruction = concat!(
         "Say an invitation was sent only when its result says sent. \
         Do not sign in to ",
         studio_core::product_name!(),
         " for the person. Do not ask for a password. \
-        Do not open a join link."
+        Do not open a join link. \
+        When the person names projects, add &projects=<project name or ID>,... (and &role=Read only \
+        when asked): the teammate then joins only those projects, in this one call."
     );
     let email_steps = || {
         serde_json::json!([

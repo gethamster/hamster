@@ -1,3 +1,4 @@
+import type { InvitationAccess } from './InviteAccess';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, request } from '@/api';
@@ -12,7 +13,7 @@ import { failedReadOutcome, userMessage } from "../api-errors.mjs";
 export type IdentityMember = { id: string; name: string; email?: string; active: boolean; recovery: boolean; subject?: string };
 export type IdentityData = {
   issuer: string; mode: string; users: IdentityMember[]; providers: { id: string; name: string }[];
-  invitations: { id: string; subject: string; name?: string | null; email?: string | null; expiresAt?: string; existingAccount?: boolean }[];
+  invitations: { id: string; subject: string; name?: string | null; email?: string | null; expiresAt?: string; existingAccount?: boolean; access?: InvitationAccess; note?: string | null }[];
   capabilities?: { manageIdentity: boolean; inviteMembers?: boolean; inviteNewIdentity: boolean; emailInvitations?: boolean };
   invitationPolicyError: string | null;
 };
