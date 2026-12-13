@@ -1,7 +1,7 @@
 import { isOrganizationPage } from "./admin/admin-types";
-import { canonicalSettingsPage, consumeSettingsLinkReturn, recordSettingsLinkReturn, setSettingsBeneathHash, settingsPageFromHash, type SettingsPage } from "./settings-route";
+import { canonicalSettingsPage, consumeSettingsLinkReturn, recordSettingsLinkReturn, setSettingsBeneathHash, settingsPageFromHash, settingsTabFromHash, type SettingsPage, type SettingsTab } from "./settings-route";
 import { effectiveHash, syncTrackedUrl } from "./navigation.mjs";
-export { canonicalSettingsPage, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./settings-route";
+export { canonicalSettingsPage, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, settingsTabFromHash, type SettingsPage, type SettingsTab } from "./settings-route";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -161,22 +161,27 @@ const instancePages: SettingsNavItem[] = [
 // replaceState fires no hashchange, so the page under the modal keeps its own hash route.
 const replaceHash = (hash: string) => { if (location.hash !== hash) { history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`); syncTrackedUrl(); } };
 
-export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPage, initialProjectId }: {
+export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPage, initialProjectId, initialTab }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   orgId: string;
   projectId: string;
   initialPage?: SettingsPage;
   initialProjectId?: string;
+  initialTab?: SettingsTab;
 }) {
   const { session } = useAuth();
   const queryClient = useQueryClient();
   const prefetchNav = useHoverPrefetch();
   const [selected, setPage] = useState<SettingsPage>(() => initialPage ? canonicalSettingsPage(initialPage) : "appearance");
-  const [appliedOpen, setAppliedOpen] = useState<{ open: boolean; initialPage?: SettingsPage }>({ open, initialPage });
-  if (open !== appliedOpen.open || initialPage !== appliedOpen.initialPage) {
-    setAppliedOpen({ open, initialPage });
-    if (open && initialPage) setPage(canonicalSettingsPage(initialPage));
+  const [tab, setTab] = useState<SettingsTab | null>(() => initialTab ?? settingsTabFromHash());
+  const [appliedOpen, setAppliedOpen] = useState<{ open: boolean; initialPage?: SettingsPage; initialTab?: SettingsTab }>({ open, initialPage, initialTab });
+  if (open !== appliedOpen.open || initialPage !== appliedOpen.initialPage || initialTab !== appliedOpen.initialTab) {
+    setAppliedOpen({ open, initialPage, initialTab });
+    if (open) {
+      if (initialPage) setPage(canonicalSettingsPage(initialPage));
+      setTab(initialTab ?? settingsTabFromHash());
+    }
   }
   const [settingsProjectId, setSettingsProjectId] = useState(initialProjectId ?? projectId);
   useEffect(() => { setSettingsProjectId(initialProjectId ?? projectId); }, [orgId, projectId, initialProjectId]);
@@ -185,9 +190,15 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   // Settings always sits on its own history entry, so Back closes it and the page beneath keeps its hash.
   const backOnClose = useRef(false);
   useEffect(() => {
-    // A settings link followed in this tab (paste, Forward) replaced this route; remember it for close.
+    // A settings link followed in this tab (paste, Forward) replaced this route; remember it for close,
+    // and sync page + sub-tab state even when SettingsPanel is already open on the same page slug.
     const remember = (event: HashChangeEvent) => {
       recordSettingsLinkReturn(effectiveHash(new URL(event.oldURL)));
+      const nextPage = settingsPageFromHash();
+      if (nextPage !== null) {
+        if (nextPage) setPage(nextPage);
+        setTab(settingsTabFromHash());
+      }
     };
     window.addEventListener("hashchange", remember);
     return () => window.removeEventListener("hashchange", remember);
@@ -237,7 +248,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   }, [open, destination]);
   // Delivery opens on its first tab this member can use.
   const landing = (id: SettingsPage) => id === "delivery" ? deliveryTabs[0]?.value ?? id : id;
-  const openPage = (id: SettingsPage) => { if (unknownProject) setSettingsProjectId(activeProjectId); setPage(landing(id)); };
+  const openPage = (id: SettingsPage) => { if (unknownProject) setSettingsProjectId(activeProjectId); setTab(null); setPage(landing(id)); };
   // Changing project from outside its settings opens Source when it is available.
   const chooseProject = (id: string) => {
     setSettingsProjectId(id);
@@ -317,8 +328,8 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
               {open && page === "security" && <AccountSecurity />}
               {open && page === "sign-in" && orgId && <SignInSettings orgId={orgId} />}
               {open && page === "usage" && orgId && <UsagePage orgId={orgId} />}
-              {open && (page === "personal-inference" || legacyInference) && <InferenceSettings scope="personal" initialView={page === "models" ? "models" : "connections"} onOpenInstance={() => openPage("instance-inference")} />}
-              {open && page === "instance-inference" && <InferenceSettings scope="instance" />}
+              {open && (page === "personal-inference" || legacyInference) && <InferenceSettings scope="personal" initialView={tab ?? (page === "models" ? "models" : "connections")} onViewChange={next => { setTab(next); replaceHash(`#settings/${destination}?tab=${next}`); }} onOpenInstance={() => openPage("instance-inference")} />}
+              {open && page === "instance-inference" && <InferenceSettings scope="instance" initialView={tab ?? "connections"} onViewChange={next => { setTab(next); replaceHash(`#settings/${destination}?tab=${next}`); }} />}
               {open && page === "networks" && <Infrastructure key="networks" kind="networks" />}
               {open && page === "build-providers" && <Infrastructure key="builds" kind="builds" heading="Build" onOpenNetworks={() => setPage("networks")} />}
               {open && page === "agents" && <AgentConnections orgId={orgId} />}

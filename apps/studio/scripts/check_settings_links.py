@@ -81,10 +81,20 @@ def extract_panel_pages(panel_text: str) -> tuple[set[str], set[str]]:
             raise ValueError(f"Extracted 0 page IDs from `{name}` in {SETTINGS_PANEL_REL}")
         groups[name] = ids
 
+    delivery_match = re.search(
+        r"const\s+deliverySections\s*:\s*[^=]+=\s*\[(.*?)\];",
+        panel_text,
+        re.DOTALL,
+    )
+    delivery_values = (
+        set(re.findall(r"""\bvalue\s*:\s*["']([a-z0-9-]+)["']""", delivery_match.group(1)))
+        if delivery_match
+        else set()
+    )
     canonical_top = (
         groups["personalPages"] | groups["organizationPages"] | groups["instancePages"]
     )
-    canonical_project = groups["projectPages"]
+    canonical_project = groups["projectPages"] | delivery_values
     return canonical_top, canonical_project
 
 
