@@ -85,7 +85,7 @@ function KnowledgeDreaming({ project }: { project: string }) {
             onCheckedChange={enabled => save.mutate({ enabled, comparisons: data.comparisons, budget: false })} />
             : query.isLoading ? <LoadingPulse label="Loading knowledge dreaming…" />
             : <Button size="sm" variant="secondary" onClick={() => void query.refetch()}>Try again</Button>} />
-        {data?.enabled && <SettingsRow label="Comparisons per review" description="Chief reviews about every 12 hours. Each review makes at most this many comparisons."
+        {data?.enabled && <SettingsRow label="Comparisons per review" description="Chief reviews about every 12 hours. This limits new comparisons and changes. Chief retries previously missed comparisons first, up to 32 per review."
           control={<PillPicker ariaLabel="Comparisons per review" value={String(data.comparisons)} disabled={disabled} options={comparisonOptions}
             onChange={value => save.mutate({ enabled: data.enabled, comparisons: Number(value), budget: true })} />} />}
         {data?.enabled && <SettingsRow label="Manual review" description={runDescription} controlLayout="inline"
