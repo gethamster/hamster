@@ -80,7 +80,7 @@ pub(super) async fn member(pool: &sqlx::PgPool, org: Uuid, email: &str) -> anyho
 }
 
 /// A password account in the identity service, as open sign-up or an earlier install makes.
-async fn ready_account(identity: &ZitadelClient, email: &str) -> anyhow::Result<String> {
+pub(super) async fn ready_account(identity: &ZitadelClient, email: &str) -> anyhow::Result<String> {
     let person = json!({"email": {"email": email}, "profile": {"givenName": email},
         "password": {"password": "fixture-current-password"}});
     let created = identity
@@ -145,7 +145,8 @@ async fn postgres_join_admits_only_the_invited_account_with_the_mailed_link() ->
         let sent = tenant_invite(&state, org, &cookie, "Ada", ada).await?;
         let id: Uuid = serde_json::from_value(sent["invitationId"].clone())?;
         let expected = json!({"invitationId": id, "sent": true, "email": ada,
-            "existingAccount": true});
+            "existingAccount": true,
+            "access": {"scope": "workspace", "role": "Contributor", "projects": []}});
         assert_eq!(sent, expected);
         let token = mailed_join_token(&identity, &invited).await?;
         let hours = hours_left(&pool, id).await?;

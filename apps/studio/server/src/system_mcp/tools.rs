@@ -816,7 +816,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({
                     "name": {"type":"string"},
-                    "email": {"type":"string","minLength":3,"maxLength":200},
+                    "email": {"type":"string","minLength":3,"maxLength":10000},
+                    "projects": {"type":"array","items":{"type":"string","minLength":1,"maxLength":200},"maxItems":50},
+                    "role": {"type":"string","maxLength":40},
+                    "note": {"type":"string","maxLength":1000},
                 }),
                 &[],
             ),
@@ -824,6 +827,18 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::system_mcp::people::REVOKE_INVITATION,
             object(json!({"invitationId": uuid()}), &["invitationId"]),
+        ),
+        (
+            crate::system_mcp::people::EDIT_INVITATION,
+            object(
+                json!({
+                    "invitationId": uuid(),
+                    "projects": {"type":"array","items":{"type":"string","minLength":1,"maxLength":200},"maxItems":50},
+                    "role": {"type":"string","maxLength":40},
+                    "note": {"type":"string","maxLength":1000},
+                }),
+                &["invitationId"],
+            ),
         ),
         (
             crate::system_mcp::people::GRANT,

@@ -471,6 +471,7 @@ fn effect(operation: &str) -> Effect {
         // Settings > People and Access under the member's own admin permissions.
         | "invitations.create"
         | "invitations.revoke"
+        | "invitations.update"
         | "grants.create"
         | "grants.remove"
         | "members.suspend"
@@ -608,6 +609,7 @@ fn search_and_read_split_queries_from_lookups() {
         routes(Verb::Update),
         [
             "invitations.revoke",
+            "invitations.update",
             "grants.remove",
             "members.suspend",
             "members.restore",
@@ -2287,6 +2289,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "invitations.revoke",
             json!({"invitationId":D}),
+        ),
+        (
+            Verb::Update,
+            format!("invitations/{D}?projects=Descubre,Atlas&role=Read%20only&note=Hola"),
+            None,
+            "invitations.update",
+            json!({"invitationId":D,"projects":["Descubre","Atlas"],"role":"Read only","note":"Hola"}),
         ),
         (
             Verb::Create,
