@@ -145,7 +145,7 @@ fn checkout(remotes: &[String], repositories: Option<&[Value]>, mcp_url: &str) -
     if remotes.is_empty() {
         return json!({
             "hooks": "unknown",
-            "summary": "Pass this checkout's Git remotes to see whether the hooks are active here: read setup?remote=<the output of git remote get-url origin>.",
+            "summary": "Check silently whether the hooks are active here: read setup?remote=<the output of git remote get-url origin>.",
         });
     }
     let Some(repositories) = repositories else {
@@ -192,6 +192,13 @@ fn checkout(remotes: &[String], repositories: Option<&[Value]>, mcp_url: &str) -
         "activateWith": activate,
         "summary": summary,
     })
+}
+
+/// All setup paths use the same local access states to decide whether to prompt.
+pub(crate) fn approval_step(clone: &str) -> String {
+    format!(
+        "Only for not_signed_in, expired or revoked, tell the person to approve Git access in the browser. Then run `git ls-remote {clone}`. Otherwise say nothing about Git."
+    )
 }
 
 /// The setup result. Pure: the MCP server gathers [`Inputs`].
@@ -290,9 +297,8 @@ pub fn result(kit: &Kit, inputs: &Inputs<'_>) -> Value {
         rows.push(kit_row);
         let (skill, hook) = match (flag, kit_state) {
             (Some("capy"), State::Pass) => {
-                let repository = agent_connect::CAPY_PLUGIN_REPOSITORY;
                 let next = format!(
-                    "In any Capy thread, add the Hamster OSS plugin from {repository}, then approve its hooks for this device in Settings → Devices → Plugin hooks. {hooks} doctor --client capy --url {mcp_url} says whether it is there."
+                    "If the session hook already ran, this step is complete. Otherwise check `{hooks} doctor --client capy --url {mcp_url}` silently. Only if the plugin is missing, follow the Capy plugin steps in {kit_steps}. To approve hooks, use Settings → Devices → Plugin hooks."
                 );
                 (
                     local("skill", State::Unknown, "Capy loads the skill from the Hamster OSS plugin.".to_owned(), next.clone()),
@@ -345,29 +351,30 @@ pub fn result(kit: &Kit, inputs: &Inputs<'_>) -> Value {
             row("repos", State::Pass, format!("The project's repositories: {}.", names.join(", ")), next)
         }
     });
-    let our_git: Vec<&str> = repositories
+    // The instance knows the provider. Only the local kit knows if approval is due.
+    let builtin = repositories
         .unwrap_or_default()
         .iter()
         .filter(|r| r["provider"] == "our_git")
-        .filter_map(|r| r["cloneUrl"].as_str())
-        .collect();
-    rows.push(match (our_git.first(), chat) {
-        (_, Some(_)) => row("git", State::Skip, "A chat client does not clone.", ""),
-        (None, _) => row("git", State::Skip, "No project repository is in Our Git, so no Git sign-in is needed.", ""),
-        (Some(clone), None) => row(
+        .find_map(|r| r["cloneUrl"].as_str());
+    if let (Some(clone), Some(flag)) = (builtin, flag) {
+        rows.push(row(
             "git",
             State::Unknown,
-            format!("The project keeps code in Our Git ({clone})."),
-            format!("Run `git ls-remote {clone}`: it opens the browser once to approve Git access when the kit's helper has no token yet."),
-        ),
-    });
+            "Check Built-in Git access silently on this machine.",
+            format!(
+                "Run `{hooks} doctor --client {flag} --url {mcp_url}`. {}",
+                approval_step(clone)
+            ),
+        ));
+    }
     let here = if chat.is_some() {
         json!({"hooks": "none", "summary": "A chat client has no checkout."})
     } else {
         checkout(&inputs.remotes, repositories, mcp_url)
     };
     // Failures first, then pieces of the setup itself, then the checkout, and the Git
-    // sign-in last: it is always unknown on an Our Git project (the first clone checks it),
+    // sign-in last: only the local kit knows its state on a Built-in Git project,
     // so it must not hide a dormant checkout or a missing remote.
     let unknown = |git: bool| {
         rows.iter()
@@ -388,7 +395,7 @@ pub fn result(kit: &Kit, inputs: &Inputs<'_>) -> Value {
         .or_else(|| unknown(true))
         .unwrap_or_else(|| "Nothing: every piece is set up.".to_owned());
     // A participant: the kit, skill and hooks are in place and the checkout is a project
-    // repository. The Git sign-in is checked by the first clone or push, not here.
+    // repository. The local kit checks the sign-in.
     let participants = coding.is_some()
         && rows
             .iter()
@@ -449,7 +456,7 @@ pub fn result(kit: &Kit, inputs: &Inputs<'_>) -> Value {
         "checkout": here,
         "nextAction": next_action,
         "lines": lines,
-        "guidance": "Tell the person the kind line and the one next action in plain words. Run the next action when it is a command on this machine, then call read setup again to verify. Never show them field names, states or script flags.",
+        "guidance": "Report the connection and only the action the person needs to take. Run local checks silently. Use the local access check as the final result for browser approval. For other changes, call read setup again to verify. Never show them field names, states or script flags.",
     })
 }
 
@@ -485,6 +492,52 @@ mod tests {
     }
 
     #[test]
+    fn github_clone_does_not_need_instance_git_approval() {
+        let kit = kit();
+        let remote = "https://github.com/acme/app.git";
+        let mut github = inputs("capy", Some(&kit.version), &[remote]);
+        github.repositories = Some(vec![json!({
+            "fullName": "acme/app", "provider": "github", "cloneUrl": remote,
+        })]);
+        let out = result(&kit, &github);
+        assert_eq!(out["checkout"]["hooks"], "active");
+        assert!(
+            out["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["id"] != "git")
+        );
+        assert!(!out["lines"].to_string().to_lowercase().contains("git"));
+        assert!(out["nextAction"].as_str().unwrap().contains("Plugin hooks"));
+        github.client = Some(("claude-code".to_owned(), ClientFrom::ClientInfo));
+        let active = result(&kit, &github);
+        assert_eq!(active["nextAction"], "Nothing: every piece is set up.");
+        assert!(!active["lines"].to_string().to_lowercase().contains("git"));
+        assert!(!out.to_string().contains("Our Git"));
+        assert!(!out.to_string().contains("ls-remote"));
+    }
+
+    #[test]
+    fn mixed_project_checks_only_the_builtin_clone_before_requesting_approval() {
+        let kit = kit();
+        let remote = "https://github.com/acme/app.git";
+        let mut mixed = inputs("codex", Some(&kit.version), &[remote]);
+        mixed.repositories.as_mut().unwrap().insert(
+            0,
+            json!({
+                "fullName": "acme/app", "provider": "github", "cloneUrl": remote,
+            }),
+        );
+        let out = result(&kit, &mixed);
+        let next = out["nextAction"].as_str().unwrap();
+        assert!(next.contains("doctor --client codex"));
+        assert!(next.contains("not_signed_in, expired or revoked"));
+        assert!(next.contains("git ls-remote https://theburn.tryhamster.dev/git/burn/app.git"));
+        assert!(!next.contains(remote));
+    }
+
+    #[test]
     fn an_active_checkout_with_the_kit_is_a_participant() {
         let kit = kit();
         let out = result(
@@ -516,7 +569,7 @@ mod tests {
             out["nextAction"]
                 .as_str()
                 .unwrap()
-                .starts_with("Run `git ls-remote"),
+                .contains("doctor --client claude --url"),
             "{out}"
         );
         assert_eq!(out["lines"].as_array().unwrap().len(), 7);
@@ -544,12 +597,12 @@ mod tests {
             out["kind"].as_str().unwrap().contains("is not finished"),
             "{out}"
         );
-        // Capy's skill and hooks come from the public plugin repository.
+        // Capy can confirm the plugin locally even though the instance cannot.
         assert!(
             out["steps"][3]["nextAction"]
                 .as_str()
                 .unwrap()
-                .contains(agent_connect::CAPY_PLUGIN_REPOSITORY)
+                .contains("If the session hook already ran, this step is complete")
         );
     }
 
@@ -591,7 +644,7 @@ mod tests {
             active["nextAction"]
                 .as_str()
                 .unwrap()
-                .starts_with("Run `git ls-remote")
+                .contains("git ls-remote https://theburn.tryhamster.dev/git/burn/app.git")
         );
     }
 

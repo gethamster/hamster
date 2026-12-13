@@ -4231,12 +4231,17 @@ fn agent_kit_declination_route_and_root_helper() {
     );
     assert!(
         text.contains("hooks.py repos --client <client> --url https://acme.tryhamster.dev/mcp")
-            && text.contains("hooks.py signed-in --client <client> --url https://acme.tryhamster.dev/mcp")
+            && text.contains(
+                "hooks.py signed-in --client <client> --url https://acme.tryhamster.dev/mcp"
+            )
+            && text.contains("Omit Git, GitHub")
+            && text.contains("Only for `our_git`")
+            && text.contains("not_signed_in, expired or revoked")
             && text.contains("git ls-remote <cloneUrl>"),
         "{text}"
     );
     assert!(
-        text.contains("\n- If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --client <client> --url https://acme.tryhamster.dev/mcp`), record `hooks.py signed-in --client <client> --url https://acme.tryhamster.dev/mcp`, and configure its Git helper if needed, without asking, reinstalling the kit or asking for another restart.\n"),
+        text.contains("\n- If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --client <client> --url https://acme.tryhamster.dev/mcp`), record `hooks.py signed-in --client <client> --url https://acme.tryhamster.dev/mcp` without asking, reinstalling the kit or asking for another restart.\n"),
         "{text}"
     );
     assert!(

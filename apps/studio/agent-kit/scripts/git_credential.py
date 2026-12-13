@@ -575,7 +575,7 @@ def configure(origin, hooks_py):
     clears helpers set more widely (osxkeychain, store), so they cannot answer with an old
     token for this host."""
     base = git_base(origin)
-    _git_config("--remove-section", f"credential.{base}")
+    _git_config("--unset-all", f"credential.{base}.helper")
     for value in ("", helper_command(hooks_py, origin)):
         done = _git_config("--add", f"credential.{base}.helper", value)
         if not done or done.returncode != 0:
@@ -584,10 +584,18 @@ def configure(origin, hooks_py):
     return {"gitAddress": base, "helper": helper_command(hooks_py, origin)}
 
 
-def unconfigure(origin):
+def unconfigure(origin, hooks_py):
+    """Remove only the kit's reset and helper, preserving other settings at this address."""
     base = git_base(origin)
-    _git_config("--remove-section", f"credential.{base}")
-    return {"gitAddress": base, "removed": not configured(origin)}
+    helpers = configured(origin)
+    command = helper_command(hooks_py, origin)
+    if command not in helpers:
+        return {"gitAddress": base, "removed": True}
+    key = f"credential.{base}.helper"
+    # If someone added their own helpers, leave their order and reset policy intact.
+    args = [key] if helpers == ["", command] else ["--fixed-value", key, command]
+    done = _git_config("--unset-all", *args)
+    return {"gitAddress": base, "removed": bool(done and done.returncode == 0)}
 
 
 def ls_remote(clone_url, timeout=60):

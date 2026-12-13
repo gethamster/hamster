@@ -20,9 +20,8 @@ Run from a built kit (`build_kit.py`), unpacked at `~/.hamster-oss/agent-kit/<ve
   (plugin.json, native TypeScript hooks.ts, and skills/hamster-oss), the same files as its
   public repository, for Capy's plugin_save. Neither names an instance: the person adds the
   instance's MCP server in Capy, and the hooks run the kit installed here.
-- Every client also points Git at the kit's credential helper for the instance's Git address only
-  (`credential.<origin>/git.helper`), so the first fetch, clone or push signs Git in once in
-  the browser (git_credential.py).
+- Saving repositories configures the Git credential helper only for instances with
+  built-in repositories. An update also reconciles the cached list.
 - `uninstall` reverses that for the client; when no client keeps the kit, it also revokes
   the Git token, forgets it and removes the helper from Git. `doctor` reports what is
   installed, the instances and repositories the hooks know, whether the current checkout is
@@ -332,12 +331,24 @@ def _origin(url):
         return None
 
 
-def _git_install(active, url):
+def sync_git(home, url):
+    """Follow the saved providers, including repositories retained with repos --add."""
+    entry = hooks.load_instances(home).get(url)
+    if not hooks.repositories_saved(entry):
+        return None
+    active = hooks.kit_home(home) / "current"
+    if not active.exists():
+        return None
     origin = _origin(url)
     if not origin:
         return {"ok": False, "detail": f"{url} names no instance origin."}
     try:
-        done = git_credential.configure(origin, active / "scripts" / "hooks.py")
+        script = active / "scripts" / "hooks.py"
+        if not hooks.has_builtin_git(entry):
+            if not git_credential.unconfigure(origin, script)["removed"]:
+                return {"ok": False, "detail": "Git could not remove the kit's sign-in helper. Check your Git settings."}
+            return None
+        done = git_credential.configure(origin, script)
     except git_credential.HelperError as error:
         return {"ok": False, "detail": str(error)}
     return {"ok": True, **done,
@@ -363,7 +374,7 @@ def install(client, home, now, cwd=None, url=None):
         result = _codex_install(active, home)
     if result.get("ok", True):
         _register(url, home, manifest["version"], client)
-        git = _git_install(active, url)
+        git = sync_git(home, url)
     else:
         url, git = None, None
     out = {"client": client, "version": manifest["version"], "kit": str(active),
@@ -399,24 +410,23 @@ def uninstall(client, home, now, cwd=None, url=None):
     return {"client": client, "uninstalled": True, "git": git, **result}
 
 
-def _git_origins(home):
-    """Every instance origin the kit knows, from its MCP addresses."""
-    origins = set()
-    for url in hooks.load_instances(home):
-        with_mcp = url[: -len("/mcp")] if url.endswith("/mcp") else url
-        try:
-            origins.add(git_credential.normal_origin(with_mcp))
-        except git_credential.HelperError:
-            continue
-    return sorted(origins)
+def _git_origins(home, url=None, *, builtin_only=True):
+    """Limit checks to Built-in Git unless cleaning up an older installation."""
+    target = hooks.mcp_url(url) if url else None
+    return sorted(origin for known, entry in hooks.load_instances(home).items()
+                  if (not target or known == target)
+                  and (not builtin_only or hooks.has_builtin_git(entry))
+                  and (origin := _origin(known)))
 
 
 def _git_uninstall(home):
     """The last client is gone: revoke and forget each Git token, and remove the helper."""
     out = []
-    for origin in _git_origins(home):
+    # Older kits installed the helper for every instance, even before the first sync.
+    for origin in _git_origins(home, builtin_only=False):
         logout = git_credential.logout(origin)
-        out.append({**logout, **git_credential.unconfigure(origin)})
+        script = hooks.kit_home(home) / "current" / "scripts" / "hooks.py"
+        out.append({**logout, **git_credential.unconfigure(origin, script)})
     return out
 
 
@@ -633,7 +643,7 @@ def doctor(client, home, now, cwd=None, url=None):
     }
     here = checkout(cwd, home, client)
     report["here"] = {**here, "on": here["hooks"] == "active"}
-    report["git"] = [git_check(origin, home) for origin in _git_origins(home)]
+    report["git"] = [git_check(origin, home) for origin in _git_origins(home, url)]
     report["ok"] = bool(report["installed"] and all(report["client_setup"].values())
                         and instances and all(g["helper"] for g in report["git"]))
     return report
@@ -643,7 +653,8 @@ def _clone_urls(home, origin):
     base = git_credential.git_base(origin) + "/"
     return [r["cloneUrl"] for entry in hooks.load_instances(home).values()
             for r in entry.get("repositories") or []
-            if isinstance(r, dict) and str(r.get("cloneUrl") or "").startswith(base)]
+            if isinstance(r, dict) and r.get("provider") == "our_git"
+            and str(r.get("cloneUrl") or "").startswith(base)]
 
 
 def git_check(origin, home, ls_remote=git_credential.ls_remote, check=git_credential.probe):
