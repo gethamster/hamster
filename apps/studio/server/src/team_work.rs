@@ -18,6 +18,7 @@ pub(crate) mod base_conflict;
 pub mod capacity;
 mod code_checkpoint;
 mod coding_turns;
+pub(crate) mod comments;
 pub(crate) mod completion;
 pub(crate) mod delivery_archive;
 pub(crate) mod delivery_media;
@@ -1758,6 +1759,7 @@ async fn end_in_tx(
         crate::workspace::scope::clear_thread(tx, thread).await?;
         crate::thread_conversation::record_outcome(tx, thread, "stopped", Some(by), reason).await?;
     }
+    comments::end(tx, thread).await?;
     // A delivery a dispatch holds is skipped; that dispatch withdraws it unless it was
     // delivered (`withdraw_if_stopped`).
     sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code=$2 WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED)")
@@ -3968,6 +3970,22 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
     };
     let delivery: Uuid = row.get("id");
     let thread: Uuid = row.get("thread_id");
+    let comment = comments::entry(row.get::<Option<&str>, _>("operation_id"));
+    if let Some(entry) = comment {
+        let ended: bool = sqlx::query_scalar(&format!(
+            "SELECT state IN {ENDED} FROM team_work WHERE thread_id=$1"
+        ))
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+        if ended {
+            sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='superseded' WHERE id=$1")
+                .bind(delivery).execute(&mut *tx).await?;
+            comments::receipt(&mut tx, thread, entry, false).await?;
+            tx.commit().await?;
+            return Ok(true);
+        }
+    }
     if !minion::admission_ready(&mut tx, thread).await? {
         // Hold this delivery (and its successors) without spending retry budget.
         sqlx::query(
@@ -3977,6 +3995,7 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
         .execute(&mut *tx)
         .await?;
         withdraw_if_stopped(&mut tx, delivery, thread).await?;
+        comments::settle(&mut tx, delivery, thread, comment).await?;
         tx.commit().await?;
         return Ok(false);
     }
@@ -3998,6 +4017,9 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
                     .bind(delivery)
                     .execute(&mut *tx)
                     .await?;
+                if let Some(entry) = comment {
+                    comments::receipt(&mut tx, thread, entry, false).await?;
+                }
                 // Queued only for this message: reconciliation reads where it stands.
                 sqlx::query("UPDATE team_work SET state='running',updated_at=now() WHERE thread_id=$1 AND state='queued' AND NOT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND state='queued')")
                     .bind(thread)
@@ -4092,6 +4114,7 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
         record_transient_failure(&mut tx, delivery, thread).await?;
     }
     withdraw_if_stopped(&mut tx, delivery, thread).await?;
+    comments::settle(&mut tx, delivery, thread, comment).await?;
     tx.commit().await?;
     result.map(|_| true)
 }
