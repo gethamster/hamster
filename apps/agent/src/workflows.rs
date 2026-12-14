@@ -771,8 +771,12 @@ pub struct ResearchList {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectsSearch {
-    /// Search words (1 to 200 characters).
+    /// Search words (up to 200 characters). A thread or change hit needs one of them, and hits holding more rank first. Optional when `since` is given.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub query: String,
+    /// Optional: only threads and changes changed at or after this date (`YYYY-MM-DD`) or RFC 3339 time, for questions about a time window such as "shipped in the last five days". Knowledge is matched by words only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
     /// Optional subset of `knowledge`, `thread`, and `change` (Built-in Git changes only; use `source_changes_list` with `projectId` for GitHub pull requests). Defaults to all three.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kinds: Option<Vec<String>>,
