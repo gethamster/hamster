@@ -912,9 +912,9 @@ async fn fail_message(
 fn failed_message(failure: &AppError) -> String {
     match failure {
         AppError::Invalid(reason) => {
-            format!("Chief could not take this message. {reason}")
+            format!("{PRODUCT_NAME} could not take this message. {reason}")
         }
-        _ => "Chief could not take this message. Send it again in a few minutes.".to_owned(),
+        _ => format!("{PRODUCT_NAME} could not take this message. Send it again in a few minutes."),
     }
 }
 
@@ -2802,7 +2802,7 @@ fn failed_ask(error: &Value) -> String {
     let Some(reason) = sentence("reason") else {
         let reason = error["message"].as_str().unwrap_or("It stopped.");
         return format!(
-            "Chief could not finish this ask. {reason} Reply in this thread to continue it."
+            "{PRODUCT_NAME} could not finish this ask. {reason} Reply in this thread to continue it."
         );
     };
     // A reply in the thread is the next message, so it is the step when one can help.
@@ -2814,7 +2814,7 @@ fn failed_ask(error: &Value) -> String {
         Some(next) => next,
         None => "Replying again will not help until that is fixed.",
     };
-    let mut text = format!("Chief could not finish this ask. {reason} {next}");
+    let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason} {next}");
     if let Some(id) = failure["errorId"].as_str() {
         text.push_str(&format!(" Error `{id}`."));
     }
@@ -3092,7 +3092,11 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                 &install,
                 ask.state,
                 "failed",
-                "This ask was cancelled. What Chief already saved and any threads it started stay. Reply in this thread to continue it.",
+                concat!(
+                    "This ask was cancelled. What ",
+                    studio_core::product_name!(),
+                    " already saved and any threads it started stay. Reply in this thread to continue it.",
+                ),
             )
             .await?;
         }
@@ -3105,7 +3109,6 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                     .bind(link)
                     .fetch_optional(&state.pool)
                     .await?;
-            let origin = state.config.origin().trim_end_matches('/');
             let mut posted_set = false;
             if let Some(ref starter) = starter
                 && install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS
@@ -3122,7 +3125,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                     starter,
                     invocation,
                     &result,
-                    origin,
+                    "",
                 )
                 .await
                 {
@@ -3153,7 +3156,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                             &starter,
                             invocation,
                             &result,
-                            origin,
+                            "",
                         )
                         .await
                         {
@@ -4246,7 +4249,7 @@ pub(in crate::chat) mod tests {
         println!("Slack unconfirmed effect replay: {text}");
         assert_eq!(
             text,
-            "Chief could not finish this ask. Chief stopped before it could confirm the result of an operation. Ask the people who run this Hamster installation to check the interrupted operation before continuing. Error `interrupted-operation`."
+            "Hamster could not finish this ask. Chief stopped before it could confirm the result of an operation. Ask the people who run this Hamster installation to check the interrupted operation before continuing. Error `interrupted-operation`."
         );
         assert!(!text.contains("Reply in this thread"));
     }
@@ -4265,7 +4268,7 @@ pub(in crate::chat) mod tests {
         println!("Slack restart failure replay: {text}");
         assert_eq!(
             text,
-            "Chief could not finish this ask. Chief's conversation stopped unexpectedly. Reply in this thread to continue from the saved conversation. Error `9de8bf72-f777-4167-803b-000aaf8cf7ff`."
+            "Hamster could not finish this ask. Chief's conversation stopped unexpectedly. Reply in this thread to continue from the saved conversation. Error `9de8bf72-f777-4167-803b-000aaf8cf7ff`."
         );
     }
 
@@ -4280,19 +4283,19 @@ pub(in crate::chat) mod tests {
             "retryable":false,"errorId":"01JDXV"}});
         assert_eq!(
             super::failed_ask(&not_started),
-            "Chief could not finish this ask. Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. Error `01JDXV`."
+            "Hamster could not finish this ask. Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. Error `01JDXV`."
         );
         let empty = serde_json::json!({"failure":{"code":"model_reply_empty",
             "reason":"The model gave an empty reply.","next":"Send a message to continue.",
             "retryable":true,"errorId":null}});
         assert_eq!(
             super::failed_ask(&empty),
-            "Chief could not finish this ask. The model gave an empty reply. Reply in this thread to continue it."
+            "Hamster could not finish this ask. The model gave an empty reply. Reply in this thread to continue it."
         );
         let liveness = serde_json::json!({"message":"Chief stopped responding."});
         assert_eq!(
             super::failed_ask(&liveness),
-            "Chief could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
+            "Hamster could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
         );
     }
 
