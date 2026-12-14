@@ -2932,6 +2932,8 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                 &install,
                 &grant,
                 &ask.conversation,
+                invocation,
+                turn_started_at,
                 &result,
                 turn_prompt.as_deref(),
             )
@@ -3020,6 +3022,8 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                 &install,
                 &grant,
                 &ask.conversation,
+                invocation,
+                turn_started_at,
                 &result,
                 turn_prompt.as_deref(),
             )
@@ -3241,15 +3245,55 @@ pub(crate) fn reply_card(result: &Value, multi_project: bool) -> Option<&Value> 
     Some(card)
 }
 
+/// Media IDs already attached to `conversation:<invocation>` before `turn_started_at`,
+/// expanded with their deterministic cross-project copy IDs for each candidate thread.
+pub(crate) async fn prior_conversation_media_ids(
+    state: &AppState,
+    invocation: Uuid,
+    turn_started_at: chrono::DateTime<chrono::Utc>,
+    threads: &[Uuid],
+) -> Vec<Uuid> {
+    let base: Vec<Uuid> = match sqlx::query_scalar(
+        "SELECT media_id
+         FROM media_attachments
+         WHERE target_kind = 'conversation'
+           AND target_id = $1
+           AND removed_at IS NULL
+           AND attached_at < $2",
+    )
+    .bind(invocation.to_string())
+    .bind(turn_started_at)
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(ids) => ids,
+        Err(error) => {
+            tracing::warn!(%error, invocation = %invocation, "failed to load prior conversation media");
+            return Vec::new();
+        }
+    };
+    let mut excluded = Vec::with_capacity(base.len() * (1 + threads.len()));
+    for id in base {
+        excluded.push(id);
+        for thread in threads {
+            excluded.push(crate::media::store::thread_copy_id(*thread, id));
+        }
+    }
+    excluded
+}
+
 /// The media on the threads an answer names, for the member behind `grant`, or nothing.
 /// Media never holds up the answer: when it cannot be listed, the answer is posted without it.
 /// Images show inline in the member's private conversation, and in a shared one only when
 /// every person there can read every thread ([`super::audience`]).
+#[allow(clippy::too_many_arguments)]
 async fn media_section(
     state: &AppState,
     install: &Install,
     grant: &Grant,
     conversation: &str,
+    invocation: Uuid,
+    turn_started_at: chrono::DateTime<chrono::Utc>,
     result: &Value,
     prompt: Option<&str>,
 ) -> super::media::Section {
@@ -3263,6 +3307,11 @@ async fn media_section(
     let mut shown_media_ids: Vec<Uuid> = Vec::new();
     if !threads.is_empty() {
         let shown = &threads[..threads.len().min(MAX_THREADS)];
+        let already_shown = if prompt.is_some_and(super::media::prompt_requests_media) {
+            Vec::new()
+        } else {
+            prior_conversation_media_ids(state, invocation, turn_started_at, shown).await
+        };
         let reach = if is_private {
             Reach::Member
         } else if super::audience::may_inline(state, install, grant, conversation, shown).await {
@@ -3270,7 +3319,7 @@ async fn media_section(
         } else {
             Reach::Shared
         };
-        match super::media::section(state, grant, shown, reach).await {
+        match super::media::section_excluding(state, grant, shown, reach, &already_shown).await {
             Ok(Some(section)) => {
                 for image in &section.images {
                     if let Some(id) = image.media_id {

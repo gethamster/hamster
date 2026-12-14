@@ -442,6 +442,14 @@ const THREAD_COPY_NAMESPACE: Uuid = Uuid::from_bytes([
     0x6d, 0x65, 0x64, 0x69, 0x61, 0x2d, 0x74, 0x68, 0x72, 0x65, 0x61, 0x64, 0x2d, 0x63, 0x6f, 0x70,
 ]);
 
+/// Deterministic ID for a cross-project media copy handed off to `thread`.
+pub(crate) fn thread_copy_id(thread: Uuid, source: Uuid) -> Uuid {
+    Uuid::new_v5(
+        &THREAD_COPY_NAMESPACE,
+        format!("item:{thread}:{source}").as_bytes(),
+    )
+}
+
 /// Copies a ready media item (and its ready poster image, when present) into `target_project`
 /// with isolated object storage keys, attaching the copied item to `thread`.
 ///
@@ -523,10 +531,7 @@ pub(crate) async fn copy_for_thread(
     let source_obj = source.object.as_ref().ok_or(AppError::NotFound)?;
     let bytes = storage.read(source_obj).await?;
     let sha256 = crate::knowledge_files::digest(&bytes);
-    let copied_id = Uuid::new_v5(
-        &THREAD_COPY_NAMESPACE,
-        format!("item:{thread}:{}", source.id).as_bytes(),
-    );
+    let copied_id = thread_copy_id(thread, source.id);
     let target = access::Target::new(access::TargetRef::Thread(thread), attach_source);
 
     let created = create_with_id(
