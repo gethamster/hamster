@@ -79,6 +79,30 @@ impl Checkout {
         Ok(checkout)
     }
 
+    /// Compare immutable submission heads in the same mirror used for raising changes.
+    /// A head can be missing here when another replica saw its push.
+    pub(super) async fn trial_merge(remote: &str, heads: [&str; 2]) -> AppResult<Vec<String>> {
+        use super::landing;
+        if !heads.iter().all(|sha| is_sha(sha)) {
+            return Err(AppError::NotFound);
+        }
+        let (mut checkout, warm) = Self::mirror(remote).await?;
+        let args = landing::merge_tree_args(&heads);
+        let (mut code, mut output) = checkout.exit(&args, None, None).await?;
+        // Git also exits 1 for a missing object. A real conflict prints a tree.
+        if code > 1 || output.trim().is_empty() {
+            checkout
+                .fetch_refs_with_recovery(warm, &heads, false)
+                .await?;
+            (code, output) = checkout.exit(&args, None, None).await?;
+        }
+        checkout.finish_mirror_fetch(!warm).await;
+        match landing::parse_merge_tree(code, &output)? {
+            landing::Landing::Conflict(files) => Ok(files),
+            _ => Ok(Vec::new()),
+        }
+    }
+
     /// Only `commits`, without their history or file contents: what `merge-tree` needs when
     /// the merge base is known. A file it reads is fetched when it reads it.
     pub async fn fetch_commits(remote: &str, commits: &[&str]) -> AppResult<Self> {
@@ -694,7 +718,7 @@ fn is_sha(value: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     static TEST_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -977,6 +1001,36 @@ mod tests {
             ],
         );
         (root, bare, work, base_sha, branch_sha)
+    }
+
+    /// Eight open heads on one file. Six change the same line as the first
+    /// and one changes only the last line.
+    pub(crate) async fn conflicting_branches(
+        root: &Path,
+    ) -> (String, tokio::task::JoinHandle<()>, Vec<String>) {
+        let bare = root.join("repo.git");
+        run_local_git(root, &["init", "--bare", "repo.git"]);
+        run_local_git(root, &["init", "--initial-branch=main"]);
+        let path = root.join("prices.go");
+        std::fs::write(&path, "first\nmiddle\nlast\n").unwrap();
+        run_local_git(root, &["add", "prices.go"]);
+        run_local_git(root, &["commit", "-m", "base"]);
+        let mut heads = Vec::new();
+        for n in 0..8 {
+            let branch = format!("work-{n}");
+            run_local_git(root, &["checkout", "-b", &branch, "main"]);
+            let text = if n == 7 {
+                "first\nmiddle\nnew\n".to_owned()
+            } else {
+                format!("new{n}\nmiddle\nlast\n")
+            };
+            std::fs::write(&path, text).unwrap();
+            run_local_git(root, &["commit", "-am", &branch]);
+            heads.push(run_local_git(root, &["rev-parse", "HEAD"]));
+        }
+        run_local_git(root, &["push", "--all", bare.to_str().unwrap()]);
+        let (remote, server, ..) = serve_git_http(root.to_owned(), bare, "scope-fixture").await;
+        (remote, server, heads)
     }
 
     #[tokio::test]

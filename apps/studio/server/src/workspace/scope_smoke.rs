@@ -1,5 +1,4 @@
-//! Scope matching against real Pg: narrow recent open changes link within a notification
-//! budget; broad, merged and stale matches stay quiet. Access checks and solo results hold.
+//! Scope ranking is quiet. Only a trial merge of open heads can notify.
 use super::overlap_smoke::{overlap_entries, thread};
 use super::scope;
 use crate::{agent_access::Grant, integrations::external_agents};
@@ -59,7 +58,6 @@ async fn container_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
             true,
         ),
     ];
-    let mut failures = Vec::new();
     for (index, (name, mine_path, other_path, expected)) in cases.into_iter().enumerate() {
         let repository = Uuid::new_v4();
         let mut tx = pool.begin().await?;
@@ -105,18 +103,9 @@ async fn container_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
             ),
         ] {
             let result = result.expect("shared app roots remain quiet context");
-            let actual = result["links"][0]["linked"] == true;
-            println!(
-                "{name}, {action}: expected linked={expected}, actual linked={actual}; {result}"
-            );
-            if actual != expected {
-                failures.push(format!("{name}, {action}"));
-            }
-            if !actual {
-                assert_eq!(result["links"][0]["quietBecause"], "broad", "{result}");
-            } else {
-                assert!(result["links"][0].get("quietBecause").is_none(), "{result}");
-            }
+            assert_eq!(result["links"][0]["linked"], false, "{name}, {action}");
+            let reason = if expected { "unconfirmed" } else { "broad" };
+            assert_eq!(result["links"][0]["quietBecause"], reason, "{result}");
         }
         if name == "same crate" {
             sqlx::query("UPDATE source_submissions SET head_pushed_at=now()-interval '8 days',state='approved' WHERE thread_id=$1")
@@ -140,7 +129,7 @@ async fn container_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 .await
                 .unwrap();
             println!("New head restores recent work: {fresh}");
-            assert_eq!(fresh["links"][0]["linked"], true);
+            assert_eq!(fresh["links"][0]["linked"], false);
             assert_eq!(fresh["links"][0]["firstLinked"], false);
         }
         if name == "same test file" {
@@ -170,14 +159,9 @@ async fn container_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 .unwrap();
             println!("Same test file ranks ahead of fourteen newer unrelated tests: {ranked}");
             assert_eq!(ranked["links"][0]["threadId"], json!(other));
-            assert_eq!(ranked["links"][0]["linked"], true);
+            assert_eq!(ranked["links"][0]["linked"], false);
         }
     }
-    assert!(
-        failures.is_empty(),
-        "wrong scope links: {}",
-        failures.join(", ")
-    );
     Ok(())
 }
 
@@ -283,7 +267,7 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
             result["notice"]
                 .as_str()
                 .unwrap()
-                .contains("nobody on them was told")
+                .contains("No conflict notice")
         );
         assert_eq!(result["more"], 2, "the other matches remain a quiet count");
     }
@@ -319,8 +303,7 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?;
     assert_eq!(entries, 0, "different Studio modules stay quiet");
 
-    // The same seven threads now have real overlap below the app root. Only three notify;
-    // two more are described quietly and the final two remain in the quiet count.
+    // Even the same file on all seven threads cannot notify without a confirmed conflict.
     sqlx::query("UPDATE source_submissions SET file_stats=$1 WHERE project_id=$2")
         .bind(json!({"files":[{"path":"cmd/dashboard/billing/prices.go"}]}))
         .bind(project)
@@ -340,7 +323,7 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .iter()
             .filter(|link| link["linked"] == true)
             .count(),
-        scope::MAX_LINKS_PER_RAISE
+        0
     );
     assert_eq!(narrow["links"].as_array().unwrap().len(), 5);
     assert_eq!(narrow["more"], 2);
@@ -348,7 +331,7 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
         sqlx::query_scalar("SELECT count(*) FROM thread_activity WHERE kind='overlap'")
             .fetch_one(&pool)
             .await?;
-    assert_eq!(entries, 2 * scope::MAX_LINKS_PER_RAISE as i64);
+    assert_eq!(entries, 0);
 
     // A recent join and more-coming line must not reactivate merged code for notifications.
     sqlx::query("INSERT INTO thread_closeouts(thread_id,kind,reason) SELECT unnest($1::uuid[]),'more_coming','Another part follows'")
@@ -381,133 +364,52 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
             "merged or stale work must not create more entries"
         );
     }
-    // An existing pair remains visible even after its notification budget is used.
-    let already_linked: Uuid = narrow["links"][0]["threadId"].as_str().unwrap().parse()?;
-    // One recent open change qualifies again; older changes on the same thread do not.
-    sqlx::query(
-        "UPDATE source_submissions SET head_pushed_at=now()-interval '2 days' WHERE thread_id=$1",
-    )
-    .bind(already_linked)
-    .execute(&pool)
-    .await?;
-    let recent = scope::on_raise(&state, owner, org, project, mine, raised)
-        .await
-        .unwrap();
-    assert_eq!(
-        recent["links"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|link| link["linked"] == true)
-            .count(),
-        1
-    );
-    assert_eq!(recent["links"][0]["threadId"], json!(already_linked));
-
-    // A newer neighbour cannot make a second raise exceed the raising thread's daily cap.
-    let new_neighbour: Uuid = narrow["links"][3]["threadId"].as_str().unwrap().parse()?;
-    sqlx::query("UPDATE source_submissions SET head_sha=head_sha||'-new-push',head_pushed_at=now(),updated_at=now() WHERE thread_id=$1")
-        .bind(new_neighbour)
-        .execute(&pool)
-        .await?;
-    let repeated = scope::on_raise(&state, owner, org, project, mine, raised)
-        .await
-        .unwrap();
-    let blocked = repeated["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|link| link["threadId"] == json!(new_neighbour))
-        .unwrap();
-    assert_eq!(blocked["linked"], false);
-    assert_eq!(blocked["quietBecause"], "daily-cap");
-    assert_eq!(overlap_entries(&pool, mine).await?.len(), 3);
-
-    // Seven independent raises race to notify one target, each in a distinct module.
-    // This checks the incoming budget and that its check/write is atomic.
-    let mut tx = pool.begin().await?;
-    let target = thread(&state, &mut tx, (org, project, owner), "Busy target", false).await?;
-    let mut callers = Vec::new();
-    for n in 0..7 {
-        callers.push(
-            thread(
-                &state,
-                &mut tx,
-                (org, project, owner),
-                &format!("New caller {n}"),
-                false,
-            )
-            .await?,
-        );
+    // Six simultaneous conflicts exceed both former limits and the quiet shortlist.
+    // No folder depth is required. The seventh head changes a different line.
+    let root = tempfile::tempdir()?;
+    let mirrors = tempfile::tempdir()?;
+    let _env = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+        "STUDIO_SOURCE_GIT_MIRROR_CACHE_DIR",
+    ]);
+    // Each ignored database smoke runs in its own process.
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "scope-fixture");
+        std::env::set_var("STUDIO_SOURCE_GIT_MIRROR_CACHE_DIR", mirrors.path());
     }
-    tx.commit().await?;
-    let paths: Vec<String> = (0..7)
-        .map(|n| format!("cmd/dashboard/budget{n}/file.go"))
-        .collect();
-    change(
-        &pool,
-        (project, target, repository, owner),
-        "pending",
-        &paths.iter().map(String::as_str).collect::<Vec<_>>(),
-    )
-    .await?;
-    let mut submissions = Vec::new();
-    for (caller, path) in callers.iter().zip(&paths) {
-        submissions.push(
-            change(
-                &pool,
-                (project, *caller, repository, owner),
-                "pending",
-                &[path],
-            )
-            .await?,
-        );
+    let (remote, server, heads) = crate::source::conflicting_branches(root.path()).await;
+    sqlx::query("UPDATE provider_connections SET public_config=jsonb_build_object('remote',$2::text) WHERE id=$1")
+        .bind(repository).bind(remote).execute(&pool).await?;
+    for (thread, head) in std::iter::once(&mine).chain(&others).zip(heads) {
+        sqlx::query("UPDATE source_submissions SET head_sha=$2,file_stats=$3 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(head)
+            .bind(json!({"files":[{"path":"prices.go"}]}))
+            .execute(&pool)
+            .await?;
     }
-    let raised = futures::future::join_all(callers.iter().zip(&submissions).map(
-        |(caller, submission)| scope::on_raise(&state, owner, org, project, *caller, *submission),
-    ))
-    .await;
-    assert!(raised.iter().all(Option::is_some));
-    let received = overlap_entries(&pool, target).await?;
-    println!(
-        "Seven concurrent incoming raises: {} target links (limit 3)",
-        received.len()
-    );
-    assert_eq!(received.len(), 3);
-    for caller in &callers {
-        assert!(overlap_entries(&pool, *caller).await?.len() <= 1);
+    for first in [true, false] {
+        let result = scope::on_raise(&state, owner, org, project, mine, raised)
+            .await
+            .unwrap();
+        let links = result["links"].as_array().unwrap();
+        assert_eq!(links.len(), 7, "{result}");
+        for link in &links[..6] {
+            assert_eq!(link["firstLinked"], first);
+            assert_eq!(link["conflictingFiles"], json!(["prices.go"]));
+        }
+        assert_eq!(links[6]["linked"], false);
+        assert_eq!(links[6]["threadId"], json!(others[6]));
     }
-    let unlinked = raised
-        .iter()
-        .position(|result| {
-            result.as_ref().unwrap()["links"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|link| link["threadId"] == json!(target) && link["linked"] == false)
-        })
-        .expect("incoming overflow is described quietly");
-    // After the window passes, one new pair can link; existing pairs never notify twice.
-    sqlx::query("UPDATE thread_activity SET created_at=now()-interval '25 hours' WHERE kind='overlap' AND (thread_id=$1 OR thread_id=ANY($2))")
-        .bind(target).bind(&callers).execute(&pool).await?;
-    let later = scope::on_raise(
-        &state,
-        owner,
-        org,
-        project,
-        callers[unlinked],
-        submissions[unlinked],
-    )
-    .await
-    .unwrap();
-    assert!(
-        later["links"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|link| link["threadId"] == json!(target) && link["firstLinked"] == true)
-    );
-    assert_eq!(overlap_entries(&pool, target).await?.len(), 4);
+    server.abort();
+    assert_eq!(overlap_entries(&pool, mine).await?.len(), 6);
+    for other in &others[..6] {
+        let entries = overlap_entries(&pool, *other).await?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0["conflictingFiles"], json!(["prices.go"]));
+        assert!(entries[0].1.contains(&owner));
+    }
+    assert!(overlap_entries(&pool, others[6]).await?.is_empty());
     Ok(())
 }
 
@@ -787,22 +689,22 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(described(&scope), sorted(&[keys, agent]), "{scope:?}");
     let scope = scope.unwrap();
     let link = &scope["links"][0];
-    assert_eq!(link["threadId"], json!(keys), "the linked thread is first");
+    assert_eq!(link["threadId"], json!(keys), "the nearest thread is first");
     assert_eq!(link["title"], "Migrate key types");
     assert_eq!(link["owner"]["name"], "Max Tuzzolino");
     assert_eq!(
         link["where"],
-        "oss-system: apps/studio/server/src/workspace"
+        "oss-system: Cargo.lock, apps/studio/server/src/workspace"
     );
     assert_eq!(
         link["shared"],
         json!([
             {"repository": "gethamster/oss-system", "path": "Cargo.lock", "links": false},
-            {"repository": "gethamster/oss-system", "path": "apps/studio/server/src/workspace", "links": true},
+            {"repository": "gethamster/oss-system", "path": "apps/studio/server/src/workspace", "links": false},
         ])
     );
-    assert_eq!(link["linked"], true);
-    assert_eq!(link["firstLinked"], true);
+    assert_eq!(link["linked"], false);
+    assert_eq!(link["firstLinked"], false);
     assert_eq!(
         link["studioUrl"],
         format!("http://localhost/threads/{keys}")
@@ -830,12 +732,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(quiet["linked"], false);
     assert_eq!(quiet["firstLinked"], false);
     assert_eq!(scope["more"], 0);
-    let notice = scope["notice"].as_str().unwrap();
     assert!(
-        notice.starts_with("This change touches code that other active threads work on: “Migrate key types” (Max Tuzzolino, "),
-        "{notice}"
+        scope["notice"]
+            .as_str()
+            .unwrap()
+            .contains("No conflict notice")
     );
-    assert!(notice.contains("Nothing is refused"), "{notice}");
     let text = scope.to_string();
     for hidden in [
         "Rotate the signing secret",
@@ -845,44 +747,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert!(!text.contains(hidden), "{hidden} must not be shown: {text}");
     }
 
-    // Both linked threads record the link once, with the overlap entry, for both owners.
-    for (on, other, title) in [
-        (checks, keys, "Migrate key types"),
-        (keys, checks, "Release check for installs"),
-    ] {
-        let entries = overlap_entries(&pool, on).await?;
-        assert_eq!(entries.len(), 1, "{on}: {entries:?}");
-        let (data, addressed) = &entries[0];
-        assert_eq!(data["threadId"], json!(other));
-        assert_eq!(data["title"], title);
-        assert_eq!(data["matchedBy"], "scope");
-        assert_eq!(
-            data["why"],
-            "Both threads work in oss-system: apps/studio/server/src/workspace."
-        );
-        let mut addressed = addressed.clone();
-        addressed.sort_unstable();
-        let mut both = vec![max, edwin];
-        both.sort_unstable();
-        assert_eq!(addressed, both, "both owners hear");
-    }
-    // Nothing is recorded on any thread that was only described or never shown.
-    for quiet in [agent, signals, finished, private, foreign] {
+    for quiet in [checks, keys, agent, signals, private, foreign] {
         assert!(overlap_entries(&pool, quiet).await?.is_empty(), "{quiet}");
     }
-    let mut conn = pool.acquire().await?;
-    let told = crate::thread_conversation::thread_entries(&mut conn, keys, None, 50).await?;
-    let line = told
-        .iter()
-        .find(|entry| entry["kind"] == "overlap")
-        .and_then(|entry| entry["summary"].as_str())
-        .unwrap_or_default()
-        .to_owned();
-    drop(conn);
-    assert_eq!(
-        line,
-        "This thread and “Release check for installs” work in the same code (oss-system: apps/studio/server/src/workspace): the people on both threads were told, so each can see the other's progress"
-    );
 
     // A second change in the same scope carries the context again and tells nobody again.
     let again = change(
@@ -896,10 +763,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await
         .expect("still inside the scope");
     assert_eq!(scope["links"][0]["threadId"], json!(keys));
-    assert_eq!(scope["links"][0]["linked"], true);
+    assert_eq!(scope["links"][0]["linked"], false);
     assert_eq!(scope["links"][0]["firstLinked"], false);
     for on in [checks, keys] {
-        assert_eq!(overlap_entries(&pool, on).await?.len(), 1, "{on}");
+        assert_eq!(overlap_entries(&pool, on).await?.len(), 0, "{on}");
     }
     // The raise changed nothing about either change: nothing is refused or held.
     let states: Vec<String> =
@@ -912,7 +779,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "nothing is held: {states:?}"
     );
 
-    // Max can read his private thread: the same change, raised by him, is linked with it.
+    // Max can read his private thread: the same change, raised by him, shows it as context.
     // So what hid it from Edwin was the read check, not the paths.
     let own = change(
         &pool,
@@ -980,18 +847,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 && link["firstLinked"] == false),
         "{joined}"
     );
-    let notice = joined["scope"]["notice"].as_str().unwrap();
-    assert!(
-        notice.starts_with("This session works in code that other active threads work on"),
-        "{notice}"
-    );
-    assert!(notice.contains("nobody on them was told"), "{notice}");
     assert_eq!(overlap_entries(&pool, late).await?.len(), 0);
     assert_eq!(overlap_entries(&pool, signals).await?.len(), before);
     assert_eq!(overlap_entries(&pool, agent).await?.len(), 0);
 
-    // Once that thread raises a change in Studio, the area is shared: now the threads are
-    // linked and their people told, once.
+    // A shared folder without a conflict stays quiet.
     let raised = change(
         &pool,
         (project, late, system, edwin),
@@ -1008,13 +868,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "{scope}"
     );
     assert!(
-        scope["links"].as_array().unwrap().iter().all(|link| {
-            let allowed = link["threadId"] != json!(signals);
-            link["linked"] == allowed && link["firstLinked"] == allowed
-        }),
-        "the target already linked three times stays quiet: {scope}"
+        scope["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|link| { link["linked"] == false && link["firstLinked"] == false })
     );
-    assert_eq!(overlap_entries(&pool, late).await?.len(), 2);
+    assert_eq!(overlap_entries(&pool, late).await?.len(), 0);
 
     // A member who joined from two repositories works in both: the later join does not hide
     // the earlier one, and neither does a join that names no repository.
@@ -1148,7 +1008,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await
         .unwrap();
     assert_eq!(prioritized["links"][0]["threadId"], json!(steady));
-    assert_eq!(prioritized["links"][0]["linked"], true);
+    assert_eq!(prioritized["links"][0]["linked"], false);
     assert!(
         prioritized["links"]
             .as_array()

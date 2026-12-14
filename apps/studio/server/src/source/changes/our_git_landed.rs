@@ -44,6 +44,7 @@ pub(in crate::source) async fn record_with(
     let Some((project, thread, raised, approver)) = row else {
         return Ok(false);
     };
+    crate::workspace::scope::clear_changes(tx, &[id]).await?;
     crate::thread_conversation::record_change_with(tx, id, "merged", approver, extra).await?;
     if !raised {
         crate::team_work::end_merged_in_tx(
