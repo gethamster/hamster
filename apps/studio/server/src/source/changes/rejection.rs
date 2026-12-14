@@ -146,6 +146,8 @@ pub(super) async fn reject_as(
         .map(|(id, _, _)| *id);
     sqlx::query("UPDATE source_submissions SET state='rejected',rejected_by=$4,rejected_at=now(),updated_at=now() WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL AND state IN ('pending','held')")
         .bind(thread).bind(project).bind(repository).bind(actor).execute(&mut *tx).await?;
+    let rejected: Vec<_> = open.iter().map(|(id, ..)| *id).collect();
+    crate::workspace::scope::clear_changes(&mut tx, &rejected).await?;
     let record = match current {
         Some(id) => id,
         None => {
@@ -220,6 +222,7 @@ async fn reject_raised(
         "pending" | "held" => {
             sqlx::query("UPDATE source_submissions SET state='rejected',rejected_by=$2,rejected_at=now(),updated_at=now() WHERE id=$1")
                 .bind(id).bind(actor).execute(&mut *tx).await?;
+            crate::workspace::scope::clear_changes(&mut tx, &[id]).await?;
             crate::thread_conversation::record_change(&mut tx, id, "rejected", Some(actor)).await?;
             crate::authz::Authorization::bump_in_tx(
                 &mut tx,

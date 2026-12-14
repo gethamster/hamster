@@ -293,6 +293,7 @@ pub(super) async fn apply(
                     .bind(id)
                     .fetch_one(&mut *tx)
                     .await?;
+            crate::workspace::scope::clear_changes(&mut tx, &[id]).await?;
             crate::thread_conversation::record_change(&mut tx, id, "merged", approver).await?;
             // A member's raised branch is not the thread's delivery: its merge ends no work.
             if !raised {

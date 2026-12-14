@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Box, CircleCheck, Copy, FilePen, FileText, GitMerge, GitPullRequest, GitPullRequestClosed, MessageCircleQuestion, MessageSquare, MessagesSquare, PauseCircle, Share2, UserMinus, UserPlus } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
 import { TimelineRow } from "./components/TimelineRail";
+import { TimelineFold } from "./TimelineFold";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { useAgentConversation } from "./useAgentConversation";
 import { paragraphs } from "./sandbox-summary.mjs";
@@ -35,6 +36,13 @@ export function TimelineEventLine({ event, onOpenArtifact, answering }: { event:
   const link = (label: string, artifactId?: string | null, href?: string | null) => artifactId
     ? <Button variant="link" size="inline" nativeButton={false} render={<span />} className={cn("timeline-event-link", LINK)} onClick={() => onOpenArtifact(artifactId)}>{label}</Button>
     : href ? <a className={LINK} href={href}>{label}</a> : <span>{label}</span>;
+  if (event.kind === "conversation" && event.overlaps) {
+    return <TimelineFold summary={event.text}>
+      {event.overlaps.map((item, index) => <TimelineRow key={`${item.href ?? "private"}-${index}`} icon={<Icon aria-hidden="true" />}>
+        <span className="wrap-anywhere" dir="auto">{link(item.title, null, item.href)}</span>
+      </TimelineRow>)}
+    </TimelineFold>;
+  }
   return (
     <TimelineRow icon={<Icon aria-hidden="true" />} system={!!system}
       data-kind={event.kind} data-level={system ? "system" : "full"} data-quiet={"quiet" in event && event.quiet ? "true" : undefined}>
