@@ -185,8 +185,9 @@ fn addressed_to(data: &Value, viewer: Option<&str>) -> bool {
 /// Whether a balanced profile would keep this event. True only for the pairs [`items_for`] turns
 /// into a question, direct message, decision, proposal, review, or targeted thread comment.
 /// [`items_for`] still applies its own `answerWith`, `decideWith`, and `reviewWith` checks. A
-/// nudge, idle notice, or thread comment counts only when it is explicitly addressed to `viewer`
-/// (and never to its own author).
+/// decision request counts only when `awaited` is true (this member was explicitly named as a
+/// decider). A nudge, idle notice, or thread comment counts only when it is explicitly addressed
+/// to `viewer` (and never to its own author).
 pub(crate) fn aimed_at(event: &Value, viewer: Option<&str>) -> bool {
     let data = &event["data"];
     let change = data["change"].as_str().unwrap_or_default();
@@ -194,8 +195,8 @@ pub(crate) fn aimed_at(event: &Value, viewer: Option<&str>) -> bool {
         ("message.updated", "received")
         | ("thread.updated", "question")
         | ("discovery.updated", "input_required")
-        | ("decision.requested", "requested")
         | ("thread.activity", "review_requested") => true,
+        ("decision.requested", "requested") => data["awaited"] == true,
         ("thread.updated", "submitted") => data["sourceChange"]["forReviewer"] == true,
         ("thread.activity", "nudge" | "idle") => addressed_to(data, viewer),
         ("thread.activity", "comment") => {
@@ -222,9 +223,10 @@ pub(crate) fn discovery_freeform_allowed(request: &Value, has_options: bool) -> 
     })
 }
 
-/// The items in one event that this member can act on: the payload says so with `answerWith`
-/// or `decideWith`, or, for a change waiting for approval, `sourceChange.forReviewer` (this
-/// member was named to review it). Who can merge does not send a card.
+/// The items in one event that this member can act on: the payload says so with `answerWith`,
+/// `decideWith` (together with `awaited` so only explicitly named deciders receive a DM card),
+/// or, for a change waiting for approval, `sourceChange.forReviewer` (this member was named to
+/// review it). Who can merge or approve without being named does not send a card.
 pub(crate) fn items(event: &Value) -> Vec<Item> {
     items_for(event, None)
 }
@@ -325,8 +327,10 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
             }]
         }
         // Accept or reject from chat, at the revision the event names: `decideWith` says this
-        // member may decide now, and the decision runs under their approve authority again.
-        ("decision.requested", "requested") if acts("decideWith") => {
+        // member may decide now and `awaited` says they were explicitly named as a decider, so
+        // proposals without explicit deciders do not broadcast DMs to every approver. The
+        // decision runs under their approve authority again.
+        ("decision.requested", "requested") if acts("decideWith") && data["awaited"] == true => {
             match uuid(&data["documentId"]) {
                 Some(document) => {
                     let by = data["proposedBy"]["actor"].as_str().map(flat);
@@ -779,10 +783,13 @@ pub(crate) fn notice(event: &Value) -> Option<Item> {
     let summary = data["summary"].as_str().unwrap_or_default().trim();
     let id = event["eventId"].as_str().unwrap_or_default();
     // Thread activity reaches chat only as a review request (`items`), never as a notice.
+    // A `decision.requested` ("requested") event reaches chat only for explicitly awaited
+    // deciders (`items`), never as a fallback notice on the All profile.
     if matches!(
         event["name"].as_str(),
         Some("webhook.test" | "thread.activity")
-    ) || summary.is_empty()
+    ) || (event["name"] == "decision.requested" && data["change"] == "requested")
+        || summary.is_empty()
         || id.is_empty()
     {
         return None;
