@@ -742,7 +742,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             CHANGES_LIST,
             object(
-                json!({"states":{"type":"array","minItems":1,"items":{"type":"string","enum":["available","pending","held","approved","merged","rejected"]}},"limit":{"type":"integer","minimum":1,"maximum":200}}),
+                json!({"openFiles":{"type":"string","minLength":1,"maxLength":256},"states":{"type":"array","minItems":1,"items":{"type":"string","enum":["available","pending","held","approved","merged","rejected"]}},"limit":{"type":"integer","minimum":1,"maximum":200}}),
                 &[],
             ),
         ),

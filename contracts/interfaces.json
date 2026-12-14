@@ -34,7 +34,7 @@
       "consumers": {}
     },
     "studio-open-changes": {
-      "summary": "Studio serves GET /agent-kit/open-changes?repository=<owner/name> with Git and thread read checks. The local kit skips this hint on older instances. Delivery knowledge bundles include an optional open-changes.json snapshot using the existing files layout.",
+      "summary": "Studio serves GET /agent-kit/open-changes?repository=<owner/name> with Git and thread read checks. For GitHub the signed-in MCP client can request changes?openFiles=<owner/name> and pass the compact response to its local hook. The kit can use regular change reads on older instances. Delivery knowledge bundles include an optional open-changes.json snapshot using the existing files layout.",
       "provider": "studio",
       "serves": {"min": 1, "max": 1},
       "consumers": {}

@@ -280,6 +280,48 @@ class EditGateTest(Base):
             self.assertEqual(fetch.call_count, 1)
             self.assertNotIn("a.rs", fetch.call_args.args[0].full_url)
 
+    def test_outside_symlink_does_not_hide_other_files_in_a_patch(self):
+        self.write(".hamster-oss/work.md", "# Small fix\nscale: small\n")
+        (self.repo / "elsewhere").symlink_to(self.home, target_is_directory=True)
+        changes = [{"threadId": "other", "files": ["src/lib.rs"], "title": "Pricing"}]
+        with mock.patch.object(hooks, "stored_git_token", return_value="fixture"), \
+                mock.patch.object(hooks.urllib.request, "urlopen",
+                                  return_value=io.StringIO(json.dumps({"changes": changes}))):
+            hint = self.edit(tool_name="apply_patch", tool_input={
+                "filePaths": ["elsewhere/private", "../other", "src/lib.rs"]})
+        self.assertIn("Pricing", str(hint))
+        self.assertNotIn("private", str(hint))
+
+    def test_github_signed_in_read_reaches_first_edit_without_git_credentials(self):
+        self.write(".hamster-oss/work.md", "# Small fix\nscale: small\n")
+        sh(self.repo, "git", "remote", "set-url", "origin", "git@github.com:acme/app.git")
+        hooks.save_repositories(URL, {"provider": "github", "repositories": [
+            {"fullName": "acme/app"}]}, self.home, NOW)
+        path = "changes?openFiles=acme%2Fapp"
+        self.assertIn(path, self.context())
+        row = {"provider": "github", "repository": "acme/app", "title": "Price review",
+               "progress": "Updating cents", "files": ["src/app.rs"], "threadId": None,
+               "studioUrl": URL[:-4] + "/projects/p/changes/github:9:1"}
+        reply = {"openFiles": "acme/app", "changes": [row, {**row, "title": "Unrelated",
+                                                           "files": ["src/other.rs"]}]}
+        request = {"tool_input": {"path": path}, "tool_response": {
+            "content": [{"type": "text", "text": json.dumps(reply)}]}}
+        edit = {"tool_name": "Edit", "tool_input": {"file_path": "src/app.rs"}}
+        with mock.patch.object(hooks, "stored_git_token", side_effect=AssertionError) as token:
+            self.run_hook("post", tool_name="mcp__another__read", **request)
+            self.assertIn(path, str(self.edit(**edit)))
+            self.run_hook("post", tool_name="mcp__foundry__read", **request)
+            hint = str(self.edit(**edit))
+            self.assertIn("Price review", hint)
+            self.assertIn("Updating cents", hint)
+            self.assertNotIn("Unrelated", hint)
+            self.assertIsNone(self.edit(**edit))
+            self.assertIn(path, str(self.edit(session="s2", **edit)))
+            self.run_hook("post", tool_name="mcp__foundry__read",
+                          tool_input={"path": path}, tool_response={"isError": True})
+            self.assertIn(path, str(self.edit(tool_name="Edit", tool_input={"file_path": "src/b.rs"})))
+            token.assert_not_called()
+
     def test_a_small_fix_is_never_refused(self):
         self.write(".hamster-oss/work.md", "# Typo\nscale: small\n")
         self.assertIsNone(self.edit(tool_name="Write", tool_input={"file_path": "README.md"}))
