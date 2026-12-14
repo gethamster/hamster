@@ -483,8 +483,10 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
         &state,
         &ana,
         settings::Webhook {
-            url,
+            url: Some(url),
             authorization: Some("Bearer ana-chat".into()),
+            clear_authorization: false,
+            label: None,
             events: vec![
                 THREAD_UPDATED.into(),
                 DISCOVERY_UPDATED.into(),

@@ -168,27 +168,29 @@ try {
   webhookRead = { status: 200, body: { webhook: null } };
   await agents.getByRole('button', { name: 'Webhook', exact: true }).click();
 
-  // The webhook form shows the receiver's rejection at the form; a saved webhook says when it was last delivered, with no toast.
+  // The webhook form shows the receiver's rejection at the form; a saved webhook auto-collapses and confirms.
   await webhook.getByLabel('Webhook URL', { exact: true }).fill('https://hooks.example.test/studio');
-  await webhook.getByRole('button', { name: 'Test and save', exact: true }).click();
+  await webhook.getByRole('button', { name: 'Save & test', exact: true }).click();
   await webhook.getByRole('alert').filter({ hasText: 'The receiver refused the test event.' }).waitFor();
   assert.equal(await toastWith(page, 'The receiver refused the test event.').count(), 0, 'A rejected webhook save stays at the form, not in a toast.');
   webhookSave = { status: 200, body: { webhook: { host: 'hooks.example.test', authorization: false, events: ['thread.updated'], lastDeliveryAt: '2026-11-04T09:24:00Z', lastDeliveryError: null } } };
+  webhookRead = webhookSave;
   const saved = responded('/api/v1/agent-connections/agent-1/webhook', 200);
-  await webhook.getByRole('button', { name: 'Test and save', exact: true }).click();
+  await webhook.getByRole('button', { name: 'Save & test', exact: true }).click();
   await saved;
-  await webhook.getByText('Last delivered', { exact: false }).waitFor();
+  await webhook.waitFor({ state: 'detached' });
   await settle();
   assert.equal(await alertWith('The receiver refused the test event.').count(), 0, 'A saved webhook clears the earlier rejection.');
-  assert.equal(await toastWith(page, 'Test event accepted').count(), 0, 'A saved webhook is said once, by its delivery line.');
-  // Remove submits no field: its failure toasts and leaves no inline alert.
+  // Re-open the saved webhook to verify Remove failure toasts and leaves no inline alert.
+  await agents.getByRole('button', { name: 'Webhook', exact: true }).click();
+  await webhook.getByText('Last delivered', { exact: false }).waitFor();
   await webhook.getByRole('button', { name: 'Remove webhook', exact: true }).click();
   await webhook.getByRole('region', { name: 'Remove webhook', exact: true }).getByRole('button', { name: 'Remove webhook', exact: true }).click();
   await toastWith(page, 'Fixture webhook remove failure').waitFor();
   assert.equal(await alertWith('Fixture webhook remove failure').count(), 0, 'A failed remove toasts and leaves no inline alert.');
   await webhook.getByRole('button', { name: 'Close', exact: true }).click();
 
-  // Studio-held connections (incident hand-off, Studio Web) are not shown in the Agents list.
+  // Studio-held connections (incident hand-off, Studio Web, standalone webhooks) are not shown in the Agents list.
   list = {
     status: 200,
     body: {
@@ -196,6 +198,7 @@ try {
       connections: [
         { ...connection, id: 'agent-handoff', clientId: 'incident-handoff', label: 'Incident hand-off' },
         { ...connection, id: 'agent-web', clientId: 'studio-web', label: 'Studio Web' },
+        { ...connection, id: 'agent-webhook', clientId: 'webhook', label: 'Orca' },
       ],
     },
   };
@@ -203,6 +206,7 @@ try {
   await agents.getByText('No agents connected', { exact: true }).waitFor();
   assert.equal(await agents.getByText('Incident hand-off', { exact: true }).count(), 0, 'The hand-off connection is not listed.');
   assert.equal(await agents.getByText('Studio Web', { exact: true }).count(), 0, 'The Studio Web connection is not listed.');
+  assert.equal(await agents.getByText('Orca', { exact: true }).count(), 0, 'The standalone webhook connection is not listed.');
   list = { status: 200, body: { ...listed, connections: [{ ...connection, status: 'expired' }] } };
   await poll();
   await row.waitFor();
