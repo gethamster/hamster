@@ -113,7 +113,7 @@ REPOS_STALE_DAYS = 1
 UPDATE_CHECK_DAYS = 1
 UNTRACKED_FEATURE_FILES = 3
 MAIN_BRANCHES = {"main", "master"}
-# A Capy device workspace holds one checkout per repository; the hooks look at no more entries.
+# A Capy device workspace holds one checkout per repository; the hooks probe no more entries.
 WORKSPACE_CHILDREN = 64
 MEDIA_DIR = "media"
 # Files whose change shows on screen: a raised change touching one should carry evidence.
@@ -1202,8 +1202,8 @@ def refresh_lessons(root, url, home, now, token_for=stored_git_token, opener=Non
 
 
 def start_context(client, root, home, now, project_hook=False, fetch=fetch_manifest,
-                  refresh=refresh_lessons, work=True):
-    """The session-start context, or None where the hooks stay silent. `work` adds the
+                  refresh=refresh_lessons, work_line=True):
+    """The session-start context, or None where the hooks stay silent. `work_line` adds the
     line about this checkout's branch and work file."""
     ignore_work_dir(root)
     on, want, why = switched_on(root, home, project_hook)
@@ -1263,7 +1263,7 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
     update = update_line(norm, home, now, fetch, client)
     if update:
         lines.append(update)
-    if work:
+    if work_line:
         lines.append(work_context(root, home))
     return " ".join(lines)
 
@@ -2482,23 +2482,27 @@ def workspace_hook(args, folder, payload, home, now, fetch):
 
 
 def workspace_start(client, folder, home, now, fetch):
-    """Each instance's session-start lines once, then the work of each switched-on checkout on a
-    feature branch, after refreshing its lesson index."""
+    """Each instance's session-start lines once, then, for each switched-on checkout on a
+    feature branch, a refreshed lesson index and, when its instance is connected, its work."""
     lines, instances = [], set()
     for root in workspace_checkouts(folder):
         on, want, _ = switched_on(root, home)
         if not on:
             continue
-        if want not in instances:
-            instances.add(want)
+        found = find_instance(client, root, home, want)
+        instance = normal_url(found[1]) if found else want
+        if instance not in instances:
+            instances.add(instance)
             lines.append(start_context(client, root, home, now, fetch=fetch, refresh=None,
-                                       work=False))
-        if on_feature_branch(root):
-            if want:
-                try:
-                    refresh_lessons(root, want, home, now)
-                except Exception:  # noqa: BLE001 - the lesson index never fails a session start
-                    pass
+                                       work_line=False))
+        if not on_feature_branch(root):
+            continue
+        if instance:
+            try:
+                refresh_lessons(root, instance, home, now)
+            except Exception:  # noqa: BLE001 - the lesson index never fails a session start
+                pass
+        if found:
             lines.append(f"In {root.name}: {work_context(root, home)}")
     if not instances:
         return _unpopulated_instance_nudge(client, Path(folder), home)

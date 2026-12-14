@@ -2555,7 +2555,17 @@ class CapyWorkspaceTest(Base):
         self.assertIn("In app2: Branch 'feature/two' has no thread", context)
         self.assertNotIn("other", context)
         sh(self.app2, "git", "checkout", "-q", "main")
-        self.assertNotIn("In app2", self.run_capy("start", {"source": "start"})["context"])
+        (self.other / ".hamster-oss").mkdir()
+        (self.other / ".hamster-oss" / "on").write_text("")
+        context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertNotIn("In app2", context)
+        self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
+
+    def test_start_without_a_connected_instance_asks_for_no_thread(self):
+        (self.home / ".capy" / "plugins" / "hamster-oss" / "mcp.json").unlink()
+        context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertIn("not connected", context)
+        self.assertNotIn("In app:", context)
 
     def test_silent_without_a_matching_checkout_or_for_other_clients(self):
         self.assertIsNone(self.run_capy("start", {"source": "start"}, client="claude"))
