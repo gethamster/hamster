@@ -162,7 +162,8 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
 }
 
 /// A new `message.updated` subscription starts at the member's oldest message still waiting
-/// for them, so a message sent before the webhook existed still reaches it. The sweep skips
+/// for them that no client of theirs has had, so a message sent before the webhook existed
+/// still reaches it. The sweep skips
 /// older messages that no longer wait. Other events are untouched.
 async fn start_from_waiting_messages(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -171,7 +172,7 @@ async fn start_from_waiting_messages(
     sqlx::query("UPDATE mcp_event_subscriptions s SET observed_through=least(s.observed_through,( \
         SELECT min(t.created_at) FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id \
         JOIN agent_connections c ON c.id=s.grant_id \
-        WHERE r.recipient_id=c.actor_id AND t.org_id=c.org_id AND r.state='pending')) \
+        WHERE r.recipient_id=c.actor_id AND t.org_id=c.org_id AND r.state='pending' AND r.delivered_at IS NULL)) \
         WHERE s.id=$1 AND s.event=$2")
         .bind(subscription)
         .bind(super::MESSAGE_UPDATED)

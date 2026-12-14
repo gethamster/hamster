@@ -947,7 +947,7 @@ fn a_proposal_asks_accept_or_reject_and_the_recommended_option_stays_primary() {
     let document = Uuid::new_v4();
     let event = |decide: bool| {
         let mut data = json!({"change": "requested", "documentId": document, "revision": "r1",
-            "summary": "Ana proposes: use one queue.", "studioUrl": "https://s/#doc"});
+            "awaited": true, "summary": "Ana proposes: use one queue.", "studioUrl": "https://s/#doc"});
         if decide {
             data["decideWith"] = json!({"tool": "update"});
         }
@@ -1114,7 +1114,7 @@ async fn postgres_a_decision_from_chat_runs_as_the_member_and_is_shown_once() ->
         let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
         let revision = read["revision"].as_str().unwrap().to_owned();
         let event = json!({"name": "decision.requested", "data": {"change": "requested", "documentId": document,
-            "revision": revision, "summary": "Ana proposes: use one queue.", "decideWith": {"tool": "update"}}});
+            "revision": revision, "awaited": true, "summary": "Ana proposes: use one queue.", "decideWith": {"tool": "update"}}});
         let item = items(&event).remove(0);
         for user in ["UBOB", "UANA"] {
             insert(&pool, install, user, &item).await?;
@@ -1167,7 +1167,7 @@ async fn postgres_a_decision_from_chat_runs_as_the_member_and_is_shown_once() ->
 fn with_buttons_the_text_drops_the_numbered_list_and_says_how_else_to_answer() {
     let mut detail = items(
         &json!({"name": "decision.requested", "data": {"change": "requested",
-        "documentId": Uuid::nil(), "revision": "r", "summary": "Ana proposes: one queue.",
+        "documentId": Uuid::nil(), "revision": "r", "awaited": true, "summary": "Ana proposes: one queue.",
         "studioUrl": "https://s/#doc", "decideWith": {}}}),
     )
     .remove(0)
@@ -1545,7 +1545,7 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
 
 fn decision(title: &str, excerpt: &str) -> Value {
     json!({"name": "decision.requested", "data": {
-        "change": "requested", "documentId": Uuid::new_v4(), "revision": "r1",
+        "change": "requested", "documentId": Uuid::new_v4(), "revision": "r1", "awaited": true,
         "summary": "s", "studioUrl": "https://s/#doc", "decideWith": {"tool": "update"},
         "title": title, "proposedBy": {"actor": "Max"}, "excerpt": excerpt,
     }})
@@ -1767,7 +1767,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     let doc_in_thread_url =
         format!("https://foundry.tryhamster.dev/#thread={thread_id}&doc={doc_id}");
     let event = json!({"name": "decision.requested", "data": {
-        "change": "requested", "documentId": doc_id, "revision": "r1",
+        "change": "requested", "documentId": doc_id, "revision": "r1", "awaited": true,
         "summary": "s", "studioUrl": doc_in_thread_url, "decideWith": {"tool": "update"},
         "title": "The OpenShell gateway sends every SQLite write through one in-process writer queue",
         "proposedBy": {"actor": "Max"},
@@ -2445,7 +2445,7 @@ fn a_decider_gets_no_review_card_from_thread_activity() {
         .is_empty()
     );
     let decision = json!({"name": "decision.requested", "data": {"change": "requested",
-        "documentId": document, "revision": "rev-1", "summary": "Ana proposes: one queue.",
+        "documentId": document, "revision": "rev-1", "awaited": true, "summary": "Ana proposes: one queue.",
         "decideWith": {"tool": "update"}}});
     assert_eq!(items(&decision)[0].kind, "proposal");
 }
@@ -2708,13 +2708,21 @@ fn aimed_at_keeps_a_question_a_message_a_decision_a_proposal_and_a_review() {
         json!({"name": "message.updated", "data": {"change": "received"}}),
         json!({"name": "thread.updated", "data": {"change": "question"}}),
         json!({"name": "discovery.updated", "data": {"change": "input_required"}}),
-        json!({"name": "decision.requested", "data": {"change": "requested"}}),
+        json!({"name": "decision.requested", "data": {"change": "requested", "awaited": true}}),
         json!({"name": "thread.activity", "data": {"change": "review_requested"}}),
         json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": true}}}),
     ];
     for event in &keep {
         assert!(aimed_at(event, None), "{event}");
     }
+    assert!(!aimed_at(
+        &json!({"name": "decision.requested", "data": {"change": "requested", "awaited": false}}),
+        None
+    ));
+    assert!(!aimed_at(
+        &json!({"name": "decision.requested", "data": {"change": "requested"}}),
+        None
+    ));
     assert!(!aimed_at(
         &json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": false}}}),
         None
@@ -2746,11 +2754,57 @@ async fn profile_of(pool: &sqlx::PgPool, member: Uuid) -> anyhow::Result<Option<
 }
 
 fn proposal(document: Uuid) -> Value {
-    json!({"name": "decision.requested", "data": {
+    json!({"eventId": format!("evt_prop_{document}"), "name": "decision.requested", "data": {
         "change": "requested", "documentId": document, "revision": "rev-1", "title": "One queue",
+        "awaited": true,
         "summary": "Ana proposed One queue.", "studioUrl": "https://s/#doc",
         "decideWith": {"tool": "update"}, "proposedBy": {"actor": "Ana"},
     }})
+}
+
+#[test]
+fn unawaited_proposal_creates_no_item_or_notice_and_settlement_still_closes() {
+    let document = Uuid::new_v4();
+    let awaited = proposal(document);
+    assert!(aimed_at(&awaited, None));
+    let asked = items(&awaited);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].kind, "proposal");
+
+    // Explicit awaited: false with decideWith -> not aimed_at, no item, no notice fallback.
+    let mut unawaited = awaited.clone();
+    unawaited["data"]["awaited"] = json!(false);
+    assert!(!aimed_at(&unawaited, None));
+    assert!(items(&unawaited).is_empty());
+    assert!(notice(&unawaited).is_none());
+
+    // Omitted awaited with decideWith -> not aimed_at, no item, no notice fallback.
+    let mut omitted = awaited.clone();
+    omitted["data"].as_object_mut().unwrap().remove("awaited");
+    assert!(!aimed_at(&omitted, None));
+    assert!(items(&omitted).is_empty());
+    assert!(notice(&omitted).is_none());
+
+    // Settlement outcomes still close open proposal and review cards regardless of awaited.
+    for change in ["accepted", "rejected", "withdrawn"] {
+        let settled = json!({
+            "name": "decision.requested",
+            "data": {"change": change, "documentId": document}
+        });
+        let closed = settles(&settled);
+        assert!(
+            closed
+                .iter()
+                .any(|(kind, target, open)| *kind == "proposal" && *target == document && open.is_none()),
+            "{change} must close proposal: {closed:?}"
+        );
+        assert!(
+            closed
+                .iter()
+                .any(|(kind, target, open)| *kind == "review" && *target == document && open.is_none()),
+            "{change} must close review: {closed:?}"
+        );
+    }
 }
 
 fn direct_message(message: Uuid) -> Value {
@@ -2847,6 +2901,95 @@ async fn postgres_slack_with_no_saved_profile_records_balanced_prompts() -> anyh
             prompts(&pool).await?,
             vec![("proposal".to_owned(), "open".to_owned())],
             "Balanced still records a proposal"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// Proposals without explicit deciders (`awaited: false` or omitted) never create a Slack DM
+/// card on Balanced or All profiles. A non-awaited approver explicitly asked to review via
+/// `review_requested` still receives their review card, and settlement still closes both
+/// open `proposal` and `review` cards cleanly.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_unawaited_proposal_sends_no_dm_on_balanced_or_all_and_allows_review_requested()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_decision_awaited_gate", |pool| async move {
+        use crate::system_mcp::events::updates;
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, _olga) = events::decider_and_editor(&state).await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let subscription = chat_subscription(&bob);
+        updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
+
+        let doc_unawaited = Uuid::new_v4();
+        let mut unawaited = proposal(doc_unawaited);
+        unawaited["data"]["awaited"] = json!(false);
+        let mut omitted = proposal(Uuid::new_v4());
+        omitted["data"].as_object_mut().unwrap().remove("awaited");
+
+        // 1. Balanced profile: unawaited / omitted proposals record no DM card.
+        record(&state, &subscription, &unawaited.to_string()).await?;
+        record(&state, &subscription, &omitted.to_string()).await?;
+        assert!(
+            prompts(&pool).await?.is_empty(),
+            "Balanced must not record unawaited proposals"
+        );
+
+        // 2. All profile: unawaited / omitted proposals still record no DM card (no notice fallback).
+        let mut conn = pool.acquire().await?;
+        updates::save_profile(&mut conn, bob.org_id, bob.actor_id, "slack", "all").await?;
+        drop(conn);
+        record(&state, &subscription, &unawaited.to_string()).await?;
+        record(&state, &subscription, &omitted.to_string()).await?;
+        assert!(
+            prompts(&pool).await?.is_empty(),
+            "All profile must not record unawaited proposals as proposal or notice"
+        );
+
+        // 3. Non-awaited approver explicitly asked to review via review_requested gets a review card
+        // (not suppressed by `decides()` because no `proposal` row was recorded).
+        let review_event =
+            document_review_activity(doc_unawaited, "rev-1", true, false, "document");
+        record(&state, &subscription, &review_event.to_string()).await?;
+        assert_eq!(
+            prompts(&pool).await?,
+            vec![("review".to_owned(), "open".to_owned())],
+            "non-awaited approver explicitly asked to review must receive review card"
+        );
+
+        // Settlement closes the open review card cleanly.
+        let accepted = json!({
+            "name": "decision.requested",
+            "data": {"change": "accepted", "documentId": doc_unawaited, "decidedBy": {"actor": "Ana"}}
+        });
+        record(&state, &subscription, &accepted.to_string()).await?;
+        assert_eq!(
+            prompts(&pool).await?,
+            vec![("review".to_owned(), "closed".to_owned())],
+            "settlement must close the review card"
+        );
+
+        // 4. Explicitly awaited decider receives a proposal card, and settlement closes it.
+        sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
+        let doc_awaited = Uuid::new_v4();
+        record(&state, &subscription, &proposal(doc_awaited).to_string()).await?;
+        assert_eq!(
+            prompts(&pool).await?,
+            vec![("proposal".to_owned(), "open".to_owned())],
+            "awaited decider must receive proposal card"
+        );
+        let withdrawn = json!({
+            "name": "decision.requested",
+            "data": {"change": "withdrawn", "documentId": doc_awaited}
+        });
+        record(&state, &subscription, &withdrawn.to_string()).await?;
+        assert_eq!(
+            prompts(&pool).await?,
+            vec![("proposal".to_owned(), "closed".to_owned())],
+            "settlement must close the proposal card"
         );
         Ok(())
     })
@@ -3120,6 +3263,7 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
                 "documentId": document,
                 "revision": revision,
                 "title": "Make buttons instant",
+                "awaited": true,
                 "summary": "Olga proposes: make buttons instant.",
                 "studioUrl": "https://foundry.tryhamster.dev/#doc",
                 "decideWith": {"tool": "update"}
@@ -3228,6 +3372,7 @@ async fn postgres_refused_decision_click_restores_buttons_and_tells_member() -> 
                 "documentId": document,
                 "revision": revision,
                 "title": "Refuse restores buttons",
+                "awaited": true,
                 "summary": "Olga proposes: refuse restores buttons.",
                 "studioUrl": "https://foundry.tryhamster.dev/#doc",
                 "decideWith": {"tool": "update"}
@@ -3307,6 +3452,7 @@ async fn postgres_decision_click_keeps_the_outcome_the_sweep_showed_first() -> a
                 "documentId": document,
                 "revision": revision,
                 "title": "Sweep shows first",
+                "awaited": true,
                 "summary": "Olga proposes: sweep shows first.",
                 "studioUrl": "https://foundry.tryhamster.dev/#doc",
                 "decideWith": {"tool": "update"}

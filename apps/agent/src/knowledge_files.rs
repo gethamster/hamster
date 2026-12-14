@@ -1,6 +1,6 @@
 //! A session-owned filesystem working copy; System alone publishes shared revisions.
 use crate::client::StudioClient;
-use crate::knowledge_pages::read_published;
+use crate::knowledge_pages::{read_published, read_published_if_changed};
 use adam::{RuntimeSandboxSession, ToolContext};
 use anyhow::{Context, ensure};
 use schemars::JsonSchema;
@@ -221,16 +221,121 @@ fn record_saved(checkpoint: String) {
 pub fn saved_checkpoint() -> Option<String> {
     SAVED.lock().ok().and_then(|saved| saved.clone())
 }
+async fn read_local_revision(
+    sandbox: &dyn RuntimeSandboxSession,
+) -> anyhow::Result<Option<String>> {
+    let marker = format!("{PUBLISHED}/.revision");
+    let Some(bytes) = sandbox
+        .read_binary_file(&marker)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let Ok(text) = std::str::from_utf8(bytes.as_ref()) else {
+        return Ok(None);
+    };
+    let revision = text.trim();
+    if uuid::Uuid::parse_str(revision).is_ok() {
+        Ok(Some(revision.to_owned()))
+    } else {
+        Ok(None)
+    }
+}
+
+async fn read_local_file_ids(
+    sandbox: &dyn RuntimeSandboxSession,
+) -> anyhow::Result<Option<Vec<uuid::Uuid>>> {
+    let marker = format!("{PUBLISHED}/.file-ids.json");
+    let Some(bytes) = sandbox
+        .read_binary_file(&marker)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let Ok(mut ids) = serde_json::from_slice::<Vec<uuid::Uuid>>(bytes.as_ref()) else {
+        return Ok(None);
+    };
+    ids.sort();
+    Ok(Some(ids))
+}
+
+struct PublishedSync {
+    revision: Option<String>,
+    file_ids: Vec<uuid::Uuid>,
+}
+
+async fn sync_published<FI, FutI, FF, FutF>(
+    sandbox: &dyn RuntimeSandboxSession,
+    cold_published: Option<Value>,
+    read_if_changed: FI,
+    read_full: FF,
+) -> anyhow::Result<PublishedSync>
+where
+    FI: FnOnce(Option<String>) -> FutI,
+    FutI: std::future::Future<Output = anyhow::Result<Value>>,
+    FF: FnOnce() -> FutF,
+    FutF: std::future::Future<Output = anyhow::Result<Value>>,
+{
+    let shared = if let Some(published) = cold_published {
+        published
+    } else {
+        let local_revision = read_local_revision(sandbox).await?;
+        let local_file_ids = read_local_file_ids(sandbox).await?;
+        let known = local_revision.filter(|_| local_file_ids.is_some());
+        let candidate = read_if_changed(known).await?;
+        if candidate["unchanged"] == true {
+            let remote_ids = serde_json::from_value::<Vec<uuid::Uuid>>(
+                candidate["fileIds"].clone(),
+            )
+            .ok()
+            .map(|mut ids| {
+                ids.sort();
+                ids
+            });
+            if let (Some(local_ids), Some(remote_ids)) = (local_file_ids, remote_ids)
+                && remote_ids == local_ids
+            {
+                return Ok(PublishedSync {
+                    revision: candidate["revision"].as_str().map(str::to_owned),
+                    file_ids: remote_ids,
+                });
+            }
+            // Revision matches, but visible fileIds changed (for example a per-document ACL
+            // delta): fetch the full published revision so materialize() refreshes the tree.
+            read_full().await?
+        } else {
+            candidate
+        }
+    };
+    let revision = shared["revision"].as_str().map(str::to_owned);
+    materialize(sandbox, &shared).await?;
+    let file_ids: Vec<uuid::Uuid> = shared["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file["id"].as_str()?.parse().ok())
+        .collect();
+    Ok(PublishedSync { revision, file_ids })
+}
+
 /// Mirror the exact published revision to disk, plus a map of where things are.
-/// Unchanged revisions are left as they are; the published tree is not a draft.
+/// Unchanged revisions with identical visible file IDs are left as they are;
+/// the published tree is not a draft.
 async fn materialize(sandbox: &dyn RuntimeSandboxSession, shared: &Value) -> anyhow::Result<()> {
     let revision = shared["revision"].as_str().unwrap_or("none");
+    let files: Vec<File> = serde_json::from_value(shared["files"].clone()).unwrap_or_default();
+    let mut file_ids: Vec<uuid::Uuid> = files.iter().map(|file| file.id).collect();
+    file_ids.sort();
     let marker = format!("{PUBLISHED}/.revision");
+    let ids_marker = format!("{PUBLISHED}/.file-ids.json");
     if let Some(current) = sandbox
         .read_binary_file(&marker)
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?
         && current.as_ref() == revision.as_bytes()
+        && read_local_file_ids(sandbox).await? == Some(file_ids.clone())
     {
         return Ok(());
     }
@@ -242,7 +347,6 @@ async fn materialize(sandbox: &dyn RuntimeSandboxSession, shared: &Value) -> any
             abort: None,
         })
         .await;
-    let files: Vec<File> = serde_json::from_value(shared["files"].clone()).unwrap_or_default();
     let mut map = format!(
         "# Team knowledge on disk\n\nPublished revision: {revision}\n\n\
          - `published/` is the exact published revision (do not edit; it is replaced on refresh).\n\
@@ -283,6 +387,10 @@ async fn materialize(sandbox: &dyn RuntimeSandboxSession, shared: &Value) -> any
     }
     sandbox
         .write_text_file(MAP, map)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    sandbox
+        .write_text_file(&ids_marker, serde_json::to_string(&file_ids)?)
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     sandbox
@@ -615,7 +723,7 @@ pub async fn execute(
             ),
         "A delivery sandbox has a read-only knowledge copy; ask Chief to change scope"
     );
-    let authority = client.context().await?;
+    let authority = client.context_for_turn().await?;
     let drafts = authority
         .capabilities
         .iter()
@@ -694,6 +802,7 @@ pub async fn execute(
         .read_binary_file(STATE)
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let mut cold_published: Option<Value> = None;
     let mut copy: Copy = if let Some(bytes) = saved {
         let copy: Copy = serde_json::from_slice(&bytes)?;
         ensure!(
@@ -719,10 +828,10 @@ pub async fn execute(
         };
         let (revision, files) = if restored["checkpoint"].is_null() {
             let published = read_published(&client, None).await?;
-            (
-                published["revision"].as_str().map(str::to_owned),
-                serde_json::from_value::<Vec<File>>(published["files"].clone())?,
-            )
+            let revision = published["revision"].as_str().map(str::to_owned);
+            let files = serde_json::from_value::<Vec<File>>(published["files"].clone())?;
+            cold_published = Some(published);
+            (revision, files)
         } else {
             (
                 restored["baseRevision"].as_str().map(str::to_owned),
@@ -763,21 +872,26 @@ pub async fn execute(
         save(sandbox.as_ref(), &copy).await?;
     }
     // Even an old working copy must revalidate live project access before returning data.
-    let shared = read_published(&client, None).await?;
-    let shared_revision = shared["revision"].as_str();
-    materialize(sandbox.as_ref(), &shared).await?;
+    let synced = sync_published(
+        sandbox.as_ref(),
+        cold_published,
+        |known| {
+            let client = &client;
+            async move { read_published_if_changed(client, known.as_deref()).await }
+        },
+        || {
+            let client = &client;
+            async move { read_published(client, None).await }
+        },
+    )
+    .await?;
+    let shared_revision = synced.revision.as_deref();
     // Files Chief wrote or removed with its own file tools are part of the draft.
     if !matches!(
         input,
         Input::Edit { .. } | Input::Move { .. } | Input::Delete { .. }
     ) {
-        let published: Vec<uuid::Uuid> = shared["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|file| file["id"].as_str()?.parse().ok())
-            .collect();
-        rescan(sandbox.as_ref(), &mut copy, &published).await?;
+        rescan(sandbox.as_ref(), &mut copy, &synced.file_ids).await?;
     }
     if matches!(input, Input::Suspend {}) {
         // Flush and verify all permitted draft bytes before stopping compute.
@@ -1183,7 +1297,7 @@ async fn observe_saved(
     phase: &str,
     saved: Option<&[u8]>,
 ) -> anyhow::Result<()> {
-    let authority = client.context().await?;
+    let authority = client.context_for_turn().await?;
     if !authority.capabilities.iter().any(|c| c == "team.workspace") {
         return Ok(());
     }
@@ -1821,6 +1935,259 @@ mod tests {
             file_path("decisions/review.md").unwrap(),
             "/workspace/knowledge/drafts/decisions/review.md"
         );
+    }
+
+    #[derive(Default)]
+    struct MemorySandbox(std::sync::Mutex<BTreeMap<String, bytes::Bytes>>);
+
+    impl MemorySandbox {
+        fn contains(&self, path: &str) -> bool {
+            self.0.lock().unwrap().contains_key(path)
+        }
+        fn text(&self, path: &str) -> Option<String> {
+            self.0
+                .lock()
+                .unwrap()
+                .get(path)
+                .map(|b| String::from_utf8(b.to_vec()).unwrap())
+        }
+    }
+
+    impl adam::SandboxSession for MemorySandbox {
+        fn id(&self) -> &str {
+            "memory-sandbox"
+        }
+        fn resolve_path(&self, path: &str) -> String {
+            path.into()
+        }
+        fn read_binary_file(
+            &self,
+            path: &str,
+        ) -> adam::BoxFuture<'_, Result<Option<bytes::Bytes>, adam::BoxError>> {
+            let value = self.0.lock().unwrap().get(path).cloned();
+            Box::pin(async move { Ok(value) })
+        }
+        fn write_text_file(
+            &self,
+            path: &str,
+            text: String,
+        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
+            self.0.lock().unwrap().insert(path.into(), text.into());
+            Box::pin(async { Ok(()) })
+        }
+        fn remove_path(
+            &self,
+            options: adam::sandbox::SandboxRemovePathOptions,
+        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
+            self.0
+                .lock()
+                .unwrap()
+                .retain(|path, _| !path.starts_with(&options.path));
+            Box::pin(async { Ok(()) })
+        }
+        fn run(
+            &self,
+            _: adam::SandboxRunOptions,
+        ) -> adam::BoxFuture<'_, Result<adam::SandboxCommandResult, adam::BoxError>> {
+            unimplemented!()
+        }
+        fn spawn(
+            &self,
+            _: adam::SandboxRunOptions,
+        ) -> adam::BoxFuture<'_, Result<Box<dyn adam::SandboxProcess>, adam::BoxError>> {
+            unimplemented!()
+        }
+        fn read_file(
+            &self,
+            _: &str,
+        ) -> adam::BoxFuture<
+            '_,
+            Result<
+                Option<futures::stream::BoxStream<'static, Result<bytes::Bytes, adam::BoxError>>>,
+                adam::BoxError,
+            >,
+        > {
+            unimplemented!()
+        }
+        fn read_text_file(
+            &self,
+            _: adam::sandbox::SandboxReadTextFileOptions,
+        ) -> adam::BoxFuture<'_, Result<Option<String>, adam::BoxError>> {
+            unimplemented!()
+        }
+        fn write_file(
+            &self,
+            _: &str,
+            _: futures::stream::BoxStream<'static, Result<bytes::Bytes, adam::BoxError>>,
+        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
+            unimplemented!()
+        }
+        fn write_binary_file(
+            &self,
+            _: &str,
+            _: bytes::Bytes,
+        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
+            unimplemented!()
+        }
+        fn set_network_policy(
+            &self,
+            _: adam::SandboxNetworkPolicy,
+        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
+            unimplemented!()
+        }
+    }
+
+    impl RuntimeSandboxSession for MemorySandbox {
+        fn delete(
+            &self,
+            _: adam::sandbox::SandboxDeleteOptions,
+        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
+            unimplemented!()
+        }
+        fn stop(&self) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
+            unimplemented!()
+        }
+    }
+
+    #[tokio::test]
+    async fn cold_sync_reuses_published_and_warm_unchanged_skips_materialize() {
+        let sandbox = MemorySandbox::default();
+        let rev = uuid::Uuid::new_v4().to_string();
+        let id_a = uuid::Uuid::new_v4();
+        let id_b = uuid::Uuid::new_v4();
+        let mut expected_ids = vec![id_a, id_b];
+        expected_ids.sort();
+        let cold_payload = json!({
+            "revision": rev,
+            "files": [
+                {"id": id_a, "path": "notes/a.md", "content": "---\ntype: note\ntitle: A\n---\na\n"},
+                {"id": id_b, "path": "notes/b.md", "content": "---\ntype: note\ntitle: B\n---\nb\n"},
+            ]
+        });
+
+        // Cold sync: reuses cold_published without calling read_if_changed or read_full.
+        let if_changed_calls = std::sync::atomic::AtomicUsize::new(0);
+        let full_calls = std::sync::atomic::AtomicUsize::new(0);
+        let cold = sync_published(
+            &sandbox,
+            Some(cold_payload),
+            |_| {
+                if_changed_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { panic!("cold sync must not call read_if_changed") }
+            },
+            || {
+                full_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { panic!("cold sync must not call read_full") }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(if_changed_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(full_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(cold.revision.as_deref(), Some(rev.as_str()));
+        assert_eq!(
+            sandbox.text(&format!("{PUBLISHED}/.revision")).as_deref(),
+            Some(rev.as_str())
+        );
+        assert_eq!(read_local_file_ids(&sandbox).await.unwrap(), Some(expected_ids.clone()));
+
+        // Plant a sentinel inside published/ to prove warm unchanged skips materialize().
+        sandbox
+            .0
+            .lock()
+            .unwrap()
+            .insert(format!("{PUBLISHED}/.sentinel"), bytes::Bytes::from("kept"));
+
+        let seen_known = std::sync::Mutex::new(None);
+        let warm = sync_published(
+            &sandbox,
+            None,
+            |known| {
+                *seen_known.lock().unwrap() = known;
+                let rev = rev.clone();
+                let ids = expected_ids.clone();
+                async move {
+                    Ok(json!({
+                        "revision": rev,
+                        "unchanged": true,
+                        "fileIds": ids,
+                        "files": [],
+                        "next": null,
+                    }))
+                }
+            },
+            || {
+                full_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { panic!("matching fileIds must not call read_full") }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(*seen_known.lock().unwrap(), Some(rev.clone()));
+        assert_eq!(full_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(warm.file_ids, expected_ids);
+        assert!(
+            sandbox.contains(&format!("{PUBLISHED}/.sentinel")),
+            "warm unchanged hit must skip materialize()"
+        );
+    }
+
+    #[tokio::test]
+    async fn acl_delta_on_unchanged_revision_triggers_full_rematerialize() {
+        let sandbox = MemorySandbox::default();
+        let rev = uuid::Uuid::new_v4().to_string();
+        let id_a = uuid::Uuid::new_v4();
+        let id_b = uuid::Uuid::new_v4();
+        let initial = json!({
+            "revision": rev,
+            "files": [
+                {"id": id_a, "path": "notes/a.md", "content": "---\ntype: note\ntitle: A\n---\na\n"},
+                {"id": id_b, "path": "notes/b.md", "content": "---\ntype: note\ntitle: B\n---\nb\n"},
+            ]
+        });
+        materialize(&sandbox, &initial).await.unwrap();
+        assert!(sandbox.contains(&format!("{PUBLISHED}/notes/b.md")));
+
+        // Studio reports same revision (unchanged: true), but doc_b is no longer visible.
+        let full_calls = std::sync::atomic::AtomicUsize::new(0);
+        let synced = sync_published(
+            &sandbox,
+            None,
+            |_| {
+                let rev = rev.clone();
+                async move {
+                    Ok(json!({
+                        "revision": rev,
+                        "unchanged": true,
+                        "fileIds": [id_a],
+                        "files": [],
+                        "next": null,
+                    }))
+                }
+            },
+            || {
+                full_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let rev = rev.clone();
+                async move {
+                    Ok(json!({
+                        "revision": rev,
+                        "files": [
+                            {"id": id_a, "path": "notes/a.md", "content": "---\ntype: note\ntitle: A\n---\na\n"},
+                        ]
+                    }))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(full_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(synced.file_ids, vec![id_a]);
+        assert!(sandbox.contains(&format!("{PUBLISHED}/notes/a.md")));
+        assert!(
+            !sandbox.contains(&format!("{PUBLISHED}/notes/b.md")),
+            "revoked document must be removed from published/ on ACL delta"
+        );
+        assert_eq!(read_local_file_ids(&sandbox).await.unwrap(), Some(vec![id_a]));
     }
 }
 
