@@ -2474,9 +2474,16 @@ mod verdict_tests {
         let mut dirty = run.clone();
         dirty["revisions"]["/sandbox/repos/repo"]["dirty"] = json!(true);
         assert_eq!(verdict_check(&[dirty], "repo", "abc")["state"], "pending");
-        let mut passed = run;
+        let mut passed = run.clone();
         passed["exitCode"] = json!(0);
         assert_eq!(verdict_check(&[passed], "repo", "abc")["state"], "passed");
+        let mut missing = run.clone();
+        missing["exitCode"] = Value::Null;
+        missing["missingToolchain"] = json!("oss-verdict");
+        missing["environment"]["verdictPayload"] = Value::Null;
+        let check = verdict_check(&[missing], "repo", "abc");
+        assert_eq!(check["state"], "pending");
+        assert_eq!(check["missingToolchain"], "oss-verdict");
     }
 
     #[test]
