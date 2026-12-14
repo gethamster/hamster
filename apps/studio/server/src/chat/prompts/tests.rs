@@ -833,11 +833,12 @@ async fn postgres_a_studio_ask_is_held_then_posted_unless_answered() -> anyhow::
         let held = prompt(&row);
         assert_eq!(held.detail["notify"], true);
         let origin = state.config.origin().trim_end_matches('/').to_owned();
-        assert!(!origin.is_empty() && held.detail["link"] == format!("{origin}/#system").as_str());
+        let expected_link = format!("{origin}/#system&conversation={studio}");
+        assert!(!origin.is_empty() && held.detail["link"] == expected_link.as_str());
         assert_eq!(
             text(&held.detail, None),
             format!(
-                "Chief needs your input:\nWhich repo?\nAnswer it in [Hamster]({origin}/#system)."
+                "{PRODUCT_NAME} needs your input:\nWhich repo?\nAnswer it in [{PRODUCT_NAME}]({expected_link})."
             )
         );
         // A reply or click on it gets a short note, and the prompt stays as it is.
@@ -852,7 +853,7 @@ async fn postgres_a_studio_ask_is_held_then_posted_unless_answered() -> anyhow::
         .await?;
         assert_eq!(
             note,
-            format!("This one is answered in [Hamster]({origin}/#system).")
+            format!("This one is answered in [{PRODUCT_NAME}]({expected_link}).")
         );
         assert_eq!(
             prompt(
@@ -1447,7 +1448,10 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
     let card = message_card(&json!({"from": "Andrew"}), &read);
     assert_eq!(card["context"], "Andrew · on “Slack DMs both ways”");
     assert_eq!(card["quote"], "one\ntwo\n\nthree\nfour <!channel>");
-    assert_eq!(card["hint"], "Reply to answer · Mention me to ask Chief");
+    assert_eq!(
+        card["hint"],
+        concat!("Reply to answer · Mention me to ask ", studio_core::product_name!())
+    );
     // A message with a real thread deep link keeps its Open in Hamster button.
     let deep_link = message_link("https://foundry.tryhamster.dev", &read);
     assert_eq!(
@@ -1968,8 +1972,15 @@ fn a_question_and_a_chief_input_card_keep_buttons_and_hint() {
         "",
     ));
     assert!(
-        all.contains("Chief needs your input") && all.contains("Which repo?"),
+        all.contains(concat!(studio_core::product_name!(), " needs your input"))
+            && all.contains("Which repo?"),
         "{all}"
+    );
+    assert!(!all.contains("Chief"), "{all}");
+    assert!(
+        !all.contains(concat!("Open in ", studio_core::product_name!()))
+            && !all.contains("\"open_link\""),
+        "empty link must omit Open in Hamster button: {all}"
     );
     assert!(
         all.contains("prompt_option_0") && all.contains("Or reply with your own answer"),
@@ -2934,10 +2945,10 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
 
     // 1. discovery_input: Recording & WakingChief states remove all actions blocks.
     let discovery_detail = json!({
-        "text": "Chief needs your input:\nWhich queue design should we use?",
+        "text": format!("{PRODUCT_NAME} needs your input:\nWhich queue design should we use?"),
         "link": "https://foundry.tryhamster.dev/#chief",
         "card": {
-            "context": "Chief needs your input",
+            "context": concat!(studio_core::product_name!(), " needs your input"),
             "title": "Which queue design should we use?",
         }
     });
@@ -2984,7 +2995,9 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
         .as_str()
         .unwrap();
     assert!(
-        wake_status.contains("Waking Chief to deliver *Option A: Single queue*…"),
+        wake_status.contains(&format!(
+            "Waking {PRODUCT_NAME} to deliver *Option A: Single queue*…"
+        )),
         "{wake_status}"
     );
 
@@ -3507,7 +3520,9 @@ async fn postgres_discovery_click_pending_dedup_waking_and_failure_restore() -> 
             .map(|(_, b)| b.clone())
             .collect();
         assert!(
-            posts.iter().any(|b| b.contains("Chief+took+too+long+to+wake")),
+            posts
+                .iter()
+                .any(|b| b.contains("Hamster+took+too+long+to+wake")),
             "expected waking timeout notice: {posts:?}"
         );
         Ok(())
@@ -3673,7 +3688,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     );
     let prog_all = texts(&prog_blocks);
     assert!(
-        prog_all.contains("Chief needs your input")
+        prog_all.contains(concat!(studio_core::product_name!(), " needs your input"))
             && prog_all.contains(long_prompt)
             && prog_all.contains("Recording *All 5 at once*…"),
         "{prog_all}"
@@ -3686,7 +3701,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     let (_, disc_out_blocks) = outcome_blocks(&lead(&disc_detail), &disc_detail);
     let disc_out_all = texts(&disc_out_blocks);
     assert!(
-        disc_out_all.contains("Chief needs your input")
+        disc_out_all.contains(concat!(studio_core::product_name!(), " needs your input"))
             && disc_out_all.contains(long_prompt)
             && disc_out_all.contains("*All 5 at once* — answered by <@UEDWIN>"),
         "{disc_out_all}"
@@ -3698,7 +3713,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     let (_, studio_blocks) = outcome_blocks(&lead(&disc_detail), &disc_detail);
     let studio_all = texts(&studio_blocks);
     assert!(
-        studio_all.contains("Chief needs your input")
+        studio_all.contains(concat!(studio_core::product_name!(), " needs your input"))
             && studio_all.contains(long_prompt)
             && studio_all.contains(":white_check_mark: Answered in <https://s/#chief|Hamster>"),
         "{studio_all}"
@@ -5441,7 +5456,7 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
             "UBOB",
             invocation,
             &result,
-            "https://foundry.tryhamster.dev/#chief",
+            "",
         )
         .await?;
         assert_eq!(asked, Asked::Card);
@@ -5480,6 +5495,17 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
             );
             assert_eq!(posts[1]["thread_ts"], "1700.0001");
             let blocks = posts[1]["blocks"].as_array().expect("card blocks");
+            let blocks_json = serde_json::to_string(blocks).unwrap();
+            assert!(
+                blocks_json.contains(concat!(studio_core::product_name!(), " needs your input")),
+                "{blocks_json}"
+            );
+            assert!(!blocks_json.contains("Chief"), "{blocks_json}");
+            assert!(
+                !blocks_json.contains(concat!("Open in ", studio_core::product_name!()))
+                    && !blocks_json.contains("\"open_link\""),
+                "in-thread card must omit bare-homepage Open in Hamster button: {blocks_json}"
+            );
             let actions = blocks
                 .iter()
                 .find(|b| b["type"] == "actions")
@@ -5935,6 +5961,75 @@ async fn postgres_taking_a_reviewer_off_one_change_leaves_their_card_for_another
         Ok(())
     })
     .await
+}
+
+#[test]
+fn in_thread_and_web_dm_discovery_cards_have_product_copy_and_expected_links() {
+    let conversation_id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+    let event = json!({
+        "name": "discovery.updated",
+        "data": {
+            "change": "input_required",
+            "invocationId": conversation_id,
+            "answerWith": {"tool": "update"},
+            "inputRequests": {
+                "req-1": {
+                    "prompt": "Which deploy target should we use?",
+                    "options": [
+                        {"id": "staging", "label": "Staging", "style": "primary"},
+                        {"id": "prod", "label": "Production"}
+                    ],
+                    "allowFreeform": true
+                }
+            }
+        }
+    });
+    let item = &items(&event)[0];
+    assert_eq!(item.target, conversation_id);
+    assert_eq!(
+        item.detail["card"]["context"],
+        concat!(studio_core::product_name!(), " needs your input")
+    );
+    assert!(
+        item.detail["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{PRODUCT_NAME} needs your input:\n"))
+    );
+
+    // In-thread single-question card (link = "") renders option buttons and NO Open in Hamster button.
+    let opts = item.detail["options"].as_array().unwrap();
+    let in_thread_blocks =
+        super::super::slack::prompt_card_blocks(&item.detail["card"], Uuid::nil(), opts, "");
+    let in_thread_json = serde_json::to_string(&in_thread_blocks).unwrap();
+    assert!(
+        in_thread_json.contains(&format!("{PRODUCT_NAME} needs your input"))
+            && in_thread_json.contains("Staging")
+            && in_thread_json.contains("Production"),
+        "{in_thread_json}"
+    );
+    assert!(!in_thread_json.contains("Chief"), "{in_thread_json}");
+    assert!(
+        !in_thread_json.contains(&format!("Open in {PRODUCT_NAME}"))
+            && !in_thread_json.contains("\"open_link\""),
+        "in-thread card must omit Open in {PRODUCT_NAME} button: {in_thread_json}"
+    );
+
+    // Web-originated 1:1 DM discovery card deep-links to /#system&conversation=<id>.
+    let mut dm_card = item.detail["card"].clone();
+    dm_card["hint"] = json!("");
+    dm_card["open"] = json!(format!("Answer in {PRODUCT_NAME}"));
+    let deep_link = format!("https://foundry.tryhamster.dev/#system&conversation={conversation_id}");
+    let dm_blocks =
+        super::super::slack::prompt_card_blocks(&dm_card, Uuid::nil(), &[], &deep_link);
+    let dm_json = serde_json::to_string(&dm_blocks).unwrap();
+    assert!(
+        dm_json.contains(&format!("{PRODUCT_NAME} needs your input"))
+            && dm_json.contains(&format!("Answer in {PRODUCT_NAME}"))
+            && dm_json.contains(&deep_link),
+        "{dm_json}"
+    );
+    assert!(!dm_json.contains("Chief"), "{dm_json}");
 }
 
 mod burst;
