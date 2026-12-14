@@ -258,6 +258,28 @@ class EditGateTest(Base):
         self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: t\njoined: yes\n")
         self.assertIsNone(self.edit(**call))
 
+    def test_before_edit_matches_only_the_file_and_other_threads_once(self):
+        from unittest.mock import patch
+        own = "10000000-0000-0000-0000-000000000000"
+        self.write(".hamster-oss/work.md", f"# Idea\nthread: {own}\njoined: yes\n")
+        data = {"changes": [
+            {"threadId": own, "title": "Own work", "files": ["src/a.rs"]},
+            {"threadId": "b", "title": "Folder", "files": ["src/b.rs"]},
+            {"threadId": "c", "title": "Other work", "files": ["src/a.rs"],
+             "progress": "Updating prices"},
+        ]}
+        call = {"tool_name": "Edit", "tool_input": {"file_path": str(self.repo / "src/a.rs")}}
+        with patch.object(hooks, "stored_git_token", return_value="fixture"), \
+                patch.object(hooks.urllib.request, "urlopen",
+                             return_value=io.StringIO(json.dumps(data))) as fetch:
+            hint = self.edit(**call)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("Updating prices", hint)
+            self.assertNotIn("Own work", hint)
+            self.assertNotIn("Folder", hint)
+            self.assertIsNone(self.edit(**call))
+            self.assertEqual(fetch.call_count, 1)
+            self.assertNotIn("a.rs", fetch.call_args.args[0].full_url)
+
     def test_a_small_fix_is_never_refused(self):
         self.write(".hamster-oss/work.md", "# Typo\nscale: small\n")
         self.assertIsNone(self.edit(tool_name="Write", tool_input={"file_path": "README.md"}))

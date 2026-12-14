@@ -295,6 +295,7 @@ pub fn router() -> Router<AppState> {
         .route(MANIFEST_PATH, get(manifest))
         .route("/agent-kit/{version}/agent-kit.tar.gz", get(bundle))
         .route(lessons::PATH, get(lessons::lesson_index))
+        .route("/agent-kit/open-changes", get(lessons::open_changes))
 }
 
 fn connect_guide_response(kit: &Kit, client: Option<&str>) -> Response {

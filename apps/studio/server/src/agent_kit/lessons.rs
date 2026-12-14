@@ -35,24 +35,9 @@ pub(super) async fn lesson_index(
     Query(ask): Query<Ask>,
     request: Request,
 ) -> Response {
-    let repository = ask.repository.trim();
-    if repository.is_empty() || repository.len() > MAX_REPOSITORY || !repository.contains('/') {
-        return refusal(
-            StatusCode::BAD_REQUEST,
-            "Give the repository as owner/name.",
-        );
-    }
-    let address = studio_core::http::client_address(&request).map(|ip| ip.to_string());
-    let (user, projects) = match crate::auth::our_git_token_reader(
-        &state,
-        request.headers(),
-        address.as_deref(),
-        repository,
-    )
-    .await
-    {
+    let (user, projects) = match reader(&state, &ask, request).await {
         Ok(found) => found,
-        Err(status) => return refusal(status, message(status)),
+        Err(response) => return response,
     };
     let mut revisions = Vec::new();
     let mut seen = BTreeSet::new();
@@ -108,4 +93,56 @@ fn refusal(status: StatusCode, text: &str) -> Response {
 
 fn answer(status: StatusCode, body: Value) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+}
+
+pub(super) async fn open_changes(
+    State(state): State<AppState>,
+    Query(ask): Query<Ask>,
+    request: Request,
+) -> Response {
+    let (user, projects) = match reader(&state, &ask, request).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let mut changes = Vec::new();
+    for (org, project) in projects {
+        match crate::workspace::open_changes(
+            &state,
+            user,
+            org,
+            project,
+            Some(ask.repository.trim()),
+            None,
+        )
+        .await
+        {
+            Ok(rows) => changes.extend(rows),
+            Err(error) => {
+                tracing::warn!(%project,%error,"Could not read open changes for the agent kit");
+                return refusal(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Open changes are unavailable. Try again later.",
+                );
+            }
+        }
+    }
+    answer(StatusCode::OK, json!({"changes":changes}))
+}
+
+async fn reader(
+    state: &AppState,
+    ask: &Ask,
+    request: Request,
+) -> Result<(uuid::Uuid, Vec<(uuid::Uuid, uuid::Uuid)>), Response> {
+    let repository = ask.repository.trim();
+    if repository.is_empty() || repository.len() > MAX_REPOSITORY || !repository.contains('/') {
+        return Err(refusal(
+            StatusCode::BAD_REQUEST,
+            "Give the repository as owner/name.",
+        ));
+    }
+    let address = studio_core::http::client_address(&request).map(|ip| ip.to_string());
+    crate::auth::our_git_token_reader(state, request.headers(), address.as_deref(), repository)
+        .await
+        .map_err(|status| refusal(status, message(status)))
 }

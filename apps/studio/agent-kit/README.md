@@ -90,10 +90,19 @@ it reads the member's Git connection token from the kit's store (never starting 
 asks `GET <origin>/agent-kit/lesson-index?repository=<owner/name>&revision=<cached>` with a
 2-second timeout, at most once every 10 minutes. An unchanged revision answers without the
 lessons. Without a Git sign-in, or for a repository on another host, the agent's own
-`read knowledge/lesson-index` still fills the cache. No Studio call runs on the tool hot path.
+`read knowledge/lesson-index` still fills the cache. Lesson matching uses only the local cache.
 Each refresh and each fired trigger adds a line to `.hamster-oss/lessons.log` (time, kind,
 lesson ids, the matched signal; never a token or command output), so `tail` shows whether
 triggers fire.
+
+## Open files before an edit
+
+On the first edit of a file in an Our Git checkout, the hook reads
+`GET /agent-kit/open-changes?repository=<owner/name>` with the member’s existing Git
+sign-in. Studio checks repository and thread access. The hook matches paths locally,
+skips the session’s own thread and shows the latest progress for each matching change.
+It stores only hashes of checked paths. An unavailable instance or missing sign-in
+never blocks an edit.
 
 ## Progress on the thread
 
