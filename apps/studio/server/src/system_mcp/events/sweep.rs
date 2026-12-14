@@ -267,6 +267,9 @@ async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
     if let Err(error) = super::thread_list_feed::ensure(state).await {
         tracing::warn!(%error, "thread-list feed subscriptions not updated this sweep");
     }
+    if let Err(error) = renew_standalone_webhooks(state).await {
+        tracing::warn!(%error, "standalone webhook connections not renewed this sweep");
+    }
     let (now, subscriptions) = store::live(&state.pool).await?;
     for group in subscriptions.chunk_by(|a, b| a.grant_id == b.grant_id) {
         let grant = group[0].grant_id;
@@ -274,6 +277,25 @@ async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
             Ok(sweeps) => deliver_and_commit(state, sender, sweeps).await,
             Err(error) => tracing::warn!(%grant, %error, "MCP Events sweep for a grant pending"),
         }
+    }
+    Ok(())
+}
+
+/// Auto-renew standalone webhook connections (`client_id = 'webhook'`) that still back an active
+/// Studio webhook subscription and whose owner remains an active member of the organization.
+async fn renew_standalone_webhooks(state: &AppState) -> AppResult<()> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT c.id FROM agent_connections c \
+         WHERE c.client_id = $1 AND c.revoked_at IS NULL AND c.token_hash IS NOT NULL \
+           AND c.expires_at < now() + interval '15 days' \
+           AND EXISTS (SELECT 1 FROM mcp_event_subscriptions s WHERE s.grant_id = c.id AND s.origin = 'studio') \
+           AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = c.actor_id AND m.org_id = c.org_id AND m.active)",
+    )
+    .bind(agent_access::WEBHOOK_CLIENT)
+    .fetch_all(&state.pool)
+    .await?;
+    if !ids.is_empty() {
+        agent_access::renew_internal(&state.pool, &ids, agent_access::WEBHOOK_CLIENT).await?;
     }
     Ok(())
 }
