@@ -2610,6 +2610,8 @@ class CapyWorkspaceTest(Base):
             context = self.run_capy("start", {"source": "start"})["context"]
         self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
         self.assertIn("write no work-file lines", context)
+        self.assertIn("inspect the matching open changes for that repository", context)
+        self.assertIn("read its guidance first, check for waiting help", context)
         self.assertNotIn("repos --url", context)
 
     def test_start_skips_inaccessible_checkout(self):

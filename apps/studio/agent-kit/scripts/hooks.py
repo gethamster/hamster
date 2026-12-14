@@ -2618,8 +2618,13 @@ def workspace_hook(event, folder, payload, home, now, fetch):
         if notices:
             manual = ("Workspace hooks write no work-file lines and run no end-of-turn check: "
                       "keep each checkout's work file as the skill's work file section describes, "
-                      "recording only successful joins and evidence, and finish its close-out "
-                      "steps there.")
+                      "recording only successful joins and evidence. If you resume a joined thread, "
+                      "read its guidance first, check for waiting help, and mark any item you act "
+                      "on as picked up. Before editing files in an Our Git checkout, inspect the "
+                      "matching open changes for that repository and compare their paths with "
+                      "the files you plan to edit. A shared file is a reason to inspect, not proof "
+                      "of a conflict. Run the existing end-of-turn check from the checkout you "
+                      "worked in, and follow the skill's close-out steps there.")
             return {"context": " ".join([*notices.values(), manual])}
     if event != "pre":
         return None

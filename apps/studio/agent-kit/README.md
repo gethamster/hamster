@@ -49,10 +49,12 @@ suggests connecting it once and never blocks. Everywhere else it prints nothing.
 
 In a Capy device workspace, the hooks automatically announce connected instances and check edits
 against the repository containing each file. Startup processes up to 64 direct checkouts.
-Workspace-level hooks write no work-file lines, record no receipts, cache no lessons and run
-no end-of-turn check. Keep each checkout's work file yourself as the hamster-oss skill's work
-file section describes, and finish its close-out steps there. Single checkouts keep their
-existing hook behavior.
+Before editing in an Our Git checkout from the workspace folder, inspect the matching open
+changes for that repository and compare their paths with the files you plan to edit. The
+workspace edit gate does not fetch those changes. Workspace hooks write no work-file lines,
+record no receipts, cache no lessons and run no end-of-turn check. Keep each checkout's work
+file as the hamster-oss skill describes, and run the existing end-of-turn check from the
+checkout you worked in. Single checkouts keep their existing hook behavior.
 
 ## Join before code
 
