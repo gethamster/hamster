@@ -590,7 +590,9 @@ mod tests {
         assert!(md.contains(CAPY_PLUGIN_REPOSITORY), "{md}");
         assert!(!md.contains("capy dock version"), "{md}");
         assert!(
-            md.contains("Run the version command listed for your client. If none is listed, skip this step."),
+            md.contains(
+                "Run the version command listed for your client. If none is listed, skip this step."
+            ),
             "{md}"
         );
         assert!(md.contains("\n4. **Report and restart once.**"), "{md}");
