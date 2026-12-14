@@ -348,7 +348,7 @@ pub async fn execute(
         .or_default()
         .clone();
     let _guard = lock.lock().await;
-    let authority = client.context().await?;
+    let authority = client.context_for_turn().await?;
     let project = authority
         .project_id
         .context("This conversation has no project, so it has no media")?;
