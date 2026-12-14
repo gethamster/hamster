@@ -98,6 +98,59 @@ pub(crate) async fn call(token: &str, method: &str, body: Value) -> AppResult<Va
     Ok(response)
 }
 
+/// One `conversations.info` request with no in-process retry: a busy or unreachable Slack is an
+/// error the event queue retries, no sooner than a 429's `Retry-After`. `Err(code)` inside is
+/// Slack's refusal, which fails closed.
+pub(crate) async fn conversation_info_once(
+    token: &str,
+    channel: &str,
+) -> AppResult<Result<Value, String>> {
+    const METHOD: &str = "conversations.info";
+    let sent = HTTP
+        .post(format!("{}/{METHOD}", base()))
+        .bearer_auth(token)
+        .form(&[("channel", channel)])
+        .send()
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, channel, "conversations.info network error");
+            AppError::Unavailable("Hamster could not reach Slack. Try again in a moment.".into())
+        })?;
+    let status = sent.status();
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        tracing::warn!(%status, channel, "conversations.info deferred");
+        return Err(slack_rate_limited(METHOD, &sent)
+            .unwrap_or_else(|| slack_refused(METHOD, status)));
+    }
+    if !status.is_success() {
+        return Ok(Err(status.to_string()));
+    }
+    let answer: Value = sent.json().await.map_err(|error| {
+        tracing::warn!(%error, channel, "conversations.info unreadable JSON response");
+        AppError::Unavailable("Slack sent an answer Hamster could not read. Try again.".into())
+    })?;
+    if answer["ok"] != json!(true) {
+        let code = answer["error"].as_str().unwrap_or("unknown");
+        if matches!(
+            code,
+            "ratelimited"
+                | "request_timeout"
+                | "service_unavailable"
+                | "internal_error"
+                | "fatal_error"
+        ) {
+            tracing::warn!(slack_error = code, channel, "conversations.info deferred");
+            return Err(slack_refused(METHOD, code));
+        }
+        return Ok(Err(code.to_owned()));
+    }
+    Ok(answer
+        .get("channel")
+        .filter(|value| value.is_object())
+        .cloned()
+        .ok_or_else(|| "no channel".to_owned()))
+}
+
 fn adam_api(token: &str) -> adam_channel_slack::chat_adapter_slack::api::SlackApiOptions {
     use adam_channel_slack::chat_adapter_slack::api::{SlackApiOptions, SlackRetryPolicy};
     use adam_channel_slack::clock::tokio_sleeper;
