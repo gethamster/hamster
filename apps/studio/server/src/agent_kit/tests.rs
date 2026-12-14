@@ -92,6 +92,7 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
     let files = unpack(&kit.bundle);
     assert_eq!(files, kit.files);
     assert!(!files.contains_key("instance.json"));
+    assert!(!files.contains_key("kit.json"));
     assert!(!files.contains_key("capy/mcp.json"));
     let manifest: Value = serde_json::from_slice(&files["manifest.json"]).expect("manifest");
     assert!(manifest.get("instance").is_none(), "{manifest}");

@@ -167,9 +167,10 @@ fn settings() -> Value {
     serde_json::from_str(SETTINGS).unwrap_or_else(|_| json!({}))
 }
 
-/// `<release>+<first 8 hex of the sha256 over (name, NUL, sha256(file)) in name order>`.
+/// `<release>+<first 8 hex of the sha256 over the source files and kit settings in name order>`.
 pub fn version(release: &str) -> String {
-    let mut sorted: Vec<_> = SOURCE.iter().collect();
+    let inputs = ("kit.json", SETTINGS.as_bytes());
+    let mut sorted: Vec<_> = SOURCE.iter().chain(std::iter::once(&inputs)).collect();
     sorted.sort_by_key(|(name, _)| *name);
     let mut digest = Sha256::new();
     for (name, data) in sorted {
