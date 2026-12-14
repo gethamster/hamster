@@ -78,10 +78,10 @@ static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
  (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id,\
  CASE WHEN w.state IN {ENDED} THEN {CHANGE_MERGED} END AS change_merged,\
  (w.state='stopped' AND COALESCE(k.state='reopened' AND k.set_at>=w.updated_at,false)) AS reopened_stop,\
- (SELECT COALESCE(jsonb_agg(jsonb_build_object('state',c.state,'by',c.requested_by)),'[]'::jsonb) FROM (\
-     SELECT l.state,l.requested_by FROM (SELECT DISTINCT ON (repository_id,source_branch) state,requested_by,source_branch FROM source_submissions WHERE thread_id=w.thread_id ORDER BY repository_id,source_branch,created_at DESC,id DESC) l WHERE l.state IN ('pending','held','approved') OR (l.state='merged' AND l.source_branch IS NOT NULL) \
+ (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',c.change_id,'state',c.state,'by',c.requested_by)),'[]'::jsonb) FROM (\
+     SELECT 'submission:'||l.id::text AS change_id,l.state,l.requested_by FROM (SELECT DISTINCT ON (repository_id,source_branch) id,state,requested_by,source_branch FROM source_submissions WHERE thread_id=w.thread_id ORDER BY repository_id,source_branch,created_at DESC,id DESC) l WHERE l.state IN ('pending','held','approved') OR (l.state='merged' AND l.source_branch IS NOT NULL) \
      UNION ALL \
-     SELECT CASE WHEN x.merged_at IS NULL THEN 'pending' ELSE 'merged' END AS state,x.raised_by AS requested_by FROM thread_external_changes x WHERE x.thread_id=w.thread_id AND (x.merged_at IS NOT NULL OR x.closed_at IS NULL)\
+     SELECT x.provider||':'||x.external_repository_id||':'||x.external_change_id AS change_id,CASE WHEN x.merged_at IS NULL THEN 'pending' ELSE 'merged' END AS state,x.raised_by AS requested_by FROM thread_external_changes x WHERE x.thread_id=w.thread_id AND (x.merged_at IS NOT NULL OR x.closed_at IS NULL)\
  ) c) AS changes \
  FROM team_work w \
  LEFT JOIN thread_closures k ON k.thread_id=w.thread_id \
@@ -205,10 +205,6 @@ pub(crate) async fn projections_in_tx(
     std::collections::HashMap<Uuid, Value>,
 )> {
     let mut facts = signals(conn, threads).await?;
-    let people = asked::load(conn, threads).await?;
-    for (thread, s) in facts.iter_mut() {
-        s.asked = people.asked(*thread, &s.proposals);
-    }
     let now = chrono::Utc::now();
     let outside_threads: Vec<Uuid> = threads
         .iter()
@@ -216,8 +212,26 @@ pub(crate) async fn projections_in_tx(
         .filter(|thread| facts.get(thread).is_none_or(|s| s.reopened_stop))
         .collect();
     let mut outside = outside_attention::outside(conn, &outside_threads).await?;
+    let pending_changes: std::collections::HashMap<Uuid, Vec<(String, Uuid)>> = facts
+        .iter()
+        .filter(|(_, s)| s.state == "completed")
+        .map(|(thread, s)| (*thread, &s.changes))
+        .chain(outside.iter().map(|(thread, o)| (*thread, &o.changes)))
+        .filter_map(|(thread, changes)| {
+            let pending: Vec<(String, Uuid)> = changes
+                .iter()
+                .filter(|c| c.state == "pending")
+                .map(|c| (c.id.clone(), c.requested_by))
+                .collect();
+            (!pending.is_empty()).then_some((thread, pending))
+        })
+        .collect();
+    let people = asked::load(conn, threads, &pending_changes).await?;
+    for (thread, s) in facts.iter_mut() {
+        s.asked = people.asked(*thread, &s.proposals, &s.changes);
+    }
     for (thread, o) in outside.iter_mut() {
-        o.asked = people.asked(*thread, &o.proposals);
+        o.asked = people.asked(*thread, &o.proposals, &o.changes);
     }
     let mut attention = std::collections::HashMap::with_capacity(facts.len() + outside.len());
     let mut activity = std::collections::HashMap::with_capacity(facts.len());
@@ -424,8 +438,13 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     // a stop's progress already says why the work ended (`end_in_tx`).
     // Completed work is Done only when no change raised on the thread is still open: a merge of one
     // change of several is not the end. An open change reads as it waits on its owner or viewer.
+    let reviewers = if !s.asked.changes.is_empty() {
+        &s.asked.changes
+    } else {
+        &s.asked.thread
+    };
     if s.state == "completed"
-        && let Some(open) = outside_attention::open_change(&s.changes, viewer, &s.asked.thread)
+        && let Some(open) = outside_attention::open_change(&s.changes, viewer, reviewers)
     {
         asks.push(open);
     }
