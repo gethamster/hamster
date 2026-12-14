@@ -2694,6 +2694,17 @@ class CapyWorkspaceTest(Base):
         self.assertTrue(index(self.app).exists() and index(self.app2).exists())
         self.assertFalse(index(self.other).exists())
 
+    def test_failed_refresh_still_advertises_workspace_lesson_fallback(self):
+        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
+        triggers = hooks._lesson_triggers()
+        hooks._write_json(self.app / ".hamster-oss" / triggers.ATTEMPT_FILE,
+                          {"at": self.now.isoformat()})
+        with mock.patch.object(hooks.time, "monotonic", side_effect=[0, 0.5, 2.1]), \
+             mock.patch.object(hooks, "refresh_lessons", return_value="unreachable") as refresh:
+            context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertEqual([call.args[0] for call in refresh.call_args_list], [self.app])
+        self.assertIn("projects/demo/knowledge/lesson-index", context)
+
     def test_explicit_opt_in_accepts_named_join_from_matching_connection(self):
         work = self.join(self.app)
         (work.parent / "on").touch()

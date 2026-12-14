@@ -71,6 +71,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -2523,6 +2524,7 @@ def workspace_start(client, folder, home, now, fetch):
     feature branch, a refreshed lesson index and, when its instance is connected, its work."""
     lines, instances, lesson_hints = [], set(), set()
     triggers = _lesson_triggers()
+    refresh_until = time.monotonic() + 2
     for root in workspace_checkouts(folder):
         on, want, _ = switched_on(root, home)
         if not on:
@@ -2536,14 +2538,14 @@ def workspace_start(client, folder, home, now, fetch):
                                        work_line=False))
         if not workspace_active(root):
             continue
-        if instance:
+        if instance and time.monotonic() < refresh_until:
             try:
                 refresh_lessons(root, instance, home, now)
             except Exception:  # noqa: BLE001 - the lesson index never fails a session start
                 pass
         if found and current_branch(root):
             lines.append(f"In {root.name}: {work_context(root, home)}")
-        if found and triggers and not triggers.index_fresh(root, now):
+        if found and triggers and not triggers.index_fresh(root, now, include_attempt=False):
             lesson_hints.add(workspace_lesson_hint(root, home, instance))
     lines.extend(sorted(lesson_hints))
     if not instances:

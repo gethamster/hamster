@@ -52,8 +52,8 @@ repository and is not one itself. There the hooks look only at the folders direc
 it that are their own repository root (at most 64). A path that leaves the folder through
 `..` or a symlink is in none of them.
 
-- Session start speaks once per instance, then refreshes the lesson index and adds the work
-  line for each switched-on checkout on a feature branch.
+- Session start speaks once per instance, attempts lesson refreshes within a shared time
+  budget, and adds work lines for connected checkouts on feature branches.
 - An edit is gated in the checkout that holds the file; a refusal names that checkout.
 - Stop checks feature branches and detached checkouts with a work file; it skips the main
   branch and untouched detached checkouts.
