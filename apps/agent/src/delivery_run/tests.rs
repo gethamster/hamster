@@ -21,6 +21,7 @@ fn frozen_contract_resolution_prefers_project_then_environment() {
 #[derive(Default)]
 struct Fake {
     state: Option<&'static str>,
+    verdict_mode: Option<&'static str>,
     offered: Vec<Repository>,
     /// The list call fails with this error instead of answering `offered`.
     unlisted: Option<&'static str>,
@@ -198,7 +199,7 @@ impl Effects for Fake {
             |sequence| json!([{"sequence":sequence,"state":"delivered"}]),
         );
         let mut status = json!({"threadId":"0c69d7a4","state":self.state.unwrap_or("running"),
-            "previewLink":self.preview_link,
+            "previewLink":self.preview_link, "verdictMode":self.verdict_mode,
             "questions":questions,"deliveries":deliveries,
             "scopeBinding":{"revision":"5b2de2a1",
                 "scope":{"title":"Fix the Release tabs","path":"scopes/fix-release-tabs.md"},
@@ -551,6 +552,34 @@ fn input(operation_id: &str, message: Option<&str>) -> Input {
 }
 
 const LONG: Duration = Duration::from_secs(60);
+
+#[tokio::test]
+async fn report_verdict_is_run_without_blocking_completion() {
+    for result in [
+        json!({"passed":false,"exitCode":1}),
+        json!({"passed":false,"exitCode":null,"missingToolchain":"oss-verdict"}),
+    ] {
+        let fake = Fake {
+            offered: one_repository(),
+            verdict_mode: Some("report"),
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+        fake.validations.lock().unwrap().push_back(result);
+        let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        assert_eq!(result["state"], "completed", "{result}");
+        assert_eq!(result["validationRuns"], json!(["round-1:check:1:0"]));
+        assert!(
+            fake.calls()
+                .iter()
+                .any(|call| call.contains("oss-verdict run --all"))
+        );
+    }
+}
 
 #[tokio::test]
 async fn a_clean_delivery_is_one_call_from_checkout_to_completion() {

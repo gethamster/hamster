@@ -2230,8 +2230,9 @@ fn short_of(check: &Value) -> bool {
 
 /// The turn that asks the session for the evidence its changes lack.
 fn evidence_turn_prompt(checks: &[Value]) -> String {
-    let mut lines =
-        vec!["Your change lacks the evidence its files need before it can be completed:".to_owned()];
+    let mut lines = vec![
+        "Your change lacks the evidence its files need before it can be completed:".to_owned(),
+    ];
     for check in checks {
         let what = check["missing"]
             .as_str()
@@ -2392,6 +2393,33 @@ async fn after<E: Effects>(
         Err(step) => return Ok(step),
     };
     let status = effects.status().await?;
+    if status["verdictMode"] == "report" {
+        // Report-only verdicts never participate in completion's required runs.
+        let mut directories = std::collections::BTreeSet::new();
+        for check in &report.checks {
+            if !directories.insert(check.directory.clone()) {
+                continue;
+            }
+            let verdict = Run {
+                operation_id: format!(
+                    "{}:verdict:{}:{}",
+                    input.operation_id,
+                    progress.turns,
+                    directories.len()
+                ),
+                command: vec![
+                    "/sandbox/.system-agent/bin/oss-verdict".into(),
+                    "run".into(),
+                    "--all".into(),
+                ],
+                directory: Some(check.directory.clone()),
+                frozen_contract_path: None,
+            };
+            if let Err(error) = effects.validate(verdict).await {
+                tracing::warn!(%error, "report-only verdict could not be recorded");
+            }
+        }
+    }
     if status["verdictMode"] == "enforce" {
         let scope = status["scopeBinding"]["scope"]["path"].as_str();
         let scope_text = scope.and_then(|path| {
