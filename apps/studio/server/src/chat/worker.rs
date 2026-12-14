@@ -1476,6 +1476,60 @@ async fn thread_has_other_processing_event(
     .await?)
 }
 
+/// Pure selection of contiguous same-speaker follow-ups that fit within [`MESSAGE_MAX`] bytes.
+/// Stops at any different-speaker message or non-DM stop word so FIFO ordering across actors
+/// is preserved.
+pub(super) fn select_coalesce_candidates(
+    base: &Message,
+    queued: impl IntoIterator<Item = (String, Message)>,
+) -> Vec<(String, Message)> {
+    let mut candidates = Vec::new();
+    let mut combined_len = base.text.len();
+    for (candidate_id, parsed) in queued {
+        if parsed.conversation != base.conversation || parsed.thread != base.thread {
+            continue;
+        }
+        // Different-speaker follow-ups (or stop commands) are never merged across actors and
+        // preserve strict FIFO order.
+        if parsed.user != base.user || (!parsed.direct && parsed.is_stop()) {
+            break;
+        }
+        let sep = if combined_len == 0 || parsed.text.is_empty() {
+            0
+        } else {
+            2
+        };
+        if combined_len
+            .saturating_add(sep)
+            .saturating_add(parsed.text.len())
+            > MESSAGE_MAX
+        {
+            break;
+        }
+        combined_len = combined_len
+            .saturating_add(sep)
+            .saturating_add(parsed.text.len());
+        candidates.push((candidate_id, parsed));
+    }
+    candidates
+}
+
+/// Appends claimed follow-up messages onto `base` (text joined with `"\n\n"`, files deduplicated
+/// by provider file ID).
+pub(super) fn merge_coalesced_message(base: &mut Message, parsed: Message) {
+    if !parsed.text.is_empty() {
+        if !base.text.is_empty() {
+            base.text.push_str("\n\n");
+        }
+        base.text.push_str(&parsed.text);
+    }
+    for file in parsed.files {
+        if !base.files.iter().any(|existing| existing.id == file.id) {
+            base.files.push(file);
+        }
+    }
+}
+
 /// Claims contiguous deferred same-speaker follow-ups queued behind `event_id` in the same
 /// thread while combined text stays within [`MESSAGE_MAX`] bytes, appending their text
 /// (joined with `"\n\n"`) and files onto `message`. Returns the absorbed `event_id`s.
@@ -1508,40 +1562,14 @@ async fn coalesce_deferred_followups(
         return Ok(Vec::new());
     }
 
-    let mut candidates: Vec<(String, Message)> = Vec::new();
-    let mut combined_len = message.text.len();
-    for row in rows {
+    let parsed_rows = rows.into_iter().filter_map(|row| {
         let candidate_id: String = row.get("event_id");
         let envelope: Value = row.get("envelope");
-        let Some(raw) = read_message(install, &envelope) else {
-            continue;
-        };
+        let raw = read_message(install, &envelope)?;
         let (parsed, _) = apply_named(state, raw);
-        if parsed.conversation != message.conversation || parsed.thread != message.thread {
-            continue;
-        }
-        // Different-speaker follow-ups (or stop commands) are never merged across actors and
-        // preserve strict FIFO order.
-        if parsed.user != message.user || (!parsed.direct && parsed.is_stop()) {
-            break;
-        }
-        let sep = if combined_len == 0 || parsed.text.is_empty() {
-            0
-        } else {
-            2
-        };
-        if combined_len
-            .saturating_add(sep)
-            .saturating_add(parsed.text.len())
-            > MESSAGE_MAX
-        {
-            break;
-        }
-        combined_len = combined_len
-            .saturating_add(sep)
-            .saturating_add(parsed.text.len());
-        candidates.push((candidate_id, parsed));
-    }
+        Some((candidate_id, parsed))
+    });
+    let candidates = select_coalesce_candidates(message, parsed_rows);
 
     if candidates.is_empty() {
         return Ok(Vec::new());
@@ -1572,17 +1600,7 @@ async fn coalesce_deferred_followups(
         if !claimed_set.contains(candidate_id.as_str()) {
             continue;
         }
-        if !parsed.text.is_empty() {
-            if !message.text.is_empty() {
-                message.text.push_str("\n\n");
-            }
-            message.text.push_str(&parsed.text);
-        }
-        for file in parsed.files {
-            if !message.files.iter().any(|existing| existing.id == file.id) {
-                message.files.push(file);
-            }
-        }
+        merge_coalesced_message(message, parsed);
         absorbed.push(candidate_id);
     }
 
