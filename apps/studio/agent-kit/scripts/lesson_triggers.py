@@ -294,12 +294,12 @@ def _recent(stamp, now, minutes):
     return 0 <= age < minutes * 60
 
 
-def index_fresh(root, now=None, minutes=INDEX_REFRESH_MINUTES, *, include_attempt=True):
+def index_fresh(root, now=None, minutes=INDEX_REFRESH_MINUTES):
     """Whether the index was fetched, confirmed or last asked for in the last `minutes`, so a
     failing instance (offline, or one without the route) is not asked at every session start."""
     folder = _work_dir(root)
     data = _load_json(folder / INDEX_FILE)
-    attempt = _load_json(folder / ATTEMPT_FILE) if include_attempt else None
+    attempt = _load_json(folder / ATTEMPT_FILE)
     return (_recent(data.get("checkedAt") if isinstance(data, dict) else None, now, minutes)
             or _recent(attempt.get("at") if isinstance(attempt, dict) else None, now, minutes))
 

@@ -71,7 +71,6 @@ import re
 import shlex
 import subprocess
 import sys
-import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -114,7 +113,6 @@ REPOS_STALE_DAYS = 1
 UPDATE_CHECK_DAYS = 1
 UNTRACKED_FEATURE_FILES = 3
 MAIN_BRANCHES = {"main", "master"}
-# A Capy device workspace holds one checkout per repository; the hooks probe no more entries.
 WORKSPACE_CHILDREN = 64
 MEDIA_DIR = "media"
 # Files whose change shows on screen: a raised change touching one should carry evidence.
@@ -600,9 +598,9 @@ def changed_files(root):
     base = merge_base(root)
     names = set()
     if base:
-        names.update((git(root, "-c", "core.fsmonitor=false", "diff", "--name-only", base) or "").splitlines())
+        names.update((git(root, "diff", "--name-only", base) or "").splitlines())
     names.update(
-        (git(root, "-c", "core.fsmonitor=false", "ls-files", "--others", "--exclude-standard") or "").splitlines()
+        (git(root, "ls-files", "--others", "--exclude-standard") or "").splitlines()
     )
     skip = (WORK_DIR + "/", OLD_WORK_DIR + "/")
     return sorted(n for n in names if n and not n.startswith(skip))
@@ -992,12 +990,6 @@ def save_repositories(url, source, home, now, add=False):
     if add:
         seen = {r.get("fullName") for r in repositories}
         repositories += [r for r in entry.get("repositories") or [] if r.get("fullName") not in seen]
-    project = re.fullmatch(r"settings/projects/([^/]+)/source",
-                           str(source.get("studioUrl", "")).partition("#")[2]) if isinstance(source, dict) else None
-    if project and not add:
-        entry["sourceProject"] = project[1]
-    else:
-        entry.pop("sourceProject", None)
     entry.update({"name": entry.get("name") or instance_name(url),
                   "repositories": repositories, "refreshedAt": now.isoformat()})
     _write_json(path, {**cache, url: entry})
@@ -1210,10 +1202,10 @@ def refresh_lessons(root, url, home, now, token_for=stored_git_token, opener=Non
 
 
 def start_context(client, root, home, now, project_hook=False, fetch=fetch_manifest,
-                  refresh=refresh_lessons, work_line=True):
-    """The session-start context, or None where the hooks stay silent. `work_line` adds the
-    line about this checkout's branch and work file."""
-    ignore_work_dir(root)
+                  refresh=refresh_lessons, workspace=False):
+    """The session-start context, or None where the hooks stay silent."""
+    if not workspace:
+        ignore_work_dir(root)
     on, want, why = switched_on(root, home, project_hook)
     if not on:
         if why == "off" or project_hook:
@@ -1262,7 +1254,7 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
         "If a call is refused as unauthorized, the sign-in has expired: help the "
         "developer reconnect, then continue."
     )
-    if why != "project" and repositories_stale(entry, now):
+    if not workspace and why != "project" and repositories_stale(entry, now):
         lines.append(
             "The instance's repository list on this machine is missing or older than a "
             "day: read source and save it by passing that result as JSON on stdin to "
@@ -1271,7 +1263,7 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
     update = update_line(norm, home, now, fetch, client)
     if update:
         lines.append(update)
-    if work_line:
+    if not workspace:
         lines.append(work_context(root, home))
     return " ".join(lines)
 
@@ -1735,7 +1727,7 @@ def _needs_lesson_post(payload):
     return bool(given.get("command") or given.get("cmd") or given.get("CommandLine"))
 
 
-def post_context(client, root, home, now, payload, project_hook=False, *, media_paths=None):
+def post_context(client, root, home, now, payload, project_hook=False):
     """After a tool call: record what the session shared on the thread, match failing
     commands against the cached lesson trigger index, or nudge it once to share progress.
     Returns the context for the agent, or None."""
@@ -1792,9 +1784,8 @@ def post_context(client, root, home, now, payload, project_hook=False, *, media_
         design, state = design_nudge(root, work, thread, state)
         commit_lessons = triggers.match_commit(root, thread=thread) if triggers is not None else None
         line = "\n\n".join(part for part in (line, design, commit_lessons) if part) or None
-    candidates = event[1] if media_paths is None else media_paths
-    if not line and candidates:
-        line, state = media_nudge(root, work, thread, now, state, candidates,
+    if not line and event[1]:
+        line, state = media_nudge(root, work, thread, now, state, event[1],
                                   Path(payload.get("cwd") or workspace_of(payload) or root))
     if not line:
         line = idle_nudge(root, work, thread, now)
@@ -2365,21 +2356,17 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
         payload = {}
     if args.event == "pre-inv":
         return pop_pending_nudge(payload, args.client)
-    cwd = payload.get("cwd") or workspace_of(payload) or os.getcwd()
     if (args.event == "post" and tool_event(payload) is None
             and not _needs_lesson_post(payload)
-            and not idle_due(cwd, now)):
+            and not idle_due(
+                payload.get("cwd") or workspace_of(payload) or os.getcwd(), now)):
         return None  # most tool calls: decided without git or files
+    cwd = payload.get("cwd") or workspace_of(payload) or os.getcwd()
     root = repo_root(cwd)
-    if root is None and args.client == "capy":
-        return workspace_hook(args, cwd, payload, home, now, fetch)
     if root is None:
+        if args.client == "capy" and not args.project_hook:
+            return workspace_hook(args.event, cwd, payload, home, now, fetch)
         return None
-    return checkout_hook(args, root, payload, home, now, fetch)
-
-
-def checkout_hook(args, root, payload, home, now, fetch):
-    """A start, pre, post or stop event in the checkout at `root`."""
     if args.event == "pre":
         reason = edit_gate(args.client, root, home, payload, args.project_hook)
         if reason:
@@ -2424,10 +2411,13 @@ def checkout_hook(args, root, payload, home, now, fetch):
                  else "PostToolUse")
         return {"hookSpecificOutput": {"hookEventName": event,
                                        "additionalContext": context}}
-    session = stop_session(payload)
-    if session is None:
+    if (payload.get("stop_hook_active") or payload.get("continuationActive")
+            or payload.get("loop_count")
+            or (isinstance(payload.get("attempt"), int) and payload["attempt"] > 1)):
         return None
     reasons = stop_reasons(args.client, root, home, now, args.project_hook)
+    session = str(payload.get("session_id") or payload.get("conversationId")
+                  or payload.get("threadCode") or "unknown")
     fresh = unseen(root, session, reasons) if reasons else []
     if not fresh:
         return None
@@ -2441,279 +2431,47 @@ def checkout_hook(args, root, payload, home, now, fetch):
     return blocked
 
 
-def stop_session(payload):
-    """The session a stop belongs to, or None when the client is already continuing one."""
-    if (payload.get("stop_hook_active") or payload.get("continuationActive")
-            or payload.get("loop_count")
-            or (isinstance(payload.get("attempt"), int) and payload["attempt"] > 1)):
-        return None
-    return str(payload.get("session_id") or payload.get("conversationId")
-               or payload.get("threadCode") or "unknown")
-
-
-def workspace_active(root):
-    branch = current_branch(root)
-    return branch not in MAIN_BRANCHES and (bool(branch) or (work_dir(root) / WORK_FILE).is_file())
-
-
-def workspace_hook(args, folder, payload, home, now, fetch):
-    """A Capy event whose folder is a device workspace, which holds checkouts but is not one."""
-    if args.event == "start":
-        context = workspace_start(args.client, folder, home, now, fetch)
-        return {"context": context} if context else None
-    if args.event == "stop":
-        session = stop_session(payload)
-        fresh = []
-        for root in workspace_checkouts(folder) if session else []:
+def workspace_hook(event, folder, payload, home, now, fetch):
+    if event == "start":
+        notices = {}
+        for root in workspace_checkouts(folder):
             try:
-                reasons = (stop_reasons(args.client, root, home, now)
-                           if workspace_active(root) else [])
-                if reasons:
-                    fresh.extend((key, f"In {root.name}: {sentence}")
-                                 for key, sentence in unseen(root, session, reasons))
+                on, want, _ = switched_on(root, home)
+                found = find_instance("capy", root, home, want) if on else None
+                if not found:
+                    continue
+                instance = normal_url(found[1])
+                if instance not in notices:
+                    context = start_context("capy", root, home, now, fetch=fetch,
+                                            refresh=None, workspace=True)
+                    if context:
+                        notices[instance] = context
             except (OSError, UnicodeError):
                 continue
-        return {"block": stop_output(fresh)["reason"]} if fresh else None
-    if args.event == "pre":
-        name, given = edit_call(payload)
-        paths = [str(Path(folder) / path) for path in edited_paths(payload, args.client) or []]
-        if paths:  # relative to the workspace folder, not to the checkout that holds them
-            key, value = ("filePaths", paths) if name == "apply_patch" else ("filePath", paths[0])
-            payload = {**payload, "input": {**(given if isinstance(given, dict) else {}), key: value}}
-        contexts = []
-        for root in dict.fromkeys(filter(None, (workspace_checkout(folder, path) for path in paths))):
-            out = checkout_hook(args, root, payload, home, now, fetch) or {}
-            if out.get("block"):
-                return {"block": f"In {root.name}: {out['block']}"}
-            if out.get("context"):
-                contexts.append(out["context"])
-        return {"context": "\n\n".join(contexts)} if contexts else None
-    name, given = edit_call(payload)
-    path = given.get("path", "") if isinstance(given, dict) else ""
-    normalized = local_post_payload(payload)
-    if (isinstance(path, str) and re.search(r"(?:^|__|[./:])read$", name)
-            and edit_call(normalized)[1].get("path", "").lstrip("/").partition("?")[0]
-            == "knowledge/lesson-index"):
-        project = re.match(r"^/?projects/([^/?]+)/", path)
-        if project:
-            triggers = _lesson_triggers()
-            if triggers:
-                for root in workspace_checkouts(folder):
-                    on, instance, _ = switched_on(root, home)
-                    if (on and workspace_active(root)
-                            and receipt_instance(client=args.client, root=root, home=home,
-                                                 want=instance, tool=name, project=project[1])):
-                        triggers.cache_index_from_tool(root, normalized)
+        if notices:
+            manual = ("For each checkout, run the kit’s manual post and stop checks and record "
+                      "only successful joins and evidence in that checkout’s work file. Use "
+                      "checkout-scoped guidance for lessons; this workspace does not cache reads.")
+            return {"context": " ".join([*notices.values(), manual])}
+    if event != "pre":
         return None
-    event = tool_event(normalized)
-    if event and event[0] == "media" and normalized.get("tool") == "bash":
-        media = workspace_media(folder, given.get("command"), event[1])
-        if not media:
-            return None
-        root, paths = media
-        context = post_context(args.client, root, home, now, normalized, media_paths=paths)
-        return {"context": context} if context else None
-    outputs = (workspace_post(args, root, normalized, home, now, fetch)
-               for root in post_checkouts(folder, normalized, args.client, home))
-    context = "\n\n".join(dict.fromkeys(out["context"] for out in outputs if out))
-    return {"context": context} if context else None
-
-
-def workspace_media(folder, command, candidates):
-    """Route recognized media to one checkout; support a single leading `cd … &&`."""
-    if not isinstance(command, str):
-        return None
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        tokens = list(lexer)
-    except ValueError:
-        return None
-    cwd = Path(folder).resolve()
-    if len(tokens) >= 4 and tokens[0] == "cd" and tokens[2] == "&&":
-        if not workspace_checkout(cwd, tokens[1]):
-            return None
-        cwd = cwd / tokens[1]
-        tokens = tokens[3:]
-    if not tokens or any(token in {";", "&&", "||", "|", "&", "(", ")"} for token in tokens):
-        return None
-    owners = {}
-    for candidate in candidates:
-        path = cwd / candidate
+    folder = Path(folder).resolve()
+    by_root = {}
+    for path in edited_paths(payload, "capy") or []:
         root = workspace_checkout(folder, path)
-        if root is None:
-            return None
+        if root:
+            by_root.setdefault(root, []).append(str((folder / path).resolve()))
+    for root, paths in by_root.items():
+        scoped = {"tool": "apply_patch", "input": {"filePaths": paths}}
         try:
-            if not path.is_file() or path.is_symlink():
-                continue
-            path = path.resolve()
-        except (OSError, RuntimeError):
-            return None
-        owners.setdefault(root, []).append(str(path))
-    return next(iter(owners.items())) if len(owners) == 1 else None
-
-
-def workspace_post(args, root, payload, home, now, fetch):
-    out = checkout_hook(args, root, payload, home, now, fetch)
-    if out and "Call read knowledge/lesson-index once" in out["context"]:
-        _, want, _ = switched_on(root, home)
-        found = find_instance(args.client, root, home, want)
-        hint = workspace_lesson_hint(root, home, normal_url(found[1]) if found else None)
-        return {"context": out["context"].replace(
-            "Call read knowledge/lesson-index once so hooks can match lessons just in time.", hint)}
-    return out
-
-
-def workspace_start(client, folder, home, now, fetch):
-    """Each instance's session-start lines once, then, for each switched-on checkout on a
-    feature branch, a refreshed lesson index and, when its instance is connected, its work."""
-    lines, instances, lesson_hints = [], set(), set()
-    triggers = _lesson_triggers()
-    refresh_until = time.monotonic() + 2
-    for root in workspace_checkouts(folder):
-        on, want, _ = switched_on(root, home)
-        if not on:
-            continue
-        ignore_work_dir(root)
-        found = find_instance(client, root, home, want)
-        instance = normal_url(found[1]) if found else want
-        if instance not in instances:
-            instances.add(instance)
-            lines.append(start_context(client, root, home, now, fetch=fetch, refresh=None,
-                                       work_line=False))
-        if not workspace_active(root):
-            continue
-        if instance and time.monotonic() < refresh_until:
-            try:
-                refresh_lessons(root, instance, home, now)
-            except Exception:  # noqa: BLE001 - the lesson index never fails a session start
-                pass
-        if found and current_branch(root):
-            lines.append(f"In {root.name}: {work_context(root, home)}")
-        if found and triggers and not triggers.index_fresh(root, now, include_attempt=False):
-            lesson_hints.add(workspace_lesson_hint(root, home, instance))
-    lines.extend(sorted(lesson_hints))
-    if not instances:
-        return _unpopulated_instance_nudge(client, Path(folder), home)
-    return " ".join(line for line in lines if line) or None
-
-
-def workspace_lesson_hint(root, home, instance):
-    entry = load_instances(home).get(instance, {})
-    project = entry.get("sourceProject")
-    remotes_here = remotes(root) if project else set()
-    if project and any(repository_keys(instance, repo) & remotes_here
-                       for repo in entry.get("repositories", []) if isinstance(repo, dict)):
-        return (f"For workspace lesson fallback on {instance}, read "
-                f"projects/{project}/knowledge/lesson-index instead of the unqualified path.")
-    return ("Workspace lesson caching needs an unambiguous saved project. "
-            "If its scope is unknown or shared, read the project’s lesson index for guidance "
-            "without relying on the local cache or replacing existing registrations.")
-
-
-def local_post_payload(payload):
-    _, given = edit_call(payload)
-    path = given.get("path") if isinstance(given, dict) else None
-    if not isinstance(path, str):
-        return payload
-    local = re.sub(r"^/?projects/[^/?]+/", "", path)
-    return {**payload, "input": {**given, "path": local}} if local != path else payload
-
-
-def change_reference(value):
-    if value.startswith(("submission:", "github:")):
-        return value
-    canonical = re.search(r"/projects/[^/]+/changes/([^/?#]+)(?:[?#]|$)", value)
-    if canonical:
-        return urllib.parse.unquote(canonical[1])
-    fragment_query = value.partition("#")[2].partition("?")[2]
-    return next(iter(urllib.parse.parse_qs(fragment_query).get("change", [])), "")
-
-
-def receipt_instance(client, root, home, want, tool, project=None):
-    instances = load_instances(home)
-    prefix = tool.removeprefix("mcp__")
-    found = {normal_url(url) for name, url in client_servers(client, root, home)
-             if any(prefix.startswith(name + sep) for sep in ("__", ".", "/", ":"))}
-    if len(found) != 1:
-        return None
-    instance = found.pop()
-    entry = instances.get(instance, {})
-    if (want and instance != want) or (project and entry.get("sourceProject") != project):
-        return None
-    remotes_here = remotes(root)
-    return instance if any(repository_keys(instance, repo) & remotes_here
-                           for repo in entry.get("repositories", []) if isinstance(repo, dict)) else None
-
-
-def receipt_repository(root, home, instance, name):
-    if instance is None:
-        return False
-    entry = load_instances(home).get(instance, {})
-    found = remotes(root)
-    return any(name in (repo.get("repositoryId"), repo.get("fullName"))
-               and repository_keys(instance, repo) & found
-               for repo in entry.get("repositories", []) if isinstance(repo, dict))
-
-
-def post_checkouts(folder, payload, client, home):
-    """Route a post event by its thread, or by an unambiguous checkout."""
-    event = tool_event(payload)
-    name, given = edit_call(payload)
-    command = given.get("command") if isinstance(given, dict) else None
-    if (event and event[0] == "posted") or (not command and _needs_lesson_post(payload)):
-        path = event[1] if event and event[0] == "posted" else given.get("path", "")
-        route, _, raw_query = path.partition("?")
-        route = route.lstrip("/")
-        query = urllib.parse.parse_qs(raw_query)
-        targets = [target.strip() for value in query.get("target", []) for target in value.split(",")]
-        thread_route = re.match(r"threads/([^/]+)/", route)
-        thread_targets = set(query.get("thread", []))
-        thread_targets.update(target[7:] for target in targets if target.startswith("thread:"))
-        if thread_route:
-            thread_targets.add(thread_route.group(1))
-        change_targets = {target[7:] for target in targets if target.startswith("change:")}
-        repository = (query.get("repository") or [None])[0]
-        branch = (query.get("branch") or [None])[0]
-        active, named = [], []
-        for root in workspace_checkouts(folder):
-            if not workspace_active(root):
-                continue
-            on, instance, _ = switched_on(root, home)
-            if not on:
-                continue
-            active.append(root)
-            work = read_work(root)
-            fields = work["fields"] if work else {}
-            if ((thread_targets or change_targets)
-                    and (not thread_targets or thread_id(fields.get("thread", "")) in thread_targets)
-                    and (not change_targets or change_reference(fields.get("change", "")) in change_targets)
-                    and (not repository or receipt_repository(
-                        root, home, instance or receipt_instance(client, root, home, None, name), repository))
-                    and (not branch or current_branch(root) == branch)):
-                named.append(root)
-        if thread_targets or change_targets:
-            if change_targets or route.endswith("/changes"):
-                return named if len(named) == 1 else []
-            return named
-        return active if len(active) == 1 else []
-    words = list(edited_paths(payload, client) or [])
-    if isinstance(command, str):
-        try:
-            lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-            lexer.whitespace_split = True
-            tokens = list(lexer)
-        except ValueError:
-            tokens = []
-        for i in range(len(tokens) - 1):
-            if tokens[i] == "cd" and (i == 0 or tokens[i - 1] in (";", "&&", "||", "|")):
-                words.append(tokens[i + 1])
-            if (tokens[i:i + 2] == ["git", "-C"] and i + 2 < len(tokens)
-                    and (i == 0 or tokens[i - 1] in (";", "&&", "||", "|"))):
-                words.append(tokens[i + 2])
-    roots = {workspace_checkout(folder, word) for word in words if word and word[0] not in "-$"}
-    roots.discard(None)
-    return list(roots) if len(roots) == 1 else []
+            reason = edit_gate("capy", root, home, scoped)
+        except (OSError, UnicodeError):
+            reason = "The work file could not be read. Repair it before editing other files."
+        if reason:
+            reason = reason.replace("the join records 'joined: yes'",
+                                    "after a successful join, record 'joined: yes'")
+            return pre_output("capy", f"In {root.name}: {reason}")
+    return None
 
 
 HOOK_CLIENTS = ("claude", "codex", "cursor", "antigravity", "capy")

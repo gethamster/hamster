@@ -2499,11 +2499,6 @@ class CapyWorkspaceTest(Base):
                                      folder=base)
         (self.ws / "out").symlink_to(self.outside)
         sh(self.app, "git", "checkout", "-q", "-b", "feature/capy")
-        self.marker = base / "fsmonitor-ran"
-        monitor = base / "fsmonitor.sh"
-        monitor.write_text(f"#!/bin/sh\ntouch '{self.marker}'\n")
-        monitor.chmod(0o755)
-        sh(self.app2, "git", "config", "core.fsmonitor", str(monitor))
         self.now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=15)
         hooks.save_repositories(URL, {"provider": "our_git",
             "studioUrl": URL.removesuffix("/mcp") + "/#settings/projects/demo/source", "repositories": [
@@ -2549,231 +2544,43 @@ class CapyWorkspaceTest(Base):
         (repo / "a.txt").write_text("changed\n")
         sh(repo, "git", "commit", "-q", "-am", "feat: change")
 
-    def test_start_speaks_once_per_instance_and_for_feature_branches(self):
-        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
+    def test_start_announces_connected_instance_once_despite_corrupt_work(self):
+        self.join(self.app).write_bytes(b"\xff")
         context = self.run_capy("start", {"source": "start"})["context"]
         self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
-        self.assertIn("In app: Branch 'feature/capy' has no thread", context)
-        self.assertIn("In app2: Branch 'feature/two' has no thread", context)
-        self.assertNotIn("other", context)
-        sh(self.app2, "git", "checkout", "-q", "main")
-        (self.other / ".hamster-oss").mkdir()
-        (self.other / ".hamster-oss" / "on").write_text("")
-        context = self.run_capy("start", {"source": "start"})["context"]
-        self.assertNotIn("In app2", context)
-        self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
+        self.assertIn("manual post and stop", context)
+        self.assertNotIn("repos --url", context)
 
-    def test_start_without_a_connected_instance_asks_for_no_thread(self):
-        (self.home / ".capy" / "plugins" / "hamster-oss" / "mcp.json").unlink()
-        context = self.run_capy("start", {"source": "start"})["context"]
-        self.assertIn("not connected", context)
-        self.assertNotIn("In app:", context)
+    def test_edit_uses_contained_paths_and_allows_work_file_repair(self):
+        self.join(self.app).write_bytes(b"\xff")
+        self.assertIn("could not be read", self.edit("app/a.txt")["block"])
+        self.assertIsNone(self.edit("app/.hamster-oss/work.md"))
+        self.assertIsNone(self.edit("other/a.txt"))
+        self.assertIsNone(self.edit("out/a.txt"))
+        self.assertIn("In app2:", self.edit("app2/a.txt")["block"])
+        self.join(self.app, joined="yes")
+        self.assertIsNone(self.edit("app/a.txt"))
+        result = self.run_capy("pre", {"tool": "apply_patch", "input": {
+            "filePaths": ["app/a.txt", "app2/a.txt", "out/a.txt"]}})
+        self.assertIn("In app2:", result["block"])
 
-    def test_silent_without_a_matching_checkout_or_for_other_clients(self):
-        self.assertIsNone(self.run_capy("start", {"source": "start"}, client="claude"))
+    def test_workspace_never_records_join_receipts_or_runs_stop(self):
+        work = self.join(self.app)
+        for failed in (True, False):
+            self.assertIsNone(self.run_capy("post", {"tool": "hamster-foundry.create",
+                "input": {"path": f"threads/{self.THREAD}/participants?key=k"},
+                "summary": "{}", "isError": failed}))
+        self.assertIn("joined: no", work.read_text())
+        self.assertIn("block", self.edit("app/a.txt"))
+        self.assertIsNone(self.run_capy("stop", {"session_id": "APP-1"}))
+
+    def test_disabled_and_unrelated_workspaces_stay_quiet(self):
         for repo in (self.app, self.app2):
             (repo / ".hamster-oss").mkdir()
-            (repo / ".hamster-oss" / "off").write_text("")
+            (repo / ".hamster-oss" / "off").touch()
         self.assertIsNone(self.run_capy("start", {"source": "start"}))
+        self.assertIsNone(self.edit("app/a.txt"))
         self.assertFalse((self.app / ".hamster-oss" / ".gitignore").exists())
-        self.assertIsNone(self.edit(self.app / "a.txt"))
-
-    def test_edit_is_gated_in_the_checkout_that_holds_it(self):
-        for path in (self.app / "a.txt", self.ws / "link" / "a.txt", self.app2 / "a.txt"):
-            self.assertIn("joined", self.edit(path)["block"], path)
-        for path in (self.other / "a.txt", self.ws / "plain" / "a.txt", self.ws / "notes.md",
-                     self.ws / "out" / "a.txt", self.app / ".." / ".." / "a.txt",
-                     self.app / ".hamster-oss" / "work.md"):
-            self.assertIsNone(self.edit(path), path)
-        relative = self.run_capy("pre", {"tool": "edit", "input": {"filePath": "app/a.txt"}})
-        self.assertTrue(relative["block"].startswith("In app: "))
-        self.assertIsNone(self.run_capy("pre", {"tool": "write", "input": {
-            "filePath": "app/.hamster-oss/work.md", "content": "scale: small\n"}}))
-        spanning = self.run_capy("pre", {"tool": "apply_patch", "input": {
-            "patch": "", "filePaths": [str(self.other / "a.txt"), str(self.app / "a.txt")]}})
-        self.assertIn("joined", spanning["block"])
-        self.join(self.app, joined="yes")
-        self.assertIsNone(self.edit(self.app / "a.txt"))
-        self.assertIn("block", self.edit(self.app2 / "a.txt"))
-
-    def test_after_tool_acts_in_the_one_checkout_it_names(self):
-        self.join(self.app, joined="yes")
-        self.commit(self.app)
-
-        def bash(command):
-            return self.run_capy("post", {"tool": "bash", "input": {"command": command},
-                                          "isError": False, "exitCode": 0, "summary": ""})
-
-        self.assertIsNone(bash("git commit -m 'feat: change'"))
-        self.assertIsNone(bash("git -C app commit -m x && git -C app2 commit -m x"))
-        body = "word " * 80  # one argument longer than a file name may be
-        self.assertIn("Progress", bash(f"cd app && git commit -m app2 -m '{body}'")["context"])
-
-        work = self.join(self.app)
-        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
-        other_work = self.join(self.app2, thread="22222222-2222-2222-2222-222222222222")
-        self.run_capy("post", {"tool": "foundry.create",
-                               "input": {"path": f"threads/{self.THREAD}/participants?key=k"},
-                               "isError": False, "summary": "{}"})
-        self.assertIn("joined: yes", work.read_text())
-        self.assertIn("joined: no", other_work.read_text())
-
-    def test_shared_thread_join_and_stop_include_detached_checkout_with_work(self):
-        sh(self.app2, "git", "checkout", "-q", "--detach")
-        first = self.join(self.app)
-        second = self.join(self.app2)
-        context = self.run_capy("start", {"source": "start"})["context"]
-        self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
-        self.assertTrue((second.parent / ".gitignore").is_file())
-        self.run_capy("post", {"tool": "foundry.create", "input": {
-            "path": f"projects/demo/threads/{self.THREAD}/participants?key=k"}, "summary": "{}"})
-        for work in (first, second):
-            self.assertIn("joined: yes", work.read_text())
-        self.commit(self.app2)
-        if self.marker.exists():
-            self.marker.unlink()
-        stopped = self.run_capy("stop", {"session_id": "APP-1", "attempt": 1})
-        self.assertIn("In app2:", stopped["block"])
-        self.assertFalse(self.marker.exists())
-
-    def test_media_evidence_requires_the_named_work_file(self):
-        work = self.join(self.app, joined="yes")
-
-        def post(target):
-            self.run_capy("post", {"tool": "foundry.create", "input": {
-                "path": f"projects/demo/media?key=m&target={target}&side=before"}, "summary": "{}"})
-
-        post("thread:22222222-2222-2222-2222-222222222222")
-        post("change:submission:abc")
-        self.assertNotIn("media-before", work.read_text())
-        work.write_text(work.read_text().replace("change: none",
-            "change: https://foundry.tryhamster.dev/projects/demo/changes/submission:abc"))
-        post(f"thread:{self.THREAD},change:submission:abc")
-        self.assertIn("media-before: yes", work.read_text())
-
-    def test_raise_receipt_is_owned_by_the_named_repository_and_branch(self):
-        first = self.join(self.app)
-        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
-        second = self.join(self.app2)
-
-        def raise_change(repository, branch):
-            self.run_capy("post", {"tool": "foundry.create", "input": {"path":
-                f"projects/demo/threads/{self.THREAD}/changes?repository={repository}"
-                f"&branch={branch}&media=1&key=k"}, "summary": "{}"})
-
-        raise_change("acme/app2", "feature/wrong")
-        self.assertNotIn("evidence-on-change", first.read_text() + second.read_text())
-        raise_change("r2", "feature/two")
-        self.assertNotIn("evidence-on-change", first.read_text())
-        self.assertIn("evidence-on-change: yes", second.read_text())
-
-    def test_lesson_receipt_caches_only_for_named_project_and_connection(self):
-        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
-        sh(self.other, "git", "checkout", "-q", "-b", "feature/other")
-
-        def read_index(tool, project):
-            prefix = f"projects/{project}/" if project else ""
-            return self.run_capy("post", {"tool": tool, "input": {
-                "path": prefix + "knowledge/lesson-index"},
-                "summary": '{"revision":"fixture","lessons":[]}'})
-
-        index = lambda root: root / ".hamster-oss" / "lesson-index.json"
-        start = self.run_capy("start", {"source": "start"})["context"]
-        self.assertEqual(start.count("projects/demo/knowledge/lesson-index"), 1)
-        self.join(self.app)
-        guidance = self.run_capy("post", {"tool": "hamster-foundry.read", "input": {
-            "path": f"threads/{self.THREAD}/guidance"},
-            "summary": '{"lessonIndexRevision":"fixture"}'})
-        self.assertIn("projects/demo/knowledge/lesson-index", guidance["context"])
-        self.assertNotIn("Call read knowledge/lesson-index", guidance["context"])
-        read_index("hamster-foundry.read", "elsewhere")
-        read_index("unknown.read", "demo")
-        read_index("hamster-foundry.read", None)
-        self.assertFalse(index(self.app).exists() or index(self.app2).exists())
-        read_index("hamster-foundry.read", "demo")
-        self.assertTrue(index(self.app).exists() and index(self.app2).exists())
-        self.assertFalse(index(self.other).exists())
-
-    def test_failed_refresh_still_advertises_workspace_lesson_fallback(self):
-        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
-        triggers = hooks._lesson_triggers()
-        hooks._write_json(self.app / ".hamster-oss" / triggers.ATTEMPT_FILE,
-                          {"at": self.now.isoformat()})
-        with mock.patch.object(hooks.time, "monotonic", side_effect=[0, 0.5, 2.1]), \
-             mock.patch.object(hooks, "refresh_lessons", return_value="unreachable") as refresh:
-            context = self.run_capy("start", {"source": "start"})["context"]
-        self.assertEqual([call.args[0] for call in refresh.call_args_list], [self.app])
-        self.assertIn("projects/demo/knowledge/lesson-index", context)
-
-    def test_explicit_opt_in_accepts_named_join_from_matching_connection(self):
-        work = self.join(self.app)
-        (work.parent / "on").touch()
-        self.run_capy("post", {"tool": "hamster-foundry.create", "input": {"path":
-            f"threads/{self.THREAD}/participants?repository=acme/app&branch=feature/capy&key=k"},
-            "summary": "{}"})
-        self.assertIn("joined: yes", work.read_text())
-
-    def test_start_refreshes_each_feature_checkout_and_nudges_an_unsaved_list(self):
-        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
-        with mock.patch.object(hooks, "refresh_lessons") as refresh:
-            self.run_capy("start", {"source": "start"})
-        self.assertEqual([call.args[0] for call in refresh.call_args_list], [self.app, self.app2])
-        hooks._write_json(hooks.instances_path(self.home), {hooks.normal_url(URL): {}})
-        context = self.run_capy("start", {"source": "start"})["context"]
-        self.assertIn("no saved repository list", context)
-
-    def test_stop_checks_checkouts_on_a_feature_branch_once_per_session(self):
-        self.join(self.app, joined="yes")
-        self.commit(self.app)
-        stop = {"session_id": "APP-1", "reason": "end_turn", "attempt": 1, "maxAttempts": 3}
-        blocked = self.run_capy("stop", stop)["block"]
-        self.assertIn("In app: ", blocked)
-        self.assertNotIn("app2", blocked)
-        self.assertNotIn("other", blocked)
-        self.assertIsNone(self.run_capy("stop", stop))
-        self.assertIsNone(self.run_capy("stop", {**stop, "session_id": "APP-2", "attempt": 2}))
-
-    def test_corrupt_checkout_does_not_hide_other_stop_reasons(self):
-        self.join(self.app, joined="yes")
-        self.commit(self.app)
-        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
-        self.commit(self.app2)
-        self.join(self.app2).write_bytes(b"\xff")
-        payload = {"session_id": "APP-1", "attempt": 1}
-        self.assertIn("In app:", self.run_capy("stop", payload)["block"])
-        self.assertIsNone(self.run_capy("stop", payload))
-
-    def test_workspace_shell_media_requires_one_contained_file_owner(self):
-        self.join(self.app, joined="yes")
-        shot = self.app / "shot.png"
-        shot.touch()
-        outside = self.outside / "external.png"
-        outside.touch()
-        (self.app / "link.png").symlink_to(outside)
-        self.now = dt.datetime.now(dt.timezone.utc)
-
-        def post(command):
-            return self.run_capy("post", {"tool": "bash", "input": {"command": command}})
-
-        self.assertIsNone(post("screencapture app/link.png"))
-        self.assertIsNone(post("screencapture out/external.png"))
-        self.assertIn("you saved shot.png", post("screencapture app/shot.png")["context"])
-        self.now += dt.timedelta(minutes=11)
-        second = self.app / "second.png"
-        second.touch()
-        os.utime(second, (self.now.timestamp(), self.now.timestamp()))
-        self.assertIn("you saved second.png", post("cd app && screencapture second.png")["context"])
-
-    def test_untouched_checkouts_run_no_repository_program(self):
-        sh(self.app2, "git", "status", "--short")
-        self.assertTrue(self.marker.exists(), "the fixture's fsmonitor runs on git status")
-        self.marker.unlink()
-        self.join(self.app, joined="yes")
-        self.commit(self.app)
-        self.run_capy("start", {"source": "start"})
-        self.edit(self.app / "a.txt")
-        self.run_capy("stop", {"session_id": "APP-1", "reason": "end_turn", "attempt": 1})
-        self.assertFalse(self.marker.exists())
 
 
 class OfflineCheckAndMarkerTest(unittest.TestCase):
