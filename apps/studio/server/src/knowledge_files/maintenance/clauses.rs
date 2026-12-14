@@ -166,9 +166,11 @@ mod tests {
             quotes,
             "@1 Keep the old limit.\n@2 Use two retries.\n@3 Preserve this exception.\n"
         );
-        let text = repair(&graph, source, target, "@1-2", "@1").unwrap();
-        assert!(text.contains("1. Retry four times. Preserve this exception."));
-        assert!(repair(&graph, source, target, old, after).is_some());
+        let text = repair(&graph, source, target, "@2", "@1").unwrap();
+        assert!(text.contains("1. Keep the old limit. Retry four times. Preserve this exception."));
+        assert!(repair(&graph, source, target, "Use two retries.", after).is_some());
+        assert!(repair(&graph, source, target, old, after).is_none());
+        assert!(repair(&graph, source, target, "@1-2", "@1").is_none());
         for invalid in ["@1-2", "@3", "@0", "@2-1", "@1-9999"] {
             assert!(repair(&graph, source, target, "@1", invalid).is_none());
         }
@@ -318,11 +320,39 @@ pub(super) fn has_quotes(target: &Node, source: &Node) -> bool {
             .any(|q| !t.body.contains(q) && quoted_rule(&s.body, q))
 }
 
+/// A link does not authorize deleting multiple rules. Treat even a possible
+/// coordination, exception or list as context only. The restriction applies
+/// to what we remove, not to quoted evidence or explicit replacements.
+fn single_rule(text: &str) -> bool {
+    !text.contains(". ")
+        && !text.contains([
+            ',', ';', ':', '—', '–', '(', ')', '/', '&', '，', '；', '。',
+        ])
+        && !text.split(|c: char| !c.is_alphabetic()).any(|word| {
+            matches!(
+                word.to_ascii_lowercase().as_str(),
+                "and"
+                    | "or"
+                    | "but"
+                    | "nor"
+                    | "also"
+                    | "except"
+                    | "unless"
+                    | "while"
+                    | "whereas"
+                    | "plus"
+                    | "including"
+                    | "without"
+            )
+        })
+}
+
 pub(super) fn passages(body: &str) -> String {
     let mut out = String::new();
     for (index, text) in sentences(body).iter().enumerate() {
         if quoted_rule(body, text) {
-            out.push_str(&format!("@{} {text}\n", index + 1));
+            let mark = if single_rule(text) { "" } else { "!" };
+            out.push_str(&format!("{mark}@{} {text}\n", index + 1));
         }
     }
     out
@@ -361,6 +391,7 @@ pub(super) fn repair(
     let before = resolve(&t.body, before)?;
     let after = resolve(&s.body, after)?;
     if !linked_authority(graph, source, target)
+        || !single_rule(&before)
         || !quoted_rule(&t.body, &before)
         || !quoted_rule(&s.body, &after)
         || t.body.contains(&after)

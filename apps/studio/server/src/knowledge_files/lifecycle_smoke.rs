@@ -635,6 +635,9 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     Ok(())
 }
 
+const MIXED_LESSON_RULE: &str = "**Nothing else changes.** Decisions and methods are still bound as before, the cap stays at 8 with the rest counted, and lessons still apply without an accept.";
+const NEW_LESSON_CAP: &str = "Cap session-start lessons at ≤2 full lessons (≤2,400 chars) and ≤5 one-liners; 0 at start is normal when nothing strongly fits.";
+
 /// Drive the actual knowledge read and publication callbacks without a model.
 /// Model accounting and the signed session are exercised on the running stack.
 async fn review_fixture(
@@ -714,14 +717,24 @@ async fn review_fixture(
         assert!(!docs.iter().any(|d| d["id"] == json!(Uuid::from_u128(23))));
         // A missing reference or a quote from an example must not settle the
         // comparison. The same run can still submit a corrected proposal.
-        for after in ["@96", "Not operative here."] {
+        // The new lesson cap does not replace the binding or acceptance rules
+        // on either side of the old cap. Even exact raw quotes must fail.
+        assert!(docs[0]["passages"].as_str().unwrap().contains("!@4 "));
+        for (before, after) in [
+            ("@1", "@96"),
+            ("@1", "Not operative here."),
+            ("@4", "@1"),
+            ("@3-4", "@1"),
+            (MIXED_LESSON_RULE, NEW_LESSON_CAP),
+            ("the cap stays at 8 with the rest counted", "@1"),
+        ] {
             assert!(matches!(
                 maintenance::execute(
                     state,
                     &context,
                     "knowledge.dream_publish",
                     json!({"changes":[{"action":"repair","document":a,"evidence":b,
-                        "before":"@1","after":after,"reason":"The retention limit changed."}]}),
+                        "before":before,"after":after,"reason":"The retention limit changed."}]}),
                 )
                 .await,
                 Err(AppError::Invalid(message)) if message.contains("quotes")
@@ -807,6 +820,12 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
         }
         let mut body = (0..95)
             .map(|i| {
+                if id == old && i == 3 {
+                    return format!("4. {MIXED_LESSON_RULE}\n");
+                }
+                if id == new && i == 0 {
+                    return format!("{NEW_LESSON_CAP}\n");
+                }
                 format!(
                     "Keep copies of bucket {i} for {days} days with this label {}.\n",
                     "x".repeat(320)
