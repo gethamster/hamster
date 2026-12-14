@@ -748,6 +748,9 @@ async fn review_fixture(
                 Err(AppError::Invalid(message)) if message.contains("quotes")
             ));
         }
+        // A note uses two validated quotes and leaves the document untouched.
+        changes.push(json!({"action":"repair","document":a,"evidence":b,
+            "before":"@4","after":"?@1","reason":"The cap requires a broader amendment."}));
     }
     if trigger == "scheduled"
         && let Some(previews) = read["sweep"].as_array()
@@ -774,7 +777,7 @@ async fn review_fixture(
         assert_eq!(full["nextOffset"], 8000);
         changes.push(json!({"action":"consolidate","document":a,"evidence":b,"reason":"Both lessons cover bucket versioning."}));
     }
-    maintenance::execute(
+    let submitted = maintenance::execute(
         state,
         &context,
         "knowledge.dream_publish",
@@ -792,7 +795,7 @@ async fn review_fixture(
         run_id,
         trigger,
         compared: changes.len() as i64,
-        repaired: changes.len(),
+        repaired: submitted["changes"].as_array().unwrap().len(),
         model_calls: 0,
     })
 }
@@ -931,7 +934,19 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
         )
     ));
     assert_eq!(w.head().await?, base);
-    // A submitted no-change closes the prior pair. The next turn can sweep
+    let found = w.agent(&w.a, "knowledge.get", json!({"id":old})).await?;
+    let notes: Vec<_> = found["discussion"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "comment")
+        .collect();
+    assert_eq!(notes.len(), 1);
+    let body = notes[0]["body"].as_str().unwrap();
+    assert!(body.contains(MIXED_LESSON_RULE) && body.contains(NEW_LESSON_CAP));
+    assert!(body.contains("left unchanged"));
+    assert!(!body.contains("The cap requires a broader amendment."));
+    // A submitted note closes the prior pair. The next turn can sweep
     // duplicate lessons even at a budget of one.
     sqlx::query("UPDATE knowledge_maintenance_projects SET next_review=now(),cursor_id=$2 WHERE project_id=$1")
         .bind(w.project).bind(Uuid::from_u128(20)).execute(&w.state.pool).await?;

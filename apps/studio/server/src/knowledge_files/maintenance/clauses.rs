@@ -38,13 +38,50 @@ fn record_authority(meta: &mut serde_yaml::Mapping, source: &Node) -> Option<()>
     Some(())
 }
 
-/// A partial replacement has to be unambiguous and quoted in the accepted
-/// authority. Apply every instruction for this target together or leave it alone.
-pub(super) fn reconcile(authority: &Node, target: &Node) -> Option<String> {
-    explicit(authority, target).map(|(text, _)| text)
+/// A later reference can discuss an entirely different rule. Only a valid
+/// instruction replacing overlapping bytes of the original or of the cited
+/// wording can displace an explicit replacement.
+pub(super) fn explicit(
+    graph: &graph::Graph,
+    authority: &Node,
+    target: &Node,
+) -> Option<(String, Vec<Value>)> {
+    let (text, quotes) = instructions(authority, target)?;
+    let decided = accepted_at(authority)?;
+    for later in graph
+        .nodes
+        .values()
+        .filter(|node| node.content.contains("replaces_passages"))
+    {
+        if accepted_at(later).is_none_or(|at| at <= decided) {
+            continue;
+        }
+        for (index, document) in [target, authority].into_iter().enumerate() {
+            let Some((_, replacements)) = instructions(later, document) else {
+                continue;
+            };
+            let body = &document.concept.as_ref()?.body;
+            for replacement in replacements {
+                let old = replacement[0].as_str()?;
+                let start = body.find(old)?;
+                for quote in &quotes {
+                    let passage = quote[index].as_str()?;
+                    if body
+                        .match_indices(passage)
+                        .any(|(pos, _)| pos < start + old.len() && start < pos + passage.len())
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    Some((text, quotes))
 }
 
-pub(super) fn explicit(authority: &Node, target: &Node) -> Option<(String, Vec<Value>)> {
+/// A partial replacement has to be unambiguous and quoted in the accepted
+/// authority. Apply every instruction for this target together or leave it alone.
+fn instructions(authority: &Node, target: &Node) -> Option<(String, Vec<Value>)> {
     if authority.id == target.id
         || authority.concept.as_ref()?.status != Some(Status::Accepted)
         || target.concept.as_ref()?.status != Some(Status::Accepted)
@@ -361,6 +398,98 @@ mod tests {
     }
 
     #[test]
+    fn explicit_edit_survives_a_citation_but_not_an_overlapping_replacement() {
+        let [a, b, c] = [1, 2, 3].map(Uuid::from_u128);
+        let earlier = "Keep exports for seven days.";
+        let proposed = "Keep exports for thirty days.";
+        let unrelated = "Keep the audit trail.";
+        let revision = |document: Uuid, before: &str, after: &str| {
+            format!(
+                "  replaces_passages:\n  - document: {document}\n    before: '{before}'\n    after: '{after}'\n"
+            )
+        };
+        let decision = |day, meta: String, body: &str| {
+            format!(
+                "---\ntype: decision\ntitle: Retention\nsupabuild:\n  status: accepted\n  decided_at: '2026-11-0{day}T00:00:00Z'\n{meta}---\n## Decision\n{body}\n"
+            )
+        };
+        let apply = |extra: String| {
+            let graph = Graph::build(
+                Uuid::new_v4(),
+                vec![
+                    (a, "original.md".into(), decision(1, String::new(), earlier)),
+                    (
+                        b,
+                        "replacement.md".into(),
+                        decision(
+                            2,
+                            revision(a, earlier, proposed),
+                            &format!("{proposed} {unrelated}"),
+                        ),
+                    ),
+                    (
+                        c,
+                        "later.md".into(),
+                        decision(
+                            3,
+                            format!("  links:\n  - rel: references\n    target: {b}\n{extra}"),
+                            "Keep exports for sixty days. Archive the audit trail.",
+                        ),
+                    ),
+                ],
+            );
+            repair(&graph, &graph.nodes[&b], &graph.nodes[&a], "", "")
+        };
+        assert!(apply(String::new()).unwrap().contains(proposed));
+        assert!(
+            apply(revision(b, unrelated, "Archive the audit trail."))
+                .unwrap()
+                .contains(proposed)
+        );
+        for (document, passage) in [(a, earlier), (b, proposed), (b, "for thirty days.")] {
+            assert!(apply(revision(document, passage, "Keep exports for sixty days.")).is_none());
+        }
+        assert!(apply(revision(b, proposed, "A fabricated replacement.")).is_some());
+    }
+
+    #[test]
+    fn a_named_policy_conflict_can_reach_a_reader_without_becoming_an_edit() {
+        for (old, context, new) in [
+            (
+                "There is no count cap.",
+                "Replaces from `old`: the unbounded list.",
+                "Cap the list at two lessons; show up to five more titles.",
+            ),
+            (
+                "The signal is a row Releases writes to Studio when that build succeeds.",
+                "`old` was accepted but not built. The receipt does not exist.",
+                "A release watcher reads recent builds outside the event sweep.",
+            ),
+        ] {
+            let (graph, a, b) = decision_pair(old, &format!("{new}\n## Context\n{context}"));
+            let (source, target) = (&graph.nodes[&b], &graph.nodes[&a]);
+            assert!(has_quotes(target, source));
+            assert!(repair(&graph, source, target, "@1", "@1").is_none());
+            let text = note(&graph, source, target, "@1", "?@1").unwrap();
+            assert!(text.contains(old) && text.contains(new) && text.contains("left unchanged"));
+            for (before, after) in [
+                ("@1", "@1"),
+                ("@1", "?@9"),
+                ("@1", "?@1-2"),
+                ("invented", "?@1"),
+            ] {
+                assert!(note(&graph, source, target, before, after).is_none());
+            }
+            assert!(note(&graph, target, source, "@1", "?@1").is_none());
+        }
+        let (graph, a, b) = decision_pair(
+            "There is no count cap.",
+            "See `old` for the current limit.\nKeep the existing retention policy.",
+        );
+        assert!(!has_quotes(&graph.nodes[&a], &graph.nodes[&b]));
+    }
+
+    #[test]
     fn newer_authority_changes_only_the_named_clause() {
         let target = Uuid::new_v4();
         let source = Uuid::new_v4();
@@ -379,8 +508,9 @@ mod tests {
                 (target, "decision/earlier.md".into(), old.clone()),
             ],
         );
-        let text =
-            reconcile(&graph.nodes[&source], &graph.nodes[&target]).expect("explicit replacement");
+        let text = explicit(&graph, &graph.nodes[&source], &graph.nodes[&target])
+            .expect("explicit replacement")
+            .0;
         assert!(text.contains(&format!("{after} Keep the delivery excerpt short.")));
         assert!(!text.contains(before));
         for obsolete in [
@@ -395,7 +525,7 @@ mod tests {
                     (target, "decision/earlier.md".into(), obsolete),
                 ],
             );
-            assert!(reconcile(&graph.nodes[&source], &graph.nodes[&target]).is_none());
+            assert!(explicit(&graph, &graph.nodes[&source], &graph.nodes[&target]).is_none());
         }
     }
 }
@@ -489,6 +619,67 @@ fn sentences(body: &str) -> Vec<&str> {
     result
 }
 
+/// A decision can explicitly displace a prior policy without specifying
+/// a safe edit. Use this only to nominate a pair for Chief, never to
+/// establish a conflict, post a comment or authorize a replacement.
+pub(super) fn displacement<'a>(target: &Node, source: &'a Node) -> Option<&'a str> {
+    static SIGNAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(replaces|supersedes|overrides|withdraws|revokes|no longer applies|does not exist|never implemented|not (built|implemented|supported))\b")
+            .expect("valid displacement signals")
+    });
+    let id = target.id.to_string();
+    let stem = std::path::Path::new(&target.path).file_stem()?.to_str()?;
+    source.concept.as_ref()?.body.lines().find(|line| {
+        SIGNAL.is_match(line)
+            && line
+                .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+                .any(|name| name == id || name == &id[..8] || name == stem)
+    })
+}
+
+/// A question mark on the newer reference requests a document note, never
+/// a write to the rule. Only display quotes resolved by Studio, never
+/// arbitrary markdown from a proposal or untrusted document.
+pub(super) fn note(
+    graph: &graph::Graph,
+    source: &Node,
+    target: &Node,
+    before: &str,
+    after: &str,
+) -> Option<String> {
+    let older = target.concept.as_ref()?;
+    let newer = source.concept.as_ref()?;
+    let quote = |body: &str, reference: &str| {
+        reference.strip_prefix('@')?.parse::<usize>().ok()?;
+        let text = resolve(body, reference)?;
+        (quoted_rule(body, &text) && !text.contains(". ")).then_some(text)
+    };
+    let old = quote(&older.body, before)?;
+    let new = quote(&newer.body, after.strip_prefix('?')?)?;
+    if !linked_authority(graph, source, target)
+        || old == new
+        || older.body.contains(&new)
+        || instructions(source, target).is_some()
+        || verified_rewrite(&newer.body, &old, &new)
+    {
+        return None;
+    }
+    let excerpt = |s: &str| {
+        let mut text: String = s.chars().take(1000).collect();
+        if text.len() < s.len() {
+            text.push('…');
+        }
+        text
+    };
+    let title = excerpt(&newer.title).replace(['`', '\r', '\n'], " ");
+    Some(format!(
+        "This rule may be out of date. It still says `{}`\n\nThe later accepted decision `{}` says `{}`\n\nPlease review the surrounding guidance. Replacing the whole sentence could remove a condition or leave conflicting instructions, so the wording was left unchanged.",
+        excerpt(&old),
+        title,
+        excerpt(&new)
+    ))
+}
+
 /// Avoid constructing a whole preview for a candidate that will not fit
 /// this window. The publication check repeats these tests on the exact text.
 pub(super) fn has_quotes(target: &Node, source: &Node) -> bool {
@@ -499,12 +690,14 @@ pub(super) fn has_quotes(target: &Node, source: &Node) -> bool {
         .into_iter()
         .filter(|q| !t.body.contains(q) && quoted_rule(&s.body, q))
         .collect();
+    let review_only = displacement(target, source).is_some();
     !evidence.is_empty()
         && sentences(&t.body).into_iter().any(|q| {
-            repairable(q)
-                && quoted_rule(&t.body, q)
-                && (splice_candidates(q).next().is_some()
-                    || evidence.iter().any(|new| quantity_change(q, new)))
+            quoted_rule(&t.body, q)
+                && (review_only
+                    || (repairable(q)
+                        && (splice_candidates(q).next().is_some()
+                            || evidence.iter().any(|new| quantity_change(q, new)))))
         })
 }
 
@@ -689,15 +882,8 @@ pub(super) fn repair(
     before: &str,
     after: &str,
 ) -> Option<String> {
-    if let Some((text, quotes)) = explicit(source, target) {
-        return current(graph, source, |body| {
-            quotes.iter().all(|pair| {
-                pair[1]
-                    .as_str()
-                    .is_some_and(|quote| quoted_rule(body, quote))
-            })
-        })
-        .then_some(text);
+    if targets(source).contains(&target.id) {
+        return explicit(graph, source, target).map(|(text, _)| text);
     }
     let s = source.concept.as_ref()?;
     let t = target.concept.as_ref()?;

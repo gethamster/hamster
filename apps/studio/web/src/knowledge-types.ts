@@ -42,6 +42,8 @@ export type DocumentView = {
     /** Who published its current text. */ proposedBy?: { actor: string; actorId?: string | null; at?: string | null } | null;
   };
   receipts: Receipt[];
+  discussion?: { entryId: string; kind: string; at: string; body: string | null;
+    by?: { name?: string | null } | null; data?: { evidence?: string } | null }[];
   /** Who published a proposal's current content, when that can be told. */
   proposedBy?: { actor: string; actorId?: string | null; at?: string | null } | null;
   /** Who a proposal waits on: its named deciders and the people asked to review it. */

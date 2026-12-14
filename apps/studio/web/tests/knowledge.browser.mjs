@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { toastWith } from './toasts.mjs';
+import { KNOWLEDGE_LIST_STALE_TIME_MS } from '../src/knowledge.mjs';
 
 const server = await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
 await server.listen();
@@ -57,7 +58,12 @@ await page.route('**/api/v1/projects/*/knowledge/**',async route=>{
     return reply(route,{revision});
   }
   if(row&&docStatus!==200)return reply(route,{error:'Documents are being reindexed. Try again in a minute.'},docStatus);
-  if(row)return reply(route,{revision,head:revision,historyComplete:true,canEdit:row.standing==='reference'||row.standing==='proposed',canDecide:row.id!==id(1),document:{...row,content:row.id===id(1)&&url.searchParams.get('revision')===previousRevision?'Previous guidance.':row.content??`${row.snippet}\n\n## What this means\n\nKeep authoritative data with its owning component. Preserve project and principal identities.\n\n- Use existing authorization for each read and change.\n- Verify the affected user journey before delivery.`},pending:row.id===id(4)?{id:id(40),revision,content:'Proposed updated ownership.'}:undefined,links:{outgoing:[],backlinks:[],unresolved:[]},history:[{revision,path:row.path,actor:'Project owner',actorId:'user-1',at:'2026-11-11T00:00:00Z'},...([id(1),id(4)].includes(row.id)?[{revision:previousRevision,path:row.path,actor:'Contributor',actorId:'user-2',at:'2026-11-10T00:00:00Z'}]:[])],receipts:[]});
+  const discussion=row?.id===id(1)?[
+    {entryId:'review',at:'2026-11-11T01:00:00Z',kind:'comment',body:'The newer rule changes the public host.',data:{evidence:id(4)}},
+    {entryId:'earlier',at:'2026-11-10T00:00:00Z',kind:'comment',body:'Already addressed.',data:{evidence:id(4)}},
+    {entryId:'ordinary',at:'2026-11-11T02:00:00Z',kind:'comment',body:'Ordinary comment.',data:{}},
+  ]:[];
+  if(row)return reply(route,{revision,head:revision,historyComplete:true,discussion,canEdit:row.standing==='reference'||row.standing==='proposed',canDecide:row.id!==id(1),document:{...row,content:row.id===id(1)&&url.searchParams.get('revision')===previousRevision?'Previous guidance.':row.content??`${row.snippet}\n\n## What this means\n\nKeep authoritative data with its owning component. Preserve project and principal identities.\n\n- Use existing authorization for each read and change.\n- Verify the affected user journey before delivery.`},pending:row.id===id(4)?{id:id(40),revision,content:'Proposed updated ownership.'}:undefined,links:{outgoing:[],backlinks:[],unresolved:[]},history:[{revision,path:row.path,actor:'Project owner',actorId:'user-1',at:'2026-11-11T00:00:00Z'},...([id(1),id(4)].includes(row.id)?[{revision:previousRevision,path:row.path,actor:'Contributor',actorId:'user-2',at:'2026-11-10T00:00:00Z'}]:[])],receipts:[]});
   if(moreStatus!==200&&Number(url.searchParams.get('offset')||0))return reply(route,{},moreStatus);
   if(listStatus!==200){listFailures++;return reply(route,{},listStatus);}
   let found=rows.filter(row=>url.searchParams.get('includeSystem')==='true'||row.type!=='term');
@@ -157,6 +163,12 @@ try{
   await open.focus();await open.click();
   await page.getByRole('group',{name:'Knowledge document views'}).waitFor();
   await documentStatus('readonly','Accepted',[]);
+  const reviewNote=page.getByRole('button',{name:/A rule may be out of date/});
+  assert.equal(await reviewNote.count(),1,'only review notes on the current wording prompt the reader');
+  await reviewNote.click();
+  await page.getByText('The newer rule changes the public host.').waitFor();
+  await page.getByRole('button',{name:'Open later decision'}).waitFor();
+  await reviewNote.click();
   assert.deepEqual(await page.getByRole('group',{name:'Knowledge document views'}).getByRole('button').allTextContents(),['Document','Links','Activity','People','Versions'],'the document tabs keep Document, Links, Activity, People, Versions');
   const documentAlignment=await page.locator('.knowledge-document').evaluate(root=>{
     const tab=root.querySelector('.page-tabs button');const title=root.querySelector('.inline-document-title');const byline=root.querySelector('[data-testid=document-byline]');
@@ -331,6 +343,8 @@ try{
   assert.equal(await page.getByText('Stopping keeps its history.',{exact:true}).count(),0);
   const knowledgeReload=toastWith(page, 'Changes saved, but the latest knowledge could not be loaded. Refresh to see it.');
   await knowledgeReload.waitFor();
+  // Move off the footer so hovering over the warning does not pause its timer.
+  await page.mouse.move(0,0);
   assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Hamster is temporarily unavailable. Try again in a few minutes.');
   assert.equal(await page.getByRole('alert').filter({hasText:'The decision was not recorded.'}).count(),0,'a recorded decision shows no decision failure');
   listStatus=200;
@@ -431,6 +445,7 @@ try{
   await page.locator('.knowledge-table-title').first().waitFor();
   await page.setViewportSize({width:1280,height:920});
   // A focus refetch that fails while the list is on screen keeps the list and shows nothing.
+  await page.clock.setSystemTime(Date.now() + KNOWLEDGE_LIST_STALE_TIME_MS + 1);
   listFailures=0;
   listStatus=503;
   const failedRefetch=page.waitForResponse(response=>response.url().includes('/knowledge/')&&response.status()===503);

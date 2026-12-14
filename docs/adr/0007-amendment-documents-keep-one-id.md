@@ -68,14 +68,25 @@ other bytes must match. For mixed guidance, Studio allows a splice only for
 a simple affirmative clause separated by a comma. The subject must match
 and the replacement must be a complete clause from the newer decision.
 Only its first letter can change case. Every byte outside the cut must match.
-Studio skips pairs with no eligible older passage.
+Studio skips pairs with neither an eligible edit nor evidence of a displaced policy.
 
 An explicit replacement in an accepted decision still applies all instructions
-for its target together. Before committing either kind of repair, Studio follows
-newer accepted references and replacement instructions from the cited decision.
-Each branch must still support the inserted wording at its latest decision.
-Studio defers ambiguous edits, including those where a later decision mentions
-the source but does not restate the rule.
+for its target together. A later citation alone cannot cancel these instructions.
+Studio checks for a newer accepted replacement that actually overlaps the old
+passage or the wording to be inserted. For an inferred repair, Studio follows
+later accepted references and replacements. The last decision on each branch
+must support the inserted wording.
+
+If a later decision names the earlier one and indicates a policy changed,
+Chief can still compare the passages even when no automatic edit fits. The
+signal only nominates a pair. When Chief finds a direct conflict requiring
+a broader amendment, it cites the older sentence and prefixes the newer
+reference with a question mark (for example, `?@3`). Studio validates the pair
+and resolves both quotes against the reviewed documents. It posts one note in
+the older document’s discussion explaining why the wording stayed unchanged.
+No one is addressed. The note cannot change accepted guidance or create an
+undoable repair. The note and the comparison commit together, keyed by the
+project and the fingerprints of both documents.
 
 After the backlog, Studio checks explicit replacements first, then newer accepted
 decisions that reference an older rule. A successful submission records the
