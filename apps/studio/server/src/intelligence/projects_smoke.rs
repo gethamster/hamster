@@ -51,7 +51,7 @@ pub(super) async fn insert_user(pool: &PgPool, name: &str) -> anyhow::Result<Uui
     Ok(id)
 }
 
-async fn add_member_with_role(
+pub(super) async fn add_member_with_role(
     state: &AppState,
     org: Uuid,
     _actor: Uuid,

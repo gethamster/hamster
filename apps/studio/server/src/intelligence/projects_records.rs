@@ -5,8 +5,12 @@
 //! guide agent kit" names several topics at once; requiring every word returned nothing, and
 //! Chief then retried word after word (about 40 searches on one Slack ask, 2026-12-14). Hits
 //! holding more of the words rank first, then hits with them in the title, then the home
-//! project, then the newest. Candidates are cut before the per-thread permission check, so a
-//! broad word never makes the check run over the whole organization.
+//! project, then the newest.
+//!
+//! Only projects every reader may open are searched. Candidates are taken a page at a time in
+//! rank order before the per-thread permission check, so a broad word never makes the check run
+//! over the whole organization; when threads the reader may not open fill a page, the next page
+//! is checked too, up to [`MAX_PAGES`], so private work cannot crowd out what the reader may see.
 
 use super::{
     ExecutionContext,
@@ -83,7 +87,8 @@ pub(super) struct ThreadHit {
     pub(super) updated_at: DateTime<Utc>,
 }
 
-/// A Built-in Git change hit for `projects.search`. `merged_at` is set for a merged change.
+/// A Built-in Git change hit for `projects.search`. `merged_at` is set for a merged change: the
+/// last update a merge stamps, not the approval, which may be days earlier.
 pub(super) struct ChangeHit {
     pub(super) id: Uuid,
     pub(super) project_id: Uuid,
@@ -107,8 +112,50 @@ type Rank = (
     Uuid,
 );
 
-fn overfetch(limit: usize) -> i64 {
+/// Most candidate pages checked for one kind, so a search stays bounded.
+const MAX_PAGES: i64 = 4;
+
+/// Candidates per page.
+fn page_size(limit: usize) -> i64 {
     (limit * 4).clamp(limit, 100) as i64
+}
+
+/// The best `limit` hits gathered from candidate pages read in rank order. Pages are read until
+/// more than `limit` hits are found, a page comes back short, or [`MAX_PAGES`] are read.
+struct Ranked<T> {
+    limit: usize,
+    hits: Vec<(Rank, T)>,
+    more: bool,
+}
+
+impl<T> Ranked<T> {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            hits: Vec::new(),
+            more: false,
+        }
+    }
+
+    /// Adds the visible hits of one page and whether the page was full; true when no further
+    /// page is needed.
+    fn add(&mut self, found: Vec<(Rank, T)>, full: bool) -> bool {
+        self.hits.extend(found);
+        self.more = full;
+        self.hits.len() > self.limit || !full
+    }
+
+    /// The best `limit` hits, and whether more matched: more than `limit` were found, or the
+    /// page budget ran out with candidates left.
+    fn finish(mut self) -> (Vec<T>, bool) {
+        self.hits.sort_by(|a, b| a.0.cmp(&b.0));
+        let truncated = self.hits.len() > self.limit || self.more;
+        self.hits.truncate(self.limit);
+        (
+            self.hits.into_iter().map(|(_, hit)| hit).collect(),
+            truncated,
+        )
+    }
 }
 
 /// Threads in `target_projects` matching `query`, visible to the asker and every audience
@@ -125,6 +172,36 @@ pub(super) async fn search_threads(
         return Ok((Vec::new(), false));
     }
     let project_ids: Vec<Uuid> = target_projects.iter().map(|p| p.id).collect();
+    let size = page_size(limit);
+    let mut ranked = Ranked::new(limit);
+    for number in 0..MAX_PAGES {
+        let (found, full) = thread_page(
+            state,
+            ctx,
+            allowed,
+            &project_ids,
+            query,
+            size,
+            number * size,
+        )
+        .await?;
+        if ranked.add(found, full) {
+            break;
+        }
+    }
+    Ok(ranked.finish())
+}
+
+/// One page of thread candidates in rank order, kept to those every reader may see.
+async fn thread_page(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    allowed: &AllowedProjects,
+    project_ids: &[Uuid],
+    query: &RecordQuery,
+    size: i64,
+    offset: i64,
+) -> AppResult<(Vec<(Rank, ThreadHit)>, bool)> {
     let rows = sqlx::query(
         "WITH candidates AS ( \
            SELECT r.id, r.project_id, t.title, coalesce(t.brief, '') AS brief, r.updated_at, \
@@ -140,22 +217,29 @@ pub(super) async fn search_threads(
              AND (cardinality($3::text[]) = 0 \
                   OR lower(t.title || ' ' || coalesce(t.brief, '')) LIKE ANY ($3::text[])) \
              AND ($6::timestamptz IS NULL OR r.updated_at >= $6) \
-           ORDER BY matched DESC, in_title DESC, r.updated_at DESC, r.id \
-           LIMIT $4) \
-         SELECT c.id, c.project_id, c.title, c.brief, c.updated_at, c.matched, c.in_title \
-         FROM candidates c \
-         WHERE authz_permission_valid($1, $2, c.id, 'read', false, ARRAY[]::uuid[])",
+           ORDER BY matched DESC, in_title DESC, r.project_id IS DISTINCT FROM $7, \
+                    r.updated_at DESC, r.id \
+           LIMIT $4 OFFSET $8) \
+         SELECT c.*, authz_permission_valid($1, $2, c.id, 'read', false, ARRAY[]::uuid[]) AS can_read \
+         FROM candidates c",
     )
     .bind(ctx.organization_id)
     .bind(ctx.actor_id)
     .bind(&query.patterns)
-    .bind(overfetch(limit))
-    .bind(&project_ids)
+    .bind(size)
+    .bind(project_ids)
     .bind(query.since)
+    .bind(allowed.home())
+    .bind(offset)
     .fetch_all(&state.pool)
     .await?;
+    let full = rows.len() as i64 == size;
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|row| row.get::<bool, _>("can_read"))
+        .collect();
     if rows.is_empty() {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), full));
     }
 
     // Enforce per-project `state_for` visibility on each project's candidate threads.
@@ -177,7 +261,7 @@ pub(super) async fn search_threads(
         .collect();
 
     let home = allowed.home();
-    let mut hits: Vec<(Rank, ThreadHit)> = rows
+    let hits = rows
         .into_iter()
         .filter_map(|row| {
             let id: Uuid = row.get("id");
@@ -205,14 +289,13 @@ pub(super) async fn search_threads(
             ))
         })
         .collect();
-    hits.sort_by(|a, b| a.0.cmp(&b.0));
-    let truncated = hits.len() > limit;
-    hits.truncate(limit);
-    Ok((hits.into_iter().map(|(_, hit)| hit).collect(), truncated))
+    Ok((hits, full))
 }
 
 /// Built-in Git changes in `target_projects` matching `query`, in projects where the asker and
 /// every audience member hold `git_read` and on threads they may all read, best match first.
+/// With `since`, a change counts when it changed since then, and a merge is a change: one
+/// opened before `since` and merged after it is found, with `merged_at` set to its merge.
 pub(super) async fn search_changes(
     state: &AppState,
     ctx: &ExecutionContext,
@@ -240,14 +323,45 @@ pub(super) async fn search_changes(
     if git_readable_projects.is_empty() {
         return Ok((Vec::new(), false));
     }
+    let size = page_size(limit);
+    let mut ranked = Ranked::new(limit);
+    for number in 0..MAX_PAGES {
+        let (found, full) = change_page(
+            state,
+            ctx,
+            allowed,
+            &git_readable_projects,
+            query,
+            size,
+            number * size,
+        )
+        .await?;
+        if ranked.add(found, full) {
+            break;
+        }
+    }
+    Ok(ranked.finish())
+}
 
+/// One page of change candidates in rank order, kept to those on threads every reader may see.
+async fn change_page(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    allowed: &AllowedProjects,
+    project_ids: &[Uuid],
+    query: &RecordQuery,
+    size: i64,
+    offset: i64,
+) -> AppResult<(Vec<(Rank, ChangeHit)>, bool)> {
+    // A merge stamps the change's `updated_at`, so that is its merge time; `approved_at` is
+    // the approval, which may be days earlier.
     let rows = sqlx::query(
         "WITH candidates AS ( \
            SELECT s.id, s.project_id, s.thread_id, s.state, \
                   coalesce(s.source_branch, '') AS source_branch, \
                   coalesce(s.description, '') AS description, \
                   t.title AS thread_title, s.created_at, s.updated_at, \
-                  CASE WHEN s.state = 'merged' THEN coalesce(s.approved_at, s.updated_at) END AS merged_at, \
+                  CASE WHEN s.state = 'merged' THEN s.updated_at END AS merged_at, \
                   (SELECT count(*) FROM unnest($3::text[]) AS p(w) \
                     WHERE lower(t.title || ' ' || coalesce(s.description, '') || ' ' \
                                 || coalesce(s.source_branch, '')) LIKE p.w) AS matched, \
@@ -262,21 +376,30 @@ pub(super) async fn search_changes(
                   OR lower(t.title || ' ' || coalesce(s.description, '') || ' ' \
                            || coalesce(s.source_branch, '')) LIKE ANY ($3::text[])) \
              AND ($6::timestamptz IS NULL OR s.updated_at >= $6) \
-           ORDER BY matched DESC, in_title DESC, s.updated_at DESC, s.id \
-           LIMIT $4) \
-         SELECT c.* FROM candidates c \
-         WHERE authz_permission_valid($1, $2, c.thread_id, 'read', false, ARRAY[]::uuid[])",
+           ORDER BY matched DESC, in_title DESC, s.project_id IS DISTINCT FROM $7, \
+                    s.updated_at DESC, s.id \
+           LIMIT $4 OFFSET $8) \
+         SELECT c.*, \
+                authz_permission_valid($1, $2, c.thread_id, 'read', false, ARRAY[]::uuid[]) AS can_read \
+         FROM candidates c",
     )
     .bind(ctx.organization_id)
     .bind(ctx.actor_id)
     .bind(&query.patterns)
-    .bind(overfetch(limit))
-    .bind(&git_readable_projects)
+    .bind(size)
+    .bind(project_ids)
     .bind(query.since)
+    .bind(allowed.home())
+    .bind(offset)
     .fetch_all(&state.pool)
     .await?;
+    let full = rows.len() as i64 == size;
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|row| row.get::<bool, _>("can_read"))
+        .collect();
     if rows.is_empty() {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), full));
     }
 
     let mut threads_by_project: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
@@ -301,7 +424,7 @@ pub(super) async fn search_changes(
             .collect();
 
     let home = allowed.home();
-    let mut hits: Vec<(Rank, ChangeHit)> = rows
+    let hits = rows
         .into_iter()
         .filter_map(|row| {
             let thread_id: Uuid = row.get("thread_id");
@@ -338,10 +461,7 @@ pub(super) async fn search_changes(
             ))
         })
         .collect();
-    hits.sort_by(|a, b| a.0.cmp(&b.0));
-    let truncated = hits.len() > limit;
-    hits.truncate(limit);
-    Ok((hits.into_iter().map(|(_, hit)| hit).collect(), truncated))
+    Ok((hits, full))
 }
 
 #[cfg(test)]
