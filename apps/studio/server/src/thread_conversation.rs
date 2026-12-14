@@ -890,8 +890,10 @@ pub const OUTCOMES: [&str; 4] = ["merged", "published", "deployed", "checked"];
 
 /// Entries newer than `since` that `member` hears of, in `projects`: about a thread they follow,
 /// recorded since they started following it, or addressed to them; never their own, except a
-/// change's [`OUTCOMES`] and what their delivery sandbox wrote (a comment it posts carries their
-/// name, and they follow the work through it). A teammate
+/// change's [`OUTCOMES`], what their delivery sandbox wrote (a comment it posts carries their
+/// name, and they follow the work through it) and, on `connection`, their own comments meant
+/// for their agent ([`own_comment_sql`], decision "A member's own comments reach the agent
+/// working that thread"). A teammate
 /// message reaches its recipients as `message.updated`, which names the thread, so they do not
 /// hear of it twice; the thread's other followers hear of it here. Oldest first, at most `limit`, as (project, entry,
 /// when). `only` keeps one thread's.
@@ -908,10 +910,11 @@ pub async fn changed(
     only: Option<Uuid>,
     since: DateTime<Utc>,
     limit: i64,
+    connection: Option<Uuid>,
 ) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
-    Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
+    Ok(sqlx::query_as(&format!("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
         CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
-        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8)) OR (e.kind='comment' AND e.data->>'agent'='delivery-sandbox')) \
+        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8)) OR (e.kind='comment' AND e.data->>'agent'='delivery-sandbox') OR {own}) \
         AND (CASE WHEN e.kind='change' AND e.data->>'state'='raised' \
             THEN e.created_at>$2-make_interval(secs=>$7*2) AND e.created_at<=now()-make_interval(secs=>$7) \
             ELSE e.created_at>$2 END) \
@@ -921,9 +924,50 @@ pub async fn changed(
         AND (e.kind<>'picked_up' OR $4=ANY(e.addressed)) \
         AND ($5::uuid IS NULL OR t.thread=$5) \
         AND ($4=ANY(e.addressed) OR EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=t.thread AND s.member_id=$4 AND s.subscribed AND s.updated_at<=e.created_at)) \
-        ORDER BY e.created_at,e.id LIMIT $6")
-        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64).bind(&OUTCOMES[..])
+        ORDER BY e.created_at,e.id LIMIT $6", own = own_comment_sql()))
+        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64).bind(&OUTCOMES[..]).bind(connection)
         .fetch_all(pool).await?)
+}
+
+/// The data `via` of a comment a member wrote by hand in Studio's composer (or a card that
+/// sends the composer's command). A Slack reply is `via: "slack"`.
+pub const VIA_STUDIO: &str = "studio";
+
+/// When the member's own comment `e` (actor `$4`) reaches their connection `$9`: it is
+/// meant for their agent, and `$9` is the agent working the thread for them.
+///
+/// - **Their own words.** Written by hand in Studio, or as a Slack reply whose sender Slack
+///   proved is a full member of the install's workspace (`chatProven`: no guest, Connect or
+///   deactivated user), or a comment on a change sent over one of their agent connections. Help,
+///   claims, media-only comments and comments addressed to someone else (unless they call the
+///   agent) are not instructions. Only a hand-written comment can call
+///   their agent (`forAgent`, `@agent` or naming themselves): an agent connection's comment that
+///   names the member ("Ready for @Max") is never their instruction, and its progress is not
+///   their words, so agents are not flooded with their own work. A delivery sandbox's comment (`agent`) is told by the clause
+///   above, and Chief's (written as the member, with no connection) is not their words.
+/// - **Meant for the agent.** An @-mention always; otherwise the member's agent is actively
+///   working the thread: a local session of theirs joined it, or the comment is on a change they
+///   raised (the worker that owns the change).
+/// - **Which connection.** Never the one that wrote it (`connection`). The local session that
+///   joined the thread (its newest join) while it is live: not revoked, not expired, and
+///   listening for `thread.activity` with its last delivery accepted (a closed terminal's
+///   receiver that fails is not live). Otherwise every other live connection of the member (their
+///   coordinator), which routes it to the right worker. Once one of their agents picked it up,
+///   it goes nowhere else.
+pub fn own_comment_sql() -> &'static str {
+    "(e.kind='comment' AND e.actor_id=$4 AND $9::uuid IS NOT NULL AND e.data->>'agent' IS NULL \
+        AND e.data->>'connection' IS DISTINCT FROM $9::text \
+        AND NOT EXISTS(SELECT 1 FROM thread_activity p WHERE p.org_id=e.org_id AND p.kind='picked_up' AND p.subject_kind='entry' AND p.subject_id=e.id::text AND p.actor_id=$4) \
+        AND (e.data->>'via'='studio' OR (e.data->>'via'='slack' AND e.data->>'chatProven'='true') OR (e.data ? 'connection' AND e.subject_kind='change')) \
+        AND coalesce(e.data->>'kind','') NOT IN ('help','claim') AND btrim(coalesce(e.body,''))<>'' \
+        AND (e.data->>'forAgent'='true' OR NOT EXISTS(SELECT 1 FROM unnest(e.addressed) a WHERE a<>$4)) \
+        AND (e.data->>'forAgent'='true' \
+            OR EXISTS(SELECT 1 FROM audit_events j WHERE j.org_id=e.org_id AND j.resource_id=t.thread AND j.action='local_session' AND j.actor_id=$4) \
+            OR (e.subject_kind='change' AND EXISTS(SELECT 1 FROM source_submissions r WHERE 'submission:'||r.id::text=e.subject_id AND r.requested_by=$4))) \
+        AND (SELECT CASE WHEN live.id IS NULL THEN true ELSE live.id=$9 END FROM (SELECT (SELECT c.id FROM agent_connections c \
+                WHERE c.id::text=(SELECT j.data->>'connection' FROM audit_events j WHERE j.org_id=e.org_id AND j.resource_id=t.thread AND j.action='local_session' AND j.actor_id=$4 ORDER BY j.id DESC LIMIT 1) \
+                AND c.actor_id=$4 AND c.revoked_at IS NULL AND c.expires_at>now() \
+                AND EXISTS(SELECT 1 FROM mcp_event_subscriptions s WHERE s.grant_id=c.id AND s.event='thread.activity' AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL)) AS id) live))"
 }
 
 /// A hold's line: who held what and why, and that its expiry is only a backstop.
@@ -1278,7 +1322,11 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
         let kind: String = row.get("kind");
         let subject_kind: Option<String> = row.get("subject_kind");
         let subject_id: Option<String> = row.get("subject_id");
-        let data: Value = row.get("data");
+        let mut data: Value = row.get("data");
+        // Which agent connection wrote a comment is Studio's own routing fact: readers never see it.
+        if let Some(fields) = data.as_object_mut() {
+            fields.remove("connection");
+        }
         let mut body: Option<String> = row.get("body");
         if kind == "message"
             && let Some(message) = subject_id.as_deref().and_then(|s| Uuid::parse_str(s).ok())

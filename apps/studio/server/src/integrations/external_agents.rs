@@ -661,6 +661,8 @@ async fn execute_observed(
                     session.insert(key.into(), value.clone());
                 }
             }
+            // The member's own comments on the thread reach this connection while it is live.
+            session.insert("connection".into(), json!(grant.id));
             workspace::execute_command(
                 state,
                 grant.actor_id,
@@ -785,8 +787,9 @@ async fn execute_observed(
         )),
         "threads.command" => {
             let thread = target(state, grant, args, "threadId").await?;
-            let payload = args.get("payload").cloned().unwrap_or_else(|| json!({}));
+            let mut payload = args.get("payload").cloned().unwrap_or_else(|| json!({}));
             command_scope(state, grant, &payload).await?;
+            workspace::from_connection(text(args, "action")?, &mut payload, grant.id);
             let expected_version = args
                 .get("expectedVersion")
                 .filter(|v| !v.is_null())

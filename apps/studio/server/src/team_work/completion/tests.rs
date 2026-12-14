@@ -754,6 +754,7 @@ async fn comments(state: &AppState, issuer: &str) -> anyhow::Result<()> {
         Some(thread),
         since,
         10,
+        None,
     )
     .await?;
     let id: Uuid = serde_json::from_value(first["entryId"].clone())?;
