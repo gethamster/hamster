@@ -1993,7 +1993,7 @@ def gate_reason(root, branch):
     )
 
 
-def edit_gate(client, root, home, payload, project_hook=False, *, strict_work=False):
+def edit_gate(client, root, home, payload, project_hook=False):
     """The refusal for an edit before the session joined a thread, or None to allow it."""
     paths = edited_paths(payload, client)
     if not paths:
@@ -2003,7 +2003,7 @@ def edit_gate(client, root, home, payload, project_hook=False, *, strict_work=Fa
     on, _, _ = switched_on(root, home, project_hook)
     if not on or (project_hook and client in installed_clients(home)):
         return None
-    work = read_work(root, strict=strict_work)
+    work = read_work(root)
     fields = work["fields"] if work else {}
     if fields.get("scale") == "small" or is_yes(fields.get("joined")):
         return None
@@ -2466,7 +2466,8 @@ def workspace_hook(event, folder, payload, home, now, fetch):
     for root, paths in by_root.items():
         scoped = {"tool": "apply_patch", "input": {"filePaths": paths}}
         try:
-            reason = edit_gate("capy", root, home, scoped, strict_work=True)
+            read_work(root, strict=True)
+            reason = edit_gate("capy", root, home, scoped)
         except (OSError, UnicodeError):
             reason = "The work file could not be read. Repair it before editing other files."
         if reason:
