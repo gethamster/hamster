@@ -2733,6 +2733,37 @@ class CapyWorkspaceTest(Base):
         self.assertIsNone(self.run_capy("stop", stop))
         self.assertIsNone(self.run_capy("stop", {**stop, "session_id": "APP-2", "attempt": 2}))
 
+    def test_corrupt_checkout_does_not_hide_other_stop_reasons(self):
+        self.join(self.app, joined="yes")
+        self.commit(self.app)
+        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
+        self.commit(self.app2)
+        self.join(self.app2).write_bytes(b"\xff")
+        payload = {"session_id": "APP-1", "attempt": 1}
+        self.assertIn("In app:", self.run_capy("stop", payload)["block"])
+        self.assertIsNone(self.run_capy("stop", payload))
+
+    def test_workspace_shell_media_requires_one_contained_file_owner(self):
+        self.join(self.app, joined="yes")
+        shot = self.app / "shot.png"
+        shot.touch()
+        outside = self.outside / "external.png"
+        outside.touch()
+        (self.app / "link.png").symlink_to(outside)
+        self.now = dt.datetime.now(dt.timezone.utc)
+
+        def post(command):
+            return self.run_capy("post", {"tool": "bash", "input": {"command": command}})
+
+        self.assertIsNone(post("screencapture app/link.png"))
+        self.assertIsNone(post("screencapture out/external.png"))
+        self.assertIn("you saved shot.png", post("screencapture app/shot.png")["context"])
+        self.now += dt.timedelta(minutes=11)
+        second = self.app / "second.png"
+        second.touch()
+        os.utime(second, (self.now.timestamp(), self.now.timestamp()))
+        self.assertIn("you saved second.png", post("cd app && screencapture second.png")["context"])
+
     def test_untouched_checkouts_run_no_repository_program(self):
         sh(self.app2, "git", "status", "--short")
         self.assertTrue(self.marker.exists(), "the fixture's fsmonitor runs on git status")

@@ -1735,7 +1735,7 @@ def _needs_lesson_post(payload):
     return bool(given.get("command") or given.get("cmd") or given.get("CommandLine"))
 
 
-def post_context(client, root, home, now, payload, project_hook=False):
+def post_context(client, root, home, now, payload, project_hook=False, *, media_paths=None):
     """After a tool call: record what the session shared on the thread, match failing
     commands against the cached lesson trigger index, or nudge it once to share progress.
     Returns the context for the agent, or None."""
@@ -1792,8 +1792,9 @@ def post_context(client, root, home, now, payload, project_hook=False):
         design, state = design_nudge(root, work, thread, state)
         commit_lessons = triggers.match_commit(root, thread=thread) if triggers is not None else None
         line = "\n\n".join(part for part in (line, design, commit_lessons) if part) or None
-    if not line and event[1]:
-        line, state = media_nudge(root, work, thread, now, state, event[1],
+    candidates = event[1] if media_paths is None else media_paths
+    if not line and candidates:
+        line, state = media_nudge(root, work, thread, now, state, candidates,
                                   Path(payload.get("cwd") or workspace_of(payload) or root))
     if not line:
         line = idle_nudge(root, work, thread, now)
@@ -2464,12 +2465,14 @@ def workspace_hook(args, folder, payload, home, now, fetch):
         session = stop_session(payload)
         fresh = []
         for root in workspace_checkouts(folder) if session else []:
-            if not workspace_active(root):
+            try:
+                reasons = (stop_reasons(args.client, root, home, now)
+                           if workspace_active(root) else [])
+                if reasons:
+                    fresh.extend((key, f"In {root.name}: {sentence}")
+                                 for key, sentence in unseen(root, session, reasons))
+            except (OSError, UnicodeError):
                 continue
-            reasons = stop_reasons(args.client, root, home, now)
-            if reasons:
-                fresh += [(key, f"In {root.name}: {sentence}")
-                          for key, sentence in unseen(root, session, reasons)]
         return {"block": stop_output(fresh)["reason"]} if fresh else None
     if args.event == "pre":
         name, given = edit_call(payload)
@@ -2502,10 +2505,52 @@ def workspace_hook(args, folder, payload, home, now, fetch):
                                                  want=instance, tool=name, project=project[1])):
                         triggers.cache_index_from_tool(root, normalized)
         return None
+    event = tool_event(normalized)
+    if event and event[0] == "media" and normalized.get("tool") == "bash":
+        media = workspace_media(folder, given.get("command"), event[1])
+        if not media:
+            return None
+        root, paths = media
+        context = post_context(args.client, root, home, now, normalized, media_paths=paths)
+        return {"context": context} if context else None
     outputs = (workspace_post(args, root, normalized, home, now, fetch)
                for root in post_checkouts(folder, normalized, args.client, home))
     context = "\n\n".join(dict.fromkeys(out["context"] for out in outputs if out))
     return {"context": context} if context else None
+
+
+def workspace_media(folder, command, candidates):
+    """Route recognized media to one checkout; support a single leading `cd … &&`."""
+    if not isinstance(command, str):
+        return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    cwd = Path(folder).resolve()
+    if len(tokens) >= 4 and tokens[0] == "cd" and tokens[2] == "&&":
+        if not workspace_checkout(cwd, tokens[1]):
+            return None
+        cwd = cwd / tokens[1]
+        tokens = tokens[3:]
+    if not tokens or any(token in {";", "&&", "||", "|", "&", "(", ")"} for token in tokens):
+        return None
+    owners = {}
+    for candidate in candidates:
+        path = cwd / candidate
+        root = workspace_checkout(folder, path)
+        if root is None:
+            return None
+        try:
+            if not path.is_file() or path.is_symlink():
+                continue
+            path = path.resolve()
+        except (OSError, RuntimeError):
+            return None
+        owners.setdefault(root, []).append(str(path))
+    return next(iter(owners.items())) if len(owners) == 1 else None
 
 
 def workspace_post(args, root, payload, home, now, fetch):
@@ -2561,8 +2606,9 @@ def workspace_lesson_hint(root, home, instance):
                        for repo in entry.get("repositories", []) if isinstance(repo, dict)):
         return (f"For workspace lesson fallback on {instance}, read "
                 f"projects/{project}/knowledge/lesson-index instead of the unqualified path.")
-    return ("Workspace lesson fallback needs a saved repository list for its project. "
-            "Read source for that project and save the result as described in the kit setup.")
+    return ("Workspace lesson caching needs an unambiguous saved project. "
+            "If its scope is unknown or shared, read the project’s lesson index for guidance "
+            "without relying on the local cache or replacing existing registrations.")
 
 
 def local_post_payload(payload):

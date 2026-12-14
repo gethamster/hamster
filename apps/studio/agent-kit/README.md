@@ -48,8 +48,8 @@ Where it is on but the client has no MCP server for the matched instance, the st
 suggests connecting it once and never blocks. Everywhere else it prints nothing.
 
 Capy runs a device thread's hooks in its workspace folder, which holds one checkout per
-repository and is not one itself. There the hooks look only at the folders directly inside
-it that are their own repository root (at most 64). A path that leaves the folder through
+repository and is not one itself. Workspace-wide hooks process up to 64 direct repository
+checkouts. A path that leaves the folder through
 `..` or a symlink is in none of them.
 
 - Session start speaks once per instance, attempts lesson refreshes within a shared time
@@ -61,8 +61,11 @@ it that are their own repository root (at most 64). A path that leaves the folde
   names a repository goes only there if its work file already names the thread. On the first
   join, record the thread and `joined: yes` in that checkout's work file. An ambiguous change
   submission is not recorded. For lesson-index fallback in a workspace, use the project ID
-  from the Source page in `projects/<id>/knowledge/lesson-index`; the kit needs a saved
-  repository list for that project and a recognized connection before caching the reply.
+  from the Source page in `projects/<id>/knowledge/lesson-index`. The hint requires an
+  unambiguous saved project and a recognized connection. If the scope is unknown or shared,
+  read for guidance without relying on the local cache or replacing saved registrations.
+  The installed plugin must forward the read and include a complete result to cache it;
+  automatic caching has not been verified in a live workspace.
   Untargeted instance calls need one active checkout. A file or command post needs exactly one
   checkout and must pass the plugin's after-tool filter; the workspace itself has no idle marker.
 
