@@ -1009,19 +1009,37 @@ pub async fn backfill(state: &AppState) -> AppResult<Backfill> {
     Ok(report)
 }
 
-/// Copies every active session in a project; a workspace sleeps only after this succeeds.
+/// Active Chief conversations placed in a project's team workspace.
+/// Excludes `team_work` delivery conversations and non-`system-agent` conversations,
+/// matching `workspace::chief_project` 1:1.
+pub(crate) async fn active_workspace_conversations(
+    pool: &PgPool,
+    project: Uuid,
+) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT s.conversation_id \
+         FROM conversation_sessions s \
+         JOIN agent_conversations c ON c.id = s.conversation_id \
+         WHERE c.project_id = $1 \
+           AND c.application_id = 'system-agent' \
+           AND s.state = 'active' \
+           AND NOT EXISTS (SELECT 1 FROM team_work w WHERE w.conversation_id = c.id)",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Copies every active workspace session in a project; a workspace sleeps only after this succeeds.
 pub(crate) async fn sync_project(state: &AppState, project: Uuid) -> AppResult<()> {
-    let conversations: Vec<Uuid> = sqlx::query_scalar("SELECT s.conversation_id FROM conversation_sessions s JOIN agent_conversations c ON c.id=s.conversation_id WHERE c.project_id=$1 AND s.state='active'")
-        .bind(project)
-        .fetch_all(&state.pool)
-        .await?;
+    let conversations = active_workspace_conversations(&state.pool, project).await?;
     for conversation in conversations {
         sync_conversation(state, conversation).await?;
     }
     Ok(())
 }
 
-/// Copies every active conversation of a project, carrying on past a failure, and
+/// Copies every active workspace conversation of a project, carrying on past a failure, and
 /// returns each conversation that could not be copied with why (at most 200 bytes).
 /// The owner asks for this before it ends a workspace for its image (ADR 0008):
 /// the harness session store does not move with the workspace.
@@ -1029,10 +1047,7 @@ pub(crate) async fn sync_project_each(
     state: &AppState,
     project: Uuid,
 ) -> AppResult<Vec<(Uuid, String)>> {
-    let conversations: Vec<Uuid> = sqlx::query_scalar("SELECT s.conversation_id FROM conversation_sessions s JOIN agent_conversations c ON c.id=s.conversation_id WHERE c.project_id=$1 AND s.state='active'")
-        .bind(project)
-        .fetch_all(&state.pool)
-        .await?;
+    let conversations = active_workspace_conversations(&state.pool, project).await?;
     let mut unsynced = Vec::new();
     for conversation in conversations {
         if let Err(error) = sync_conversation(state, conversation).await {
