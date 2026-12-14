@@ -4,8 +4,8 @@
 //! A thread has a Slack origin when it was started from the brainstorm card or by asking the
 //! app in a Slack thread: both record `intelligence_channel_threads.origin_*`. The live status
 //! card there ([`super::notice`]) already carries questions and results. This adds what people
-//! review: images, a change raised and a decision proposal. Text-only progress comments and
-//! other timeline lines stay off Slack.
+//! review: images, human comments, a change raised and a decision proposal. Agent/system progress
+//! comments and other timeline lines stay off Slack.
 //!
 //! Every post shows its content (titles, images, the change or proposal) to everyone in the
 //! origin conversation, unlinked and outside members included (Max's decision of 6 Dec 2026):
@@ -27,6 +27,8 @@ use crate::error::AppResult;
 pub(crate) enum Item {
     /// Images, videos or pages added to the thread, alone or on a comment.
     Media,
+    /// A human text-only comment posted on the thread (not from Slack, agent, or system).
+    Comment,
     /// A change raised on the thread.
     Change,
     /// A decision proposal published on the thread.
@@ -94,6 +96,20 @@ fn has_media(data: &Value) -> bool {
         || !list::event_media_ids(data).is_empty()
 }
 
+fn from_agent_or_system(data: &Value) -> bool {
+    data["data"]["agent"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty())
+        || data["by"].is_null()
+        || data["by"]["memberId"].is_null()
+}
+
+fn has_body(data: &Value) -> bool {
+    data["body"]
+        .as_str()
+        .is_some_and(|b| !b.trim().is_empty())
+}
+
 /// The item an activity event's payload is, or `None` when it does not post to the origin.
 pub(crate) fn item(data: &Value) -> Option<Item> {
     if from_slack(data) {
@@ -101,6 +117,7 @@ pub(crate) fn item(data: &Value) -> Option<Item> {
     }
     match data["change"].as_str()? {
         "comment" | "media" if has_media(data) => Some(Item::Media),
+        "comment" if has_body(data) && !from_agent_or_system(data) => Some(Item::Comment),
         "change" => Some(Item::Change),
         "proposal" => Some(Item::Proposal),
         _ => None,
@@ -386,6 +403,34 @@ async fn post_full(
             }
             Ok(true)
         }
+        Item::Comment => {
+            let Some(body) = data["body"]
+                .as_str()
+                .map(str::trim)
+                .filter(|body| !body.is_empty())
+            else {
+                return Ok(false);
+            };
+            let header = format!("{} commented on the thread", actor_name(data));
+            let other = if public.trim().is_empty() {
+                String::new()
+            } else {
+                let url = list::thread_url_for_origin(&public, thread);
+                format!("\n[Open in Hamster]({url})")
+            };
+            let rendered =
+                super::slack::markdown::format_comment_for_slack(Some(&header), body, &[], &other);
+            list::post_formatted_reply(
+                install,
+                &origin.channel,
+                &origin.thread,
+                &rendered.fallback_mrkdwn,
+                &rendered.fallback_mrkdwn,
+                rendered.blocks.as_deref().unwrap_or(&[]),
+            )
+            .await?;
+            Ok(true)
+        }
         Item::Change | Item::Proposal => {
             let linked = match item {
                 Item::Change => list::change_activity_mrkdwn(data, &public, project),
@@ -418,10 +463,62 @@ mod tests {
 
     #[test]
     fn only_review_worthy_entries_post() {
-        let with_media = json!({"change": "comment", "data": {"mediaIds": ["m"]}, "by": {"name": "Max"}});
+        let with_media = json!({
+            "change": "comment",
+            "body": "Look at this screenshot",
+            "data": {"mediaIds": ["m"]},
+            "by": {"memberId": "u1", "name": "Max"}
+        });
         assert_eq!(item(&with_media), Some(Item::Media));
-        let text_only = json!({"change": "comment", "body": "step done", "data": {"mediaIds": []}});
-        assert_eq!(item(&text_only), None);
+
+        let human_text_only = json!({
+            "change": "comment",
+            "body": "Can we ship this today?",
+            "data": {"mediaIds": []},
+            "by": {"memberId": "u1", "name": "Max"}
+        });
+        assert_eq!(item(&human_text_only), Some(Item::Comment));
+
+        let blank_human = json!({
+            "change": "comment",
+            "body": "   \n  ",
+            "data": {"mediaIds": []},
+            "by": {"memberId": "u1", "name": "Max"}
+        });
+        assert_eq!(item(&blank_human), None);
+
+        let agent_text_only = json!({
+            "change": "comment",
+            "body": "step done",
+            "data": {"agent": "delivery-sandbox", "mediaIds": []},
+            "by": {"memberId": "u1", "name": "Max"}
+        });
+        assert_eq!(item(&agent_text_only), None);
+
+        let system_null_by = json!({
+            "change": "comment",
+            "body": "system note",
+            "data": {"mediaIds": []},
+            "by": null
+        });
+        assert_eq!(item(&system_null_by), None);
+
+        let system_no_member_id = json!({
+            "change": "comment",
+            "body": "step done",
+            "data": {"mediaIds": []},
+            "by": {"name": "System"}
+        });
+        assert_eq!(item(&system_no_member_id), None);
+
+        let from_slack_text_only = json!({
+            "change": "comment",
+            "body": "reply from slack",
+            "data": {"via": "slack", "mediaIds": []},
+            "by": {"memberId": "u1", "name": "Max"}
+        });
+        assert_eq!(item(&from_slack_text_only), None);
+
         assert_eq!(item(&json!({"change": "change"})), Some(Item::Change));
         assert_eq!(item(&json!({"change": "proposal"})), Some(Item::Proposal));
         for quiet in ["joined", "revision", "nudge", "outcome", "decision", "shared"] {
