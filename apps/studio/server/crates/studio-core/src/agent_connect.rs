@@ -328,8 +328,13 @@ fn coding_part(ctx: &Ctx<'_>, clients: &[&str]) -> String {
     let check = if versions.is_empty() {
         String::new()
     } else {
+        let instruction = if clients.len() == 1 {
+            "Run its version command."
+        } else {
+            "Run the version command listed for your client. If none is listed, skip this step."
+        };
         format!(
-            "1. **Check the client.** Run its version command. When the version is older than the minimum, say so and stop. {missing_note}\n{versions}"
+            "1. **Check the client.** {instruction} When the version is older than the minimum, say so and stop. {missing_note}\n{versions}"
         )
     };
     let install = install_step(ctx, clients);
@@ -584,6 +589,10 @@ mod tests {
         );
         assert!(md.contains(CAPY_PLUGIN_REPOSITORY), "{md}");
         assert!(!md.contains("capy dock version"), "{md}");
+        assert!(
+            md.contains("Run the version command listed for your client. If none is listed, skip this step."),
+            "{md}"
+        );
         assert!(md.contains("\n4. **Report and restart once.**"), "{md}");
         assert!(md.contains("installed from step 3,"), "{md}");
         assert!(
