@@ -501,3 +501,141 @@ test('a change raised for an item of the remaining work names it beside its stat
   assert.equal(line([{ ...raised, data: { state: 'raised' } }]).status, 'Awaiting review');
   assert.equal(line([{ ...raised, data: { state: 'merged' } }], merged).status, null);
 });
+
+test('GitHub PR change entries render when sourceChanges is empty, and enrich timestamp-less sourceChanges without duplicates', () => {
+  const prId = 'github:acme/app#170';
+  const raisedAt = '2026-12-10T09:10:00Z';
+  const mergedAt = '2026-12-10T09:42:00Z';
+
+  // 1. Merged GitHub PR with sourceChanges: [], by: null, data.raisedAt, data.description, data.headSha
+  const mergedOnly = {
+    id: 't-gh-1', projectId: 'proj-acme', title: 'OAuth rollout', members, records: { artifacts: [] },
+    teamWork: { sourceChanges: [] },
+    conversation: [{
+      entryId: 'e1', kind: 'change', at: mergedAt, by: null,
+      about: { kind: 'change', id: prId, title: 'Add OAuth device sign-in' },
+      data: { state: 'merged', title: 'Add OAuth device sign-in', raisedAt, description: 'Supports OAuth device flow.', headSha: 'a1b2c3d4e5f67890' },
+    }],
+  };
+  const [mergedLine] = timelineEvents(mergedOnly).filter(e => e.kind === 'change');
+  assert.equal(mergedLine.text, 'Merged');
+  assert.equal(mergedLine.state, 'merged');
+  assert.equal(mergedLine.at, mergedAt);
+  assert.equal(mergedLine.since, raisedAt);
+  assert.equal(mergedLine.change, 'Add OAuth device sign-in');
+  assert.equal(mergedLine.description, 'Supports OAuth device flow.');
+  assert.deepEqual(mergedLine.heads, ['a1b2c3d4e5f67890']);
+  assert.equal(mergedLine.href, '#releases?project=proj-acme&change=github%3Aacme%2Fapp%23170');
+
+  // 2. Open/raised GitHub PR with sourceChanges: [], by: { name }, data.state: 'raised'
+  const openOnly = {
+    id: 't-gh-2', projectId: 'proj-acme', title: 'OAuth rollout', members, records: { artifacts: [] },
+    teamWork: { sourceChanges: [] },
+    conversation: [{
+      entryId: 'e2', kind: 'change', at: '2026-12-10T10:35:00Z', by: { memberId: 'sam', name: 'Sam Chen' },
+      about: { kind: 'change', id: 'github:acme/app#177', title: 'Refresh session cookies' },
+      data: { state: 'raised', title: 'Refresh session cookies' },
+    }],
+  };
+  const [openLine] = timelineEvents(openOnly).filter(e => e.kind === 'change');
+  assert.equal(openLine.text, 'Sam Chen');
+  assert.equal(openLine.state, 'pending');
+  assert.equal(openLine.status, 'Awaiting review');
+  assert.equal(openLine.change, 'Refresh session cookies');
+
+  // 3. GitHub PR present in BOTH timestamp-less sourceChanges AND conversation -> single enriched line using change.title
+  const both = {
+    ...mergedOnly,
+    teamWork: {
+      sourceChanges: [{
+        id: prId, provider: 'github', repository: 'acme/app', state: 'merged',
+        title: 'Add OAuth device sign-in (PR title)', branch: 'alex/oauth-device',
+      }],
+    },
+  };
+  const bothLines = timelineEvents(both).filter(e => e.kind === 'change');
+  assert.equal(bothLines.length, 1);
+  assert.equal(bothLines[0].text, 'Merged');
+  assert.equal(bothLines[0].at, mergedAt);
+  assert.equal(bothLines[0].since, raisedAt);
+  assert.equal(bothLines[0].change, 'Add OAuth device sign-in (PR title)');
+  assert.equal(bothLines[0].description, 'Supports OAuth device flow.');
+
+  // Unavailable sourceChange enriches state and title from conversation.
+  const unavailable = {
+    ...mergedOnly,
+    teamWork: {
+      sourceChanges: [{ id: prId, provider: 'github', repository: 'acme/app', state: 'unavailable' }],
+    },
+  };
+  const [unavailLine] = timelineEvents(unavailable).filter(e => e.kind === 'change');
+  assert.equal(unavailLine.state, 'merged');
+  assert.equal(unavailLine.change, 'Add OAuth device sign-in');
+});
+
+test('GitHub PR lifecycle entries collapse to one line with raisedBy, since, release, checks, folded entries, results, items, closed and draft states', () => {
+  const prId = 'github:acme/app#170';
+  const note = (title, body) => `---\ntype: result\ntitle: ${title}\n---\n${body}\n`;
+
+  // 4. Multiple entries (raised + updated + merged + deployed + checked) + 6. attachResults + 7. raisedFor
+  const lifecycle = {
+    id: 't-gh-life', projectId: 'proj-acme', title: 'OAuth rollout', members,
+    teamWork: { sourceChanges: [] },
+    records: {
+      artifacts: [
+        { id: 'r-sha', fileId: 'r-sha', title: 'Smoke test', path: 'notes/results/smoke.md', content: note('Smoke test', 'Verified on a1b2c3d.'), publishedAt: '2026-12-10T09:30:00Z', publishedBy: 'Alex Rivera' },
+        { id: 'r-id', fileId: 'r-id', title: 'ID check', path: 'notes/results/id.md', content: note('ID check', `Checked ${prId}.`), publishedAt: '2026-12-10T09:35:00Z', publishedBy: 'Sam Chen' },
+      ],
+    },
+    conversation: [
+      { entryId: 'c1', kind: 'change', at: '2026-12-10T09:10:00Z', by: { memberId: 'alex', name: 'Alex Rivera' }, about: { kind: 'change', id: prId, title: 'Add OAuth device sign-in' }, data: { state: 'raised', headSha: 'a1b2c3d4e5f67890', item: { n: 1, text: 'Device flow sign-in' } } },
+      { entryId: 'c2', kind: 'change', at: '2026-12-10T09:20:00Z', by: { memberId: 'alex', name: 'Alex Rivera' }, about: { kind: 'change', id: prId }, data: { state: 'updated', headSha: 'def5678901234567' } },
+      { entryId: 'c3', kind: 'change', at: '2026-12-10T09:42:00Z', by: { memberId: 'sam', name: 'Sam Chen' }, about: { kind: 'change', id: prId }, data: { state: 'merged', mergeSha: '9998887776665554' } },
+      { entryId: 'c4', kind: 'change', at: '2026-12-10T09:50:00Z', by: null, about: { kind: 'change', id: prId }, data: { state: 'deployed', environment: 'production' } },
+      { entryId: 'c5', kind: 'change', at: '2026-12-10T09:55:00Z', by: null, about: { kind: 'change', id: prId }, data: { state: 'checked', check: 'passed', deploymentTarget: 'kubernetes-hosted' } },
+    ],
+  };
+  const events = timelineEvents(lifecycle);
+  const lines = events.filter(e => e.kind === 'change');
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].text, 'Sam Chen merged');
+  assert.equal(lines[0].at, '2026-12-10T09:42:00Z');
+  assert.equal(lines[0].since, '2026-12-10T09:10:00Z');
+  assert.equal(lines[0].raisedBy, 'Alex Rivera');
+  assert.equal(lines[0].status, 'Live in production · Checked: passed · For “Device flow sign-in”');
+  assert.deepEqual(lines[0].results.map(r => r.title), ['Smoke test', 'ID check']);
+  assert.equal(events.some(e => e.result), false, 'attached result notes do not render standalone');
+
+  // 5. kind: 'change' nested inside entry.kind === 'folded' -> still synthesized
+  const foldedThread = {
+    id: 't-gh-fold', projectId: 'proj-acme', title: 'Folded PR', members, records: { artifacts: [] },
+    teamWork: { sourceChanges: [] },
+    conversation: [{
+      kind: 'folded',
+      entries: [
+        { entryId: 'f1', kind: 'change', at: '2026-12-10T11:00:00Z', by: { memberId: 'alex', name: 'Alex Rivera' }, about: { kind: 'change', id: 'github:acme/app#180', title: 'Folded PR title' }, data: { state: 'raised' } },
+      ],
+    }],
+  };
+  const [foldedLine] = timelineEvents(foldedThread).filter(e => e.kind === 'change');
+  assert.equal(foldedLine.text, 'Alex Rivera');
+  assert.equal(foldedLine.change, 'Folded PR title');
+  assert.equal(foldedLine.status, 'Awaiting review');
+
+  // 8. Closed unmerged GitHub PR (with and without actor) and draft PR
+  const closedAndDraft = {
+    id: 't-gh-closed', projectId: 'proj-acme', title: 'Closed & Draft', members, records: { artifacts: [] },
+    teamWork: { sourceChanges: [] },
+    conversation: [
+      { entryId: 'cl1', kind: 'change', at: '2026-12-10T12:00:00Z', by: null, about: { kind: 'change', id: 'github:acme/app#174', title: 'Retry on 429' }, data: { state: 'closed' } },
+      { entryId: 'cl2', kind: 'change', at: '2026-12-10T12:05:00Z', by: { memberId: 'sam', name: 'Sam Chen' }, about: { kind: 'change', id: 'github:acme/app#175', title: 'Drop old cache' }, data: { state: 'closed' } },
+      { entryId: 'dr1', kind: 'change', at: '2026-12-10T12:10:00Z', by: { memberId: 'alex', name: 'Alex Rivera' }, about: { kind: 'change', id: 'github:acme/app#179', title: 'WIP token rotation' }, data: { state: 'draft' } },
+    ],
+  };
+  const cdLines = timelineEvents(closedAndDraft).filter(e => e.kind === 'change');
+  assert.deepEqual(cdLines.map(l => [l.state, l.text, l.status, l.change]), [
+    ['closed', 'Closed', null, 'Retry on 429'],
+    ['closed', 'Sam Chen closed', null, 'Drop old cache'],
+    ['draft', 'Alex Rivera', 'Draft', 'WIP token rotation'],
+  ]);
+});

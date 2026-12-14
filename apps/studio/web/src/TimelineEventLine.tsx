@@ -74,7 +74,7 @@ const DETAIL = "m-0 text-xs text-muted-foreground wrap-anywhere";
 const QUOTE = "grid gap-2 border-l-2 border-border pl-3 text-foreground";
 const LIST = "m-0 mt-2 grid list-none gap-1 p-0 [&_code]:text-xs";
 
-const changeIcon = (state: string | null) => state === "merged" ? GitMerge : state === "rejected" ? GitPullRequestClosed : GitPullRequest;
+const changeIcon = (state: string | null) => state === "merged" ? GitMerge : state === "rejected" || state === "closed" ? GitPullRequestClosed : GitPullRequest;
 
 /** Group separators carry visible time; the event keeps its exact time for assistive readers and hover. */
 function EventTime({ at, since }: { at: string; since: string | null }) {
