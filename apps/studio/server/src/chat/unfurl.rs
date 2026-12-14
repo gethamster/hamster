@@ -423,9 +423,21 @@ pub(crate) async fn handle(
     // Classify the channel first so external Slack Connect / ineligible channels fail closed
     // before we even consider nudging an unlinked user. A busy or unreachable Slack retries the
     // event rather than losing the preview.
-    let channel_kind =
-        super::slack::classify_new_unfurl_channel(&install.token, &event.channel, &event.user)
-            .await?;
+    let channel =
+        match super::slack::api::conversation_info_once(&install.token, &event.channel).await? {
+            Ok(channel) => channel,
+            Err(slack_error) => {
+                tracing::info!(
+                    install = %install.id,
+                    channel = %event.channel,
+                    slack_error,
+                    reason = "channel_verify_failed",
+                    "skipping unfurl: Slack refused the channel lookup"
+                );
+                return Ok(false);
+            }
+        };
+    let channel_kind = super::slack::unfurl_channel_kind(&channel, &event.user);
     if channel_kind == UnfurlChannel::Ineligible {
         tracing::info!(
             install = %install.id,

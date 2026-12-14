@@ -6615,6 +6615,64 @@ pub(in crate::chat) mod tests {
         );
     }
 
+    /// Serves `stub` as the Slack API and sets what a Slack event reads, returning the public
+    /// origin. The caller holds `SLACK_API_URL_LOCK` until `clear_slack_stub`.
+    async fn serve_slack_stub(stub: axum::Router) -> anyhow::Result<&'static str> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+        let origin = "https://foundry.tryhamster.dev";
+        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", &url);
+            std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", origin);
+            std::env::set_var(
+                "STUDIO_SECRETS_KEYS",
+                "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            );
+        }
+        Ok(origin)
+    }
+
+    fn clear_slack_stub() {
+        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
+        unsafe {
+            std::env::remove_var("STUDIO_SLACK_API_URL");
+            std::env::remove_var("STUDIO_CHAT_PUBLIC_ORIGIN");
+        }
+    }
+
+    /// Seeds an org whose owner is linked to Slack as `U_OWNER` on one install, with one thread
+    /// in building, and returns the state, the thread and the install.
+    async fn seed_slack_owner(pool: &sqlx::PgPool) -> anyhow::Result<(crate::AppState, Uuid, Uuid)> {
+        crate::variables::sealed::register(pool);
+        let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+        let owner = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Owner')")
+            .bind(owner).bind(format!("{owner}@example.test")).execute(pool).await?;
+        let org = state.authz.bootstrap_org(owner).await?;
+        let (project, thread, install, connection) =
+            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'P',$3)")
+            .bind(project).bind(org).bind(format!("p-{project}")).execute(pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+            .bind(project).bind(org).bind(owner).execute(pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
+            .bind(thread).bind(org).bind(project).bind(owner).execute(pool).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Retry timing','Brief','building')")
+            .bind(thread).execute(pool).await?;
+        let token = crate::variables::secret_store::store(install, Uuid::new_v4(), "xoxb-test").await?;
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','UBOT',$3,$4,$5)")
+            .bind(install).bind(org).bind(&token).bind(crate::chat::slack::MANIFEST_VERSION).bind(project).execute(pool).await?;
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',now()+interval '1 day')")
+            .bind(connection).bind(owner).bind(org).bind(project).execute(pool).await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_OWNER',$3,$4)")
+            .bind(Uuid::new_v4()).bind(install).bind(owner).bind(connection).execute(pool).await?;
+        Ok((state, thread, install))
+    }
+
     /// A Slack 429 on a preview, a details panel or a live refresh queues the same work again no
     /// sooner than its `Retry-After`; a short, malformed or missing header keeps today's delay,
     /// and the last allowed attempt still fails.
@@ -6660,45 +6718,9 @@ pub(in crate::chat) mod tests {
                 axum::Json(json!({"ok": true})).into_response()
             }
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let url = format!("http://{}", listener.local_addr()?);
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, stub).await;
-        });
-        let origin = "https://foundry.tryhamster.dev";
-        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
-        unsafe {
-            std::env::set_var("STUDIO_SLACK_API_URL", &url);
-            std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", origin);
-            std::env::set_var(
-                "STUDIO_SECRETS_KEYS",
-                "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-            );
-        }
+        let origin = serve_slack_stub(stub).await?;
         let result = studio_db::test_util::isolated("slack_retry_after", |pool| async move {
-            crate::variables::sealed::register(&pool);
-            let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
-            let owner = Uuid::new_v4();
-            sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Owner')")
-                .bind(owner).bind(format!("{owner}@example.test")).execute(&pool).await?;
-            let org = state.authz.bootstrap_org(owner).await?;
-            let (project, thread, install, connection) =
-                (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'P',$3)")
-                .bind(project).bind(org).bind(format!("p-{project}")).execute(&pool).await?;
-            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
-                .bind(project).bind(org).bind(owner).execute(&pool).await?;
-            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
-                .bind(thread).bind(org).bind(project).bind(owner).execute(&pool).await?;
-            sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Retry timing','Brief','building')")
-                .bind(thread).execute(&pool).await?;
-            let token = crate::variables::secret_store::store(install, Uuid::new_v4(), "xoxb-test").await?;
-            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','UBOT',$3,$4,$5)")
-                .bind(install).bind(org).bind(&token).bind(crate::chat::slack::MANIFEST_VERSION).bind(project).execute(&pool).await?;
-            sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',now()+interval '1 day')")
-                .bind(connection).bind(owner).bind(org).bind(project).execute(&pool).await?;
-            sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_OWNER',$3,$4)")
-                .bind(Uuid::new_v4()).bind(install).bind(owner).bind(connection).execute(&pool).await?;
+            let (state, thread, install) = seed_slack_owner(&pool).await?;
 
             let link = format!("{origin}/threads/{thread}");
             let mut seen = Vec::new();
@@ -6774,17 +6796,13 @@ pub(in crate::chat) mod tests {
             Ok(())
         })
         .await;
-        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
-        unsafe {
-            std::env::remove_var("STUDIO_SLACK_API_URL");
-            std::env::remove_var("STUDIO_CHAT_PUBLIC_ORIGIN");
-        }
+        clear_slack_stub();
         result
     }
 
-    /// A new preview's channel lookup that Slack rate-limits or fails is retried by the event
-    /// queue no sooner than `Retry-After`, one lookup per attempt, and the preview then goes to
-    /// the original message once. A lookup Slack refuses stays silent.
+    /// A new preview's channel lookup that Slack rate-limits, fails or answers busy is retried by
+    /// the event queue no sooner than `Retry-After`, one lookup per attempt, and the preview then
+    /// goes to the original message once. A lookup Slack refuses stays silent.
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_slack_preview_lookup_waits_for_retry_after() -> anyhow::Result<()> {
@@ -6825,57 +6843,22 @@ pub(in crate::chat) mod tests {
                 }
             }
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let url = format!("http://{}", listener.local_addr()?);
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, stub).await;
-        });
-        let origin = "https://foundry.tryhamster.dev";
-        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
-        unsafe {
-            std::env::set_var("STUDIO_SLACK_API_URL", &url);
-            std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", origin);
-            std::env::set_var(
-                "STUDIO_SECRETS_KEYS",
-                "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-            );
-        }
+        let origin = serve_slack_stub(stub).await?;
         let result = studio_db::test_util::isolated("slack_lookup_retry", |pool| async move {
-            crate::variables::sealed::register(&pool);
-            let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
-            let owner = Uuid::new_v4();
-            sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Owner')")
-                .bind(owner).bind(format!("{owner}@example.test")).execute(&pool).await?;
-            let org = state.authz.bootstrap_org(owner).await?;
-            let (project, thread, install, connection) =
-                (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'P',$3)")
-                .bind(project).bind(org).bind(format!("p-{project}")).execute(&pool).await?;
-            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
-                .bind(project).bind(org).bind(owner).execute(&pool).await?;
-            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
-                .bind(thread).bind(org).bind(project).bind(owner).execute(&pool).await?;
-            sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Lookup timing','Brief','building')")
-                .bind(thread).execute(&pool).await?;
-            let token = crate::variables::secret_store::store(install, Uuid::new_v4(), "xoxb-test").await?;
-            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','UBOT',$3,$4,$5)")
-                .bind(install).bind(org).bind(&token).bind(crate::chat::slack::MANIFEST_VERSION).bind(project).execute(&pool).await?;
-            sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',now()+interval '1 day')")
-                .bind(connection).bind(owner).bind(org).bind(project).execute(&pool).await?;
-            sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_OWNER',$3,$4)")
-                .bind(Uuid::new_v4()).bind(install).bind(owner).bind(connection).execute(&pool).await?;
+            let (state, thread, install) = seed_slack_owner(&pool).await?;
 
             let link = format!("{origin}/threads/{thread}");
             for (event_id, ts) in [("busy", "200.1"), ("refused", "200.2")] {
                 let event = json!({"type": "link_shared", "user": "U_OWNER", "channel": "D_OWNER",
                                    "message_ts": ts, "links": [{"url": link}]});
-                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,next_attempt_at) VALUES($1,$2,$3,now()+interval '1 hour')")
                     .bind(install).bind(event_id).bind(json!({"event": event})).execute(&pool).await?;
             }
             let mut seen = Vec::new();
             for (event_id, lookup) in [
                 ("busy", Some("429")),
                 ("busy", Some("503")),
+                ("busy", Some("internal_error")),
                 ("busy", None),
                 ("refused", Some("missing_scope")),
             ] {
@@ -6902,6 +6885,7 @@ pub(in crate::chat) mod tests {
             let expected = [
                 ("busy 429", "queued", 35, 1, vec![]),
                 ("busy 503", "queued", 30, 1, vec![]),
+                ("busy internal_error", "queued", 45, 1, vec![]),
                 ("busy ok", "done", 0, 1, vec!["200.1".to_owned()]),
                 ("refused missing_scope", "ignored", 0, 1, vec![]),
             ]
@@ -6910,11 +6894,7 @@ pub(in crate::chat) mod tests {
             Ok(())
         })
         .await;
-        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
-        unsafe {
-            std::env::remove_var("STUDIO_SLACK_API_URL");
-            std::env::remove_var("STUDIO_CHAT_PUBLIC_ORIGIN");
-        }
+        clear_slack_stub();
         result
     }
 

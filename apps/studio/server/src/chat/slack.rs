@@ -792,21 +792,8 @@ pub(crate) async fn classify_unfurl_channel(
     Ok(unfurl_channel_kind(&info["channel"], slack_user))
 }
 
-/// Classifies `conversation` for a new preview in one `conversations.info` request. A busy or
-/// unreachable Slack is an error the event queue retries; a lookup Slack refused is ineligible.
-pub(crate) async fn classify_new_unfurl_channel(
-    token: &str,
-    conversation: &str,
-    slack_user: &str,
-) -> AppResult<UnfurlChannel> {
-    Ok(api::unfurl_conversation(token, conversation)
-        .await?
-        .map_or(UnfurlChannel::Ineligible, |channel| {
-            unfurl_channel_kind(&channel, slack_user)
-        }))
-}
-
-fn unfurl_channel_kind(channel: &Value, slack_user: &str) -> UnfurlChannel {
+/// Which preview channel a `conversations.info` channel is, for a link `slack_user` shared.
+pub(crate) fn unfurl_channel_kind(channel: &Value, slack_user: &str) -> UnfurlChannel {
     let flag = |name: &str| channel[name] == json!(true);
     if is_shared_channel(channel) {
         return UnfurlChannel::Ineligible;

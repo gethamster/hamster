@@ -98,10 +98,13 @@ pub(crate) async fn call(token: &str, method: &str, body: Value) -> AppResult<Va
     Ok(response)
 }
 
-/// One `conversations.info` request for a new link preview, with no in-process retry: the event
-/// queue tries again, no sooner than a 429's `Retry-After`. `None` when Slack refused the lookup,
-/// which fails closed.
-pub(crate) async fn unfurl_conversation(token: &str, channel: &str) -> AppResult<Option<Value>> {
+/// One `conversations.info` request with no in-process retry: a busy or unreachable Slack is an
+/// error the event queue retries, no sooner than a 429's `Retry-After`. `Err(code)` inside is
+/// Slack's refusal, which fails closed.
+pub(crate) async fn conversation_info_once(
+    token: &str,
+    channel: &str,
+) -> AppResult<Result<Value, String>> {
     const METHOD: &str = "conversations.info";
     let sent = HTTP
         .post(format!("{}/{METHOD}", base()))
@@ -120,8 +123,7 @@ pub(crate) async fn unfurl_conversation(token: &str, channel: &str) -> AppResult
             .unwrap_or_else(|| slack_refused(METHOD, status)));
     }
     if !status.is_success() {
-        tracing::info!(%status, channel, "conversations.info refused");
-        return Ok(None);
+        return Ok(Err(status.to_string()));
     }
     let answer: Value = sent.json().await.map_err(|error| {
         tracing::warn!(%error, channel, "conversations.info unreadable JSON response");
@@ -129,10 +131,24 @@ pub(crate) async fn unfurl_conversation(token: &str, channel: &str) -> AppResult
     })?;
     if answer["ok"] != json!(true) {
         let code = answer["error"].as_str().unwrap_or("unknown");
-        tracing::info!(slack_error = code, channel, "conversations.info refused");
-        return Ok(None);
+        if matches!(
+            code,
+            "ratelimited"
+                | "request_timeout"
+                | "service_unavailable"
+                | "internal_error"
+                | "fatal_error"
+        ) {
+            tracing::warn!(slack_error = code, channel, "conversations.info deferred");
+            return Err(slack_refused(METHOD, code));
+        }
+        return Ok(Err(code.to_owned()));
     }
-    Ok(answer.get("channel").filter(|value| value.is_object()).cloned())
+    Ok(answer
+        .get("channel")
+        .filter(|value| value.is_object())
+        .cloned()
+        .ok_or_else(|| "no channel".to_owned()))
 }
 
 fn adam_api(token: &str) -> adam_channel_slack::chat_adapter_slack::api::SlackApiOptions {
