@@ -11,8 +11,16 @@ async fn postgres_knowledge_lifecycle_retrieval_context_and_binding() -> anyhow:
     let url = std::env::var("TEST_DATABASE_URL")?;
     let scratch = studio_db::test_util::TestSchema::create("knowledge_lifecycle", 8).await?;
     let pool = scratch.pool();
-    let result = exercise(&pool, url).await;
+    let result = exercise(&pool, url.clone()).await;
+    // Dropping six full Studio schemas at once exhausts the default Postgres
+    // lock table. Serialize only teardown, after every scheduling assertion.
+    use sqlx::Connection;
+    let mut cleanup = sqlx::PgConnection::connect(&url).await?;
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended('knowledge_lifecycle_cleanup', 0))")
+        .execute(&mut cleanup)
+        .await?;
     scratch.drop().await?;
+    cleanup.close().await?;
     result
 }
 
@@ -572,6 +580,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     linked_document_permissions(&w, &conversations[0], &conversations[2]).await?;
 
     automatic_maintenance(&w).await?;
+    review_progress(&w, conversations[0].conversation_id.unwrap()).await?;
 
     // Revocation: B loses project access (the participant grant B gained as a participant,
     // and the Editor grant from setup); drafts and publication stop at once.
@@ -965,7 +974,10 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
         }
     }
     assert_eq!(created_count, 1, "exactly one run-now creates a run");
-    assert_eq!(already_active_count, 5, "all other concurrent calls see the active run");
+    assert_eq!(
+        already_active_count, 5,
+        "all other concurrent calls see the active run"
+    );
     let active_rows: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM knowledge_maintenance_runs WHERE project_id = $1 AND state IN ('queued', 'running')",
     )
@@ -980,7 +992,7 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
         .max_connections(1)
         .connect(&db_url)
         .await?;
-    let held_conn = live_pool.acquire().await?;
+    let mut held_conn = live_pool.acquire().await?;
     let backed = maintenance::run_due(&w.state, Some(&live_pool), review_fixture).await?;
     assert!(matches!(
         backed,
@@ -989,8 +1001,7 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
             ..
         }
     ));
-    drop(held_conn);
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    held_conn.return_to_pool().await;
     let ran = maintenance::run_due(&w.state, Some(&live_pool), review_fixture).await?;
     match ran {
         maintenance::TickOutcome::Ran {
@@ -1006,10 +1017,15 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
         other => panic!("expected manual run after live pool cleared, got {other:?}"),
     }
     let after = app
-        .oneshot(http("GET", &format!("{path}?permissionOnly=true"), String::new()))
+        .oneshot(http(
+            "GET",
+            &format!("{path}?permissionOnly=true"),
+            String::new(),
+        ))
         .await?;
     assert!(after.status().is_success());
-    let after_json: Value = serde_json::from_slice(&to_bytes(after.into_body(), 1024 * 1024).await?)?;
+    let after_json: Value =
+        serde_json::from_slice(&to_bytes(after.into_body(), 1024 * 1024).await?)?;
     assert!(after_json["activeRun"].is_null(), "{after_json}");
     assert!(after_json["cooldownUntil"].is_string(), "{after_json}");
     live_pool.close().await;
@@ -1021,6 +1037,87 @@ async fn automatic_maintenance(w: &World) -> anyhow::Result<()> {
         metrics["modelCalls"],
         hits["results"].as_array().unwrap().len(),
         retry["replayed"]
+    );
+    Ok(())
+}
+
+// A long review remains active while steps arrive. Losing the summary
+// cannot invalidate the publication or hide late model responses.
+async fn review_progress(w: &World, conversation: Uuid) -> anyhow::Result<()> {
+    let db = &w.state.pool;
+    let run = Uuid::new_v4();
+    sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id) VALUES($1,1,'review')")
+        .bind(conversation).execute(db).await?;
+    sqlx::query("INSERT INTO knowledge_maintenance_runs(id,project_id,trigger,state,conversation_id,started_at)
+        VALUES($1,$2,'manual','running',$3,now()-interval '1 hour')")
+        .bind(run).bind(w.project).bind(conversation).execute(db).await?;
+    let answer = "INSERT INTO conversation_events(conversation_id,generation,harness_index,event,recorded_at)
+        VALUES($1,1,$2,jsonb_build_object('type','step.completed'),now()-interval '11 minutes')";
+    sqlx::query(answer)
+        .bind(conversation)
+        .bind(0_i64)
+        .execute(db)
+        .await?;
+    let active = maintenance::active_and_cooldown(db, w.project).await?.0;
+    assert_eq!(active.unwrap().id, run);
+
+    sqlx::query("UPDATE knowledge_maintenance_runs SET submitted_at=started_at WHERE id=$1")
+        .bind(run)
+        .execute(db)
+        .await?;
+    sqlx::query("UPDATE conversation_events SET recorded_at=now()-interval '46 minutes' WHERE conversation_id=$1")
+        .bind(conversation).execute(db).await?;
+    assert!(
+        maintenance::active_and_cooldown(db, w.project)
+            .await?
+            .0
+            .is_none()
+    );
+    sqlx::query(answer)
+        .bind(conversation)
+        .bind(1_i64)
+        .execute(db)
+        .await?;
+    for _ in 0..2 {
+        let mut tx = db.begin().await?;
+        maintenance::record_answers(&mut tx, conversation).await?;
+        tx.commit().await?;
+    }
+    let (status, warning, calls, total): (String, String, i64, i64) = sqlx::query_as(
+        "SELECT r.state,r.error,r.model_calls,g.model_calls FROM knowledge_maintenance_runs r
+        JOIN knowledge_maintenance_projects g USING(project_id) WHERE r.id=$1",
+    )
+    .bind(run)
+    .fetch_one(db)
+    .await?;
+    assert_eq!(status, "completed");
+    assert!(warning.contains("final summary"), "{warning}");
+    assert_eq!((calls, total), (2, 2));
+
+    let idle = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO knowledge_maintenance_runs(id,project_id,trigger,state,started_at)
+        VALUES($1,$2,'manual','running',now()-interval '1 hour')",
+    )
+    .bind(idle)
+    .bind(w.project)
+    .execute(db)
+    .await?;
+    assert!(
+        maintenance::active_and_cooldown(db, w.project)
+            .await?
+            .0
+            .is_none()
+    );
+    let error: String = sqlx::query_scalar(
+        "SELECT error FROM knowledge_maintenance_runs WHERE id=$1 AND state='failed'",
+    )
+    .bind(idle)
+    .fetch_one(db)
+    .await?;
+    assert!(
+        error.contains("45 minutes") && error.contains("workspace"),
+        "{error}"
     );
     Ok(())
 }

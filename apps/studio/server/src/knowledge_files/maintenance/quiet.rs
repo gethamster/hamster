@@ -66,8 +66,7 @@ pub(super) fn pool_saturated(pool: &sqlx::PgPool) -> bool {
     max > 0 && pool.size() >= max && pool.num_idle() == 0
 }
 
-/// Real contention signal: live request pool saturated, background pool saturated,
-/// or another active client backend is waiting on a database lock/LWLock/BufferPin.
+/// Back off for a saturated pool or a waiter on knowledge maintenance writes.
 /// Steady uncontended transaction throughput is not contention.
 pub(super) async fn contention(
     bg_pool: &sqlx::PgPool,
@@ -79,45 +78,42 @@ pub(super) async fn contention(
     if pool_saturated(bg_pool) {
         return Ok(Some("background_pool_saturated"));
     }
-    let lock_wait: bool = sqlx::query_scalar(
-        "SELECT coalesce(bool_or(wait_event_type IN ('Lock', 'LWLock', 'BufferPin')), false)
-         FROM pg_stat_activity
-         WHERE datname = current_database()
-           AND pid <> pg_backend_pid()
-           AND backend_type = 'client backend'
-           AND state = 'active'",
-    )
-    .fetch_one(bg_pool)
-    .await?;
-    if lock_wait {
-        return Ok(Some("database_lock_contention"));
-    }
-    Ok(None)
+    write_contention(bg_pool).await
 }
 
-/// Contention check when a review already holds a transaction on `bg_pool`.
-/// Avoids acquiring a second connection from `bg_pool` (safe even when `bg_max == 1`).
-pub(super) async fn publish_contention(
-    tx: &mut Transaction<'_, Postgres>,
-    live_pool: Option<&sqlx::PgPool>,
+// Relation OIDs resolve in this project's schema. A row waiter usually
+// waits on a transaction ID, so require a write lock on the same relation
+// from both participants. Ignore other tenants, advisory locks and LWLocks.
+// Publication uses its existing transaction, not another pool connection.
+pub(super) async fn write_contention<'a>(
+    db: impl sqlx::PgExecutor<'a>,
 ) -> AppResult<Option<&'static str>> {
-    if live_pool.is_some_and(pool_saturated) {
-        return Ok(Some("live_pool_saturated"));
-    }
-    let lock_wait: bool = sqlx::query_scalar(
-        "SELECT coalesce(bool_or(wait_event_type IN ('Lock', 'LWLock', 'BufferPin')), false)
-         FROM pg_stat_activity
-         WHERE datname = current_database()
-           AND pid <> pg_backend_pid()
-           AND backend_type = 'client backend'
-           AND state = 'active'",
+    let waiting: bool = sqlx::query_scalar(
+        "WITH locks AS MATERIALIZED (
+            SELECT pid,relation,granted,mode,transactionid FROM pg_locks
+            WHERE pid <> pg_backend_pid() AND
+              (locktype='transactionid' OR
+               (database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                AND relation IN ('knowledge_file_heads'::regclass,
+                    'knowledge_file_publications'::regclass,
+                    'knowledge_maintenance_projects'::regclass,
+                    'knowledge_maintenance_runs'::regclass,
+                    'knowledge_maintenance_reviews'::regclass)))
+         )
+         SELECT EXISTS (
+            SELECT FROM locks w WHERE NOT w.granted AND
+                (w.relation IS NOT NULL OR EXISTS (
+                    SELECT FROM locks own
+                    JOIN locks holder ON holder.transactionid=w.transactionid AND holder.granted
+                    JOIN locks other ON other.pid=holder.pid AND other.relation=own.relation
+                    WHERE own.pid=w.pid AND own.mode IN ('RowShareLock','RowExclusiveLock')
+                      AND other.mode IN ('RowShareLock','RowExclusiveLock')
+                ))
+         )",
     )
-    .fetch_one(&mut **tx)
+    .fetch_one(db)
     .await?;
-    if lock_wait {
-        return Ok(Some("database_lock_contention"));
-    }
-    Ok(None)
+    Ok(waiting.then_some("database_lock_contention"))
 }
 
 /// Run the project knowledge schedule on Studio’s background pool.
@@ -281,9 +277,56 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn only_knowledge_write_waits_defer_a_review() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("review_waits", |pool| async move {
+            for (table, expected) in [
+                ("conversation_events", false),
+                ("knowledge_file_heads", true),
+            ] {
+                let mut holder = pool.begin().await?;
+                sqlx::query(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
+                    .execute(&mut *holder)
+                    .await?;
+                let mut waiter = pool.begin().await?;
+                let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                    .fetch_one(&mut *waiter)
+                    .await?;
+                let blocked = tokio::spawn(async move {
+                    sqlx::query(&format!("LOCK TABLE {table} IN ROW EXCLUSIVE MODE"))
+                        .execute(&mut *waiter)
+                        .await?;
+                    waiter.rollback().await
+                });
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS(SELECT FROM pg_locks WHERE pid=$1 AND NOT granted)",
+                    )
+                    .bind(pid)
+                    .fetch_one(&pool)
+                    .await?
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                    Ok::<_, sqlx::Error>(())
+                })
+                .await??;
+                let deferred = write_contention(&pool).await?.is_some();
+                holder.rollback().await?;
+                blocked.await??;
+                assert_eq!(deferred, expected, "{table}");
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
     async fn pool_saturation_requires_full_pool_and_zero_idle() {
         let opts = sqlx::postgres::PgPoolOptions::new().max_connections(2);
-        let pool = opts.connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/postgres").unwrap();
+        let pool = opts
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/postgres")
+            .unwrap();
         // Lazy pool with 0 open connections is not saturated.
         assert!(!pool_saturated(&pool));
     }

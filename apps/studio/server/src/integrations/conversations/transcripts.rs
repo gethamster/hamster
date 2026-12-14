@@ -422,6 +422,7 @@ pub(crate) async fn sync(
     let copied = store(
         &state.pool,
         conversation.id,
+        conversation.dream_run,
         generation.number,
         start,
         &events,
@@ -466,6 +467,7 @@ fn stream_request(
 async fn store(
     pool: &PgPool,
     conversation: Uuid,
+    dream_run: Option<&str>,
     generation: i64,
     start: i64,
     events: &[Value],
@@ -494,6 +496,9 @@ async fn store(
         crate::team_work::workspace::touch_conversation(&mut *tx, conversation, generation, route)
             .await?;
         super::summary::record(&mut tx, conversation, events).await?;
+        if dream_run == Some("knowledge") && events.iter().any(|e| e["type"] == "step.completed") {
+            crate::knowledge_files::maintenance::record_answers(&mut tx, conversation).await?;
+        }
     }
     tx.commit().await?;
     log_failed_turns(conversation, generation, start, events, &inserted);
@@ -745,6 +750,7 @@ impl Live {
             store(
                 &self.state.pool,
                 self.conversation.id,
+                self.conversation.dream_run,
                 self.generation,
                 self.cursor,
                 &events,
@@ -1190,7 +1196,7 @@ mod tests {
                 .bind(install_id).bind(link_id).bind(conv_answered).execute(&pool).await?;
 
             // Non-terminal event must not pull next_check_at forward.
-            let copied = store(&pool, conv_open, 1, 0, &[json!({"type": "turn.delta"})], None).await?;
+            let copied = store(&pool, conv_open, None, 1, 0, &[json!({"type": "turn.delta"})], None).await?;
             assert_eq!(copied, 1);
             let due_after_delta: bool = sqlx::query_scalar(
                 "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
@@ -1201,7 +1207,7 @@ mod tests {
             assert!(!due_after_delta, "non-terminal delta should not wake open ask");
 
             // Terminal event pulls open working ask's next_check_at to now().
-            let copied = store(&pool, conv_open, 1, 1, &[json!({"type": "turn.completed"})], None).await?;
+            let copied = store(&pool, conv_open, None, 1, 1, &[json!({"type": "turn.completed"})], None).await?;
             assert_eq!(copied, 1);
             let due_after_complete: bool = sqlx::query_scalar(
                 "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
@@ -1212,7 +1218,7 @@ mod tests {
             assert!(due_after_complete, "turn.completed must pull open ask next_check_at to now()");
 
             // Already-answered ask must stay untouched.
-            let _ = store(&pool, conv_answered, 1, 0, &[json!({"type": "turn.completed"})], None).await?;
+            let _ = store(&pool, conv_answered, None, 1, 0, &[json!({"type": "turn.completed"})], None).await?;
             let due_answered: bool = sqlx::query_scalar(
                 "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
             )

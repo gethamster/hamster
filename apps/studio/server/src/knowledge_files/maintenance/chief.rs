@@ -38,11 +38,6 @@ pub(super) async fn execute_review(
     tracing::info!(%project,%run_id,%conversation, trigger, "Starting Chief knowledge review");
     let mut sent = false;
     loop {
-        let live: bool = sqlx::query_scalar("SELECT state='running' AND started_at > now()-make_interval(mins=>$2) FROM knowledge_maintenance_runs WHERE id=$1")
-            .bind(run_id).bind(STALE_RUN_MINUTES).fetch_one(&state.pool).await?;
-        if !live {
-            return Err(invalid("The knowledge review expired."));
-        }
         if !sent {
             let send: futures::future::BoxFuture<'_, AppResult<Value>> = Box::pin(
                 conversations::send_system(state, actor, conversation, &operation, INSTRUCTIONS),
@@ -56,86 +51,183 @@ pub(super) async fn execute_review(
                 ) => {
                     // The same operation reconciles an uncertain send during workspace startup.
                     tokio::time::sleep(Duration::from_secs(5)).await;
-                    continue;
                 }
+                Err(AppError::Forbidden) => return Err(AppError::ForbiddenBecause(
+                    "The agent refused Chief’s knowledge review session. Check that the agent supports knowledge reviews (protocol level 6 or later) and that Chief still has access.".into(),
+                )),
                 Err(error) => return Err(error),
             }
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        match conversations::history_as(state, actor, conversation).await {
-            Ok(_) => {}
-            Err(
-                AppError::AgentSessionStarting
-                | AppError::AgentUnreachable
-                | AppError::Unavailable(_),
-            ) => continue,
-            Err(error) => return Err(error),
-        }
-        // Count the complete durable stream, including tool steps and a final
-        // answer, even if earlier events fell outside the history page.
-        let (calls, done, failures): (i64, bool, Option<Vec<Value>>) = sqlx::query_as(
-            "SELECT count(*) FILTER (WHERE event->>'type'='step.completed'),
-             count(*) FILTER (WHERE event->>'type'='turn.completed')>0,
-             array_agg(event ORDER BY generation,harness_index)
-               FILTER (WHERE event->>'type' IN ('turn.failed','session.failed'))
-             FROM conversation_events WHERE conversation_id=$1",
-        )
-        .bind(conversation)
-        .fetch_one(&state.pool)
-        .await?;
-        let mut tx = state.pool.begin().await?;
-        let row = sqlx::query("SELECT model_calls,compared,repaired,submitted_at IS NOT NULL AS submitted FROM knowledge_maintenance_runs WHERE id=$1 AND state='running' FOR UPDATE")
-            .bind(run_id).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
-        if calls > 0 && row.get::<bool, _>("submitted") {
-            sqlx::query("UPDATE knowledge_maintenance_reviews SET model_used=true WHERE project_id=$2 AND run_id=$1 AND NOT model_used").bind(run_id).bind(project).execute(&mut *tx).await?;
-        }
-        let delta = calls - row.get::<i64, _>("model_calls");
-        if delta > 0 {
-            sqlx::query("UPDATE knowledge_maintenance_projects SET model_calls=model_calls+$2 WHERE project_id=$1").bind(project).bind(delta).execute(&mut *tx).await?;
-            sqlx::query("UPDATE knowledge_maintenance_runs SET model_calls=$2 WHERE id=$1")
-                .bind(run_id)
-                .bind(calls)
-                .execute(&mut *tx)
-                .await?;
-            tracing::info!(%conversation,%run_id,model_calls=calls,"Chief answered knowledge review");
-        }
-        if !done && failures.is_none() {
-            tx.commit().await?;
-            continue;
-        }
-        let outcome = completion(
-            calls,
-            row.get("submitted"),
-            failures.as_deref().unwrap_or_default(),
-        );
-        // Keep the count even if Chief never managed to submit a batch.
-        let warning = match outcome {
-            Ok(warning) => warning,
-            Err(reason) => {
-                tx.commit().await?;
-                return Err(invalid(&reason));
+        if sent {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            match conversations::history_as(state, actor, conversation).await {
+                Ok(_)
+                | Err(
+                    AppError::AgentSessionStarting
+                    | AppError::AgentUnreachable
+                    | AppError::Unavailable(_),
+                ) => {}
+                Err(error) => return Err(error),
             }
-        };
-        if let Some(reason) = &warning {
-            tracing::warn!(%conversation, %run_id, %reason, "Chief submitted the review but the summary failed");
         }
-        sqlx::query(
-            "UPDATE knowledge_maintenance_runs SET state='completed',finished_at=now(),error=$2 WHERE id=$1",
-        )
-        .bind(run_id)
-        .bind(warning)
-        .execute(&mut *tx)
-        .await?;
+        match observe(&state.pool, run_id, None).await? {
+            Progress::Waiting => continue,
+            Progress::Failed(reason) => return Err(invalid(&reason)),
+            Progress::Completed {
+                compared,
+                repaired,
+                model_calls,
+            } => {
+                return Ok(TickOutcome::Ran {
+                    project,
+                    run_id,
+                    trigger,
+                    compared,
+                    repaired,
+                    model_calls,
+                });
+            }
+        }
+    }
+}
+
+// The transcript writer calls this even for a late answer after a timeout or
+// restart. Serialize on the run before counting so replay and concurrent history
+// reads can only credit the same durable step once.
+pub(crate) async fn record_answers(
+    tx: &mut Transaction<'_, Postgres>,
+    conversation: Uuid,
+) -> AppResult<()> {
+    if let Some(run) = sqlx::query("SELECT id,project_id,model_calls FROM knowledge_maintenance_runs WHERE conversation_id=$1 FOR UPDATE")
+        .bind(conversation).fetch_optional(&mut **tx).await? {
+        let calls:i64 = sqlx::query_scalar("SELECT count(*) FROM conversation_events WHERE conversation_id=$1 AND event->>'type'='step.completed'")
+            .bind(conversation).fetch_one(&mut **tx).await?;
+        credit(tx, &run, calls).await?;
+    }
+    Ok(())
+}
+
+async fn credit(
+    tx: &mut Transaction<'_, Postgres>,
+    run: &sqlx::postgres::PgRow,
+    calls: i64,
+) -> AppResult<()> {
+    let run_id: Uuid = run.get("id");
+    let project: Uuid = run.get("project_id");
+    let delta = calls - run.get::<i64, _>("model_calls");
+    if delta > 0 {
+        sqlx::query("UPDATE knowledge_maintenance_projects SET model_calls=model_calls+$2 WHERE project_id=$1").bind(project).bind(delta).execute(&mut **tx).await?;
+        sqlx::query("UPDATE knowledge_maintenance_runs SET model_calls=$2 WHERE id=$1")
+            .bind(run_id)
+            .bind(calls)
+            .execute(&mut **tx)
+            .await?;
+        tracing::info!(%project,%run_id,model_calls=calls,"Chief answered knowledge review");
+    }
+    Ok(())
+}
+
+pub(super) enum Progress {
+    Waiting,
+    Failed(String),
+    Completed {
+        compared: i64,
+        repaired: usize,
+        model_calls: i64,
+    },
+}
+
+// The row lock serializes expiry with publication. An accepted batch wins
+// over every later error, including an expired or unreachable summary.
+pub(super) async fn observe(
+    pool: &sqlx::PgPool,
+    run_id: Uuid,
+    error: Option<&str>,
+) -> AppResult<Progress> {
+    let mut tx = pool.begin().await?;
+    let run = sqlx::query(
+        "SELECT id,project_id,state,conversation_id,model_calls,compared,repaired,error,
+        submitted_at IS NOT NULL AS submitted, greatest(started_at,submitted_at) AS progress
+        FROM knowledge_maintenance_runs WHERE id=$1 FOR UPDATE",
+    )
+    .bind(run_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let conversation: Option<Uuid> = run.get("conversation_id");
+    let submitted: bool = run.get("submitted");
+    let (answers,done,failures,stale,started):(i64,bool,Option<Vec<Value>>,bool,bool)=sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE event->>'type'='step.completed'),
+            count(*) FILTER (WHERE event->>'type'='turn.completed')>0,
+            array_agg(event ORDER BY generation,harness_index) FILTER (WHERE event->>'type' IN ('turn.failed','session.failed')),
+            greatest($2::timestamptz,max(recorded_at)) < now()-make_interval(mins=>$3),count(*)>0
+         FROM conversation_events WHERE conversation_id=$1")
+        .bind(conversation).bind(run.get::<chrono::DateTime<chrono::Utc>,_>("progress")).bind(IDLE_MINUTES)
+        .fetch_one(&mut *tx).await?;
+    credit(&mut tx, &run, answers).await?;
+    let calls = answers.max(run.get("model_calls"));
+    let completed = Progress::Completed {
+        compared: run.get("compared"),
+        repaired: run.get::<i64, _>("repaired") as usize,
+        model_calls: calls,
+    };
+    let state = run.get::<&str, _>("state");
+    let prior = run.get::<Option<&str>, _>("error");
+    let legacy =
+        state == "failed" && matches!(prior, Some("expired" | "The knowledge review expired."));
+    if state == "completed" || (state == "failed" && !legacy) {
         tx.commit().await?;
-        return Ok(TickOutcome::Ran {
-            project,
-            run_id,
-            trigger,
-            compared: row.get("compared"),
-            repaired: row.get::<i64, _>("repaired") as usize,
-            model_calls: calls,
+        return Ok(if state == "completed" {
+            completed
+        } else {
+            Progress::Failed(
+                prior
+                    .unwrap_or("The review stopped before submission.")
+                    .to_owned(),
+            )
         });
     }
+    if submitted && calls > 0 {
+        sqlx::query("UPDATE knowledge_maintenance_reviews SET model_used=true WHERE run_id=$1 AND NOT model_used")
+            .bind(run_id).execute(&mut *tx).await?;
+    }
+    let result = if legacy {
+        Err("The earlier 15-minute review limit elapsed. Check the saved changes and the last model response.".to_string())
+    } else if done || failures.is_some() {
+        completion(calls, submitted, failures.as_deref().unwrap_or_default())
+    } else if let Some(reason) = error {
+        Err(reason.to_owned())
+    } else if stale {
+        let phase = if submitted {
+            "waiting for Chief’s final summary"
+        } else if state == "queued" {
+            "waiting for a review worker"
+        } else if !started {
+            "waiting for Chief’s workspace to start"
+        } else {
+            "waiting for Chief’s next model step"
+        };
+        Err(format!(
+            "The review made no progress for {IDLE_MINUTES} minutes while {phase}."
+        ))
+    } else {
+        tx.commit().await?;
+        return Ok(Progress::Waiting);
+    };
+    let (status, reason) = match result {
+        Ok(warning) => ("completed", warning),
+        Err(reason) if submitted => ("completed", Some(format!("Review saved. {reason}"))),
+        Err(reason) => ("failed", Some(reason)),
+    };
+    if let Some(reason) = &reason {
+        tracing::warn!(?conversation,%run_id,%status,%reason,"Knowledge review ended with a diagnostic");
+    }
+    sqlx::query("UPDATE knowledge_maintenance_runs SET state=$2,finished_at=coalesce(finished_at,now()),error=$3 WHERE id=$1")
+        .bind(run_id).bind(status).bind(&reason).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(match reason {
+        Some(reason) if status == "failed" => Progress::Failed(reason),
+        _ => completed,
+    })
 }
 
 // Chief's publication is the commit point. A later summary failure cannot
@@ -202,14 +294,12 @@ pub(crate) async fn execute(
          FROM knowledge_maintenance_runs r JOIN knowledge_maintenance_projects g USING(project_id)
          JOIN projects p ON p.id=r.project_id
          WHERE r.conversation_id=$1 AND r.project_id=$2 AND g.granted_by=$3 AND p.org_id=$4
-         AND g.enabled AND p.archived_at IS NULL AND r.state='running'
-         AND r.started_at>now()-make_interval(mins=>$5) FOR UPDATE OF r,g",
+         AND g.enabled AND p.archived_at IS NULL AND r.state='running' FOR UPDATE OF r,g",
     )
     .bind(conversation)
     .bind(project)
     .bind(actor)
     .bind(org)
-    .bind(STALE_RUN_MINUTES)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::Forbidden)?;
@@ -689,10 +779,7 @@ async fn publish(
     }
     let mut result = None;
     if !updates.is_empty() {
-        if quiet::publish_contention(tx, Some(&state.pool))
-            .await?
-            .is_some()
-        {
+        if quiet::write_contention(&mut **tx).await?.is_some() {
             return Err(AppError::Unavailable(
                 "Knowledge publication is busy. Retry this proposal.".into(),
             ));

@@ -36,8 +36,10 @@ A revision can consolidate several records. Once it takes effect, a historical r
 
 Studio claims a review every twelve hours for each enabled project. **Run review now**
 wakes the same scheduler. If a review is queued or running, Studio returns that review
-and refuses a second start. It checks for database contention before claiming work and
-again before publishing.
+and refuses a second start. Before claiming work, Studio checks for saturated connection
+pools and lock waits on the tables used for knowledge publication and review. It checks
+those tables again before publishing. Waits in unrelated tables or schemas leave the
+review free to proceed.
 
 Each claim starts an isolated Chief conversation using the usual chat runtime and model.
 Chief can read shared published guidance, propose and publish one checked batch, and undo
@@ -56,9 +58,12 @@ changes. Chief reads the shared documents in pages, then submits a batch. Only t
 submission records the rechecks. An undo still protects the restored pair from the same
 change.
 
-If a review fails, Studio saves and logs the cause. Once Chief submits with an answered
-model step, a failed summary leaves the review completed with a warning. The publishing
-process warms search after the commit.
+An individual model step has taken over eleven minutes. Studio allows 45 minutes of
+inactivity from the latest start, conversation event or submission. A review can span
+several such windows while it makes progress. Studio counts each answered step once,
+including responses recorded after a timeout. If the review stops, Studio saves and logs
+the cause. A submitted batch stays completed with a warning if the summary times out or
+fails. The publishing process warms search after the commit.
 
 Serving processes check committed repair heads and warm one search index per pass when
 the database is free of contention. A reader that arrives earlier can reuse documents
