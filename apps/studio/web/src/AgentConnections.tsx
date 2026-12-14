@@ -251,7 +251,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
         onSaved={({ webhook: saved, tested }) => {
           toast.success(
             tested
-              ? `Connected · Test delivered to ${saved?.host ?? 'webhook'}.`
+              ? `Test delivered to ${saved?.host ?? 'webhook'}.`
               : 'Webhook settings saved.',
           );
         }}

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { AlertCircle, Bell, Check, CheckCircle2, Copy, Plus, Webhook as WebhookIcon } from 'lucide-react';
+import { Bell, Check, Copy, Plus, Webhook as WebhookIcon } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Checkbox } from './components/ui/checkbox';
 import { Input } from './components/ui/input';
@@ -70,7 +70,7 @@ function targetsUpdatesSection() {
 
 type RowFeedback = {
   ok: boolean;
-  badge: string;
+  label: string;
   text: string;
 };
 
@@ -202,7 +202,7 @@ export function AgentUpdates({
           ...current,
           [created.connectionId]: {
             ok: true,
-            badge: 'Connected · Test delivered',
+            label: 'Test delivered',
             text: `Test delivered to ${created.host}.`,
           },
         }));
@@ -252,12 +252,12 @@ export function AgentUpdates({
         [connectionId]: result.delivered
           ? {
               ok: true,
-              badge: 'Connected · Test delivered',
+              label: 'Test delivered',
               text: `Test delivered to ${result.host}.`,
             }
           : {
               ok: false,
-              badge: 'Test failed',
+              label: 'Test failed',
               text: result.error || `The webhook at ${result.host} did not accept the test event.`,
             },
       }));
@@ -268,7 +268,7 @@ export function AgentUpdates({
           ...current,
           [connectionId]: {
             ok: false,
-            badge: 'Test failed',
+            label: 'Test failed',
             text: userMessage(failure),
           },
         }));
@@ -468,40 +468,30 @@ export function AgentUpdates({
             const eventsSummary = formatEventsSummary(destination.events);
             const deliveredTime = formatDeliveryTime(destination.lastDeliveryAt);
 
-            const statusBadge = feedback ? (
-              feedback.ok ? (
-                <span
-                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400"
-                  data-testid="webhook-status-badge"
-                >
-                  <CheckCircle2 size={12} aria-hidden="true" />
-                  {feedback.badge}
-                </span>
-              ) : (
-                <span
-                  className="inline-flex items-center gap-1 rounded-full bg-destructive/12 px-2 py-0.5 text-xs font-medium text-destructive"
-                  data-testid="webhook-status-badge"
-                >
-                  <AlertCircle size={12} aria-hidden="true" />
-                  {feedback.badge}
-                </span>
-              )
-            ) : destination.failing ? (
+            const isError = feedback
+              ? !feedback.ok
+              : Boolean(destination.failing || destination.lastDeliveryError);
+            const dotLabel = feedback
+              ? feedback.label
+              : isError
+                ? 'Last delivery failed'
+                : 'Active';
+            const dotTitle = feedback
+              ? feedback.text
+              : destination.lastDeliveryError
+                ? `Last delivery failed: ${destination.lastDeliveryError}`
+                : 'Active';
+            const statusDot = (
               <span
-                className="inline-flex items-center gap-1 rounded-full bg-destructive/12 px-2 py-0.5 text-xs font-medium text-destructive"
-                data-testid="webhook-status-badge"
-              >
-                <AlertCircle size={12} aria-hidden="true" />
-                Delivery failed
-              </span>
-            ) : (
-              <span
-                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400"
-                data-testid="webhook-status-badge"
-              >
-                <CheckCircle2 size={12} aria-hidden="true" />
-                Connected
-              </span>
+                role="img"
+                aria-label={dotLabel}
+                title={dotTitle}
+                data-testid="webhook-status-dot"
+                data-status={isError ? 'error' : 'active'}
+                className={`inline-block h-2 w-2 shrink-0 rounded-full ${
+                  isError ? 'bg-destructive' : 'bg-emerald-500'
+                }`}
+              />
             );
 
             return (
@@ -510,6 +500,7 @@ export function AgentUpdates({
                 icon={<WebhookIcon size={16} />}
                 title={
                   <span className="flex flex-wrap items-center gap-2">
+                    {statusDot}
                     <span className="truncate font-medium text-foreground">
                       {destination.label || destination.host || 'Webhook'}
                     </span>
@@ -518,7 +509,6 @@ export function AgentUpdates({
                         {destination.host}
                       </code>
                     )}
-                    {statusBadge}
                   </span>
                 }
                 meta={
@@ -526,7 +516,7 @@ export function AgentUpdates({
                     {feedback && (
                       <span
                         role="status"
-                        className={feedback.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-destructive'}
+                        className={feedback.ok ? 'text-muted-foreground' : 'text-destructive'}
                         data-testid="webhook-row-feedback"
                       >
                         {feedback.text}
@@ -606,7 +596,7 @@ export function AgentUpdates({
                             ...current,
                             [editing.connectionId]: {
                               ok: true,
-                              badge: tested ? 'Connected · Test delivered' : 'Connected · Saved',
+                              label: tested ? 'Test delivered' : 'Active',
                               text: tested
                                 ? `Test delivered to ${saved?.host ?? destination.host ?? 'webhook'}.`
                                 : 'Webhook settings saved.',
