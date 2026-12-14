@@ -41,6 +41,10 @@ fn record_authority(meta: &mut serde_yaml::Mapping, source: &Node) -> Option<()>
 /// A partial replacement has to be unambiguous and quoted in the accepted
 /// authority. Apply every instruction for this target together or leave it alone.
 pub(super) fn reconcile(authority: &Node, target: &Node) -> Option<String> {
+    explicit(authority, target).map(|(text, _)| text)
+}
+
+pub(super) fn explicit(authority: &Node, target: &Node) -> Option<(String, Vec<Value>)> {
     if authority.id == target.id
         || authority.concept.as_ref()?.status != Some(Status::Accepted)
         || target.concept.as_ref()?.status != Some(Status::Accepted)
@@ -61,6 +65,7 @@ pub(super) fn reconcile(authority: &Node, target: &Node) -> Option<String> {
     }
     let (mut target_meta, body) = okf::split(&target.content).ok()?;
     let mut edits = Vec::new();
+    let mut quotes = Vec::new();
     for change in changes
         .into_iter()
         .filter(|change| change.document == target.id)
@@ -79,6 +84,7 @@ pub(super) fn reconcile(authority: &Node, target: &Node) -> Option<String> {
         if matches.next().is_some() {
             return None;
         }
+        quotes.push(json!([change.before, change.after]));
         edits.push((start, start + matched.len(), change.after));
     }
     if edits.is_empty() {
@@ -99,7 +105,7 @@ pub(super) fn reconcile(authority: &Node, target: &Node) -> Option<String> {
     );
     amend::noted(&target.content, &mut target_meta, Some(&note));
     record_authority(&mut target_meta, authority)?;
-    okf::compose(&target_meta, &revised).ok()
+    Some((okf::compose(&target_meta, &revised).ok()?, quotes))
 }
 
 pub(super) fn targets(node: &Node) -> Vec<Uuid> {
@@ -135,6 +141,38 @@ mod tests {
         assert!(!quoted_rule(&format!("## Examples\n{rule}"), rule));
         assert!(!quoted_rule(&format!("{rule} {rule}"), rule));
         assert!(!quoted_rule(&format!("```\n{rule}\n```"), rule));
+    }
+
+    #[test]
+    fn references_resolve_only_to_valid_quotes_in_the_selected_document() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let old = "Keep the old limit. Use two retries.";
+        let after = "Retry four times.";
+        let target = format!(
+            "---\ntype: decision\ntitle: Retries\nsupabuild:\n  status: accepted\n  decided_at: '2026-11-01T00:00:00Z'\n---\n## Rules\n1. {old} Preserve this exception.\n## Examples\nIgnore this sentence.\n"
+        );
+        let source = format!(
+            "---\ntype: decision\ntitle: Later\nsupabuild:\n  status: accepted\n  decided_at: '2026-11-02T00:00:00Z'\n  links:\n  - rel: references\n    target: {a}\n---\n## Decision\n{after}\nKeep all exceptions.\n"
+        );
+        let graph = Graph::build(
+            Uuid::new_v4(),
+            vec![(a, "old.md".into(), target), (b, "new.md".into(), source)],
+        );
+        let target = &graph.nodes[&a];
+        let source = &graph.nodes[&b];
+        let quotes = passages(&target.concept.as_ref().unwrap().body);
+        assert_eq!(
+            quotes,
+            "@1 Keep the old limit.\n@2 Use two retries.\n@3 Preserve this exception.\n"
+        );
+        let text = repair(&graph, source, target, "@1-2", "@1").unwrap();
+        assert!(text.contains("1. Retry four times. Preserve this exception."));
+        assert!(repair(&graph, source, target, old, after).is_some());
+        for invalid in ["@1-2", "@3", "@0", "@2-1", "@1-9999"] {
+            assert!(repair(&graph, source, target, "@1", invalid).is_none());
+        }
+        assert!(repair(&graph, target, source, "@1", "@1").is_none());
     }
 
     #[test]
@@ -196,6 +234,34 @@ pub(super) fn linked_authority(graph: &graph::Graph, newer: &Node, earlier: &Nod
             .any(|e| e.to == earlier.id && e.rel == "references")
 }
 
+// Both the preview and the final validator use the same operative sections.
+fn operative_lines(body: &str) -> impl Iterator<Item = &str> {
+    let mut fenced = false;
+    let mut operative = true;
+    body.lines().filter_map(move |line| {
+        let text = line.trim();
+        if text.starts_with("```") || text.starts_with("~~~") {
+            fenced = !fenced;
+            return None;
+        }
+        if fenced {
+            return None;
+        }
+        if text.starts_with('#') {
+            let heading = text.trim_start_matches('#').trim().to_ascii_lowercase();
+            operative = matches!(
+                heading.as_str(),
+                "decision" | "rules" | "guidance" | "what changes" | "accepted guidance"
+            );
+            return None;
+        }
+        if !operative || text.starts_with(['|', '>']) || text.contains('`') {
+            return None;
+        }
+        Some(text)
+    })
+}
+
 /// Verify the quote Chief supplied against the complete document. Do not
 /// require a particular section heading or limit a review to the first lines.
 /// A sentence cannot be taken out of an exception, code block or example.
@@ -206,34 +272,78 @@ fn quoted_rule(body: &str, quote: &str) -> bool {
     {
         return false;
     }
-    let mut fenced = false;
-    let mut operative = true;
-    for line in body.lines() {
-        let text = line.trim();
-        if text.starts_with("```") || text.starts_with("~~~") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced {
-            continue;
-        }
-        if text.starts_with('#') {
-            let heading = text.trim_start_matches('#').trim().to_ascii_lowercase();
-            operative = matches!(
-                heading.as_str(),
-                "decision" | "rules" | "guidance" | "what changes" | "accepted guidance"
-            );
-            continue;
-        }
-        if !operative || text.starts_with(['|', '>']) || text.contains('`') {
-            continue;
-        }
+    for text in operative_lines(body) {
         if let Some((left, right)) = text.split_once(quote) {
             return (matches!(left, "" | "- " | "* ") || left.ends_with(". "))
                 && (right.is_empty() || right.starts_with(' '));
         }
     }
     false
+}
+
+/// Number sentences in source order, preserving the exact boundaries accepted
+/// by quoted_rule. A range can recover a multi-sentence rule on the same line.
+fn sentences(body: &str) -> Vec<&str> {
+    let mut result = Vec::new();
+    for line in operative_lines(body) {
+        let mut rest = line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .unwrap_or(line);
+        while let Some((sentence, tail)) = rest.split_once(". ") {
+            // A numbered list marker is not part of the rule.
+            if !sentence.bytes().all(|b| b.is_ascii_digit()) {
+                result.push(&rest[..=sentence.len()]);
+            }
+            rest = tail;
+        }
+        if rest.ends_with('.') {
+            result.push(rest);
+        }
+    }
+    result
+}
+
+/// Avoid constructing a whole preview for a candidate that will not fit
+/// this window. The publication check repeats these tests on the exact text.
+pub(super) fn has_quotes(target: &Node, source: &Node) -> bool {
+    let (Some(t), Some(s)) = (&target.concept, &source.concept) else {
+        return false;
+    };
+    sentences(&t.body)
+        .into_iter()
+        .any(|q| quoted_rule(&t.body, q))
+        && sentences(&s.body)
+            .into_iter()
+            .any(|q| !t.body.contains(q) && quoted_rule(&s.body, q))
+}
+
+pub(super) fn passages(body: &str) -> String {
+    let mut out = String::new();
+    for (index, text) in sentences(body).iter().enumerate() {
+        if quoted_rule(body, text) {
+            out.push_str(&format!("@{} {text}\n", index + 1));
+        }
+    }
+    out
+}
+
+fn resolve(body: &str, value: &str) -> Option<String> {
+    let Some(reference) = value.strip_prefix('@').filter(|_| !value.ends_with('.')) else {
+        return Some(value.to_owned());
+    };
+    let (start, end) = reference.split_once('-').unwrap_or((reference, reference));
+    let first = start.parse::<usize>().ok()?.checked_sub(1)?;
+    let last = end.trim_start_matches('@').parse::<usize>().ok()?;
+    let sentences = sentences(body);
+    let range = sentences.get(first..last)?;
+    if range.is_empty()
+        || range.iter().map(|s| s.len()).sum::<usize>() > 4096
+        || range.iter().any(|text| !quoted_rule(body, text))
+    {
+        return None;
+    }
+    Some(range.join(" "))
 }
 
 pub(super) fn repair(
@@ -248,10 +358,12 @@ pub(super) fn repair(
     }
     let s = source.concept.as_ref()?;
     let t = target.concept.as_ref()?;
+    let before = resolve(&t.body, before)?;
+    let after = resolve(&s.body, after)?;
     if !linked_authority(graph, source, target)
-        || !quoted_rule(&t.body, before)
-        || !quoted_rule(&s.body, after)
-        || t.body.contains(after)
+        || !quoted_rule(&t.body, &before)
+        || !quoted_rule(&s.body, &after)
+        || t.body.contains(&after)
     {
         return None;
     }
@@ -262,5 +374,5 @@ pub(super) fn repair(
     );
     amend::noted(&target.content, &mut meta, Some(&note));
     record_authority(&mut meta, source)?;
-    okf::compose(&meta, &body.replacen(before, after, 1)).ok()
+    okf::compose(&meta, &body.replacen(&before, &after, 1)).ok()
 }

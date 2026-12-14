@@ -47,7 +47,7 @@ pub(super) async fn settings(
                 .is_ok()
     );
     let (active_run, cooldown_until) =
-        super::super::maintenance::active_and_cooldown(&state.pool, project).await?;
+        super::super::maintenance::active_and_cooldown(&state, project).await?;
     status["activeRun"] = json!(active_run);
     status["cooldownUntil"] = json!(cooldown_until);
     if view.permission_only {

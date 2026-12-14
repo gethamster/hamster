@@ -54,16 +54,35 @@ Chief retries missed passage comparisons before the ordinary sweep, without adva
 cursor. Only unchanged, still eligible pairs qualify. Those pairs counted toward earlier
 windows, so a recovery review can retry up to 32 pairs within a 180 KiB document budget
 (one oversized pair can run alone). The project limit still caps new comparisons and
-changes. Chief reads the shared documents in pages, then submits a batch. Only that
-submission records the rechecks. An undo still protects the restored pair from the same
-change.
+changes. Studio skips pairs with pending revisions or no eligible replacement. It
+sends the operative passages from each shared document once, in bounded pages.
+Chief can request full text when a passage needs context. Chief can quote a rule
+verbatim or cite the numbered sentences in that document. At publication Studio
+resolves the references against the pinned revision and checks the full text for
+unique, complete rules and a newer accepted authority. An explicit replacement
+still applies all its instructions for the target together.
+
+After the backlog, Studio checks explicit replacements first, then newer accepted
+decisions that reference an older rule. A successful submission records the
+comparisons. An unchanged pair stays settled, including after undo. Editing either
+document changes the fingerprint, and another decision is a new source of evidence.
+Ordinary reviews keep room for rotating previews of unlinked records, stale
+references and duplicate lessons. With a budget of one, a submitted comparison
+leaves the next window for the sweep.
 
 An individual model step has taken over eleven minutes. Studio allows 45 minutes of
 inactivity from the latest start, conversation event or submission. A review can span
 several such windows while it makes progress. Studio counts each answered step once,
 including responses recorded after a timeout. If the review stops, Studio saves and logs
 the cause. A submitted batch stays completed with a warning if the summary times out or
-fails. The publishing process warms search after the commit.
+fails. Once Studio records a failure or an idle timeout, it asks Chief to stop
+that review's isolated turn and its tasks. A saved change survives cancellation
+of the summary. Studio retries an unreachable workspace outside the transaction.
+The publishing process warms search after the commit.
+
+Each scheduler can run up to four projects concurrently. A stalled review
+occupies one slot. Each tick or manual wake still claims at most one review,
+and the database allows only one queued or running review for a project.
 
 Serving processes check committed repair heads and warm one search index per pass when
 the database is free of contention. A reader that arrives earlier can reuse documents
