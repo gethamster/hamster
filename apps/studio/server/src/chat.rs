@@ -68,6 +68,8 @@ pub mod project_routing;
 pub mod prompts;
 pub mod setup;
 pub mod slack;
+#[cfg(test)]
+mod slack_qa_tier1;
 pub mod surface;
 pub mod thread_card;
 pub mod thread_list;

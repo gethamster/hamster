@@ -317,7 +317,7 @@ async fn no_store(request: axum::extract::Request, next: axum::middleware::Next)
 }
 /// The only pages a sign-in started at `/auth/login` may return to on this origin, checked
 /// when it starts; completion checks the stored page with `signin::return_path` only.
-pub(crate) fn sign_in_return(path: &str) -> Option<&str> {
+pub fn sign_in_return(path: &str) -> Option<&str> {
     consent_return(path)
         .or_else(|| preview_return(path))
         .or_else(|| device_return(path))

@@ -1017,23 +1017,24 @@ pub async fn backfill(state: &AppState) -> AppResult<Backfill> {
 
 /// Active Chief conversations placed in a project's team workspace.
 /// Excludes `team_work` delivery conversations and non-`system-agent` conversations,
-/// matching `workspace::chief_project` 1:1.
+/// sharing `workspace::workspace_conversation_predicate!` with `workspace::chief_project` 1:1.
 pub(crate) async fn active_workspace_conversations(
     pool: &PgPool,
     project: Uuid,
 ) -> AppResult<Vec<Uuid>> {
-    Ok(sqlx::query_scalar(
+    const QUERY: &str = concat!(
         "SELECT s.conversation_id \
          FROM conversation_sessions s \
          JOIN agent_conversations c ON c.id = s.conversation_id \
          WHERE c.project_id = $1 \
-           AND c.application_id = 'system-agent' \
            AND s.state = 'active' \
-           AND NOT EXISTS (SELECT 1 FROM team_work w WHERE w.conversation_id = c.id)",
-    )
-    .bind(project)
-    .fetch_all(pool)
-    .await?)
+           AND ",
+        crate::team_work::workspace::workspace_conversation_predicate!()
+    );
+    Ok(sqlx::query_scalar(QUERY)
+        .bind(project)
+        .fetch_all(pool)
+        .await?)
 }
 
 /// Copies every active workspace session in a project; a workspace sleeps only after this succeeds.
