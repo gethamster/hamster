@@ -309,15 +309,28 @@ struct Item {
 
 /// The media section to add to a post about `threads`, or `None` when the member can see
 /// no media there. `reach` says who reads the conversation.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn section(
     state: &AppState,
     grant: &Grant,
     threads: &[Uuid],
     reach: Reach,
 ) -> AppResult<Option<Section>> {
+    section_excluding(state, grant, threads, reach, &[]).await
+}
+
+/// Like [`section`], omitting any media IDs listed in `exclude` (for example, prototypes
+/// already shown in earlier turns of the same chat conversation).
+pub(crate) async fn section_excluding(
+    state: &AppState,
+    grant: &Grant,
+    threads: &[Uuid],
+    reach: Reach,
+    exclude: &[Uuid],
+) -> AppResult<Option<Section>> {
     let mut shown = Vec::new();
     for &thread in threads.iter().take(MAX_THREADS) {
-        if let Some(found) = thread_media(state, grant, thread).await? {
+        if let Some(found) = thread_media(state, grant, thread, exclude).await? {
             shown.push(found);
         }
     }
@@ -378,9 +391,14 @@ fn inline_link(item: &Item, link: &media::MemberLinks) -> Option<String> {
     })
 }
 
-/// The newest ready items on `thread`, when the member behind `grant` can read it in the
-/// grant's project.
-async fn thread_media(state: &AppState, grant: &Grant, thread: Uuid) -> AppResult<Option<Shown>> {
+/// The newest ready items on `thread` (excluding `exclude`), when the member behind `grant`
+/// can read it in the grant's project.
+async fn thread_media(
+    state: &AppState,
+    grant: &Grant,
+    thread: Uuid,
+    exclude: &[Uuid],
+) -> AppResult<Option<Shown>> {
     let target = media::TargetRef::Thread(thread);
     if !media::allows(
         state,
@@ -394,10 +412,11 @@ async fn thread_media(state: &AppState, grant: &Grant, thread: Uuid) -> AppResul
     {
         return Ok(None);
     }
-    let rows = sqlx::query("SELECT m.id,m.caption,m.kind,m.media_type,count(*) OVER () AS total FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='thread' AND a.target_id=$1 AND a.removed_at IS NULL AND m.state='ready' AND m.project_id=$2 ORDER BY a.attached_at DESC,a.id DESC LIMIT $3")
+    let rows = sqlx::query("SELECT m.id,m.caption,m.kind,m.media_type,count(*) OVER () AS total FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='thread' AND a.target_id=$1 AND a.removed_at IS NULL AND m.state='ready' AND m.project_id=$2 AND NOT (m.id = ANY($4)) ORDER BY a.attached_at DESC,a.id DESC LIMIT $3")
         .bind(thread.to_string())
         .bind(grant.project_id)
         .bind(ITEMS_PER_THREAD)
+        .bind(exclude)
         .fetch_all(&state.pool)
         .await?;
     let Some(total) = rows.first().map(|row| row.get::<i64, _>("total")) else {
@@ -432,27 +451,35 @@ fn render(origin: &str, shown: &[Shown]) -> String {
     let origin = origin.trim_end_matches('/');
     let mut text = String::new();
     for thread in shown {
-        text.push_str(&format!(
-            "\n\n**Media on {}** (sign in to Hamster to open):",
-            escape(&thread.title)
-        ));
+        let all_member =
+            !thread.items.is_empty() && thread.items.iter().all(|i| i.member_link.is_some());
+        if all_member {
+            text.push_str(&format!("\n\n**Media on {}**:", escape(&thread.title)));
+        } else {
+            text.push_str(&format!(
+                "\n\n**Media on {}** (sign in to Hamster to open):",
+                escape(&thread.title)
+            ));
+        }
         for item in &thread.items {
             let kind = if item.video { " (video)" } else { "" };
-            text.push_str(&format!(
-                "\n• [{}]({origin}/api/v1/media/{}){kind}",
-                escape(&item.caption),
-                item.id
-            ));
             if let Some(link) = &item.member_link {
                 text.push_str(&format!(
-                    " · [your link]({link}), for you only, for 24 hours"
+                    "\n• [{}]({}){kind} · private link, 24h",
+                    escape(&item.caption),
+                    link
+                ));
+            } else {
+                text.push_str(&format!(
+                    "\n• [{}]({origin}/api/v1/media/{}){kind}",
+                    escape(&item.caption),
+                    item.id
                 ));
             }
         }
-        let page = links::thread(origin, &thread.thread.to_string());
-        match thread.more {
-            0 => text.push_str(&format!("\n• All of it on the thread: {page}")),
-            more => text.push_str(&format!("\n• {more} more on the thread: {page}")),
+        if thread.more > 0 {
+            let page = links::thread(origin, &thread.thread.to_string());
+            text.push_str(&format!("\n• {} more on the thread: {page}", thread.more));
         }
     }
     text
@@ -522,9 +549,10 @@ mod tests {
         }];
         let text = render("https://s.example/", &shown);
         assert!(text.contains("**Media on Login \\[page\\]** (sign in to Hamster to open):"));
-        assert!(text.contains(&format!(
-            "• [Sign-in form \\*after\\* the fix](https://s.example/api/v1/media/{image}) · [your link](https://s.example/m/x/original/1/sig)"
-        )));
+        assert!(text.contains(
+            "• [Sign-in form \\*after\\* the fix](https://s.example/m/x/original/1/sig) · private link, 24h\n"
+        ));
+        assert!(!text.contains(&format!("/api/v1/media/{image}")));
         assert!(text.contains(&format!(
             "• [Walkthrough](https://s.example/api/v1/media/{video}) (video)\n"
         )));
@@ -532,6 +560,34 @@ mod tests {
             "• 2 more on the thread: https://s.example/threads/{thread}"
         )));
         assert!(!text.contains("data:"), "no bytes go to chat");
+    }
+
+    #[test]
+    fn member_only_thread_omits_sign_in_prompt_raw_media_url_and_all_of_it_footer() {
+        let (thread, proto) = (Uuid::new_v4(), Uuid::new_v4());
+        let shown = vec![Shown {
+            thread,
+            title: "Onboarding Prototype".into(),
+            items: vec![Item {
+                id: proto,
+                caption: "Interactive flow".into(),
+                video: false,
+                page: true,
+                media_type: "text/html".into(),
+                member_link: Some("https://s.example/m/p/original/1/sig".into()),
+                inline: Some("https://s.example/m/p/preview/1/sig".into()),
+            }],
+            more: 0,
+        }];
+        let text = render("https://s.example/", &shown);
+        assert_eq!(
+            text,
+            "\n\n**Media on Onboarding Prototype**:\n• [Interactive flow](https://s.example/m/p/original/1/sig) · private link, 24h"
+        );
+        assert!(!text.contains("sign in to Hamster to open"));
+        assert!(!text.contains("/api/v1/media/"));
+        assert!(!text.contains("All of it on the thread"));
+        assert!(!text.contains("your link"));
     }
 
     #[test]
