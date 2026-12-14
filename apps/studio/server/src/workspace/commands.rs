@@ -161,10 +161,9 @@ fn sourced(action: &str) -> bool {
     matches!(action, "comment" | "join")
 }
 
-/// Where a comment or join came from is the server's to say, never the caller's: an agent's
-/// command names the connection it came over, and loses any `via` or `forAgent` it set.
-/// Other actions are left as they are.
-pub(crate) fn from_connection(action: &str, payload: &mut Value, connection: Uuid) {
+/// The caller cannot claim a human origin. Only Studio knows which connection, if any,
+/// issued an agent command. Native agents have no connection.
+pub(crate) fn from_agent(action: &str, payload: &mut Value, connection: Option<Uuid>) {
     if !sourced(action) {
         return;
     }
@@ -172,7 +171,10 @@ pub(crate) fn from_connection(action: &str, payload: &mut Value, connection: Uui
         fields.remove("via");
         fields.remove("forAgent");
         fields.remove("chatProven");
-        fields.insert("connection".into(), json!(connection));
+        fields.remove("connection");
+        if let Some(id) = connection {
+            fields.insert("connection".into(), json!(id));
+        }
     }
 }
 
@@ -1435,6 +1437,24 @@ pub(crate) async fn review_in_transaction(
 }
 #[cfg(test)]
 mod external_human_tests {
+    #[test]
+    fn an_agent_command_cannot_claim_a_human_comment_origin() {
+        use super::{Uuid, by_person, comment_data, from_agent, json};
+
+        for connection in [None, Some(Uuid::new_v4())] {
+            for via in ["studio", "slack"] {
+                let mut payload = json!({
+                    "text": "@agent please review", "via": via, "chatProven": true,
+                    "forAgent": true, "connection": Uuid::new_v4()
+                });
+                from_agent("comment", &mut payload, connection);
+                let data = comment_data(&[], &payload);
+                assert!(!by_person(&data), "{data}");
+                assert_eq!(data["connection"], json!(connection));
+            }
+        }
+    }
+
     #[test]
     fn committed_message_permission_does_not_depend_on_delivery_marker() {
         use super::{AppError, committed_message_error};
