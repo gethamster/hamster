@@ -4,8 +4,8 @@
 //! A thread has a Slack origin when it was started from the brainstorm card or by asking the
 //! app in a Slack thread: both record `intelligence_channel_threads.origin_*`. The live status
 //! card there ([`super::notice`]) already carries questions and results. This adds what people
-//! review: images, human comments, a change raised and a decision proposal. Agent/system progress
-//! comments and other timeline lines stay off Slack.
+//! review: images, human comments, answers to Slack replies, a change raised and a decision proposal.
+//! Agent/system progress comments and other timeline lines stay off Slack.
 //!
 //! Every post shows its content (titles, images, the change or proposal) to everyone in the
 //! origin conversation, unlinked and outside members included (Max's decision of 6 Dec 2026):
@@ -33,6 +33,9 @@ pub(crate) enum Item {
     Change,
     /// A decision proposal published on the thread.
     Proposal,
+    /// An answer to a Slack reply (`replyTo`): it goes back to the Slack thread the reply came
+    /// from (decision "A member's own comments reach the agent working that thread", rule 5).
+    Answer,
 }
 
 /// The post-once key of an entry in an origin conversation. Distinct from the sync channel's own
@@ -88,6 +91,17 @@ pub(crate) fn from_slack(data: &Value) -> bool {
     data["data"]["via"] == "slack"
 }
 
+/// The line over an answer: a person's own answer, or the agent's that answered for them.
+pub(crate) fn answer_header(data: &Value) -> String {
+    let name = actor_name(data);
+    if data["data"]["via"].is_string() {
+        format!("{name} answered on the thread")
+    } else {
+        let owner = if name.ends_with('s') { "'" } else { "'s" };
+        format!("{name}{owner} agent answered on the thread")
+    }
+}
+
 fn has_media(data: &Value) -> bool {
     let listed = |value: &Value| value.as_array().is_some_and(|items| !items.is_empty());
     listed(&data["media"])
@@ -105,9 +119,7 @@ fn from_agent_or_system(data: &Value) -> bool {
 }
 
 fn has_body(data: &Value) -> bool {
-    data["body"]
-        .as_str()
-        .is_some_and(|b| !b.trim().is_empty())
+    data["body"].as_str().is_some_and(|b| !b.trim().is_empty())
 }
 
 /// The item an activity event's payload is, or `None` when it does not post to the origin.
@@ -117,6 +129,13 @@ pub(crate) fn item(data: &Value) -> Option<Item> {
     }
     match data["change"].as_str()? {
         "comment" | "media" if has_media(data) => Some(Item::Media),
+        "comment" if has_body(data) && data["data"]["replyTo"]["via"] == "slack" => {
+            Some(Item::Answer)
+        }
+        // A local agent answers as its member. Only an answer to Slack goes back there.
+        "comment" if data["data"]["replyTo"].is_object() && !data["data"]["via"].is_string() => {
+            None
+        }
         "comment" if has_body(data) && !from_agent_or_system(data) => Some(Item::Comment),
         "change" => Some(Item::Change),
         "proposal" => Some(Item::Proposal),
@@ -204,9 +223,14 @@ pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
             continue;
         }
         let already_mirrored = if item == Item::Media && !event_media.is_empty() {
-            let mirrored =
-                already_mirrored_origin_media(&state.pool, install.id, thread, &origin, &event_media)
-                    .await?;
+            let mirrored = already_mirrored_origin_media(
+                &state.pool,
+                install.id,
+                thread,
+                &origin,
+                &event_media,
+            )
+            .await?;
             if data["change"].as_str() == Some("media") {
                 let covered = list::media_covered_by_comment(
                     &state.pool,
@@ -336,7 +360,10 @@ async fn post_full(
         Item::Media => {
             let (mut images, mut videos, other) = list::activity_images(state, install, data).await;
             if !already_mirrored.is_empty() {
-                images.retain(|img| img.media_id.is_none_or(|id| !already_mirrored.contains(&id)));
+                images.retain(|img| {
+                    img.media_id
+                        .is_none_or(|id| !already_mirrored.contains(&id))
+                });
                 videos.retain(|video| !already_mirrored.contains(&video.id));
             }
             for image in &mut images {
@@ -403,7 +430,7 @@ async fn post_full(
             }
             Ok(true)
         }
-        Item::Comment => {
+        Item::Comment | Item::Answer => {
             let Some(body) = data["body"]
                 .as_str()
                 .map(str::trim)
@@ -411,8 +438,12 @@ async fn post_full(
             else {
                 return Ok(false);
             };
-            let header = format!("{} commented on the thread", actor_name(data));
-            let other = if public.trim().is_empty() {
+            let header = if item == Item::Answer {
+                answer_header(data)
+            } else {
+                format!("{} commented on the thread", actor_name(data))
+            };
+            let other = if item == Item::Answer || public.trim().is_empty() {
                 String::new()
             } else {
                 let url = list::thread_url_for_origin(&public, thread);
@@ -521,14 +552,39 @@ mod tests {
 
         assert_eq!(item(&json!({"change": "change"})), Some(Item::Change));
         assert_eq!(item(&json!({"change": "proposal"})), Some(Item::Proposal));
-        for quiet in ["joined", "revision", "nudge", "outcome", "decision", "shared"] {
+        for quiet in [
+            "joined", "revision", "nudge", "outcome", "decision", "shared",
+        ] {
             assert_eq!(item(&json!({"change": quiet})), None, "{quiet}");
         }
     }
 
     #[test]
+    fn an_answer_to_a_slack_reply_goes_back_to_slack() {
+        let answer = json!({"change": "comment", "body": "Fixed: the header now wraps.", "by": {"name": "Max"},
+            "data": {"mediaIds": [], "replyTo": {"entryId": "e", "via": "slack"}}});
+        assert_eq!(item(&answer), Some(Item::Answer));
+        assert_eq!(answer_header(&answer), "Max's agent answered on the thread");
+        let mut by_hand = answer.clone();
+        by_hand["by"]["memberId"] = json!("u1");
+        by_hand["data"]["via"] = json!("studio");
+        assert_eq!(item(&by_hand), Some(Item::Answer));
+        assert_eq!(answer_header(&by_hand), "Max answered on the thread");
+        // An agent answering a Studio comment has no Slack reply to return to.
+        let mut studio = by_hand;
+        studio["data"]["replyTo"]["via"] = json!("studio");
+        assert_eq!(item(&studio), Some(Item::Comment));
+        studio["data"]["via"] = Value::Null;
+        assert_eq!(item(&studio), None);
+        // A Slack reply that answers another is already in Slack.
+        let echo = json!({"change": "comment", "body": "ok", "data": {"via": "slack", "replyTo": {"entryId": "e", "via": "slack"}}});
+        assert_eq!(item(&echo), None);
+    }
+
+    #[test]
     fn a_reply_from_slack_never_posts_back() {
-        let linked_reply = json!({"change": "comment", "data": {"mediaIds": ["m"], "via": "slack"}});
+        let linked_reply =
+            json!({"change": "comment", "data": {"mediaIds": ["m"], "via": "slack"}});
         assert_eq!(item(&linked_reply), None);
     }
 
@@ -539,6 +595,9 @@ mod tests {
             media_text(&data, 2, ""),
             "_Max shared 2 images_\n> Look at the header"
         );
-        assert_eq!(media_text(&json!({"by": {"name": "Max"}}), 1, ""), "Max shared an image");
+        assert_eq!(
+            media_text(&json!({"by": {"name": "Max"}}), 1, ""),
+            "Max shared an image"
+        );
     }
 }

@@ -172,6 +172,9 @@ struct CommentThread {
     kind: Option<String>,
     /// The item a claim names: its number on the thread's list.
     item: Option<i64>,
+    /// The comment this one answers (its entryId): an answer to a Slack reply is posted in
+    /// that Slack thread.
+    reply_to: Option<Uuid>,
 }
 
 /// A person's comment on a thread, as Studio's comment box posts it: words and media for the
@@ -226,7 +229,10 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
         "text": input.body,
         "mediaIds": input.media_ids.unwrap_or_default(),
         "recipientIds": input.recipient_ids.unwrap_or_default(),
+        "replyTo": input.reply_to,
     });
+    // The connection the comment came over never hears it back.
+    crate::workspace::from_connection("comment", &mut payload, grant.id);
     if help {
         payload["kind"] = json!(super::help::KIND);
     }
@@ -1160,7 +1166,10 @@ async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -
         .check(grant.actor_id, grant.org_id, thread, "comment")
         .await?;
     let help = super::help::requested(input.kind.as_deref())?;
-    let mut data = json!({"title": change["title"], "headSha": change["headSha"]});
+    // The connection it came over never hears it back; the raiser's worker does
+    // (`super::own_comment_sql`).
+    let mut data =
+        json!({"title": change["title"], "headSha": change["headSha"], "connection": grant.id});
     if help {
         data["kind"] = json!(super::help::KIND);
     }
