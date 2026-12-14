@@ -123,38 +123,52 @@ pub async fn run(state: AppState, live_pool: sqlx::PgPool) {
     let mut last_logged: Option<DecisionKey> = None;
     let mut clock = tokio::time::interval(interval);
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // One claim per tick or wake. The unique active-run index still serializes
+    // each project. Keep bounded parallelism and drop workers on shutdown.
+    const MAX_IN_FLIGHT: usize = 4;
+    let mut reviews = tokio::task::JoinSet::new();
     loop {
+        let available = reviews.len() < MAX_IN_FLIGHT;
         tokio::select! {
-            _ = clock.tick() => {}
-            _ = wake_signal().notified() => {}
-        }
-        match step(&state, Some(&live_pool), &mut warmed, &mut last_logged).await {
-            Ok(true) => {
-                // Contended while a review was waiting: retry shortly instead of waiting a full interval.
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(CONTENTION_RETRY_SECS)) => {}
-                    _ = wake_signal().notified() => {}
+            _ = clock.tick(), if available => {}
+            _ = wake_signal().notified(), if available => {}
+            Some(result) = reviews.join_next(), if !reviews.is_empty() => {
+                match result {
+                    Ok(Ok((outcome, stats, duration_ms))) => {
+                        match finish_step(&state,Some(&live_pool), &mut warmed, &mut last_logged,
+                            outcome, stats, duration_ms).await {
+                            Ok(true) => clock.reset_after(Duration::from_secs(CONTENTION_RETRY_SECS)),
+                            Ok(false) => {}
+                            Err(error) => tracing::warn!(%error, "Knowledge cache warming deferred"),
+                        }
+                    }
+                    Ok(Err(error)) => tracing::warn!(%error, "Knowledge dreaming deferred"),
+                    Err(error) => tracing::error!(%error, "Knowledge review worker stopped"),
                 }
-            }
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(%error, "Knowledge dreaming deferred");
+                continue;
             }
         }
+        let state = state.clone();
+        let live_pool = live_pool.clone();
+        reviews.spawn(async move {
+            let stats = PoolStats::capture(&state.pool, Some(&live_pool));
+            let started = Instant::now();
+            let outcome = super::tick_with_contention(&state, Some(&live_pool)).await?;
+            Ok::<_, AppError>((outcome, stats, started.elapsed().as_millis() as u64))
+        });
     }
 }
 
-/// Run one scheduler pass. Returns `true` when work was waiting and backed off on contention.
-pub(in crate::knowledge_files) async fn step(
+/// Record decisions and warm shared caches once per completed pass.
+async fn finish_step(
     state: &AppState,
     live_pool: Option<&sqlx::PgPool>,
     warmed: &mut HashSet<(Uuid, Uuid)>,
     last_logged: &mut Option<DecisionKey>,
+    outcome: TickOutcome,
+    stats: PoolStats,
+    duration_ms: u64,
 ) -> AppResult<bool> {
-    let stats = PoolStats::capture(&state.pool, live_pool);
-    let started = Instant::now();
-    let outcome = super::tick_with_contention(state, live_pool).await?;
-    let duration_ms = started.elapsed().as_millis() as u64;
     let mut backed_off = false;
     match outcome {
         super::TickOutcome::Ran {

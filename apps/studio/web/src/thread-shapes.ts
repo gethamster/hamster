@@ -225,7 +225,9 @@ export interface TeamWorkStatus {
   /** Each change's state and branch (`team_work.rs` `show_changes`): a sandbox's own change is on
    * `threads/<threadId>`; a change raised from a person's branch names it, and who raised it. */
   sourceChanges?: {
-    id: string; repository: string; state: string; branch?: string; sourceBranch?: string | null; requestedBy?: string; raisedBy?: string | null;
+    id: string; repository: string; state: string; provider?: string; title?: string; description?: string | null;
+    branch?: string; sourceBranch?: string | null; headSha?: string; mergeSha?: string | null;
+    requestedBy?: string; raisedBy?: string | null;
     approvedBy?: string; approvedAt?: string;
     /** The change's own summary: its first commit's subject (`our_git::kept_stats`), once Studio has read it. */
     subject?: string | null;

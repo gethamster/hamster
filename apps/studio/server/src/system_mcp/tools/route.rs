@@ -1207,7 +1207,11 @@ pub(super) static ROUTES: [Route; 157] = [
     // at the exact head it read, submits, approves or rejects one under the member's own Git
     // permissions: no card and no further consent, including for a change this agent wrote.
     Route {
-        query: &[Query::List("state", "states"), LIMIT],
+        query: &[
+            Query::List("state", "states"),
+            LIMIT,
+            Query::Text("openFiles", "openFiles"),
+        ],
         ..base(&[Seg::Lit("changes")], CHANGES_LIST)
     },
     base(&[Seg::Lit("changes"), CHANGE], CHANGES_GET),

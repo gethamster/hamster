@@ -12,9 +12,6 @@ use crate::integrations::conversations::questions;
 const WITHDRAWN: &str = "This ask was cancelled before Chief received it.";
 /// The refusal while the ask is being handed to Chief: a cancel now could miss the turn.
 const HANDING_OVER: &str = "Chief is receiving this ask right now, so it cannot be cancelled yet.";
-/// How long Studio waits for the harness to accept the cancel.
-const CANCEL_TIMEOUT: Duration = Duration::from_secs(20);
-
 /// A recorded cancel of one ask.
 pub(crate) struct Cancellation {
     pub at: chrono::DateTime<chrono::Utc>,
@@ -122,7 +119,10 @@ pub(crate) async fn cancel(
     };
     let stop = match ask.state.as_str() {
         "pending" if ask.queued => withdraw(state, asker, id, &ask.operation).await?,
-        "complete" => stop_turn(state, asker.actor_id, id).await?,
+        "complete" => {
+            crate::integrations::conversations::stop_turn(state, asker.actor_id, id).await?;
+            "sent"
+        }
         _ => {
             return Err(AppError::Unavailable(format!(
                 "{HANDING_OVER} Cancel again in a few seconds."
@@ -166,40 +166,6 @@ async fn withdraw(
         )));
     }
     Ok("withdrawn")
-}
-
-/// Asks the harness to cancel the conversation's running turn and the tasks it owns. A turn
-/// that already ended makes this a no-op on the harness side.
-async fn stop_turn(state: &AppState, asker: Uuid, id: Uuid) -> AppResult<&'static str> {
-    let conversation =
-        crate::integrations::conversations::load(state, asker, id, "comment").await?;
-    let Some(session) = conversation.session.clone() else {
-        // Delivered, but no session holds it: nothing runs.
-        return Ok("sent");
-    };
-    let request = crate::integrations::clients::Clients::configured(conversation.org)?
-        .conversation_request(
-            reqwest::Method::POST,
-            &["eve", "v1", "session", session.as_str(), "cancel"],
-            &conversation,
-            asker,
-            state.authz.external_grant_id(),
-        )?
-        .timeout(CANCEL_TIMEOUT)
-        .json(&json!({"tasks": true}));
-    let response = request.send().await.map_err(|error| {
-        tracing::warn!(conversation_id=%id, %error, "Chief cancel did not reach the harness");
-        AppError::Unavailable("Chief's workspace did not receive the cancel. Cancel again.".into())
-    })?;
-    let status = response.status();
-    // A session the harness no longer holds runs nothing either.
-    if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
-        return Ok("sent");
-    }
-    tracing::warn!(conversation_id=%id, %status, "Chief cancel refused by the harness");
-    Err(AppError::Unavailable(
-        "Chief's workspace did not accept the cancel. Cancel again.".into(),
-    ))
 }
 
 /// Ends the conversation's open questions: the ask they belong to was cancelled.

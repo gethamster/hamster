@@ -1670,6 +1670,11 @@ fn summary_with_media_kinds(
         "nudge" => format!("{by} nudged {}", names(&entry["to"])),
         "idle" => "The thread went idle: it has had no activity for 24 hours".to_owned(),
         "hold" => hold_summary(by, data, entry["body"].as_str()),
+        "overlap" if data["conflictingFiles"].is_array() => format!(
+            "The trial merge with “{}” found conflicts in {}. Coordinate the edits on the two threads.",
+            data["title"].as_str().unwrap_or_default(),
+            data["conflictingFiles"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
+        ),
         // Linked by what the two threads' changes and sessions touch (`workspace/scope.rs`).
         "overlap" if data["matchedBy"] == "scope" => match data["title"].as_str() {
             Some(title) => format!(

@@ -596,7 +596,7 @@ impl SystemMcp {
         // intact and says the types couldn't be read.
         let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
         let list_args = serde_json::json!({"limit": tools::TYPE_SAMPLE});
-        let (listed, help, pending, expires_at, web_only_and_declined, source) = tokio::join!(
+        let (listed, help, expires_at, web_only_and_declined, source) = tokio::join!(
             external_agents::perform(
                 &self.state,
                 guard,
@@ -605,7 +605,6 @@ impl SystemMcp {
                 &list_args,
             ),
             crate::system_mcp::events::settings::help(&self.state, &access.grant),
-            crate::team_messages::pending(&self.state.pool, &access.grant),
             agent_access::expires_at(&self.state, access.grant.id),
             async {
                 if is_web_only_client(&self.state, &access.grant).await {
@@ -628,7 +627,9 @@ impl SystemMcp {
             }
         };
         tools::with_message_delivery(&mut result, &help);
-        match pending {
+        // The count is a delivery: messages it tells of are not counted again. It runs once the
+        // reads this result needs have succeeded, so a refused read / delivers nothing.
+        match crate::team_messages::delivery::tell(&self.state.pool, &access.grant).await {
             Ok(pending) => tools::with_messages(&mut result, &pending),
             Err(error) => {
                 tracing::warn!(?error, "System MCP read / could not count waiting messages");
@@ -909,6 +910,7 @@ impl SystemMcp {
             }
             Ok(tools::Resolved::Call(call)) => {
                 let outcome = self.perform(&call, access, context, None).await?;
+                self.messages_delivered(&call, access, &outcome).await;
                 if let Some(refused) = self.thread_elsewhere(&call, access, &outcome).await {
                     return Ok(refused);
                 }
@@ -960,6 +962,30 @@ impl SystemMcp {
             }
         }
         Ok(body)
+    }
+
+    /// A `messages` or `messages/<id>` read (or the message card) reached the member's client:
+    /// the messages it showed them as a recipient count as delivered, so `read /` does not
+    /// count them again. A failed record is logged and never fails the read.
+    async fn messages_delivered(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+        outcome: &Result<Value, AppError>,
+    ) {
+        let (Ok(body), "messages.list" | "messages.get") = (outcome, call.operation()) else {
+            return;
+        };
+        let shown = crate::team_messages::delivery::shown(body);
+        if let Err(error) =
+            crate::team_messages::delivery::mark(&self.state.pool, access.grant.actor_id, &shown)
+                .await
+        {
+            tracing::warn!(
+                ?error,
+                "System MCP could not record read messages as delivered"
+            );
+        }
     }
 
     /// Work still running, or teammates' messages read, sent or answered, while this connection
@@ -1331,6 +1357,7 @@ impl SystemMcp {
             self.source(&call, access).await?
         } else {
             let outcome = self.perform(&call, access, context, card.wait()).await?;
+            self.messages_delivered(&call, access, &outcome).await;
             if let Some(refused) = self.thread_elsewhere(&call, access, &outcome).await {
                 return Ok(refused);
             }
@@ -1363,7 +1390,24 @@ impl SystemMcp {
                     can_decide,
                 )
             }
-            Err(refusal) => tools::result(refusal, true),
+            Err(mut refusal) => {
+                if card == mcp_apps::Card::Capture && refusal["error"]["status"] == 503 {
+                    if let Some(key) = call.arguments["idempotencyKey"].as_str() {
+                        refusal["error"]["key"] = serde_json::json!(key);
+                        let message = refusal["error"]["message"].as_str().unwrap_or_default();
+                        refusal["error"]["message"] =
+                            serde_json::json!(if message.contains("still being reconciled") {
+                                "This capture is still being reconciled."
+                            } else {
+                                "Chief's receipt of this capture is not confirmed."
+                            });
+                        refusal["error"]["recovery"] = serde_json::json!(
+                            "Call capture again with the same arguments and the returned key. The capture applies at most once."
+                        );
+                    }
+                }
+                tools::result(refusal, true)
+            }
         };
         let mut result = self.with_walkthrough(&call, access, result).await;
         // Only a host whose cards carry the person's own actions gets their approvals.
@@ -1641,8 +1685,14 @@ impl SystemMcp {
             let limit = call.arguments["limit"]
                 .as_u64()
                 .and_then(|limit| usize::try_from(limit).ok());
-            let mut listed =
-                crate::source::changes_as_member(&self.state, grant, &states, limit).await?;
+            let mut listed = crate::source::changes_as_member(
+                &self.state,
+                grant,
+                &states,
+                limit,
+                call.arguments["openFiles"].as_str(),
+            )
+            .await?;
             for change in listed["changes"].as_array_mut().into_iter().flatten() {
                 let id = change["id"].as_str().unwrap_or_default().to_owned();
                 linked(change, &id);
