@@ -1,10 +1,15 @@
 //! A decision and its public discussion share one Slack reply. The event is a wake-up:
-//! always read current activity under the reply lock, even on retries and late deliveries.
+//! always read current activity after claiming the reply, even on retries and late deliveries.
 use super::{Origin, list};
 use crate::chat::{Install, audience, public_origin, slack};
-use crate::{AppState, error::AppResult, knowledge_files, system_mcp::links};
+use crate::{
+    AppState,
+    error::{AppError, AppResult},
+    knowledge_files,
+    system_mcp::links,
+};
 use serde_json::{Value, json};
-use sqlx::Row;
+use tokio::time::{Duration, Instant, timeout_at};
 use uuid::Uuid;
 
 struct Proposal {
@@ -53,7 +58,7 @@ impl Proposal {
 
     // A pending replacement's revision is filed against the accepted document but
     // documentId identifies the new decision. Never mix it with the settled reply.
-    async fn history(&self, conn: &mut sqlx::PgConnection) -> AppResult<Vec<Line>> {
+    async fn history(&self, pool: &sqlx::PgPool) -> AppResult<Vec<Line>> {
         Ok(sqlx::query_as(
             "WITH latest AS (
                 SELECT e.*, row_number() OVER (
@@ -75,7 +80,7 @@ impl Proposal {
                 AND c.org_id=e.org_id AND c.actor_id=e.actor_id
             WHERE n<=3 ORDER BY e.created_at DESC,e.id DESC")
             .bind(self.org).bind(self.project).bind(self.thread).bind(self.document.to_string())
-            .fetch_all(conn).await?)
+            .fetch_all(pool).await?)
     }
 }
 
@@ -149,6 +154,13 @@ fn summary(history: &[Line], url: &str) -> Option<String> {
     Some(list::fit_slack(&text, room) + &footer)
 }
 
+#[derive(sqlx::FromRow)]
+struct ReplyClaim {
+    reply_claim_until: chrono::DateTime<chrono::Utc>,
+    reply_ts: Option<String>,
+    reply_body_hash: Option<String>,
+}
+
 pub(super) async fn sync(
     state: &AppState,
     install: &Install,
@@ -179,12 +191,71 @@ pub(super) async fn sync(
         "origin_proposal:{}:{}:{document}",
         origin.channel, origin.thread
     );
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("INSERT INTO slack_thread_list_events(install_id,resource_id,event_key) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
-        .bind(install.id).bind(thread).bind(&key).execute(&mut *tx).await?;
-    let saved = sqlx::query("SELECT reply_ts,reply_body_hash FROM slack_thread_list_events WHERE install_id=$1 AND resource_id=$2 AND event_key=$3 FOR UPDATE")
-        .bind(install.id).bind(thread).bind(&key).fetch_one(&mut *tx).await?;
-    let history = proposal.history(&mut tx).await?;
+    // Two single-statement transactions. The expiry also identifies this attempt.
+    // Finish Slack I/O well before another worker can reclaim an abandoned send.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut claim = sqlx::query_as::<_, ReplyClaim>(
+        "INSERT INTO slack_thread_list_events AS e (install_id,resource_id,event_key,reply_claim_until)
+         VALUES ($1,$2,$3,clock_timestamp() + interval '2 minutes')
+         ON CONFLICT (install_id,resource_id,event_key) DO UPDATE
+            SET reply_claim_until = excluded.reply_claim_until
+            WHERE e.reply_claim_until IS NULL OR e.reply_claim_until <= clock_timestamp()
+         RETURNING reply_claim_until,reply_ts,reply_body_hash",
+    )
+    .bind(install.id)
+    .bind(thread)
+    .bind(&key)
+    .fetch_optional(&state.pool)
+    .await?
+    // Let the durable sweep retry. The racing event may contain a newer revision
+    // or audience change that the active sender has not seen.
+    .ok_or_else(|| {
+        AppError::Unavailable("Another update to this Slack reply is in progress.".into())
+    })?;
+    let result = timeout_at(
+        deadline,
+        deliver(state, install, origin, &proposal, &mut claim),
+    )
+    .await
+    .unwrap_or_else(|_| Err(AppError::Unavailable("The Slack reply timed out.".into())));
+
+    // Release even after errors, skipped posts and replays. A late worker must
+    // neither clear a newer claim nor overwrite its receipt.
+    let saved = sqlx::query(
+        "UPDATE slack_thread_list_events
+         SET reply_ts=$5,reply_body_hash=$6,reply_claim_until=NULL
+         WHERE install_id=$1 AND resource_id=$2 AND event_key=$3 AND reply_claim_until=$4",
+    )
+    .bind(install.id)
+    .bind(thread)
+    .bind(key)
+    .bind(claim.reply_claim_until)
+    .bind(claim.reply_ts)
+    .bind(claim.reply_body_hash)
+    .execute(&state.pool)
+    .await?;
+    if saved.rows_affected() != 1 {
+        return Err(AppError::Unavailable(
+            "Another update took over this Slack reply.".into(),
+        ));
+    }
+    result
+}
+
+async fn deliver(
+    state: &AppState,
+    install: &Install,
+    origin: &Origin,
+    proposal: &Proposal,
+    claim: &mut ReplyClaim,
+) -> AppResult<()> {
+    let Proposal {
+        project,
+        thread,
+        document,
+        ..
+    } = *proposal;
+    let history = proposal.history(&state.pool).await?;
     let public = public_origin(state);
     let url = links::document(&public, project, &document.to_string());
     let Some(full) = summary(&history, &url) else {
@@ -217,30 +288,29 @@ pub(super) async fn sync(
         )
     };
     let hash = list::body_hash(&text);
-    if saved.get::<Option<String>, _>("reply_body_hash").as_ref() == Some(&hash) {
+    if claim.reply_body_hash.as_ref() == Some(&hash) {
         return Ok(());
     }
-    let ts = match saved.get::<Option<String>, _>("reply_ts") {
+    match &claim.reply_ts {
         Some(ts) => {
-            if !slack::api::update_mrkdwn(&install.token, &origin.channel, &ts, &text).await? {
+            if !slack::api::update_mrkdwn(&install.token, &origin.channel, ts, &text).await? {
                 tracing::warn!(%thread, %document, "Slack could not edit the proposal reply");
                 return Ok(());
             }
-            ts
         }
         None => {
-            slack::api::post_in_thread_raw_mrkdwn_ts(
-                &install.token,
-                &origin.channel,
-                &origin.thread,
-                &text,
-            )
-            .await?
+            claim.reply_ts = Some(
+                slack::api::post_in_thread_raw_mrkdwn_ts(
+                    &install.token,
+                    &origin.channel,
+                    &origin.thread,
+                    &text,
+                )
+                .await?,
+            );
         }
     };
-    sqlx::query("UPDATE slack_thread_list_events SET reply_ts=$4,reply_body_hash=$5 WHERE install_id=$1 AND resource_id=$2 AND event_key=$3")
-        .bind(install.id).bind(thread).bind(key).bind(ts).bind(hash).execute(&mut *tx).await?;
-    tx.commit().await?;
+    claim.reply_body_hash = Some(hash);
     Ok(())
 }
 

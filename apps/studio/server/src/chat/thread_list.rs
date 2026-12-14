@@ -12552,6 +12552,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
         let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
         let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
         let shared = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let posting = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
         let ts_seq = Arc::new(AtomicUsize::new(100));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -12613,11 +12615,15 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                 post({
                     let calls = calls.clone();
                     let shared = shared.clone();
+                    let posting = posting.clone();
+                    let resume = resume.clone();
                     let ts_seq = ts_seq.clone();
                     let sample_png = sample_png.clone();
                     move |Path(method): Path<String>, body: String| {
                         let calls = calls.clone();
                         let shared = shared.clone();
+                        let posting = posting.clone();
+                        let resume = resume.clone();
                         let ts_seq = ts_seq.clone();
                         let sample_png = sample_png.clone();
                         async move {
@@ -12675,6 +12681,10 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                                     })),
                                 ),
                                 "chat.postMessage" => {
+                                    if fields.get("text").is_some_and(|s| s.starts_with("*Retry failed imports*")) {
+                                        posting.notify_one();
+                                        resume.notified().await;
+                                    }
                                     let n = ts_seq.fetch_add(1, Ordering::SeqCst);
                                     let ch = fields.get("channel").cloned().unwrap_or_default();
                                     (
@@ -12929,8 +12939,35 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     data["change"] = json!(kind);
                     data["line"] = data["summary"].clone();
                     last_event = json!({"name":"thread.activity","data":data}).to_string();
+                    if kind == "proposal" {
+                        // Two syncs race the first send. While Slack holds the response,
+                        // the claim must be committed, unlocked and unavailable to a rival.
+                        let concurrent = async {
+                            posting.notified().await;
+                            let key = format!("origin_proposal:CSYNC:1700.0001:{}", doc.as_str().unwrap());
+                            let claimed: bool = sqlx::query_scalar(
+                                "SELECT reply_claim_until > now() AND reply_ts IS NULL
+                                 FROM slack_thread_list_events WHERE install_id=$1 AND resource_id=$2
+                                 AND event_key=$3 FOR UPDATE NOWAIT")
+                                .bind(install_id).bind(t_origin).bind(key).fetch_one(&pool).await?;
+                            assert!(claimed);
+                            let busy = Box::pin(project(&state, &last_event)).await.unwrap_err();
+                            assert!(matches!(busy, AppError::Unavailable(_)) && !is_permanent_list_error(&busy));
+                            resume.notify_one();
+                            AppResult::Ok(())
+                        };
+                        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                            tokio::try_join!(Box::pin(project(&state, &last_event)), concurrent)
+                        }).await??;
+                        // The losing sweep retries against the committed receipt.
+                    }
                     project(&state, &last_event).await?;
                 }
+                // An abandoned claim expires without losing the existing Slack receipt.
+                let expired = sqlx::query("UPDATE slack_thread_list_events SET reply_claim_until=now()-interval '1 second'
+                    WHERE install_id=$1 AND resource_id=$2 AND reply_ts IS NOT NULL AND reply_claim_until IS NULL")
+                    .bind(install_id).bind(t_origin).execute(&pool).await?;
+                assert_eq!(expired.rows_affected(), 1);
                 project(&state, &last_event).await?;
                 let log = std::mem::take(&mut *calls.lock().unwrap());
                 assert_eq!(log.len(), 4, "{log:?}");
