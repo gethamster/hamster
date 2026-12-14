@@ -2612,6 +2612,20 @@ class CapyWorkspaceTest(Base):
         self.assertIn("write no work-file lines", context)
         self.assertNotIn("repos --url", context)
 
+    def test_start_skips_inaccessible_checkout(self):
+        inaccessible = self.ws / "a-inaccessible" / ".git"
+        inaccessible.parent.mkdir()
+        exists = Path.exists
+
+        def check(path):
+            if path == inaccessible:
+                raise PermissionError(path)
+            return exists(path)
+
+        with mock.patch.object(Path, "exists", check):
+            context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertIn("Hamster instance 'foundry'", context)
+
     def test_start_names_every_github_checkout_of_one_instance(self):
         for name in ("web", "api"):
             self.checkout(name, f"https://github.com/acme/{name}.git")

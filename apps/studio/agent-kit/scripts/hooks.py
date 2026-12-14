@@ -197,12 +197,17 @@ def workspace_checkouts(folder):
     """The checkouts directly inside `folder`, by name, skipping symlinks and keeping at
     most the first WORKSPACE_CHILDREN."""
     try:
-        names = sorted(child.name for child in Path(folder).iterdir()
-                       if not child.name.startswith(".") and not child.is_symlink()
-                       and (child / ".git").exists())
+        children = list(Path(folder).iterdir())
     except OSError:
         return []
-    found = (workspace_checkout(folder, name) for name in names[:WORKSPACE_CHILDREN])
+    names = []
+    for child in children:
+        try:
+            if not child.name.startswith(".") and not child.is_symlink() and (child / ".git").exists():
+                names.append(child.name)
+        except OSError:
+            continue
+    found = (workspace_checkout(folder, name) for name in sorted(names)[:WORKSPACE_CHILDREN])
     return list(dict.fromkeys(child for child in found if child))
 
 
