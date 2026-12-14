@@ -1325,10 +1325,10 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
         let mut data: Value = row.get("data");
         // Keep internal routing and Slack rendering metadata out of public activity.
         if let Some(fields) = data.as_object_mut() {
-            fields.remove("connection");
             if matches!(kind.as_str(), "proposal" | "revision") {
                 fields.remove("deciders");
             }
+            fields.remove("connection");
         }
         let mut body: Option<String> = row.get("body");
         if kind == "message"

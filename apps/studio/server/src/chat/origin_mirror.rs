@@ -128,11 +128,7 @@ pub(crate) fn item(data: &Value) -> Option<Item> {
     if from_slack(data) {
         return None;
     }
-    let change = data["change"].as_str()?;
-    if data["about"]["kind"] == "document" && matches!(change, "revision" | "decision") {
-        return (data["data"]["amended"] != true).then_some(Item::Proposal);
-    }
-    match change {
+    match data["change"].as_str()? {
         "comment" | "media" if has_media(data) => Some(Item::Media),
         "comment" if has_body(data) && data["data"]["replyTo"]["via"] == "slack" => {
             Some(Item::Answer)
@@ -144,6 +140,9 @@ pub(crate) fn item(data: &Value) -> Option<Item> {
         "comment" if has_body(data) && !from_agent_or_system(data) => Some(Item::Comment),
         "change" => Some(Item::Change),
         "proposal" => Some(Item::Proposal),
+        "revision" | "decision" if data["about"]["kind"] == "document" => {
+            (data["data"]["amended"] != true).then_some(Item::Proposal)
+        }
         _ => None,
     }
 }
