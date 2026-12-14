@@ -459,13 +459,38 @@ export function entryVisibility(entry) {
   }
 }
 
+const overlapHref = data => /^[0-9a-f-]{36}$/i.test(data?.threadId ?? '') ? `#thread=${data.threadId}` : null;
+const singleOverlap = entry => entry?.kind === 'overlap' && !entry.overlaps;
+
+/** Studio gets individual notices. The MCP card gets the same run already grouped by the server. */
+function overlapLine(base, entries, index) {
+  const entry = entries[index];
+  let overlaps = entry.overlaps;
+  let text = entry.summary;
+  if (!overlaps) {
+    if (singleOverlap(entries[index + 1])) return [];
+    let start = index;
+    while (singleOverlap(entries[start - 1])) start--;
+    if (start === index) return [{ ...base, href: overlapHref(entry.data) }];
+    overlaps = entries.slice(start, index + 1).map(item => item.data);
+    const scope = overlaps.every(item => item?.matchedBy === 'scope');
+    text = `Overlaps with ${overlaps.length} threads${scope ? ' in the same code' : ''}`;
+  }
+  return [{
+    ...base, text,
+    overlaps: overlaps.map(item => item?.private
+      ? { title: 'Private thread', href: null }
+      : { title: item?.title || 'Another thread', href: overlapHref(item) }),
+  }];
+}
+
 /**
  * What people did around the thread that no other line shows, attributed. Joins, changes,
  * acceptances and outcomes have their own lines; messages and comments are bubbles; back-to-back
  * revisions are one line (`revisionRuns`). Visibility follows the server's classification.
  */
 function conversation(thread) {
-  return revisionRuns((thread.conversation ?? []).filter(entry => entry && valid(entry.at))).flatMap(entry => {
+  return revisionRuns((thread.conversation ?? []).filter(entry => entry && valid(entry.at))).flatMap((entry, index, entries) => {
     const base = { key: `entry:${entry.entryId}`, kind: 'conversation', at: entry.at, text: entry.summary, entry: entry.kind, quote: null, detail: null, actor: entry.by?.name ?? null };
     const visibility = entryVisibility(entry);
     if (visibility === 'hidden') {
@@ -506,9 +531,8 @@ function conversation(thread) {
       // Delivery endings and results are rendered by `ending` and `results`.
       case 'outcome':
         return ['closed', 'reopened'].includes(entry.data?.state) ? [base] : [];
-      // An overlap names the other thread; the line opens it when its id was given.
       case 'overlap':
-        return [{ ...base, href: /^[0-9a-f-]{36}$/i.test(entry.data?.threadId ?? '') ? `#thread=${entry.data.threadId}` : null }];
+        return overlapLine(base, entries, index);
       // A hold placed, renewed, lifted or ended: its line already says who, what and why.
       case 'hold':
         return [base];
