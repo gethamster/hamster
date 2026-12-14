@@ -374,3 +374,220 @@ async fn postgres_automatic_operations_project_retires_with_its_history() -> any
         Ok(())
     }).await
 }
+
+/// Workspace transcript sync only copies active `system-agent` Chief conversations placed in the
+/// team workspace; stopped `team_work` delivery threads (whose `conversation_sessions.state` may
+/// still be `'active'` with no active delivery binding) and non-`system-agent` conversations must
+/// not block workspace image upgrades or idle sleep.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; run alone; real Pg, mocked harness; no model calls"]
+async fn postgres_workspace_transcript_sync_excludes_team_work_conversations() -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    identity.enable_management();
+    let harness = crate::integrations::conversations::fake_harness::Harness::default();
+    let (runtime, server) = harness.serve().await?;
+    let result = studio_db::test_util::isolated("workspace_sync_filter", |pool| async move {
+        let state = workspace_test_state(&pool, String::new()).await?;
+        let actor = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        let grant = Uuid::new_v4();
+        let delivery_thread = Uuid::new_v4();
+        let delivery_conversation = Uuid::new_v4();
+        let other_app_conversation = Uuid::new_v4();
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Workspace sync filter')")
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Workspace','workspace')")
+            .bind(project)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Delivery',$5,now()+interval '1 hour')")
+            .bind(grant)
+            .bind(actor)
+            .bind(org)
+            .bind(project)
+            .bind(Uuid::new_v4().to_string())
+            .execute(&mut *tx)
+            .await?;
+
+        // Stopped team_work delivery thread with active conversation_sessions and NO active
+        // team_delivery_bindings row (the exact production failure condition).
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+            .bind(delivery_thread)
+            .bind(org)
+            .bind(project)
+            .bind(actor)
+            .bind(delivery_conversation)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Stopped delivery','Completed work')")
+            .bind(delivery_thread)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,'stopped-delivery-session','system-agent')")
+            .bind(delivery_conversation)
+            .bind(org)
+            .bind(delivery_thread)
+            .bind(project)
+            .bind(actor)
+            .bind(delivery_thread.to_string())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','completed')")
+            .bind(delivery_thread)
+            .bind(org)
+            .bind(project)
+            .bind(delivery_conversation)
+            .bind(actor)
+            .bind(grant)
+            .execute(&mut *tx)
+            .await?;
+
+        // Non-system-agent conversation in the same project with an active session.
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+            .bind(other_app_conversation)
+            .bind(org)
+            .bind(project)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,NULL,$3,$4,$5,'other-app-session','other-agent')")
+            .bind(other_app_conversation)
+            .bind(org)
+            .bind(project)
+            .bind(actor)
+            .bind(other_app_conversation.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        // SAFETY: this ignored regression runs alone; Environment restores configuration.
+        unsafe {
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", SECRET);
+            std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:9");
+            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+            std::env::set_var(
+                "STUDIO_ORGANIZATION_EXECUTION_JSON",
+                json!({org.to_string():{
+                    "tenantId":"workspace-sync-filter","projectId":"contract","runtimeUrl":"http://127.0.0.1:9",
+                    "applicationId":"system-agent","revision":"contract"
+                }})
+                .to_string(),
+            );
+        }
+
+        // Active Chief conversation placed in team-workspace.
+        owner(&state, project, "workspace_ensure", 0).await?;
+        let chief_conversation = crate::integrations::conversations::ensure(
+            &state,
+            actor,
+            org,
+            None,
+            Some(project),
+            &Uuid::new_v4().to_string(),
+        )
+        .await?;
+        lifecycle_action(
+            &state,
+            &json!({
+                "action": "workspace_activate",
+                "projectId": project,
+                "generation": 1,
+                "sandboxId": "chief-workspace",
+                "sandboxName": "test",
+                "routeUrl": format!("{runtime}/sandboxes/test/")
+            }),
+        )
+        .await?;
+        owner(&state, project, "workspace_ready", 1).await?;
+        sqlx::query("UPDATE agent_conversations SET harness_session_id='chief-session' WHERE id=$1")
+            .bind(chief_conversation)
+            .execute(&pool)
+            .await?;
+        let route = workspace::route_without_activity(&state, chief_conversation)
+            .await?
+            .unwrap();
+        crate::integrations::conversations::transcripts::bind(
+            &pool,
+            chief_conversation,
+            "chief-session",
+            Some(route.binding),
+        )
+        .await?;
+        crate::integrations::conversations::transcripts::bind(
+            &pool,
+            delivery_conversation,
+            "stopped-delivery-session",
+            None,
+        )
+        .await?;
+        crate::integrations::conversations::transcripts::bind(
+            &pool,
+            other_app_conversation,
+            "other-app-session",
+            None,
+        )
+        .await?;
+
+        let chief_events = vec![json!({
+            "type": "message.completed",
+            "meta": {"id": "chief-event-1"},
+            "data": {"message": "Chief workspace transcript copied cleanly."}
+        })];
+        harness
+            .sessions
+            .lock()
+            .unwrap()
+            .insert("chief-session".into(), chief_events.clone());
+
+        // Only the active Chief conversation is selected for workspace transcript sync.
+        let selected = crate::integrations::conversations::transcripts::active_workspace_conversations(
+            &pool,
+            project,
+        )
+        .await?;
+        assert_eq!(selected, vec![chief_conversation]);
+
+        // Both sync_project_each and the workspace_transcripts_sync lifecycle action succeed.
+        let unsynced =
+            crate::integrations::conversations::transcripts::sync_project_each(&state, project)
+                .await?;
+        assert!(unsynced.is_empty(), "expected no unsynced conversations, got {unsynced:?}");
+
+        let lifecycle_result = lifecycle_action(
+            &state,
+            &json!({"action": "workspace_transcripts_sync", "projectId": project}),
+        )
+        .await?;
+        assert_eq!(lifecycle_result["synced"], true, "{lifecycle_result}");
+        assert_eq!(lifecycle_result["unsynced"], json!([]), "{lifecycle_result}");
+
+        // sync_project (used before workspace idle sleep) also succeeds.
+        crate::integrations::conversations::transcripts::sync_project(&state, project).await?;
+
+        let stored: Vec<Value> = sqlx::query_scalar(
+            "SELECT event FROM conversation_events WHERE conversation_id=$1 ORDER BY generation,harness_index",
+        )
+        .bind(chief_conversation)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(stored, chief_events);
+
+        Ok(())
+    })
+    .await;
+    server.abort();
+    result
+}
