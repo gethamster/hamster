@@ -159,6 +159,123 @@ mod tests {
     }
 
     #[test]
+    fn punctuation_and_qualifiers_never_license_a_whole_sentence_swap() {
+        let new = "Keep exports for thirty days.";
+        for old in [
+            "Never delete audit logs! Keep exports for seven days.",
+            "Can we skip review? No, keep exports for seven days.",
+            "Say \"Keep exports for seven days.\" Never delete audit logs.",
+            "Keep exports for seven days (see policy.) Never delete audit logs.",
+            "Keep exports for seven days - never delete audit logs.",
+            "Keep exports for seven days -- never delete audit logs.",
+            "Keep exports for seven days if the account is on the free plan.",
+            "Keep exports for seven days when legal hold is off.",
+            "Keep exports for seven days so auditors can verify every download.",
+            "Retry the upload twice before alerting the on-call engineer.",
+            "Only admins may keep exports for seven days.",
+            "Keep exports for seven days with encryption at rest.",
+            "Never keep exports for more than seven days.",
+            "Keep exports for seven days (never delete audit logs).",
+            "Keep exports for seven days, and never delete audit logs.",
+            "Keep exports for seven days + never delete audit logs.",
+            "Keep exports for seven days / never delete audit logs.",
+            "Keep exports for seven days... Never delete audit logs.",
+            "Use short export names, e.g. no longer than seven characters.",
+        ] {
+            let (g, a, b) = decision_pair(old, new);
+            for (before, after) in [("@1", "@1"), (old, new)] {
+                assert!(
+                    repair(&g, &g.nodes[&b], &g.nodes[&a], before, after).is_none(),
+                    "{old}"
+                );
+            }
+        }
+        for (old, new) in [
+            (
+                "Cache GET and HEAD responses for one hour.",
+                "Cache GET responses for two hours.",
+            ),
+            (
+                "Reject missing or expired tokens after five minutes.",
+                "Reject expired tokens after ten minutes.",
+            ),
+            (
+                "Retry the upload twice before alerting the on-call engineer.",
+                "Retry the upload once.",
+            ),
+            (
+                "Keep exports for seven days.",
+                "Keep exports for thirty hours.",
+            ),
+            (
+                "Keep bucket 2 for seven days.",
+                "Keep bucket 3 for thirty days.",
+            ),
+            (
+                "It keeps only backups, and reports success.",
+                "It keeps all backups, and reports success.",
+            ),
+        ] {
+            assert!(!verified_rewrite(new, old, new), "{old}");
+        }
+    }
+
+    #[test]
+    fn changing_one_quantity_preserves_scope_units_and_exceptions() {
+        for old in [
+            "Keep exports for seven days.",
+            "Store exports under /data/exports for seven days.",
+            "Only admins may keep exports for seven days when legal hold is off.",
+            "Keep exports for seven days with encryption at rest.",
+            "Cache GET and HEAD responses for seven hours.",
+            "Never keep exports for more than seven days.",
+            "Keep exports for seven days + never delete audit logs.",
+        ] {
+            let new = old.replace("seven", "thirty");
+            let (g, a, b) = decision_pair(old, &new);
+            assert!(
+                repair(&g, &g.nodes[&b], &g.nodes[&a], "@1", "@1")
+                    .unwrap()
+                    .contains(&new)
+            );
+        }
+    }
+
+    #[test]
+    fn a_staged_splice_must_still_be_supported_at_the_end_of_the_chain() {
+        let old = "It reports the sandbox lost, with the reason, and replaces it on Docker.";
+        let proposed = "It reports a move to Docker, with the reason, and replaces it on Docker.";
+        let accepted = "On retry, it reports a move to Docker, beside the usual reason.";
+        let (g, a, b) = decision_pair(old, accepted);
+        let apply = |g: &Graph| repair(g, &g.nodes[&b], &g.nodes[&a], "@1", proposed);
+        assert!(apply(&g).is_some());
+        let c = Uuid::new_v4();
+        let d = Uuid::new_v4();
+        let later = |id: Uuid, day: u8, body: &str| {
+            format!(
+                "---\ntype: decision\ntitle: Update\nsupabuild:\n  status: accepted\n  decided_at: '2026-11-{day:02}T00:00:00Z'\n  links:\n  - rel: references\n    target: {id}\n---\n## Decision\n{body}\n"
+            )
+        };
+        let mut files = g
+            .nodes
+            .values()
+            .map(|n| (n.id, n.path.clone(), n.content.clone()))
+            .collect::<Vec<_>>();
+        files.push((c, "next.md".into(), later(b, 3, accepted)));
+        assert!(apply(&Graph::build(Uuid::new_v4(), files.clone())).is_some());
+        files.push((
+            d,
+            "latest.md".into(),
+            later(
+                c,
+                4,
+                "On retry, it reports an interruption, beside the usual reason.",
+            ),
+        ));
+        assert!(apply(&Graph::build(Uuid::new_v4(), files)).is_none());
+    }
+
+    #[test]
     fn a_move_changes_reporting_and_keeps_the_reason_and_replacement() {
         let old = "It reports the sandbox lost, with the reason, and replaces it on Docker.";
         let new = "When the owner ends a sandbox to move its thread to Docker, it tells Studio that this end is a move to Docker, beside the usual reason.";
@@ -180,16 +297,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unambiguous_limit_can_change_without_discarding_its_neighbors() {
+    fn a_new_policy_is_not_a_quantity_substitution() {
         let old = "Keep best matches first. There is no count cap. Open lesson files as needed.";
         let new = "Cap session-start lessons at ≤2 full lessons (≤2,400 chars) and ≤5 one-liners; 0 at start is normal when nothing strongly fits.";
         let (graph, a, b) = decision_pair(old, new);
         let apply = |before| repair(&graph, &graph.nodes[&b], &graph.nodes[&a], before, "@1");
-        assert!(
-            apply("@2")
-                .unwrap()
-                .contains(&old.replace("There is no count cap.", new))
-        );
+        assert!(apply("@2").is_none());
         assert!(apply("@1-3").is_none());
         assert!(apply(old).is_none());
     }
@@ -210,8 +323,8 @@ mod tests {
             assert!(repairable(text));
             assert!(!verified_rewrite(new, text, new));
         }
-        let old = "For GET and HEAD, cache /v1 (public) for one hour.";
-        let new = "For GET and HEAD, cache /v1 (public) for two hours.";
+        let old = "For GET and HEAD, cache /v1 (public) for seven days.";
+        let new = "For GET and HEAD, cache /v1 (public) for ten days.";
         let (graph, a, b) = decision_pair(old, new);
         assert!(has_quotes(&graph.nodes[&a], &graph.nodes[&b]));
         assert!(
@@ -224,7 +337,7 @@ mod tests {
     #[test]
     fn references_resolve_only_to_valid_quotes_in_the_selected_document() {
         let old = "Keep the old limit. Use two retries.";
-        let after = "Retry four times.";
+        let after = "Use four retries.";
         let (graph, a, b) = decision_pair(
             &format!("1. {old} Preserve this exception.\n## Examples\nIgnore this sentence."),
             &format!("{after}\nKeep all exceptions."),
@@ -237,7 +350,7 @@ mod tests {
             "@1 Keep the old limit.\n@2 Use two retries.\n@3 Preserve this exception.\n"
         );
         let text = repair(&graph, source, target, "@2", "@1").unwrap();
-        assert!(text.contains("1. Keep the old limit. Retry four times. Preserve this exception."));
+        assert!(text.contains("1. Keep the old limit. Use four retries. Preserve this exception."));
         assert!(repair(&graph, source, target, "Use two retries.", after).is_some());
         assert!(repair(&graph, source, target, old, after).is_none());
         assert!(repair(&graph, source, target, "@1-2", "@1").is_none());
@@ -382,71 +495,79 @@ pub(super) fn has_quotes(target: &Node, source: &Node) -> bool {
     let (Some(t), Some(s)) = (&target.concept, &source.concept) else {
         return false;
     };
-    sentences(&t.body)
+    let evidence: Vec<_> = sentences(&s.body)
         .into_iter()
-        .any(|q| repairable(q) && quoted_rule(&t.body, q))
-        && sentences(&s.body)
-            .into_iter()
-            .any(|q| !t.body.contains(q) && quoted_rule(&s.body, q))
-}
-
-/// A source may state several requirements together. We can cite it in
-/// full, but never infer that a whole list of older requirements can go.
-fn repairable(text: &str) -> bool {
-    !text.contains(". ") && !text.contains([';', '；', '。']) && parts(text).next().is_some()
-}
-
-/// Keep separators outside each editable span. A path, a parenthesis or a
-/// colon does not disqualify a sentence. Conjunctions in technical names
-/// still allow changes elsewhere in the sentence, e.g. a new timeout for
-/// "GET and HEAD". The validator compares the unchanged bytes on both sides.
-fn parts(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
-    static BOUNDARY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)[,，;；—–:：()&]|\s/\s|\b(?:and|or|but|nor|also|except|unless|while|whereas|plus|including|without|then)\b")
-            .expect("valid clause boundaries")
-    });
-    let text = text.strip_suffix('.').unwrap_or(text);
-    let mut start = 0;
-    BOUNDARY
-        .find_iter(text)
-        .map(|m| m.range())
-        .chain(std::iter::once(text.len()..text.len()))
-        .filter_map(move |boundary| {
-            let phrase = &text[start..boundary.start];
-            let end = start + phrase.trim_end().len();
-            let begin = end.saturating_sub(phrase.trim().len());
-            start = boundary.end;
-            (begin < end).then_some(begin..end)
+        .filter(|q| !t.body.contains(q) && quoted_rule(&s.body, q))
+        .collect();
+    !evidence.is_empty()
+        && sentences(&t.body).into_iter().any(|q| {
+            repairable(q)
+                && quoted_rule(&t.body, q)
+                && (splice_candidates(q).next().is_some()
+                    || evidence.iter().any(|new| quantity_change(q, new)))
         })
 }
 
-/// Chief can supply a whole new quotation, or propose a sentence with one
-/// clause spliced in from the cited decision. Never trust its description of
-/// what it kept. Derive every legal cut from the original, and verify that
-/// the new words fill exactly one cut and form a complete source clause.
-fn verified_rewrite(source: &str, before: &str, after: &str) -> bool {
-    if !(12..=4096).contains(&after.len())
-        || !after.ends_with('.')
-        || after.contains(". ")
-        || before == after
-    {
-        return false;
-    }
-    let whole = quoted_rule(source, after);
-    let Some(inserted) = parts(before).find_map(|span| {
-        let changed = after
+/// Neither lists nor ranges are eligible inferred edits.
+fn repairable(text: &str) -> bool {
+    !text.contains(". ") && !text.contains([';', '；', '。'])
+}
+
+/// Without a proven cut, only a change of one quantity is safe. Match a
+/// whole token on both sides so neither a modifier nor a unit can disappear.
+fn quantity_change(before: &str, after: &str) -> bool {
+    static NUMBER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:[0-9]+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|once|twice)\b")
+            .expect("valid quantities")
+    });
+    NUMBER
+        .find_iter(before)
+        .zip(NUMBER.find_iter(after))
+        .any(|(old, new)| {
+            old.as_str() != new.as_str()
+                && before[..old.start()] == after[..new.start()]
+                && before[old.end()..] == after[new.end()..]
+        })
+}
+
+/// Commas can isolate a clause, but punctuation, a qualifier, or a
+/// conjunction inside the cut is not evidence that it can be removed.
+/// Only splice a simple affirmative clause with the same subject. Other
+/// forms need a precise replacement instruction from an accepted decision.
+fn splice_candidates(before: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
+    static SIMPLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^([A-Za-z]+) [a-z]+s (?:the |a |an )?[a-z]+(?: [a-z]+)?$")
+            .expect("simple clause")
+    });
+    static QUALIFIER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:if|when|so|before|after|with|without|only|never|not|no|always|until|unless|while|except|for|by|under|over|once|then|also|and|or|but|nor|including|plus|whereas|during|on|at|in|to|from)\b").expect("qualifiers")
+    });
+    let text = before.strip_suffix('.').unwrap_or(before);
+    let separated = text.contains(", ");
+    let mut offset = 0;
+    text.split(", ").filter_map(move |clause| {
+        let start = offset;
+        let end = start + clause.len();
+        offset = end + 2;
+        if !separated || QUALIFIER.is_match(clause) {
+            return None;
+        }
+        let subject = SIMPLE.captures(clause)?.get(1)?.as_str();
+        Some((start..end, subject))
+    })
+}
+
+fn splice<'a>(before: &str, after: &'a str) -> Option<&'a str> {
+    splice_candidates(before).find_map(|(span, subject)| {
+        let inserted = after
             .strip_prefix(&before[..span.start])?
             .strip_suffix(&before[span.end..])?;
-        (!changed.is_empty()).then_some(changed)
-    }) else {
-        return false;
-    };
-    if whole {
-        return true;
-    }
-    if inserted.len() < 12 || parts(before).nth(1).is_none() {
-        return false;
-    }
+        (inserted.len() >= 12 && inserted.split_once(' ')?.0.eq_ignore_ascii_case(subject))
+            .then_some(inserted)
+    })
+}
+
+fn quoted_clause(source: &str, inserted: &str) -> bool {
     sentences(source).into_iter().any(|sentence| {
         quoted_rule(source, sentence)
             && sentence
@@ -461,13 +582,78 @@ fn verified_rewrite(source: &str, before: &str, after: &str) -> bool {
     })
 }
 
+fn verified_rewrite(source: &str, before: &str, after: &str) -> bool {
+    if !(12..=4096).contains(&after.len())
+        || !after.ends_with('.')
+        || after.contains(". ")
+        || before == after
+    {
+        return false;
+    }
+    (quantity_change(before, after) && quoted_rule(source, after))
+        || splice(before, after).is_some_and(|inserted| quoted_clause(source, inserted))
+}
+
+/// Follow references and explicit replacements to the ends of every
+/// accepted branch. If later evidence no longer states the proposed rule,
+/// defer. A newer decision can itself be cited when it names the target.
+fn current(graph: &graph::Graph, source: &Node, supports: impl Fn(&str) -> bool) -> bool {
+    let instructions: Vec<_> = graph
+        .nodes
+        .values()
+        .filter(|n| n.content.contains("replaces_passages"))
+        .flat_map(|n| targets(n).into_iter().map(move |target| (target, n.id)))
+        .collect();
+    let mut pending = vec![source.id];
+    let mut seen = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let mut leaf = true;
+        let later = graph
+            .incoming(id)
+            .filter(|e| e.rel == "references")
+            .map(|e| e.from)
+            .chain(
+                instructions
+                    .iter()
+                    .filter(|(target, _)| *target == id)
+                    .map(|(_, newer)| *newer),
+            );
+        for newer in later {
+            let node = &graph.nodes[&newer];
+            if node
+                .concept
+                .as_ref()
+                .is_some_and(|c| c.kind.eq_ignore_ascii_case("decision"))
+                && graph.status(newer) == Some(Status::Accepted)
+                && later_authority(node, &graph.nodes[&id]) == Some(true)
+            {
+                leaf = false;
+                pending.push(newer);
+            }
+        }
+        if leaf
+            && id != source.id
+            && !graph.nodes[&id]
+                .concept
+                .as_ref()
+                .is_some_and(|c| supports(&c.body))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 pub(super) fn passages(body: &str) -> String {
     let mut out = String::new();
     for (index, text) in sentences(body).iter().enumerate() {
         if quoted_rule(body, text) {
             let mark = if !repairable(text) {
                 "!"
-            } else if parts(text).nth(1).is_some() {
+            } else if text.contains(", ") {
                 "~"
             } else {
                 ""
@@ -503,8 +689,15 @@ pub(super) fn repair(
     before: &str,
     after: &str,
 ) -> Option<String> {
-    if let Some(text) = reconcile(source, target) {
-        return Some(text);
+    if let Some((text, quotes)) = explicit(source, target) {
+        return current(graph, source, |body| {
+            quotes.iter().all(|pair| {
+                pair[1]
+                    .as_str()
+                    .is_some_and(|quote| quoted_rule(body, quote))
+            })
+        })
+        .then_some(text);
     }
     let s = source.concept.as_ref()?;
     let t = target.concept.as_ref()?;
@@ -515,6 +708,9 @@ pub(super) fn repair(
         || !quoted_rule(&t.body, &before)
         || !verified_rewrite(&s.body, &before, &after)
         || t.body.contains(&after)
+        || !current(graph, source, |body| {
+            verified_rewrite(body, &before, &after)
+        })
     {
         return None;
     }

@@ -61,19 +61,26 @@ verbatim or cite the numbered sentences in that document. At publication Studio
 resolves the references against the pinned revision and checks the full text for
 unique, complete rules and a newer accepted authority.
 
-A reference alone does not authorize removing a range of sentences or a
-semicolon-separated list. Studio skips inferred pairs with no eligible older
-sentence. Chief can propose the entire older sentence with one clause rewritten.
-Studio derives the clause boundaries from the original and requires every byte
-before and after the changed clause to match. The result must either quote the
-newer rule in full or insert a complete clause from that rule. Only the initial
-letter of an inserted clause can change case. Studio rejects a paraphrase, an
-omitted neighboring clause or a second changed clause. An explicit replacement
-in an accepted decision still applies all its instructions for the target together.
+A reference alone does not authorize removing a range of sentences, a list
+or a qualifier. An inferred whole-sentence replacement must quote the newer
+rule and change just one numeric value, in digits or words. The units and all
+other bytes must match. For mixed guidance, Studio allows a splice only for
+a simple affirmative clause separated by a comma. The subject must match
+and the replacement must be a complete clause from the newer decision.
+Only its first letter can change case. Every byte outside the cut must match.
+Studio skips pairs with no eligible older passage.
+
+An explicit replacement in an accepted decision still applies all instructions
+for its target together. Before committing either kind of repair, Studio follows
+newer accepted references and replacement instructions from the cited decision.
+Each branch must still support the inserted wording at its latest decision.
+Studio defers ambiguous edits, including those where a later decision mentions
+the source but does not restate the rule.
 
 After the backlog, Studio checks explicit replacements first, then newer accepted
 decisions that reference an older rule. A successful submission records the
-comparisons. An unchanged pair stays settled, including after undo. Editing either
+comparisons and settles both the original and the repaired pair. An unchanged
+pair stays settled, including after undo. Editing either
 document changes the fingerprint, and another decision is a new source of evidence.
 Ordinary reviews keep room for rotating previews of unlinked records, stale
 references and duplicate lessons. With a budget of one, a submitted comparison
@@ -86,7 +93,10 @@ including responses recorded after a timeout. If the review stops, Studio saves 
 the cause. A submitted batch stays completed with a warning if the summary times out or
 fails. Once Studio records a failure or an idle timeout, it asks Chief to stop
 that review's isolated turn and its tasks. A saved change survives cancellation
-of the summary. Studio retries an unreachable workspace outside the transaction.
+of the summary. Outside the transaction Studio retries until it observes a
+terminal turn or the session is gone. It logs unconfirmed attempts and backs
+off to 30 seconds between attempts. Each attempt has a 30-second deadline.
+After 45 minutes Studio records an error if it still cannot confirm the stop.
 The publishing process warms search after the commit.
 
 Each scheduler can run up to four projects concurrently. A stalled review

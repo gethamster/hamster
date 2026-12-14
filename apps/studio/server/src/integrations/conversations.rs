@@ -59,13 +59,18 @@ struct Cancel {
     operation_id: String,
 }
 
+pub(crate) enum StopOutcome {
+    Requested,
+    Gone,
+}
+
 /// Asks the harness to cancel the conversation's running turn and the tasks it owns. A turn
 /// that already ended makes this a no-op on the harness side.
-pub(crate) async fn stop_turn(state: &AppState, asker: Uuid, id: Uuid) -> AppResult<()> {
+pub(crate) async fn stop_turn(state: &AppState, asker: Uuid, id: Uuid) -> AppResult<StopOutcome> {
     let conversation = load(state, asker, id, "comment").await?;
     let Some(session) = conversation.session.clone() else {
         // Delivered, but no session holds it: nothing runs.
-        return Ok(());
+        return Ok(StopOutcome::Gone);
     };
     let request = Clients::configured(conversation.org)?
         .conversation_request(
@@ -83,8 +88,11 @@ pub(crate) async fn stop_turn(state: &AppState, asker: Uuid, id: Uuid) -> AppRes
     })?;
     let status = response.status();
     // A session the harness no longer holds runs nothing either.
-    if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
-        return Ok(());
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(StopOutcome::Gone);
+    }
+    if status.is_success() {
+        return Ok(StopOutcome::Requested);
     }
     tracing::warn!(conversation_id=%id, %status, "Chief cancel refused by the harness");
     Err(AppError::Unavailable(

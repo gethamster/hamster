@@ -301,14 +301,18 @@ fn combined(kept: &Node, other: &Node, reason: &str) -> AppResult<String> {
 }
 
 pub(super) fn fingerprint(a: &Node, b: &Node) -> String {
-    let (a, b) = if a.id < b.id { (a, b) } else { (b, a) };
+    fingerprint_with(a.id, &a.content, b)
+}
+
+fn fingerprint_with(id: Uuid, content: &str, other: &Node) -> String {
+    let mut pair = [(id, content), (other.id, other.content.as_str())];
+    pair.sort_by_key(|(id, _)| *id);
+    let [(a, left), (b, right)] = pair;
     digest(
         format!(
-            "{}/{}:{}/{}",
-            a.id,
-            digest(a.content.as_bytes()),
-            b.id,
-            digest(b.content.as_bytes())
+            "{a}/{}:{b}/{}",
+            digest(left.as_bytes()),
+            digest(right.as_bytes())
         )
         .as_bytes(),
     )
