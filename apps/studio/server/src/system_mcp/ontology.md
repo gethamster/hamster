@@ -1238,8 +1238,8 @@ the {productName} app are their own opt-in: on their yes, call `update updates?t
 Slack beside any webhook; when `linked` is false, they send `/hamster updates` to the app in Slack and
 confirm its link), then run the test round trip. With `slack` null, Slack direct messages are not
 available on this instance yet. Send `slackSetupUrl` (not `settingsUrl`) to an admin: in {productName}
-Settings → Organization → Agents → Slack, click Connect if no app is connected, or choose a project
-under Manage if an app is already connected. After that, the person links their account with
+Settings → Organization → Agents → Slack, click Connect if no app is connected. If an app is already
+connected, the admin needs to check its configuration instead. Once Slack direct messages are available, the person links their account with
 `/hamster updates`. Channel sync is a separate setting.
 Your host's own Slack access is not the {productName} app; offer it only when the person asks for
 it. During initial onboarding, handle only this updates setup step in

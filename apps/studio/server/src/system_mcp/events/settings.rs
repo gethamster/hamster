@@ -1803,7 +1803,7 @@ mod receiver_tests {
             "send `/hamster updates` to the app in Slack",
             "With `slack` null, Slack direct messages are not available on this instance yet",
             "Send `slackSetupUrl` (not `settingsUrl`) to an admin",
-            "Settings → Organization → Agents → Slack, click Connect if no app is connected, or choose a project under Manage",
+            "Settings → Organization → Agents → Slack, click Connect if no app is connected.",
             "Channel sync is a separate setting.",
         ] {
             assert!(updates.contains(expected), "{expected}");
