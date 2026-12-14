@@ -205,6 +205,7 @@ pub(crate) async fn close_in_tx(
     .bind(actor)
     .execute(&mut **tx)
     .await?;
+    super::scope::clear_thread(tx, thread).await?;
     // A delivery still running stops, as cancellation stops it; an open change stays for review.
     crate::team_work::stop_for_close_in_tx(tx, actor, thread).await?;
     // The thread's holds end with it: their cause is resolved.
@@ -259,6 +260,7 @@ pub(crate) async fn close_workless_in_tx(
     .bind(actor)
     .execute(&mut **tx)
     .await?;
+    super::scope::clear_thread(tx, thread).await?;
     entry(
         tx,
         org,

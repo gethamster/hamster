@@ -18,7 +18,7 @@
 //!
 //! Folder matches rank quiet context only. A raise or push separately checks every
 //! open change sharing a file, regardless of age, rank or prior notices. Only a
-//! conflicting trial merge tells both threads, once per pair of heads.
+//! conflicting trial merge tells both threads, only when a new path conflicts.
 //!
 //! Only unfinished threads the member can read in the same project are
 //! described or linked ([`super::overlap::candidates`] leaves out the
@@ -803,14 +803,17 @@ async fn nearest(
         .collect())
 }
 
-/// Every pair of open heads sharing a path. Folder heuristics, age and the limit
-/// on quiet results must never decide which merges are tried.
+/// Match shared files and revisit known conflicts even when a push removes
+/// the last common path. Only the former need a trip to Git.
 #[derive(sqlx::FromRow)]
 struct Pair {
     thread_id: Uuid,
+    mine_id: Uuid,
+    theirs_id: Uuid,
     mine: String,
     theirs: String,
     repository: String,
+    compare: bool,
 }
 
 async fn pairs(
@@ -820,17 +823,166 @@ async fn pairs(
     thread: Uuid,
 ) -> AppResult<Vec<Pair>> {
     Ok(sqlx::query_as(
-        "SELECT s.thread_id,m.head_sha AS mine,s.head_sha AS theirs,g.full_name AS repository
-         FROM source_submissions m JOIN source_submissions s
-           ON s.project_id=m.project_id AND s.repository_id=m.repository_id AND s.thread_id<>m.thread_id
-         JOIN our_git_repositories g ON g.id=m.repository_id
-         WHERE m.id=$1 AND m.project_id=$2 AND m.thread_id=$3
-           AND m.state IN ('pending','held','approved') AND s.state IN ('pending','held','approved')
-           AND m.head_sha<>s.head_sha
-           AND EXISTS (SELECT 1 FROM jsonb_array_elements(m.file_stats->'files') a
-                       JOIN jsonb_array_elements(s.file_stats->'files') b ON (a->>'path')=(b->>'path'))
-         ORDER BY s.thread_id,s.id"
+        "SELECT * FROM (
+           SELECT s.thread_id,m.id AS mine_id,s.id AS theirs_id,
+                  m.head_sha AS mine,s.head_sha AS theirs,g.full_name AS repository,
+                  m.head_sha<>s.head_sha AND EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(m.file_stats->'files') a
+                    JOIN jsonb_array_elements(s.file_stats->'files') b ON (a->>'path')=(b->>'path')
+                  ) AS compare
+           FROM source_submissions m JOIN source_submissions s
+             ON s.project_id=m.project_id AND s.repository_id=m.repository_id AND s.thread_id<>m.thread_id
+           JOIN our_git_repositories g ON g.id=m.repository_id
+           WHERE m.id=$1 AND m.project_id=$2 AND m.thread_id=$3
+             AND m.state IN ('pending','held','approved') AND s.state IN ('pending','held','approved')
+         ) p WHERE compare OR EXISTS (
+           SELECT 1 FROM source_change_conflicts
+           WHERE first_change=least(mine_id,theirs_id) AND second_change=greatest(mine_id,theirs_id)
+         ) ORDER BY thread_id,theirs_id"
     ).bind(submission).bind(project).bind(thread).fetch_all(pool).await?)
+}
+
+/// A settled change can no longer contribute a path to any thread pair.
+/// Its row is already locked by the merge or rejection transaction.
+pub(crate) async fn clear_changes(conn: &mut sqlx::PgConnection, ids: &[Uuid]) -> AppResult<()> {
+    sqlx::query(
+        "DELETE FROM source_change_conflicts WHERE first_change=ANY($1) OR second_change=ANY($1)",
+    )
+    .bind(ids)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// A close leaves changes open for review. Forget their conflicts so a
+/// reopened thread starts fresh. Exclude concurrent writers until commit.
+pub(crate) async fn clear_thread(conn: &mut sqlx::PgConnection, thread: Uuid) -> AppResult<()> {
+    sqlx::query("SELECT id FROM workspace_threads WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(thread)
+        .execute(&mut *conn)
+        .await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM source_submissions WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_all(&mut *conn)
+        .await?;
+    clear_changes(conn, &ids).await
+}
+
+type Conflicts = BTreeMap<(Uuid, Uuid), Vec<String>>;
+
+fn paths(conflicts: &Conflicts) -> Vec<String> {
+    let mut files: Vec<_> = conflicts.values().flatten().cloned().collect();
+    files.sort_unstable();
+    files.dedup();
+    files
+}
+
+/// Serialize both directions of the thread pair. Commits only validate the Git
+/// read. The union across open changes determines whether to tell people again.
+async fn record_conflicts(
+    state: &AppState,
+    (org, project, repo, thread): (Uuid, Uuid, Uuid, Uuid),
+    other: &Candidate,
+    results: &[(&Pair, Vec<String>)],
+) -> AppResult<Option<(Vec<Shared>, Vec<String>, bool)>> {
+    let Some((sample, _)) = results.first() else {
+        return Ok(None);
+    };
+    let (a, b) = overlap::pair(thread, other.thread);
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("conflict:{repo}:{a}:{b}"))
+        .execute(&mut *tx)
+        .await?;
+    let live: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id,head_sha FROM source_submissions WHERE project_id=$1 AND repository_id=$2
+         AND thread_id IN ($3,$4) AND state IN ('pending','held','approved') ORDER BY id FOR SHARE",
+    )
+    .bind(project)
+    .bind(repo)
+    .bind(a)
+    .bind(b)
+    .fetch_all(&mut *tx)
+    .await?;
+    // Serialize with a close, including a stopped delivery. Check closure in a
+    // fresh statement after acquiring the locks in case we waited for it.
+    sqlx::query("SELECT id FROM workspace_threads WHERE id IN ($1,$2) ORDER BY id FOR SHARE")
+        .bind(a)
+        .bind(b)
+        .fetch_all(&mut *tx)
+        .await?;
+    if super::lifecycle::closed_as(&mut tx, a).await?.is_some()
+        || super::lifecycle::closed_as(&mut tx, b).await?.is_some()
+    {
+        return Ok(None);
+    }
+    let live: HashMap<_, _> = live.into_iter().collect();
+    let ids: Vec<_> = live.keys().copied().collect();
+    let stored: Vec<(Uuid, Uuid, Vec<String>)> = sqlx::query_as(
+        "SELECT first_change,second_change,files FROM source_change_conflicts
+         WHERE first_change=ANY($1) AND second_change=ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut current: Conflicts = stored
+        .into_iter()
+        .map(|(l, r, files)| ((l, r), files))
+        .collect();
+    let previous = paths(&current);
+    let mut checked = false;
+    for (pair, files) in results {
+        if live.get(&pair.mine_id) != Some(&pair.mine)
+            || live.get(&pair.theirs_id) != Some(&pair.theirs)
+        {
+            continue;
+        }
+        checked = true;
+        let key = overlap::pair(pair.mine_id, pair.theirs_id);
+        if files.is_empty() {
+            if current.remove(&key).is_some() {
+                sqlx::query("DELETE FROM source_change_conflicts WHERE first_change=$1 AND second_change=$2")
+                    .bind(key.0).bind(key.1).execute(&mut *tx).await?;
+            }
+        } else if current.get(&key) != Some(files) {
+            sqlx::query(
+                "INSERT INTO source_change_conflicts(first_change,second_change,files) VALUES($1,$2,$3)
+                 ON CONFLICT(first_change,second_change) DO UPDATE SET files=EXCLUDED.files"
+            ).bind(key.0).bind(key.1).bind(files).execute(&mut *tx).await?;
+            current.insert(key, files.clone());
+        }
+    }
+    let files = paths(&current);
+    if !checked || files.is_empty() {
+        tx.commit().await?;
+        return Ok(None);
+    }
+    let shared: Vec<_> = files
+        .iter()
+        .map(|path| Shared {
+            place: Place {
+                repository: sample.repository.clone(),
+                path: Some(path.clone()),
+            },
+            links: true,
+            stale: false,
+        })
+        .collect();
+    // A smaller set is still persisted. Only an entering path warrants a notice.
+    let changed = files
+        .iter()
+        .any(|file| previous.binary_search(file).is_err());
+    if changed {
+        let data = json!({"matchedBy":"scope","conflictingFiles":files,
+            "why":format!("The changes conflict in {}.", words(&shared)),
+            "shared":shared.iter().map(Shared::json).collect::<Vec<_>>() });
+        // A fresh occurrence needs its own history even when these paths
+        // conflicted once before and have since merged cleanly.
+        let key = format!("conflict:{}", Uuid::new_v4());
+        overlap::record_link(&mut tx, org, project, thread, other, &key, &data).await?;
+    }
+    tx.commit().await?;
+    Ok(Some((shared, files, changed)))
 }
 
 async fn link(
@@ -872,39 +1024,31 @@ async fn link(
     if !pairs.is_empty() {
         let repo = near.repositories[0];
         crate::source::require_our_git_access(state, actor, org, project, repo, "git_read").await?;
-        for pair in pairs {
-            let Some(other) = active.get(&pair.thread_id) else {
+        for group in pairs.chunk_by(|left, right| left.thread_id == right.thread_id) {
+            let Some(other) = active.get(&group[0].thread_id) else {
                 continue;
             };
-            let heads = [pair.mine.as_str(), pair.theirs.as_str()];
-            let files = match crate::source::trial_merge(state, org, project, repo, heads).await {
-                Ok(files) if files.is_empty() => continue,
-                Ok(files) => files,
-                Err(error) => {
-                    tracing::warn!(%thread, other=%other.thread, %error, "Could not compare open changes");
-                    continue;
-                }
-            };
-            let shared: Vec<_> = files
-                .iter()
-                .map(|path| Shared {
-                    place: Place {
-                        repository: pair.repository.clone(),
-                        path: Some(path.clone()),
-                    },
-                    links: true,
-                    stale: false,
-                })
-                .collect();
-            let link = overlap::Link {
-                other,
-                conflict: Some((repo, heads)),
-                data: json!({"matchedBy":"scope","conflictingFiles":files,
-                    "why":format!("The changes conflict in {}.", words(&shared)),
-                    "shared":shared.iter().map(Shared::json).collect::<Vec<_>>() }),
-            };
-            let recorded = overlap::record_links(state, org, project, thread, &[link]).await?;
-            if let Some(first) = recorded[0] {
+            let mut results = Vec::new();
+            for pair in group {
+                let heads = [pair.mine.as_str(), pair.theirs.as_str()];
+                let mut files = if pair.compare {
+                    match crate::source::trial_merge(state, org, project, repo, heads).await {
+                        Ok(files) => files,
+                        Err(error) => {
+                            tracing::warn!(%thread, other=%other.thread, %error, "Could not compare open changes");
+                            continue;
+                        }
+                    }
+                } else {
+                    Vec::new()
+                };
+                files.sort_unstable();
+                files.dedup();
+                results.push((pair, files));
+            }
+            if let Some((shared, files, first)) =
+                record_conflicts(state, (org, project, repo, thread), other, &results).await?
+            {
                 linked.insert(other.thread);
                 let mut value = link_json(origin, other, &shared, Some(first));
                 value["conflictingFiles"] = json!(files);

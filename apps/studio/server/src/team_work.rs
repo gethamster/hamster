@@ -1755,6 +1755,7 @@ async fn end_in_tx(
         .await?;
     // A merge that ends the work is the change's own entry, not an outcome.
     if let Ending::Stopped { by, reason } = ending {
+        crate::workspace::scope::clear_thread(tx, thread).await?;
         crate::thread_conversation::record_outcome(tx, thread, "stopped", Some(by), reason).await?;
     }
     // A delivery a dispatch holds is skipped; that dispatch withdraws it unless it was
