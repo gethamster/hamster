@@ -3792,11 +3792,11 @@ async fn post_ask(
 }
 
 /// An open ask, as `next_answer` read it.
-struct Ask {
-    install: Uuid,
-    conversation: String,
-    thread: String,
-    state: &'static str,
+pub(super) struct Ask {
+    pub(super) install: Uuid,
+    pub(super) conversation: String,
+    pub(super) thread: String,
+    pub(super) state: &'static str,
 }
 
 impl Ask {
@@ -3966,9 +3966,10 @@ fn answer(result: &Value) -> String {
 
 /// Records the Slack thread that started the ask as the origin of the delivery it started.
 /// One channel thread is one piece of work (`intelligence_channel_threads`, keyed
-/// `<channel>:<thread>`). A second delivery in that same thread keeps the first origin.
+/// `<channel>:<thread>`). A second delivery or record-only thread in that same Slack thread
+/// updates `resource_id` and `last_notice` so comments on the newer thread still mirror back.
 /// The phase already on the thread is the baseline: the answer itself says it started.
-async fn remember_deliveries(
+pub(super) async fn remember_deliveries(
     state: &AppState,
     install: &Install,
     ask: &Ask,
@@ -4003,7 +4004,7 @@ async fn remember_deliveries(
         // The install id is the channel connection. The member who asked is the audience
         // this row records; a missing resource is not an origin yet, so the answer still posts.
         sqlx::query(
-            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread,external) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3,$7 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT DO NOTHING",
+            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread,external) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3,$7 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT (org_id, connection_id, provider_workspace, thread_key) DO UPDATE SET resource_id = EXCLUDED.resource_id, last_notice = EXCLUDED.last_notice",
         )
         .bind(ask.install)
         .bind(&ask.conversation)

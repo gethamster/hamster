@@ -15547,4 +15547,373 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
         }
         result
     }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn human_web_comment_on_slack_dm_record_only_thread_mirrors_once() -> anyhow::Result<()> {
+        use axum::{Json, extract::Path, http::StatusCode};
+        use std::collections::HashMap;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+        let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
+        let ts_seq = Arc::new(AtomicUsize::new(1));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let app = axum::Router::new().route(
+            "/{method}",
+            axum::routing::post({
+                let calls = calls.clone();
+                let ts_seq = ts_seq.clone();
+                move |Path(method): Path<String>, body: String| {
+                    let calls = calls.clone();
+                    let ts_seq = ts_seq.clone();
+                    async move {
+                        let fields: HashMap<String, String> =
+                            url::form_urlencoded::parse(body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        if method == "chat.postMessage" || method == "chat.update" {
+                            calls.lock().unwrap().push((method.clone(), fields.clone()));
+                        }
+                        match method.as_str() {
+                            "conversations.info" => {
+                                let ch = fields.get("channel").map(String::as_str).unwrap_or("");
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "channel": {
+                                            "id": ch,
+                                            "is_im": ch.starts_with('D'),
+                                            "is_private": true,
+                                            "is_archived": false,
+                                            "is_mpim": false,
+                                            "is_member": true,
+                                            "is_ext_shared": false
+                                        }
+                                    })),
+                                )
+                            }
+                            "chat.postMessage" => {
+                                let n = ts_seq.fetch_add(1, Ordering::SeqCst);
+                                let ch = fields.get("channel").cloned().unwrap_or_default();
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "channel": ch,
+                                        "ts": format!("1900.{n}")
+                                    })),
+                                )
+                            }
+                            _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                        }
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = std::env::temp_dir()
+            .join(format!("studio-slack-comment-mirror-{}", Uuid::new_v4()))
+            .join("gcloud");
+        std::fs::create_dir_all(cli.parent().unwrap())?;
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nif [ \"$1\" = secrets ] && [ \"$2\" = versions ] && [ \"$3\" = access ]; then printf 'xoxb-comment-mirror-test'; exit 0; fi\nexit 0\n",
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+        }
+
+        let result = studio_db::test_util::isolated("slack_dm_record_only_comment_mirror", |pool| {
+            let calls = calls.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                let project_id = Uuid::new_v4();
+                let install_id = Uuid::new_v4();
+                let conn_id = Uuid::new_v4();
+                let link_id = Uuid::new_v4();
+
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,'owner@comment.test','Edwin Chow')")
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'System','system')")
+                    .bind(project_id)
+                    .bind(org)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project_id)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) \
+                     VALUES($1,$2,'slack','TCOMMENT','UBOT',$3,9,$4,'CSYNC')",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(&token_ref)
+                .bind(project_id)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                     VALUES($1,$2,$3,$4,'slack','Slack',md5(random()::text),now()+interval '1 day')",
+                )
+                .bind(conn_id)
+                .bind(org)
+                .bind(project_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                     VALUES($1,$2,'UOWNER',$3,$4)",
+                )
+                .bind(link_id)
+                .bind(install_id)
+                .bind(owner)
+                .bind(conn_id)
+                .execute(&pool)
+                .await?;
+
+                let insert_thread = |pool: PgPool, title: &'static str, phase: &'static str| async move {
+                    let tid = Uuid::new_v4();
+                    sqlx::query(
+                        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)",
+                    )
+                    .bind(tid)
+                    .bind(org)
+                    .bind(project_id)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,$2,$2,$3)",
+                    )
+                    .bind(tid)
+                    .bind(title)
+                    .bind(phase)
+                    .execute(&pool)
+                    .await?;
+                    Ok::<Uuid, anyhow::Error>(tid)
+                };
+
+                // 1. Create a first thread from Slack DM ("D_DM", "1700.0001"), then create a
+                //    second record-only thread (startDelivery: false -> discovery phase) from the
+                //    same Slack DM thread. remember_deliveries must upsert resource_id to the new
+                //    thread rather than silently dropping it via ON CONFLICT DO NOTHING.
+                let t_first = insert_thread(pool.clone(), "First DM ask", "delivery").await?;
+                let t_record = insert_thread(pool.clone(), "Record-only DM thread", "discovery").await?;
+                let install = crate::chat::install(&state, install_id)
+                    .await?
+                    .expect("install");
+                let dm_ask = crate::chat::worker::Ask {
+                    install: install_id,
+                    conversation: "D_DM".into(),
+                    thread: "1700.0001".into(),
+                    state: "working",
+                };
+                crate::chat::worker::remember_deliveries(
+                    &state,
+                    &install,
+                    &dm_ask,
+                    link_id,
+                    &json!({"startedThreads": [{"threadId": t_first}]}),
+                )
+                .await?;
+                crate::chat::worker::remember_deliveries(
+                    &state,
+                    &install,
+                    &dm_ask,
+                    link_id,
+                    &json!({"startedThreads": [{"threadId": t_record}]}),
+                )
+                .await?;
+                let mapped: Uuid = sqlx::query_scalar(
+                    "SELECT resource_id FROM intelligence_channel_threads \
+                     WHERE org_id=$1 AND connection_id=$2 AND provider_workspace='TCOMMENT' AND thread_key='D_DM:1700.0001'",
+                )
+                .bind(org)
+                .bind(install_id)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(
+                    mapped, t_record,
+                    "creating a second thread from the same Slack thread must update resource_id"
+                );
+                calls.lock().unwrap().clear();
+
+                // 2. Project thread.updated so #thread-updates (CSYNC) has its root card, then
+                //    project a Studio Web human text-only comment on the record-only thread.
+                //    The comment must mirror ONCE to the originating Slack DM thread ("D_DM",
+                //    "1700.0001") and must NOT post any duplicate comment preview in CSYNC.
+                let updated_body = json!({
+                    "name": "thread.updated",
+                    "data": {
+                        "threadId": t_record.to_string(),
+                        "title": "Record-only DM thread",
+                        "change": "started",
+                        "state": "running"
+                    }
+                })
+                .to_string();
+                project(&state, &updated_body).await?;
+                calls.lock().unwrap().clear();
+
+                let comment_entry = Uuid::new_v4();
+                let web_comment = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_record.to_string(),
+                        "entryId": comment_entry.to_string(),
+                        "change": "comment",
+                        "body": "Ship this after the staging check passes.",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "data": { "mediaIds": [] }
+                    }
+                })
+                .to_string();
+                project(&state, &web_comment).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let dm_posts: Vec<_> = log
+                        .iter()
+                        .filter(|(_, f)| f.get("channel").map(String::as_str) == Some("D_DM"))
+                        .collect();
+                    let sync_posts: Vec<_> = log
+                        .iter()
+                        .filter(|(_, f)| f.get("channel").map(String::as_str) == Some("CSYNC"))
+                        .collect();
+                    assert_eq!(dm_posts.len(), 1, "expected exactly 1 DM reply: {log:?}");
+                    assert!(
+                        sync_posts.is_empty(),
+                        "must not post duplicate comment preview in #thread-updates: {sync_posts:?}"
+                    );
+                    assert_eq!(dm_posts[0].0, "chat.postMessage");
+                    assert_eq!(dm_posts[0].1.get("thread_ts").map(String::as_str), Some("1700.0001"));
+                    let text = dm_posts[0].1.get("text").map(String::as_str).unwrap_or_default();
+                    assert!(
+                        text.contains("Edwin Chow commented on the thread"),
+                        "missing actor header: {text}"
+                    );
+                    assert!(
+                        text.contains("Ship this after the staging check passes."),
+                        "missing comment body: {text}"
+                    );
+                    assert!(
+                        text.contains(&format!("<http://localhost/threads/{t_record}|Open in Hamster>")),
+                        "missing Open in Hamster link: {text}"
+                    );
+                }
+
+                // 3. Replaying the same entryId is idempotent (post-once).
+                calls.lock().unwrap().clear();
+                project(&state, &web_comment).await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "replayed comment entry must not post twice"
+                );
+
+                // 4. Slack-originated comment (via="slack") never echoes back.
+                let slack_echo = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_record.to_string(),
+                        "entryId": Uuid::new_v4().to_string(),
+                        "change": "comment",
+                        "body": "Reply from Slack DM",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "data": { "via": "slack", "mediaIds": [] }
+                    }
+                })
+                .to_string();
+                project(&state, &slack_echo).await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "via=slack comment must not echo back"
+                );
+
+                // 5. Delivery-sandbox progress comment never leaks to Slack.
+                let agent_comment = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_record.to_string(),
+                        "entryId": Uuid::new_v4().to_string(),
+                        "change": "comment",
+                        "body": "Running cargo test...",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "data": { "agent": "delivery-sandbox", "mediaIds": [] }
+                    }
+                })
+                .to_string();
+                project(&state, &agent_comment).await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "delivery-sandbox comment must not leak to Slack"
+                );
+
+                // 6. Unattributed system comment never leaks to Slack.
+                let system_comment = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_record.to_string(),
+                        "entryId": Uuid::new_v4().to_string(),
+                        "change": "comment",
+                        "body": "Automated status check",
+                        "by": null,
+                        "data": { "mediaIds": [] }
+                    }
+                })
+                .to_string();
+                project(&state, &system_comment).await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "unattributed system comment must not leak to Slack"
+                );
+
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+        }
+        result
+    }
 }
