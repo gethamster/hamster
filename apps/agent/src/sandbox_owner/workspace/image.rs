@@ -219,33 +219,56 @@ impl Owner {
         // Its transcripts are copied into Studio first, as sleep does: the harness
         // session store does not move with the workspace. Until they are, it keeps
         // serving, held for [`RETRY`].
-        if let Err(error) = self.copy_transcripts(key).await {
-            let revision = self
-                .config
-                .workspace_image_revision
-                .clone()
-                .unwrap_or_default();
-            let cause = format!("its transcripts were not copied: {error:#}");
-            if let Err(saved) = self.hold_image_update(
-                key,
-                &record,
-                revision,
-                Some(RETRY.as_secs()),
-                "workspace_image_update_held",
-                &cause,
-            ) {
-                self.store.record(
-                    json!({"event": "workspace_image_hold_unsaved", "subject": key,
-                    "error": format!("{saved:#}")}),
-                );
-            }
+        if !self.copy_image_transcripts(key, &record).await {
             return false;
         }
         self.image_replacement = Some((key.to_owned(), Instant::now()));
         let reason = "workspace image revision changed";
-        self.lose(key, &record, generation, reason, Loss::Uncounted)
-            .await;
+        // A refused loss may leave this generation serving and writing more turns.
+        if self
+            .lose(key, &record, generation, reason, Loss::Uncounted)
+            .await
+            && let Err(error) = self.store.update(key, |record| Record {
+                image_transcripts_generation: Some(generation),
+                ..record
+            })
+        {
+            self.store
+                .record(json!({"event": "workspace_transcript_copy_unsaved",
+                "subject": key, "generation": generation, "error": format!("{error:#}")}));
+        }
         true
+    }
+
+    /// Both a quiet update and a start on a lost workspace must back off if Studio
+    /// cannot copy the transcripts. Booting in place preserves the hold.
+    pub(super) async fn copy_image_transcripts(&mut self, key: &str, record: &Record) -> bool {
+        let Err(error) = self.copy_transcripts(key).await else {
+            return true;
+        };
+        let error = format!("{error:#}").chars().take(400).collect::<String>();
+        self.store
+            .record(json!({"event": "workspace_transcripts_unsynced",
+            "subject": key, "error": error}));
+        let revision = self
+            .config
+            .workspace_image_revision
+            .clone()
+            .unwrap_or_default();
+        let cause = format!("its transcripts were not copied: {error}");
+        if let Err(saved) = self.hold_image_update(
+            key,
+            record,
+            revision,
+            Some(RETRY.as_secs()),
+            "workspace_image_update_held",
+            &cause,
+        ) {
+            self.store
+                .record(json!({"event": "workspace_image_hold_unsaved",
+                "subject": key, "error": format!("{saved:#}")}));
+        }
+        false
     }
 
     /// Why a workspace's image update must stop copying, if it must: copies into
@@ -358,7 +381,7 @@ impl Owner {
     /// ended for its image. The error names each conversation it could not copy. A
     /// Studio without this action (before `studio-owner-api` level 12) refuses it, and
     /// the update waits for it.
-    pub(in crate::sandbox_owner) async fn copy_transcripts(&self, key: &str) -> Result<()> {
+    async fn copy_transcripts(&self, key: &str) -> Result<()> {
         let project = key.strip_prefix("workspace:").context("not a workspace")?;
         let answer = self
             .api(json!({"action": "workspace_transcripts_sync", "projectId": project}))

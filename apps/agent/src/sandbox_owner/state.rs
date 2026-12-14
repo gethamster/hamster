@@ -72,6 +72,10 @@ pub struct Record {
     /// workspace image revision, in Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_behind_since: Option<u64>,
+    /// Generation whose transcripts Studio copied before accepting its loss for an
+    /// image update. Recovery can resume after an owner restart without a live route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_transcripts_generation: Option<i64>,
     /// An image update of this workspace whose copy kept failing was given up: the
     /// workspace keeps serving on its current image while this hold lasts
     /// (`Owner::give_up_image_update`).

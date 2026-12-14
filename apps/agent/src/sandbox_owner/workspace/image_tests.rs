@@ -416,12 +416,52 @@ async fn a_quiet_workspace_is_ended_for_its_image_only_after_its_transcripts_are
     let _ = key;
 }
 
-/// A lost workspace whose transcripts cannot be copied boots in place and records
-/// which conversations were not copied; it is not held, so the update follows once
-/// it serves quiet.
+/// Once Studio ends the generation, its transcript route no longer serves.
 #[tokio::test]
-async fn a_lost_workspace_whose_transcripts_are_not_copied_boots_in_place() {
-    let (mut h, key) = behind().await;
+async fn image_recovery_reuses_only_the_ended_generations_copy() {
+    for (generation, accepted) in [(3, true), (4, true), (3, false)] {
+        let (mut h, key) = behind().await;
+        if !accepted {
+            h.system
+                .register(lifecycle("workspace_lost", 409).with_priority(1))
+                .await;
+        }
+        converge_quiet(&mut h, Some(3600)).await.unwrap();
+        assert_eq!(image_losses(&h).await, 1);
+        h.system.register(transcripts_unsynced()).await;
+
+        // Recovery must work from the durable record alone.
+        drop(h.owner);
+        h.owner = Owner::with_placement(
+            config(h._root.path(), &h.system.uri(), &h._identity.path),
+            h.placement.clone(),
+            route::Routes::default(),
+        )
+        .unwrap();
+        h.owner.config.workspace_image_revision = Some("image-2".into());
+        h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
+        h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+        let mut work = active_workspace();
+        work["phase"] = json!("lost");
+        work["generation"] = json!(generation);
+        h.owner.provision_workspace(&work).await.unwrap();
+        if generation == 3 && accepted {
+            assert_eq!(transcript_syncs(&h).await, 1);
+            assert!(h.owner.store.get(&key).unwrap().promotion.is_some());
+            assert!(!h.owner.workspace_steps.contains_key(&key));
+        } else {
+            assert_eq!(transcript_syncs(&h).await, 2);
+            assert!(h.owner.workspace_steps.contains_key(&key));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failed_transcript_copy_holds_the_update_across_an_in_place_boot() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+    let (key, _) = activated_workspace(&mut h).await;
+    h.owner.config.workspace_image_revision = Some("image-2".into());
+    h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
     h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
     h.system.register(transcripts_unsynced()).await;
     let mut work = active_workspace();
@@ -431,7 +471,21 @@ async fn a_lost_workspace_whose_transcripts_are_not_copied_boots_in_place() {
     assert!(record.promotion.is_none());
     assert!(h.placement.create_requests.lock().unwrap().is_empty());
     assert!(h.owner.workspace_steps.contains_key(&key));
-    assert!(record.image_update_held.is_none());
+    complete_workspace_steps(&mut h, &work).await.unwrap();
+    let record = h.owner.store.get(&key).unwrap();
+    assert_eq!(record.generation, Some(4));
+    assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
+    let hold = record.image_update_held.as_ref().expect("held after boot");
+    assert_eq!(
+        (hold.revision.as_str(), hold.seconds),
+        ("image-2", Some(3600))
+    );
+    h.owner.booting.remove(&key);
+    for _ in 0..3 {
+        assert!(!h.owner.replace_workspace_image(&key, 4, Some(3600)).await);
+    }
+    assert_eq!(transcript_syncs(&h).await, 1);
+    assert_eq!(image_losses(&h).await, 0);
     assert!(journal(&h).iter().any(|event| {
         event["event"] == "workspace_transcripts_unsynced"
             && event["error"]

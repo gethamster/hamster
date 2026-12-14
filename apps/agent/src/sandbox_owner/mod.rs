@@ -2301,6 +2301,7 @@ impl Owner {
     /// loss against its sandbox when `loss` says so (see `Owner::counted_losses`). System
     /// fences the generation, revokes its key and asks for the next one, which
     /// recovery brings up. A refusal means System no longer wants it serving.
+    /// Returns true when System accepted the loss.
     async fn lose(
         &mut self,
         key: &str,
@@ -2308,7 +2309,7 @@ impl Owner {
         generation: i64,
         reason: &str,
         loss: Loss,
-    ) {
+    ) -> bool {
         if loss == Loss::Counted
             && let Some(sandbox) = &record.sandbox_id
         {
@@ -2359,7 +2360,9 @@ impl Owner {
                     "reason": reason}),
             ),
         };
-        let outcome = match self.api(body).await {
+        let report = self.api(body).await;
+        let accepted = report.is_ok();
+        let outcome = match report {
             Ok(_) if parked && key.starts_with("workspace:") => {
                 // One clear answer for the person's next start request.
                 self.queue_workspace_start_failure(
@@ -2378,6 +2381,7 @@ impl Owner {
         self.store.record(json!({"event": outcome, "subject": key,
             "sandboxId": record.sandbox_id, "generation": generation, "reason": reason,
             "counted": loss == Loss::Counted}));
+        accepted
     }
 
     /// A starting generation with no boot in progress whose agent already serves it:
