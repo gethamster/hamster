@@ -241,35 +241,41 @@ pub(crate) async fn created_section(
     } else {
         media::issue_member_links(state, grant.id, &link_ids).await?
     };
-    let origin = state.config.origin().trim_end_matches('/');
+    Ok(Some(render_created(
+        state.config.origin(),
+        items,
+        &member_links,
+    )))
+}
+
+/// Pure renderer for [`created_section`], sharing the same section-header and item formatting
+/// helpers as [`render`] so DM 1-link and shared-channel output never drift.
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn render_created(
+    origin: &str,
+    items: &[(CreatedItem, Reach)],
+    member_links: &[media::MemberLinks],
+) -> Section {
+    let origin = origin.trim_end_matches('/');
     let all_member = items.iter().all(|(item, reach)| {
         *reach == Reach::Member && member_links.iter().any(|l| l.media_id == item.id)
     });
-    let mut text = String::from(if all_member {
-        "\n\n**Interactive prototypes**:"
-    } else {
-        "\n\n**Interactive prototypes** (sign in to Hamster to open):"
-    });
+    let mut text = format_section_header("Interactive prototypes", all_member);
     let mut images = Vec::new();
     for (item, reach) in items {
         let link = (*reach != Reach::Shared)
             .then(|| member_links.iter().find(|l| l.media_id == item.id))
             .flatten();
-        if *reach == Reach::Member
-            && let Some(link) = link
-        {
-            text.push_str(&format!(
-                "\n• [{}]({}) · private link, 24h",
-                escape(&item.caption),
-                link.url
-            ));
-        } else {
-            text.push_str(&format!(
-                "\n• [{}]({origin}/api/v1/media/{})",
-                escape(&item.caption),
-                item.id
-            ));
-        }
+        let member_link = (*reach == Reach::Member)
+            .then_some(link.map(|l| l.url.as_str()))
+            .flatten();
+        text.push_str(&format_media_item(
+            origin,
+            &item.caption,
+            item.id,
+            member_link,
+            "",
+        ));
         if let Some(link) = link
             && let Some(preview) = &link.preview_url
         {
@@ -280,31 +286,31 @@ pub(crate) async fn created_section(
             });
         }
     }
-    Ok(Some(Section { text, images }))
+    Section { text, images }
 }
 
 /// One thread's media, as a post shows it.
 #[derive(Debug, PartialEq)]
-struct Shown {
-    thread: Uuid,
-    title: String,
-    items: Vec<Item>,
+pub(super) struct Shown {
+    pub(super) thread: Uuid,
+    pub(super) title: String,
+    pub(super) items: Vec<Item>,
     /// Ready items on the thread beyond those shown.
-    more: i64,
+    pub(super) more: i64,
 }
 
 #[derive(Debug, PartialEq)]
-struct Item {
-    id: Uuid,
-    caption: String,
-    video: bool,
+pub(super) struct Item {
+    pub(super) id: Uuid,
+    pub(super) caption: String,
+    pub(super) video: bool,
     /// An HTML page (decision 8ca7f39e).
-    page: bool,
-    media_type: String,
+    pub(super) page: bool,
+    pub(super) media_type: String,
     /// The member-scoped link, in a private conversation.
-    member_link: Option<String>,
+    pub(super) member_link: Option<String>,
     /// The link an inline image loads from, where the post shows images.
-    inline: Option<String>,
+    pub(super) inline: Option<String>,
 }
 
 /// The media section to add to a post about `threads`, or `None` when the member can see
@@ -446,36 +452,58 @@ async fn thread_media(
     }))
 }
 
+/// Shared Markdown section header for both Chief-created prototypes and thread media sections.
+fn format_section_header(title: &str, all_member: bool) -> String {
+    if all_member {
+        format!("\n\n**{title}**:")
+    } else {
+        format!("\n\n**{title}** (sign in to Hamster to open):")
+    }
+}
+
+/// Shared Markdown bullet formatter for one media item across DM member links and shared-channel
+/// sign-in links.
+fn format_media_item(
+    origin: &str,
+    caption: &str,
+    id: Uuid,
+    member_link: Option<&str>,
+    kind_suffix: &str,
+) -> String {
+    let origin = origin.trim_end_matches('/');
+    if let Some(link) = member_link {
+        format!(
+            "\n• [{}]({link}){kind_suffix} · private link, 24h",
+            escape(caption)
+        )
+    } else {
+        format!(
+            "\n• [{}]({origin}/api/v1/media/{id}){kind_suffix}",
+            escape(caption)
+        )
+    }
+}
+
 /// The section as Markdown. Captions and titles are content, so they are escaped.
-fn render(origin: &str, shown: &[Shown]) -> String {
+pub(super) fn render(origin: &str, shown: &[Shown]) -> String {
     let origin = origin.trim_end_matches('/');
     let mut text = String::new();
     for thread in shown {
         let all_member =
             !thread.items.is_empty() && thread.items.iter().all(|i| i.member_link.is_some());
-        if all_member {
-            text.push_str(&format!("\n\n**Media on {}**:", escape(&thread.title)));
-        } else {
-            text.push_str(&format!(
-                "\n\n**Media on {}** (sign in to Hamster to open):",
-                escape(&thread.title)
-            ));
-        }
+        text.push_str(&format_section_header(
+            &format!("Media on {}", escape(&thread.title)),
+            all_member,
+        ));
         for item in &thread.items {
             let kind = if item.video { " (video)" } else { "" };
-            if let Some(link) = &item.member_link {
-                text.push_str(&format!(
-                    "\n• [{}]({}){kind} · private link, 24h",
-                    escape(&item.caption),
-                    link
-                ));
-            } else {
-                text.push_str(&format!(
-                    "\n• [{}]({origin}/api/v1/media/{}){kind}",
-                    escape(&item.caption),
-                    item.id
-                ));
-            }
+            text.push_str(&format_media_item(
+                origin,
+                &item.caption,
+                item.id,
+                item.member_link.as_deref(),
+                kind,
+            ));
         }
         if thread.more > 0 {
             let page = links::thread(origin, &thread.thread.to_string());

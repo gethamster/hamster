@@ -68,10 +68,27 @@ pub(crate) fn binding_key(secret: &str, binding: Uuid) -> AppResult<String> {
     Ok(hex::encode(mac.finalize().into_bytes()))
 }
 
+/// Canonical SQL predicate selecting Chief conversations placed in a project's team workspace
+/// (table alias `c` for `agent_conversations`). Excludes `team_work` delivery conversations and
+/// non-`system-agent` conversations so workspace placement (`chief_project`) and workspace
+/// transcript sync (`transcripts::active_workspace_conversations`) stay locked 1:1.
+macro_rules! workspace_conversation_predicate {
+    () => {
+        "c.application_id = 'system-agent' AND NOT EXISTS (SELECT 1 FROM team_work tw WHERE tw.conversation_id = c.id)"
+    };
+}
+pub(crate) use workspace_conversation_predicate;
+
 /// Chief conversation's project when it is eligible for workspace placement.
 async fn chief_project(state: &AppState, conversation: Uuid) -> AppResult<Option<(Uuid, Uuid)>> {
-    Ok(sqlx::query("SELECT c.project_id,c.org_id FROM agent_conversations c WHERE c.id=$1 AND c.application_id='system-agent' AND c.project_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM team_work w WHERE w.conversation_id=c.id)")
-        .bind(conversation).fetch_optional(&state.pool).await?
+    const QUERY: &str = concat!(
+        "SELECT c.project_id, c.org_id FROM agent_conversations c WHERE c.id = $1 AND c.project_id IS NOT NULL AND ",
+        workspace_conversation_predicate!()
+    );
+    Ok(sqlx::query(QUERY)
+        .bind(conversation)
+        .fetch_optional(&state.pool)
+        .await?
         .map(|r| (r.get("project_id"), r.get("org_id"))))
 }
 
