@@ -654,36 +654,26 @@ async fn record_unfurl(
     let mut tx = pool.begin().await?;
     // Slack may fire multiple `link_shared` events for the same `(channel_id, message_ts)`
     // (e.g. one per link in a multi-link message). Merge newly unfurled links with any already
-    // recorded on this message so earlier links stay tracked for live updates.
-    let existing: Option<Value> = sqlx::query_scalar(
-        "SELECT links FROM chat_unfurls \
-         WHERE install_id = $1 AND channel_id = $2 AND message_ts = $3 \
-         FOR UPDATE",
-    )
-    .bind(install_id)
-    .bind(channel_id)
-    .bind(message_ts)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    let mut merged: Vec<TrackedLink> = existing
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default();
-    for link in links {
-        if let Some(slot) = merged.iter_mut().find(|prev| prev.url == link.url) {
-            *slot = link.clone();
-        } else {
-            merged.push(link.clone());
-        }
-    }
-    let links_json = serde_json::to_value(&merged).unwrap_or_else(|_| json!([]));
+    // recorded on this message so earlier links stay tracked for live updates. The merge runs in
+    // the conflict update, under the row lock, so two events recording the message's first
+    // preview at once both keep their links; a repeated URL keeps its slot and takes the latest.
+    let links_json = serde_json::to_value(links).unwrap_or_else(|_| json!([]));
 
     let unfurl_id: Uuid = sqlx::query_scalar(
         "INSERT INTO chat_unfurls \
             (install_id, org_id, channel_id, message_ts, sharer_actor_id, channel_kind, links, card_hash) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
          ON CONFLICT (install_id, channel_id, message_ts) DO UPDATE SET \
-            links = EXCLUDED.links, \
+            links = ( \
+                SELECT COALESCE(jsonb_agg(link ORDER BY first_pos), '[]'::jsonb) \
+                FROM ( \
+                    SELECT DISTINCT ON (link->>'url') link, \
+                        min(pos) OVER (PARTITION BY link->>'url') AS first_pos \
+                    FROM jsonb_array_elements(chat_unfurls.links || EXCLUDED.links) \
+                        WITH ORDINALITY AS entry(link, pos) \
+                    ORDER BY link->>'url', pos DESC \
+                ) AS latest \
+            ), \
             card_hash = EXCLUDED.card_hash, \
             channel_kind = EXCLUDED.channel_kind, \
             dirty_at = NULL, \
@@ -702,7 +692,7 @@ async fn record_unfurl(
     .fetch_one(&mut *tx)
     .await?;
 
-    for link in &merged {
+    for link in links {
         sqlx::query(
             "INSERT INTO chat_unfurl_targets (unfurl_id, kind, entity_id) \
              VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
@@ -3944,6 +3934,87 @@ mod tests {
             std::env::remove_var("STUDIO_CHAT_PUBLIC_ORIGIN");
         }
         result
+    }
+
+    /// Two events for one message that record its first preview at the same moment both keep
+    /// their link, so a later refresh updates each one.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_overlapping_first_records_keep_every_link() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("slack_unfurl_overlap", |pool| async move {
+            let (org, install) = (Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Org',$2)")
+                .bind(org)
+                .bind(format!("org-{org}"))
+                .execute(&pool)
+                .await?;
+            sqlx::query(
+                "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference) \
+                 VALUES($1,$2,'slack','T1','UBOT','unused')",
+            )
+            .bind(install)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+            let links: Vec<TrackedLink> = ["first", "second"]
+                .map(|name| {
+                    TrackedLink::from_target(
+                        format!("https://foundry.tryhamster.dev/threads/{name}"),
+                        &UnfurlTarget::Thread(Uuid::new_v4()),
+                    )
+                })
+                .into();
+
+            let mut held = pool.begin().await?;
+            sqlx::query("LOCK chat_unfurls IN SHARE MODE")
+                .execute(&mut *held)
+                .await?;
+            let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *held)
+                .await?;
+            let records: Vec<_> = links
+                .iter()
+                .map(|link| {
+                    let (pool, link) = (pool.clone(), link.clone());
+                    tokio::spawn(async move {
+                        record_unfurl(
+                            &pool, install, org, "C1", "100.1", Uuid::new_v4(), "closed_private",
+                            &[link], "hash",
+                        )
+                        .await
+                    })
+                })
+                .collect();
+            let blocked = "SELECT count(*) FROM pg_stat_activity \
+                           WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE 'INSERT INTO chat_unfurls%'";
+            while sqlx::query_scalar::<_, i64>(blocked)
+                .bind(holder)
+                .fetch_one(&pool)
+                .await?
+                < 2
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            held.commit().await?;
+            for record in records {
+                record.await??;
+            }
+
+            let mut urls: Vec<String> = sqlx::query_scalar(
+                "SELECT link->>'url' FROM chat_unfurls, jsonb_array_elements(links) AS link",
+            )
+            .fetch_all(&pool)
+            .await?;
+            urls.sort();
+            let expected: Vec<String> = links.iter().map(|link| link.url.clone()).collect();
+            assert_eq!(urls, expected, "both links stay tracked on the one message");
+            let targets: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_unfurl_targets")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(targets, 2);
+            Ok(())
+        })
+        .await
     }
 
     #[tokio::test]
