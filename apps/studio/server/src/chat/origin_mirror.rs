@@ -5,7 +5,7 @@
 //! app in a Slack thread: both record `intelligence_channel_threads.origin_*`. The live status
 //! card there ([`super::notice`]) already carries questions and results. This adds what people
 //! review: images, human comments, answers to Slack replies, a change raised and a decision proposal.
-//! Agent/system progress comments and other timeline lines stay off Slack.
+//! Ordinary agent/system progress comments and other timeline lines stay off Slack.
 //!
 //! Every post shows its content (titles, images, the change or proposal) to everyone in the
 //! origin conversation, unlinked and outside members included (Max's decision of 6 Dec 2026):
@@ -29,6 +29,8 @@ pub(crate) enum Item {
     Media,
     /// A human text-only comment posted on the thread (not from Slack, agent, or system).
     Comment,
+    /// A delivery result the coding session explicitly chose to share.
+    Milestone,
     /// A change raised on the thread.
     Change,
     /// A decision proposal published on the thread.
@@ -135,6 +137,14 @@ pub(crate) fn item(data: &Value) -> Option<Item> {
         // A local agent answers as its member. Only an answer to Slack goes back there.
         "comment" if data["data"]["replyTo"].is_object() && !data["data"]["via"].is_string() => {
             None
+        }
+        "comment"
+            if has_body(data)
+                && data["by"]["memberId"].is_string()
+                && data["data"]["agent"] == crate::team_work::SANDBOX_AGENT
+                && data["data"]["milestone"] == true =>
+        {
+            Some(Item::Milestone)
         }
         "comment" if has_body(data) && !from_agent_or_system(data) => Some(Item::Comment),
         "change" => Some(Item::Change),
@@ -416,8 +426,25 @@ async fn post_full(
                 {
                     return Ok(false);
                 }
-                let text = media_text(data, images.len(), &other);
-                let fallback = list::fallback_reply_text(&public, &text, &images, "");
+                // A working screenshot is a standalone ready image. Keep the permanent
+                // link in this same post (and its text fallback), under the media replay key.
+                let (text, fallback) = if let [image] = images.as_slice()
+                    && data["change"] == "media"
+                    && image.caption.starts_with("Work in progress · ")
+                    && let Some(id) = image.media_id
+                    && !public.is_empty()
+                {
+                    let url = list::thread_url_for_origin(&public, thread);
+                    let link =
+                        list::studio_media_line(&public, &id.to_string(), "See the evidence");
+                    let text = format!("[Open thread]({url}) · {}", link.trim());
+                    let fallback = format!("{}\n{text}", list::slack_safe(&image.caption));
+                    (text, fallback)
+                } else {
+                    let text = media_text(data, images.len(), &other);
+                    let fallback = list::fallback_reply_text(&public, &text, &images, "");
+                    (text, fallback)
+                };
                 list::post_reply(
                     install,
                     &origin.channel,
@@ -430,7 +457,7 @@ async fn post_full(
             }
             Ok(true)
         }
-        Item::Comment | Item::Answer => {
+        Item::Comment | Item::Answer | Item::Milestone => {
             let Some(body) = data["body"]
                 .as_str()
                 .map(str::trim)
@@ -440,6 +467,8 @@ async fn post_full(
             };
             let header = if item == Item::Answer {
                 answer_header(data)
+            } else if item == Item::Milestone {
+                "Delivery update".to_owned()
             } else {
                 format!("{} commented on the thread", actor_name(data))
             };
@@ -525,6 +554,14 @@ mod tests {
             "by": {"memberId": "u1", "name": "Max"}
         });
         assert_eq!(item(&agent_text_only), None);
+        let mut milestone = agent_text_only;
+        milestone["data"]["milestone"] = json!(true);
+        assert_eq!(item(&milestone), Some(Item::Milestone));
+        milestone["data"]["via"] = json!("slack");
+        assert_eq!(item(&milestone), None);
+        milestone["data"]["via"] = Value::Null;
+        milestone["data"]["agent"] = json!("another-agent");
+        assert_eq!(item(&milestone), None);
 
         let system_null_by = json!({
             "change": "comment",
