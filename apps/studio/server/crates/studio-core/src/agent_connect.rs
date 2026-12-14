@@ -584,6 +584,8 @@ mod tests {
         );
         assert!(md.contains(CAPY_PLUGIN_REPOSITORY), "{md}");
         assert!(!md.contains("capy dock version"), "{md}");
+        assert!(md.contains("\n4. **Report and restart once.**"), "{md}");
+        assert!(md.contains("installed from step 3,"), "{md}");
         assert!(
             md.contains(r#"{"hamster-acme":{"url":"https://acme.tryhamster.dev/mcp"}}"#),
             "{md}"
