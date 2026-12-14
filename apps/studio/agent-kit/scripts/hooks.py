@@ -1260,10 +1260,10 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
             "day: read source and save it by passing that result as JSON on stdin to "
             f"`python3 {Path(__file__).resolve()} repos --url {norm}`."
         )
-    update = update_line(norm, home, now, fetch, client)
-    if update:
-        lines.append(update)
     if not workspace:
+        update = update_line(norm, home, now, fetch, client)
+        if update:
+            lines.append(update)
         lines.append(work_context(root, home))
     return " ".join(lines)
 

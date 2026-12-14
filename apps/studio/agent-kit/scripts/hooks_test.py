@@ -2546,7 +2546,8 @@ class CapyWorkspaceTest(Base):
 
     def test_start_announces_connected_instance_once_despite_corrupt_work(self):
         self.join(self.app).write_bytes(b"\xff")
-        context = self.run_capy("start", {"source": "start"})["context"]
+        with mock.patch.object(hooks, "update_line", side_effect=AssertionError("version check")):
+            context = self.run_capy("start", {"source": "start"})["context"]
         self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
         self.assertIn("manual post and stop", context)
         self.assertNotIn("repos --url", context)
