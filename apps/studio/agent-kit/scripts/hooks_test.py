@@ -2625,8 +2625,10 @@ class CapyWorkspaceTest(Base):
 
     def test_edit_uses_contained_paths_and_allows_work_file_repair(self):
         self.join(self.app).write_bytes(b"\xff")
-        with self.assertRaises(UnicodeDecodeError):
-            self.edit("app/a.txt")
+        self.assertIsNone(self.edit("app/a.txt"))
+        for order in (["app/a.txt", "app2/a.txt"], ["app2/a.txt", "app/a.txt"]):
+            result = self.run_capy("pre", {"tool": "apply_patch", "input": {"filePaths": order}})
+            self.assertIn("In app2:", result["block"])
         self.assertIsNone(self.edit("app/.hamster-oss/work.md"))
         (self.app / ".hamster-oss" / "work.md").unlink()
         self.assertIsNone(self.edit("other/a.txt"))

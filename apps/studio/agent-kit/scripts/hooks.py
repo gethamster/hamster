@@ -2626,7 +2626,10 @@ def workspace_hook(event, folder, payload, home, now, fetch):
             by_root.setdefault(root, []).append(str((folder / path).resolve()))
     for root, paths in by_root.items():
         scoped = {"tool": "apply_patch", "input": {"filePaths": paths}}
-        reason = edit_gate("capy", root, home, scoped)
+        try:
+            reason = edit_gate("capy", root, home, scoped)
+        except (OSError, UnicodeError):
+            continue
         if reason:
             reason = reason.replace("the join records 'joined: yes'",
                                     "after a successful join, record 'joined: yes'")
