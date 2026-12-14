@@ -256,11 +256,11 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
                     let has_options = options.as_array().is_some_and(|o| !o.is_empty());
                     let freeform = discovery_freeform_allowed(request, has_options);
                     let mut detail = json!({
-                        "text": format!("Chief needs your input:\n{asked}"),
+                        "text": format!("{PRODUCT_NAME} needs your input:\n{asked}"),
                         "link": link,
                         "options": options,
                         "freeform": freeform,
-                        "card": {"context": "Chief needs your input", "title": title, "body": body,
+                        "card": {"context": concat!(studio_core::product_name!(), " needs your input"), "title": title, "body": body,
                             "hint": hint(has_options, freeform)},
                     });
                     if teammate_ask {
@@ -993,8 +993,9 @@ pub(crate) async fn record(
             item.detail["notify"] = json!(true);
             // The event has no link for it: Chief's chat in Studio is where it is answered.
             item.detail["link"] = json!(format!(
-                "{}/#system",
-                state.config.origin().trim_end_matches('/')
+                "{}/#system&conversation={}",
+                state.config.origin().trim_end_matches('/'),
+                item.target
             ));
             item.detail["options"] = json!([]);
             item.detail["freeform"] = json!(false);
@@ -1993,7 +1994,7 @@ fn message_card(detail: &Value, read: &Value) -> Value {
         "context": format!("{from}{replied}{}", on_thread(&read["thread"]["title"])),
         "at": at(&read["sentAt"]),
         "quote": message_body(read["body"].as_str().unwrap_or_default()),
-        "hint": "Reply to answer · Mention me to ask Chief",
+        "hint": concat!("Reply to answer · Mention me to ask ", studio_core::product_name!()),
     })
 }
 
@@ -4397,7 +4398,7 @@ pub(crate) async fn fail_click(
         files: Vec::new(),
     };
     let note = if starting {
-        "Chief took too long to wake. Try clicking again in a moment.".to_owned()
+        format!("{PRODUCT_NAME} took too long to wake. Try clicking again in a moment.")
     } else {
         format!("{PRODUCT_NAME} couldn't record your answer. Try clicking again in a moment.")
     };
@@ -4721,7 +4722,7 @@ pub(crate) async fn fail_click_set(
         files: Vec::new(),
     };
     let note = if starting {
-        "Chief took too long to wake. Try clicking again in a moment.".to_owned()
+        format!("{PRODUCT_NAME} took too long to wake. Try clicking again in a moment.")
     } else {
         format!("{PRODUCT_NAME} couldn't record your answers. Try clicking again in a moment.")
     };
@@ -5147,7 +5148,7 @@ pub(crate) async fn click_set(
                         &set_click.message_ts,
                         &q_refs,
                         link,
-                        "Waking Chief to deliver your answers…",
+                        concat!("Waking ", studio_core::product_name!(), " to deliver your answers…"),
                     )
                     .await
             {
@@ -5230,7 +5231,7 @@ pub(crate) async fn ask_in_thread(
     let freeform = discovery_freeform_allowed(request, has_options);
     let (title, body) = headline(asked);
     let card = json!({
-        "context": "Chief needs your input",
+        "context": concat!(studio_core::product_name!(), " needs your input"),
         "title": title,
         "body": body,
         "hint": hint(has_options, freeform),
@@ -5417,14 +5418,14 @@ pub(crate) async fn ask_set_in_thread(
     for (prompt_id, req_id, asked, opts, freeform) in prepared {
         let (title, body) = headline(&asked);
         let mut detail = json!({
-            "text": format!("Chief needs your input:\n{asked}"),
+            "text": format!("{PRODUCT_NAME} needs your input:\n{asked}"),
             "link": link,
             "options": opts,
             "freeform": freeform,
             "inThread": true,
             "setCard": true,
             "cardTs": card_ts,
-            "card": {"context": "Chief needs your input", "title": title, "body": body},
+            "card": {"context": concat!(studio_core::product_name!(), " needs your input"), "title": title, "body": body},
         });
         if teammate_ask {
             detail["teammateAsk"] = json!(true);
