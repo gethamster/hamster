@@ -127,15 +127,10 @@ where
         Arc::new(move |input: JsonValue, ctx: Arc<dyn ToolContext>| {
             let groups = groups.clone();
             Box::pin(async move {
+                let effect = crate::delivery_tools::effect(name)
+                    .unwrap_or_else(|| capability_effect(capability));
                 let run = async {
-                    anyhow::ensure!(
-                        groups.allows_effect(
-                            required,
-                            crate::delivery_tools::effect(name)
-                                .unwrap_or_else(|| capability_effect(capability))
-                        ),
-                        outside_role(name)
-                    );
+                    anyhow::ensure!(groups.allows_effect(required, effect), outside_role(name));
                     let input = if name == "context" {
                         crate::workflows::sanitize_context_input(input)?
                     } else {
@@ -145,7 +140,7 @@ where
                     let mut args = serde_json::to_value(parsed)?;
                     args = crate::delivery_tools::arguments(name, args)?;
                     let client = client(ctx.as_ref())?;
-                    let context = client.context().await?;
+                    let context = client.context_for_turn().await?;
                     crate::guidance::register_client(&ctx.session().id, client.clone());
                     // Definitions are stable for the conversation; current authority is
                     // checked here, before dispatch, and again by Studio.
@@ -251,6 +246,30 @@ where
                     }
                 }
                 .await;
+                let auth_rejected = run.as_ref().is_err_and(|error| {
+                    error.chain().any(|cause| {
+                        cause
+                            .downcast_ref::<crate::client::CapabilityError>()
+                            .is_some_and(|cap| {
+                                matches!(
+                                    cap.status,
+                                    reqwest::StatusCode::UNAUTHORIZED
+                                        | reqwest::StatusCode::FORBIDDEN
+                                )
+                            })
+                    })
+                });
+                if effect != Effect::Read
+                    || capability_effect(capability) != Effect::Read
+                    || auth_rejected
+                {
+                    let session = ctx.session();
+                    crate::client::evict_turn_context(&session.id, &session.turn.id);
+                    crate::model_selection::evict_turn_model_selection(
+                        &session.id,
+                        &session.turn.id,
+                    );
+                }
                 // Coding transcripts, validation logs and file reads can carry
                 // credential placeholders; the model must never receive one. Nor does it
                 // receive a result too large to resend on every later call.
@@ -1549,5 +1568,184 @@ mod chief_catalog_tests {
             "{}",
             ask_question.description
         );
+    }
+
+    #[tokio::test]
+    async fn tool_dispatch_coalesces_turn_context_and_evicts_on_write_and_auth_error() {
+        use adam::context::{BuildBaseToolContextInput, ContextContainer, SESSION_KEY, Session};
+        use adam::tool::ToolExecution;
+        use adam_protocol::{AuthAttributeValue, SessionTurn};
+        use serde_json::{Value, json};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+        let studio = MockServer::start().await;
+        let _env =
+            crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        crate::client::clear_turn_context_cache();
+        crate::model_selection::clear_model_selection_cache();
+
+        let org_id = uuid::Uuid::new_v4().to_string();
+        let conv_id = uuid::Uuid::new_v4().to_string();
+        let actor_id = uuid::Uuid::new_v4().to_string();
+        let (_, principal) = crate::session_proof::receiver().unwrap();
+        let auth = SessionAuthContext {
+            authenticator: "studio-service".into(),
+            principal_type: "service".into(),
+            issuer: Some(principal.issuer().into()),
+            subject: Some(principal.subject().into()),
+            principal_id: principal.gateway_subject(),
+            attributes: [
+                (
+                    "studio_organization_id".into(),
+                    AuthAttributeValue::One(org_id.clone()),
+                ),
+                (
+                    "studio_conversation_id".into(),
+                    AuthAttributeValue::One(conv_id.clone()),
+                ),
+                (
+                    "studio_actor_id".into(),
+                    AuthAttributeValue::One(actor_id.clone()),
+                ),
+            ]
+            .into(),
+        };
+
+        let context_hits = Arc::new(AtomicUsize::new(0));
+        let read_hits = Arc::new(AtomicUsize::new(0));
+        let write_hits = Arc::new(AtomicUsize::new(0));
+        let fail_read_403 = Arc::new(AtomicBool::new(false));
+
+        struct Handler {
+            org_id: String,
+            conv_id: String,
+            actor_id: String,
+            context_hits: Arc<AtomicUsize>,
+            read_hits: Arc<AtomicUsize>,
+            write_hits: Arc<AtomicUsize>,
+            fail_read_403: Arc<AtomicBool>,
+        }
+        impl Respond for Handler {
+            fn respond(&self, request: &Request) -> ResponseTemplate {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                match body["capability"].as_str() {
+                    Some("context") => {
+                        let rev = self.context_hits.fetch_add(1, Ordering::AcqRel) + 1;
+                        ResponseTemplate::new(200).set_body_json(json!({
+                            "organizationId": self.org_id,
+                            "actorId": self.actor_id,
+                            "initiatingActorId": self.actor_id,
+                            "conversationId": self.conv_id,
+                            "audience": [],
+                            "policyRevision": rev as i64,
+                            "capabilities": ["projects.list", "team.progress"]
+                        }))
+                    }
+                    Some("projects.list") => {
+                        self.read_hits.fetch_add(1, Ordering::AcqRel);
+                        if self.fail_read_403.load(Ordering::Acquire) {
+                            ResponseTemplate::new(403).set_body_json(json!({"error": "forbidden"}))
+                        } else {
+                            ResponseTemplate::new(200).set_body_json(json!({"items": []}))
+                        }
+                    }
+                    Some("team.progress") => {
+                        self.write_hits.fetch_add(1, Ordering::AcqRel);
+                        ResponseTemplate::new(200).set_body_json(json!({"ok": true}))
+                    }
+                    other => panic!("unexpected capability: {other:?}"),
+                }
+            }
+        }
+
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/internal/agent/conversations/{conv_id}/operations"
+            )))
+            .respond_with(Handler {
+                org_id,
+                conv_id,
+                actor_id,
+                context_hits: context_hits.clone(),
+                read_hits: read_hits.clone(),
+                write_hits: write_hits.clone(),
+                fail_read_403: fail_read_403.clone(),
+            })
+            .mount(&studio)
+            .await;
+
+        let groups = Capabilities::new([ToolGroup::Goals, ToolGroup::Collaboration]);
+        let read_tool = definition::<Empty>(
+            "list_projects",
+            "projects.list",
+            "read",
+            groups.clone(),
+            ToolGroup::Goals,
+        );
+        let write_tool = definition::<Empty>(
+            "record_progress",
+            "team.progress",
+            "write",
+            groups,
+            ToolGroup::Collaboration,
+        );
+        let ToolExecution::Inline(exec_read) = &read_tool.execution else {
+            panic!("inline read tool");
+        };
+        let ToolExecution::Inline(exec_write) = &write_tool.execution else {
+            panic!("inline write tool");
+        };
+
+        let mut container = ContextContainer::new();
+        let mut session = Session {
+            auth: Default::default(),
+            parent: None,
+            session_id: "sess-tool-cache".into(),
+            turn: SessionTurn {
+                id: "turn-1".into(),
+                sequence: 1,
+            },
+        };
+        session.auth.current = Some(auth);
+        container.set_virtual_context(&SESSION_KEY, session);
+        adam::context::scoped(adam::context::share(container), async {
+            let ctx = Arc::new(
+                adam::context::build_base_tool_context(BuildBaseToolContextInput {
+                    abort: None,
+                    tool_call_id: "call-1".into(),
+                    tool_name: "list_projects".into(),
+                })
+                .unwrap(),
+            );
+
+            // 5 read tool calls in the same turn -> 1 context HTTP hit, 5 projects.list hits.
+            for _ in 0..5 {
+                exec_read(json!({}), ctx.clone()).await.unwrap();
+            }
+            assert_eq!(read_hits.load(Ordering::Acquire), 5);
+            assert_eq!(context_hits.load(Ordering::Acquire), 1);
+
+            // Mutating tool call reuses cached context for its own preflight, then evicts.
+            exec_write(json!({}), ctx.clone()).await.unwrap();
+            assert_eq!(write_hits.load(Ordering::Acquire), 1);
+            assert_eq!(context_hits.load(Ordering::Acquire), 1);
+
+            // Next read tool call sees evicted cache and refetches context.
+            exec_read(json!({}), ctx.clone()).await.unwrap();
+            assert_eq!(context_hits.load(Ordering::Acquire), 2);
+
+            // 403 error from read tool evicts cached context.
+            fail_read_403.store(true, Ordering::Release);
+            assert!(exec_read(json!({}), ctx.clone()).await.is_err());
+            assert_eq!(context_hits.load(Ordering::Acquire), 2);
+
+            // Recovery read call refetches context after 403 eviction.
+            fail_read_403.store(false, Ordering::Release);
+            exec_read(json!({}), ctx.clone()).await.unwrap();
+            assert_eq!(context_hits.load(Ordering::Acquire), 3);
+        })
+        .await;
     }
 }
