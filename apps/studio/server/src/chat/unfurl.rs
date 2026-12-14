@@ -43,6 +43,12 @@ const EXCERPT_MAX_CHARS: usize = 120;
 /// Maximum length of a markdown description in a Slack Work Object Flexpane view.
 const FLEXPANE_DESC_MAX_CHARS: usize = 4000;
 
+/// Maximum length of the latest-update snippet inside a thread Flexpane description.
+const FLEXPANE_MESSAGE_MAX_CHARS: usize = 1200;
+
+/// Maximum length of an open-question snippet inside a thread Flexpane description.
+const FLEXPANE_QUESTION_MAX_CHARS: usize = 600;
+
 /// Queued Accept or Reject button click from Slack's Work Object Flexpane on a proposed
 /// knowledge document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -549,8 +555,8 @@ pub(crate) async fn handle(
     )
     .await?;
 
-    if ok {
-        if let Err(error) = record_unfurl(
+    if ok
+        && let Err(error) = record_unfurl(
             &state.pool,
             install.id,
             install_org_id,
@@ -562,9 +568,8 @@ pub(crate) async fn handle(
             &card_hash,
         )
         .await
-        {
-            tracing::warn!(%error, install = %install.id, "could not record unfurl for live updates");
-        }
+    {
+        tracing::warn!(%error, install = %install.id, "could not record unfurl for live updates");
     }
     Ok(ok)
 }
@@ -2012,24 +2017,27 @@ pub(crate) async fn handle_flexpane_decision(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_flexpane_metadata(
-    entity_type: &str,
-    external_ref_type: &str,
+struct FlexpaneDetails<'a> {
+    entity_type: &'a str,
+    external_ref_type: &'a str,
     external_ref_id: String,
-    canonical_url: &str,
-    display_type: &str,
-    title: &str,
-    status_label: &str,
-    description: Option<&str>,
-    mut custom_fields: Vec<Value>,
+    canonical_url: &'a str,
+    display_type: &'a str,
+    title: &'a str,
+    status_label: &'a str,
+    description: Option<&'a str>,
+    date_updated: Option<i64>,
+    custom_fields: Vec<Value>,
     actions: Value,
-) -> Value {
-    let collapsed_title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    let safe_status = fit_chars(status_label.trim(), 100);
+}
+
+fn build_flexpane_metadata(mut details: FlexpaneDetails<'_>) -> Value {
+    let collapsed_title = details.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let safe_status = fit_chars(details.status_label.trim(), 100);
     let mut fields = Map::new();
-    if entity_type == "slack#/entities/content_item" {
-        custom_fields.insert(
+    let mut display_order: Vec<Value> = Vec::new();
+    if details.entity_type == "slack#/entities/content_item" {
+        details.custom_fields.insert(
             0,
             json!({
                 "key": "status",
@@ -2040,8 +2048,22 @@ fn build_flexpane_metadata(
         );
     } else {
         fields.insert("status".into(), json!({ "value": safe_status }));
+        display_order.push(Value::String("status".into()));
     }
-    if let Some(desc) = description.map(str::trim).filter(|s| !s.is_empty()) {
+    for field in &details.custom_fields {
+        if let Some(key) = field.get("key").and_then(Value::as_str).filter(|s| !s.is_empty())
+            && !display_order.iter().any(|v| v.as_str() == Some(key))
+        {
+            display_order.push(Value::String(key.to_owned()));
+        }
+    }
+    if let Some(ts) = details.date_updated
+        && details.entity_type != "slack#/entities/content_item"
+    {
+        fields.insert("date_updated".into(), json!({ "value": ts }));
+        display_order.push(Value::String("date_updated".into()));
+    }
+    if let Some(desc) = details.description.map(str::trim).filter(|s| !s.is_empty()) {
         fields.insert(
             "description".into(),
             json!({
@@ -2049,27 +2071,471 @@ fn build_flexpane_metadata(
                 "format": "markdown",
             }),
         );
+        display_order.push(Value::String("description".into()));
     }
     let mut payload = json!({
         "attributes": {
             "title": { "text": fit_chars(&collapsed_title, 200) },
-            "display_type": display_type,
+            "display_type": details.display_type,
             "product_name": studio_core::product_name!(),
         },
         "fields": Value::Object(fields),
-        "actions": actions,
+        "actions": details.actions,
     });
-    if !custom_fields.is_empty() {
-        payload["custom_fields"] = Value::Array(custom_fields);
+    if !details.custom_fields.is_empty() {
+        payload["custom_fields"] = Value::Array(details.custom_fields);
+    }
+    if !display_order.is_empty() {
+        payload["display_order"] = Value::Array(display_order);
     }
     json!({
-        "entity_type": entity_type,
-        "url": canonical_url,
+        "entity_type": details.entity_type,
+        "url": details.canonical_url,
         "external_ref": {
-            "id": external_ref_id,
-            "type": external_ref_type,
+            "id": details.external_ref_id,
+            "type": details.external_ref_type,
         },
         "entity_payload": payload,
+    })
+}
+
+#[derive(Debug, Clone)]
+struct ThreadMessageSnippet {
+    author: Option<String>,
+    text: String,
+}
+
+#[derive(Debug, Clone)]
+struct ThreadChangeSummary {
+    state: String,
+    title: String,
+    file_stats: Option<Value>,
+    description: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ThreadEvidenceCounts {
+    images: usize,
+    videos: usize,
+    html: usize,
+}
+
+#[derive(Debug, Default)]
+struct ThreadFlexpaneContext {
+    brief: Option<String>,
+    progress: Option<String>,
+    updated_at: Option<i64>,
+    open_question: Option<String>,
+    messages: Vec<ThreadMessageSnippet>,
+    changes: Vec<ThreadChangeSummary>,
+    participants: Vec<String>,
+    evidence: ThreadEvidenceCounts,
+}
+
+/// Normalizes text for duplicate detection between a thread's title, brief, updates, and questions:
+/// trims, collapses internal whitespace, lowercases, and strips trailing punctuation or ellipsis.
+fn normalize_for_dedup(s: &str) -> String {
+    let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed
+        .to_lowercase()
+        .trim_end_matches(|c: char| c.is_ascii_punctuation() || c == '…' || c.is_whitespace())
+        .to_owned()
+}
+
+fn distinct_text(text: &str, seen: &HashSet<String>) -> Option<(String, String)> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let norm = normalize_for_dedup(trimmed);
+    if norm.is_empty() || seen.contains(&norm) {
+        return None;
+    }
+    Some((trimmed.to_owned(), norm))
+}
+
+/// Builds the markdown Flexpane description for a thread, skipping any section that duplicates
+/// the thread title or an earlier section. Returns `None` when nothing distinct exists so Slack
+/// omits `fields.description` instead of repeating the title.
+fn pick_thread_flexpane_description(
+    title: &str,
+    brief: Option<&str>,
+    messages: &[ThreadMessageSnippet],
+    progress: Option<&str>,
+    changes: &[ThreadChangeSummary],
+    open_question: Option<&str>,
+    is_terminal: bool,
+) -> Option<String> {
+    let mut seen = HashSet::new();
+    let title_norm = normalize_for_dedup(title);
+    if !title_norm.is_empty() {
+        seen.insert(title_norm);
+    }
+
+    let mut sections: Vec<String> = Vec::new();
+
+    // 1. Distinct brief
+    if let Some((text, norm)) = brief.and_then(|b| distinct_text(b, &seen)) {
+        seen.insert(norm);
+        sections.push(text);
+    }
+
+    // 2. Latest update: freshest distinct top-level non-forwarded message -> team_work.progress
+    //    -> freshest distinct readable change description.
+    if let Some((author, text, norm)) = messages.iter().find_map(|m| {
+        distinct_text(&m.text, &seen).map(|(text, norm)| (m.author.as_deref(), text, norm))
+    }) {
+        seen.insert(norm);
+        let body = fit_chars(&text, FLEXPANE_MESSAGE_MAX_CHARS);
+        let header = match author.map(str::trim).filter(|a| !a.is_empty()) {
+            Some(name) => format!("**Latest update** ({name}):\n{body}"),
+            None => format!("**Latest update**:\n{body}"),
+        };
+        sections.push(header);
+    } else if let Some((text, norm)) = progress.and_then(|p| distinct_text(p, &seen)) {
+        seen.insert(norm);
+        let body = fit_chars(&text, FLEXPANE_MESSAGE_MAX_CHARS);
+        sections.push(format!("**Latest update**:\n{body}"));
+    } else if let Some((text, norm)) = changes.iter().find_map(|c| {
+        c.description
+            .as_deref()
+            .and_then(|d| distinct_text(d, &seen))
+    }) {
+        seen.insert(norm);
+        let body = fit_chars(&text, FLEXPANE_MESSAGE_MAX_CHARS);
+        sections.push(format!("**Latest change**:\n{body}"));
+    }
+
+    // 3. Open question (only when thread is non-terminal)
+    if !is_terminal
+        && let Some((text, norm)) = open_question.and_then(|q| distinct_text(q, &seen))
+    {
+        seen.insert(norm);
+        let body = fit_chars(&text, FLEXPANE_QUESTION_MAX_CHARS);
+        sections.push(format!("**Open question**: {body}"));
+    }
+
+    if sections.is_empty() {
+        None
+    } else {
+        Some(fit_chars(&sections.join("\n\n"), FLEXPANE_DESC_MAX_CHARS))
+    }
+}
+
+/// Formats readable thread changes into a concise summary (up to 3 most recent + `+N more`,
+/// capped at 300 chars), e.g. `1 in review · 1 merged — fix-flexpane (2 files · +45 -10)`.
+fn format_thread_changes(changes: &[ThreadChangeSummary]) -> Option<String> {
+    if changes.is_empty() {
+        return None;
+    }
+    let mut in_review = 0usize;
+    let mut approved = 0usize;
+    let mut held = 0usize;
+    let mut merged = 0usize;
+    let mut closed = 0usize;
+    for change in changes {
+        match change.state.as_str() {
+            "merged" => merged += 1,
+            "approved" => approved += 1,
+            "held" => held += 1,
+            "rejected" => closed += 1,
+            _ => in_review += 1,
+        }
+    }
+    let mut count_parts = Vec::new();
+    for (count, label) in [
+        (in_review, "in review"),
+        (approved, "approved"),
+        (held, "held"),
+        (merged, "merged"),
+        (closed, "closed"),
+    ] {
+        if count > 0 {
+            count_parts.push(format!("{count} {label}"));
+        }
+    }
+    let counts_str = count_parts.join(" · ");
+
+    let mut recent: Vec<String> = changes
+        .iter()
+        .take(3)
+        .map(|c| {
+            let collapsed = c.title.split_whitespace().collect::<Vec<_>>().join(" ");
+            let name = if collapsed.is_empty() {
+                "Change".to_owned()
+            } else {
+                collapsed
+            };
+            match format_file_stats(c.file_stats.as_ref()) {
+                Some(diff) => format!("{name} ({diff})"),
+                None => name,
+            }
+        })
+        .collect();
+    if changes.len() > 3 {
+        recent.push(format!("+{} more", changes.len() - 3));
+    }
+    let summary = format!("{counts_str} — {}", recent.join(", "));
+    Some(fit_chars(&summary, 300))
+}
+
+/// Formats thread participants for the Flexpane `Involved` field. Omits the field when only the
+/// starter is in the thread; otherwise shows up to 4 distinct names + `+N more` (max 200 chars).
+fn format_thread_participants(names: &[String], starter: Option<&str>) -> Option<String> {
+    let mut distinct: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for raw in names {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        if seen.insert(key) {
+            distinct.push(trimmed.to_owned());
+        }
+    }
+    let only_starter = distinct.len() == 1
+        && starter
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|s| distinct[0].eq_ignore_ascii_case(s));
+    if distinct.is_empty() || only_starter {
+        return None;
+    }
+    let shown: Vec<&str> = distinct.iter().take(4).map(String::as_str).collect();
+    let text = if distinct.len() > 4 {
+        format!("{}, +{} more", shown.join(", "), distinct.len() - 4)
+    } else {
+        shown.join(", ")
+    };
+    Some(fit_chars(&text, 200))
+}
+
+/// Formats ready thread media attachment counts, e.g. `2 screenshots · 1 HTML report`.
+fn format_thread_evidence(counts: &ThreadEvidenceCounts) -> Option<String> {
+    let mut parts = Vec::new();
+    if counts.images > 0 {
+        parts.push(if counts.images == 1 {
+            "1 screenshot".to_owned()
+        } else {
+            format!("{} screenshots", counts.images)
+        });
+    }
+    if counts.videos > 0 {
+        parts.push(if counts.videos == 1 {
+            "1 video".to_owned()
+        } else {
+            format!("{} videos", counts.videos)
+        });
+    }
+    if counts.html > 0 {
+        parts.push(if counts.html == 1 {
+            "1 HTML report".to_owned()
+        } else {
+            format!("{} HTML reports", counts.html)
+        });
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// Loads bounded, indexed context for Slack's on-demand thread Flexpane (`flexpane_thread` only;
+/// never called from `link_shared` / `unfurl_thread`).
+async fn load_thread_flexpane_context(
+    state: &AppState,
+    actor_id: Uuid,
+    org_id: Uuid,
+    project_id: Uuid,
+    thread_id: Uuid,
+) -> AppResult<ThreadFlexpaneContext> {
+    let pool = &state.pool;
+    let thread_id_str = thread_id.to_string();
+    let changes_sql = format!(
+        "SELECT s.project_id, s.state, s.source_branch, s.file_stats, s.description, \
+                o.access_project_id, {} \
+         FROM source_submissions s \
+         LEFT JOIN our_git_repositories o ON o.id = s.repository_id \
+         WHERE s.thread_id = $1 \
+         ORDER BY s.updated_at DESC, s.id DESC \
+         LIMIT 20",
+        crate::source::change_title::PARTS
+    );
+
+    let core_fut = sqlx::query(
+        "SELECT t.brief, \
+                w.progress, \
+                EXTRACT(EPOCH FROM r.updated_at)::bigint AS updated_epoch, \
+                (SELECT q.text \
+                 FROM workspace_questions q \
+                 WHERE q.thread_id = $1 AND q.status = 'open' \
+                 ORDER BY q.created_at DESC \
+                 LIMIT 1) AS open_question \
+         FROM resources r \
+         JOIN workspace_threads t ON t.id = r.id \
+         LEFT JOIN team_work w ON w.thread_id = r.id \
+         WHERE r.id = $1",
+    )
+    .bind(thread_id)
+    .fetch_optional(pool);
+
+    // Strictly top-level (`context_id IS NULL`), non-forwarded (`provenance->>'sourceId' IS NULL`).
+    let messages_fut = sqlx::query(
+        "SELECT u.name AS author_name, m.text \
+         FROM workspace_messages m \
+         LEFT JOIN users u ON u.id = m.author_id \
+         WHERE m.thread_id = $1 \
+           AND m.context_id IS NULL \
+           AND m.provenance->>'sourceId' IS NULL \
+         ORDER BY m.created_at DESC, m.id DESC \
+         LIMIT 5",
+    )
+    .bind(thread_id)
+    .fetch_all(pool);
+
+    let changes_fut = sqlx::query(&changes_sql).bind(thread_id).fetch_all(pool);
+
+    let participants_fut = sqlx::query_scalar::<_, String>(
+        "SELECT u.name \
+         FROM workspace_thread_members m \
+         JOIN users u ON u.id = m.user_id \
+         WHERE m.thread_id = $1 \
+         ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'reviewer' THEN 1 ELSE 2 END, u.name ASC \
+         LIMIT 10",
+    )
+    .bind(thread_id)
+    .fetch_all(pool);
+
+    let evidence_fut = sqlx::query(
+        "SELECT m.kind, COUNT(*)::bigint AS cnt \
+         FROM media_attachments a \
+         JOIN media m ON m.id = a.media_id \
+         WHERE a.target_kind = 'thread' \
+           AND a.target_id = $1 \
+           AND a.removed_at IS NULL \
+           AND m.state = 'ready' \
+           AND m.project_id = $2 \
+         GROUP BY m.kind",
+    )
+    .bind(&thread_id_str)
+    .bind(project_id)
+    .fetch_all(pool);
+
+    let (core_row, message_rows, change_rows, participants, evidence_rows) = tokio::try_join!(
+        core_fut,
+        messages_fut,
+        changes_fut,
+        participants_fut,
+        evidence_fut,
+    )?;
+
+    let (brief, progress, updated_at, open_question) = match core_row {
+        Some(row) => (
+            row.get::<Option<String>, _>("brief"),
+            row.get::<Option<String>, _>("progress"),
+            row.get::<Option<i64>, _>("updated_epoch"),
+            row.get::<Option<String>, _>("open_question"),
+        ),
+        None => (None, None, None, None),
+    };
+
+    let messages = message_rows
+        .into_iter()
+        .map(|row| ThreadMessageSnippet {
+            author: row.get("author_name"),
+            text: row.get("text"),
+        })
+        .collect();
+
+    // Enforce `git_read` on `project_id` and each distinct change/repo `access_project_id`.
+    // Silently omit unreadable changes without failing the Flexpane.
+    let mut changes = Vec::new();
+    if !change_rows.is_empty() {
+        let mut git_read_cache: std::collections::HashMap<Uuid, bool> =
+            std::collections::HashMap::new();
+        let can_read_base = state
+            .authz
+            .permissions(actor_id, org_id, project_id, &["git_read"])
+            .await
+            .map(|p| p.allows("git_read"))
+            .unwrap_or(false);
+        git_read_cache.insert(project_id, can_read_base);
+
+        if can_read_base {
+            for row in change_rows {
+                let sub_project: Uuid = row.get("project_id");
+                let access_project: Option<Uuid> = row.get("access_project_id");
+
+                let mut allowed = true;
+                for required_project in std::iter::once(sub_project).chain(access_project) {
+                    let permitted = match git_read_cache.get(&required_project) {
+                        Some(&v) => v,
+                        None => {
+                            let v = state
+                                .authz
+                                .permissions(actor_id, org_id, required_project, &["git_read"])
+                                .await
+                                .map(|p| p.allows("git_read"))
+                                .unwrap_or(false);
+                            git_read_cache.insert(required_project, v);
+                            v
+                        }
+                    };
+                    if !permitted {
+                        allowed = false;
+                        break;
+                    }
+                }
+                if !allowed {
+                    continue;
+                }
+
+                let state_str: String = row.get("state");
+                let source_branch: Option<String> = row.get("source_branch");
+                let file_stats: Option<Value> = row.get("file_stats");
+                let description: Option<String> = row.get("description");
+                // `crate::source::change_title::PARTS` selects 3 trailing columns (indices 6, 7, 8).
+                let subject: Option<String> = row.try_get(6).ok().flatten();
+                let from: Option<String> = row.try_get(7).ok().flatten();
+                let delivered: Option<String> = row.try_get(8).ok().flatten();
+                let title = crate::source::change_title::own_title(
+                    subject.as_deref(),
+                    from.as_deref(),
+                    delivered.as_deref(),
+                )
+                .or(source_branch)
+                .unwrap_or_else(|| "Change".to_owned());
+
+                changes.push(ThreadChangeSummary {
+                    state: state_str,
+                    title,
+                    file_stats,
+                    description,
+                });
+            }
+        }
+    }
+
+    let mut evidence = ThreadEvidenceCounts::default();
+    for row in evidence_rows {
+        let kind: String = row.get("kind");
+        let count: i64 = row.get("cnt");
+        let n = usize::try_from(count).unwrap_or(0);
+        match kind.as_str() {
+            "image" => evidence.images = evidence.images.saturating_add(n),
+            "video" => evidence.videos = evidence.videos.saturating_add(n),
+            "html" => evidence.html = evidence.html.saturating_add(n),
+            _ => {}
+        }
+    }
+
+    Ok(ThreadFlexpaneContext {
+        brief,
+        progress,
+        updated_at,
+        open_question,
+        messages,
+        changes,
+        participants,
+        evidence,
     })
 }
 
@@ -2099,17 +2565,57 @@ async fn flexpane_thread(
     {
         return Ok(None);
     }
-    let brief: Option<String> =
-        sqlx::query_scalar("SELECT brief FROM workspace_threads WHERE id=$1")
-            .bind(thread_id)
-            .fetch_optional(&state.pool)
-            .await?
-            .flatten();
+    let ctx = load_thread_flexpane_context(
+        state,
+        actor_id,
+        snapshot.org_id,
+        snapshot.project_id,
+        thread_id,
+    )
+    .await?;
+
     let canonical_url = thread_list::thread_url_for_origin(public_origin, thread_id);
-    let status_label = ThreadCardState::resolve(&snapshot.effective_phase, &snapshot.meta)
-        .descriptor()
-        .label;
+    let card_state = ThreadCardState::resolve(&snapshot.effective_phase, &snapshot.meta);
+    let status_label = card_state.descriptor().label;
+    let is_terminal = matches!(
+        card_state,
+        ThreadCardState::Done | ThreadCardState::Closed | ThreadCardState::Stopped
+    );
+
+    let description = pick_thread_flexpane_description(
+        &snapshot.title,
+        ctx.brief.as_deref(),
+        &ctx.messages,
+        ctx.progress.as_deref(),
+        &ctx.changes,
+        ctx.open_question.as_deref(),
+        is_terminal,
+    );
+
     let mut custom_fields = Vec::new();
+    if !is_terminal
+        && let Some(waiting_on) = snapshot
+            .meta
+            .waiting_on
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        custom_fields.push(json!({
+            "key": "waiting_on",
+            "label": "Waiting on",
+            "value": fit_chars(waiting_on, 200),
+            "type": "string",
+        }));
+    }
+    if let Some(changes_summary) = format_thread_changes(&ctx.changes) {
+        custom_fields.push(json!({
+            "key": "changes",
+            "label": "Changes",
+            "value": changes_summary,
+            "type": "string",
+        }));
+    }
     if let Some(project) = snapshot
         .meta
         .project_name
@@ -2138,18 +2644,38 @@ async fn flexpane_thread(
             "type": "string",
         }));
     }
-    Ok(Some(build_flexpane_metadata(
-        "slack#/entities/task",
-        "thread",
-        thread_id.to_string(),
-        &canonical_url,
-        "Thread",
-        &snapshot.title,
+    if let Some(involved) =
+        format_thread_participants(&ctx.participants, snapshot.meta.starter.as_deref())
+    {
+        custom_fields.push(json!({
+            "key": "participants",
+            "label": "Involved",
+            "value": involved,
+            "type": "string",
+        }));
+    }
+    if let Some(evidence) = format_thread_evidence(&ctx.evidence) {
+        custom_fields.push(json!({
+            "key": "evidence",
+            "label": "Evidence",
+            "value": evidence,
+            "type": "string",
+        }));
+    }
+
+    Ok(Some(build_flexpane_metadata(FlexpaneDetails {
+        entity_type: "slack#/entities/task",
+        external_ref_type: "thread",
+        external_ref_id: thread_id.to_string(),
+        canonical_url: &canonical_url,
+        display_type: "Thread",
+        title: &snapshot.title,
         status_label,
-        brief.as_deref(),
+        description: description.as_deref(),
+        date_updated: ctx.updated_at,
         custom_fields,
-        default_flexpane_actions(&canonical_url),
-    )))
+        actions: default_flexpane_actions(&canonical_url),
+    })))
 }
 
 async fn flexpane_change(
@@ -2237,18 +2763,19 @@ async fn flexpane_change(
     }
 
     let canonical_url = change_url_for_origin(public_origin, project_id, submission_id);
-    Ok(Some(build_flexpane_metadata(
-        "slack#/entities/task",
-        "change",
-        format!("{project_id}:{submission_id}"),
-        &canonical_url,
-        "Change",
-        &title,
+    Ok(Some(build_flexpane_metadata(FlexpaneDetails {
+        entity_type: "slack#/entities/task",
+        external_ref_type: "change",
+        external_ref_id: format!("{project_id}:{submission_id}"),
+        canonical_url: &canonical_url,
+        display_type: "Change",
+        title: &title,
         status_label,
-        description.as_deref(),
+        description: description.as_deref(),
+        date_updated: None,
         custom_fields,
-        default_flexpane_actions(&canonical_url),
-    )))
+        actions: default_flexpane_actions(&canonical_url),
+    })))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2349,18 +2876,19 @@ async fn flexpane_knowledge(
         }));
     }
 
-    Ok(Some(build_flexpane_metadata(
-        "slack#/entities/content_item",
-        "knowledge",
-        format!("{project_id}:{doc_id}"),
-        &canonical_url,
-        &display_type,
-        &title,
-        &status_label,
-        Some(body),
+    Ok(Some(build_flexpane_metadata(FlexpaneDetails {
+        entity_type: "slack#/entities/content_item",
+        external_ref_type: "knowledge",
+        external_ref_id: format!("{project_id}:{doc_id}"),
+        canonical_url: &canonical_url,
+        display_type: &display_type,
+        title: &title,
+        status_label: &status_label,
+        description: Some(body),
+        date_updated: None,
         custom_fields,
         actions,
-    )))
+    })))
 }
 
 async fn flexpane_incident(
@@ -2428,18 +2956,19 @@ async fn flexpane_incident(
     }
 
     let canonical_url = incident_url_for_origin(public_origin, project_id, incident_id);
-    Ok(Some(build_flexpane_metadata(
-        "slack#/entities/incident",
-        "incident",
-        format!("{project_id}:{incident_id}"),
-        &canonical_url,
-        "Incident",
-        &title,
+    Ok(Some(build_flexpane_metadata(FlexpaneDetails {
+        entity_type: "slack#/entities/incident",
+        external_ref_type: "incident",
+        external_ref_id: format!("{project_id}:{incident_id}"),
+        canonical_url: &canonical_url,
+        display_type: "Incident",
+        title: &title,
         status_label,
         description,
+        date_updated: None,
         custom_fields,
-        default_flexpane_actions(&canonical_url),
-    )))
+        actions: default_flexpane_actions(&canonical_url),
+    })))
 }
 
 /// Maximum characters in a Slack Block Kit `section` or `context` mrkdwn text field.
@@ -2942,35 +3471,41 @@ mod tests {
         }
 
         // Flexpane side panel uses plain entity kind as `display_type`, so it keeps Status.
-        let flex_task = build_flexpane_metadata(
-            "slack#/entities/task",
-            "change",
-            "proj:sub".into(),
-            "https://foundry.tryhamster.dev/projects/p/changes/submission:s",
-            "Change",
-            "Title",
-            "Merged",
-            Some("Body"),
-            vec![],
-            default_flexpane_actions("https://foundry.tryhamster.dev/projects/p/changes/submission:s"),
-        );
+        let flex_task = build_flexpane_metadata(FlexpaneDetails {
+            entity_type: "slack#/entities/task",
+            external_ref_type: "change",
+            external_ref_id: "proj:sub".into(),
+            canonical_url: "https://foundry.tryhamster.dev/projects/p/changes/submission:s",
+            display_type: "Change",
+            title: "Title",
+            status_label: "Merged",
+            description: Some("Body"),
+            date_updated: None,
+            custom_fields: vec![],
+            actions: default_flexpane_actions(
+                "https://foundry.tryhamster.dev/projects/p/changes/submission:s",
+            ),
+        });
         assert_eq!(
             flex_task["entity_payload"]["fields"]["status"]["value"],
             "Merged"
         );
 
-        let flex_doc = build_flexpane_metadata(
-            "slack#/entities/content_item",
-            "knowledge",
-            "proj:doc".into(),
-            "https://foundry.tryhamster.dev/projects/p/knowledge/d",
-            "Decision",
-            "Title",
-            "Decision (Accepted)",
-            Some("Body"),
-            vec![],
-            default_flexpane_actions("https://foundry.tryhamster.dev/projects/p/knowledge/d"),
-        );
+        let flex_doc = build_flexpane_metadata(FlexpaneDetails {
+            entity_type: "slack#/entities/content_item",
+            external_ref_type: "knowledge",
+            external_ref_id: "proj:doc".into(),
+            canonical_url: "https://foundry.tryhamster.dev/projects/p/knowledge/d",
+            display_type: "Decision",
+            title: "Title",
+            status_label: "Decision (Accepted)",
+            description: Some("Body"),
+            date_updated: None,
+            custom_fields: vec![],
+            actions: default_flexpane_actions(
+                "https://foundry.tryhamster.dev/projects/p/knowledge/d",
+            ),
+        });
         assert_eq!(
             flex_doc["entity_payload"]["custom_fields"][0]["key"],
             "status"
@@ -3034,6 +3569,281 @@ mod tests {
             "revision": rev,
         });
         assert!(FlexpaneDecisionClick::of(&bad_action).is_none());
+    }
+
+    #[test]
+    fn normalize_and_pick_thread_flexpane_description_dedup_and_fallbacks() {
+        assert_eq!(
+            normalize_for_dedup("  Fix   Slack Flexpane... "),
+            "fix slack flexpane"
+        );
+        assert_eq!(
+            normalize_for_dedup("Fix Slack Flexpane…!"),
+            "fix slack flexpane"
+        );
+
+        // 1. brief == title (modulo whitespace/case/punctuation) and no other updates -> None
+        assert_eq!(
+            pick_thread_flexpane_description(
+                "Fix Slack Flexpane",
+                Some("  fix   slack flexpane... "),
+                &[],
+                None,
+                &[],
+                None,
+                false,
+            ),
+            None
+        );
+
+        // 2. brief == title, fallback to latest top-level message
+        let msgs = vec![ThreadMessageSnippet {
+            author: Some("Alice".into()),
+            text: "Switched Flexpane to parallel bounded queries.".into(),
+        }];
+        let desc = pick_thread_flexpane_description(
+            "Fix Slack Flexpane",
+            Some("Fix Slack Flexpane."),
+            &msgs,
+            Some("Working on tests"),
+            &[],
+            None,
+            false,
+        )
+        .expect("should fall back to message");
+        assert_eq!(
+            desc,
+            "**Latest update** (Alice):\nSwitched Flexpane to parallel bounded queries."
+        );
+
+        // 3. No distinct message -> fallback to team_work.progress
+        let dup_msgs = vec![ThreadMessageSnippet {
+            author: Some("Alice".into()),
+            text: "Fix Slack Flexpane!".into(),
+        }];
+        let desc = pick_thread_flexpane_description(
+            "Fix Slack Flexpane",
+            Some("Fix Slack Flexpane"),
+            &dup_msgs,
+            Some("Running PG17 integration suite."),
+            &[],
+            None,
+            false,
+        )
+        .expect("should fall back to progress");
+        assert_eq!(desc, "**Latest update**:\nRunning PG17 integration suite.");
+
+        // 4. No distinct message or progress -> fallback to readable change description
+        let changes = vec![ThreadChangeSummary {
+            state: "pending".into(),
+            title: "fix-flexpane".into(),
+            file_stats: None,
+            description: Some("Adds display_order and dedupes description.".into()),
+        }];
+        let desc = pick_thread_flexpane_description(
+            "Fix Slack Flexpane",
+            Some("Fix Slack Flexpane"),
+            &[],
+            None,
+            &changes,
+            None,
+            false,
+        )
+        .expect("should fall back to change description");
+        assert_eq!(
+            desc,
+            "**Latest change**:\nAdds display_order and dedupes description."
+        );
+
+        // 5. Distinct brief + latest update + open question (non-terminal vs terminal)
+        let combined = pick_thread_flexpane_description(
+            "Fix Slack Flexpane",
+            Some("Enrich side preview with thread context."),
+            &msgs,
+            None,
+            &changes,
+            Some("Should we include video counts?"),
+            false,
+        )
+        .expect("combined description");
+        assert_eq!(
+            combined,
+            "Enrich side preview with thread context.\n\n**Latest update** (Alice):\nSwitched Flexpane to parallel bounded queries.\n\n**Open question**: Should we include video counts?"
+        );
+
+        let terminal = pick_thread_flexpane_description(
+            "Fix Slack Flexpane",
+            Some("Enrich side preview with thread context."),
+            &msgs,
+            None,
+            &changes,
+            Some("Should we include video counts?"),
+            true,
+        )
+        .expect("terminal description");
+        assert!(
+            !terminal.contains("Open question"),
+            "terminal thread must omit open question"
+        );
+
+        // 6. Truncation bounds respected
+        let huge_brief = "b".repeat(FLEXPANE_DESC_MAX_CHARS + 500);
+        let huge_msg = vec![ThreadMessageSnippet {
+            author: Some("Bob".into()),
+            text: "m".repeat(FLEXPANE_MESSAGE_MAX_CHARS + 200),
+        }];
+        let huge_q = "q".repeat(FLEXPANE_QUESTION_MAX_CHARS + 200);
+        let truncated = pick_thread_flexpane_description(
+            "Title",
+            Some(&huge_brief),
+            &huge_msg,
+            None,
+            &[],
+            Some(&huge_q),
+            false,
+        )
+        .expect("truncated");
+        assert!(truncated.chars().count() <= FLEXPANE_DESC_MAX_CHARS);
+        assert!(truncated.ends_with('…'));
+    }
+
+    #[test]
+    fn format_thread_changes_participants_evidence_and_metadata_order() {
+        // Changes
+        assert_eq!(format_thread_changes(&[]), None);
+        let changes = vec![
+            ThreadChangeSummary {
+                state: "pending".into(),
+                title: "fix-flexpane".into(),
+                file_stats: Some(json!({
+                    "files": [
+                        {"path": "a.rs", "additions": 30, "deletions": 5},
+                        {"path": "b.rs", "additions": 15, "deletions": 5}
+                    ]
+                })),
+                description: None,
+            },
+            ThreadChangeSummary {
+                state: "merged".into(),
+                title: "prep-cleanup".into(),
+                file_stats: None,
+                description: None,
+            },
+        ];
+        assert_eq!(
+            format_thread_changes(&changes).as_deref(),
+            Some("1 in review · 1 merged — fix-flexpane (2 files · +45 -10), prep-cleanup")
+        );
+        let many_changes: Vec<ThreadChangeSummary> = (0..5)
+            .map(|i| ThreadChangeSummary {
+                state: "merged".into(),
+                title: format!("change-{i}"),
+                file_stats: None,
+                description: None,
+            })
+            .collect();
+        let many_str = format_thread_changes(&many_changes).unwrap();
+        assert_eq!(many_str, "5 merged — change-0, change-1, change-2, +2 more");
+
+        // Participants
+        assert_eq!(format_thread_participants(&[], Some("Edwin Chow")), None);
+        assert_eq!(
+            format_thread_participants(&["edwin chow".into()], Some("Edwin Chow")),
+            None,
+            "omit when only the starter is in the thread"
+        );
+        assert_eq!(
+            format_thread_participants(&["Alice".into()], Some("Edwin Chow")).as_deref(),
+            Some("Alice"),
+            "show when someone besides the starter is involved"
+        );
+        assert_eq!(
+            format_thread_participants(
+                &[
+                    "Edwin Chow".into(),
+                    "Alice".into(),
+                    "Bob".into(),
+                    "Carol".into(),
+                    "Dave".into(),
+                    "Eve".into(),
+                ],
+                Some("Edwin Chow")
+            )
+            .as_deref(),
+            Some("Edwin Chow, Alice, Bob, Carol, +2 more")
+        );
+
+        // Evidence
+        assert_eq!(format_thread_evidence(&ThreadEvidenceCounts::default()), None);
+        assert_eq!(
+            format_thread_evidence(&ThreadEvidenceCounts {
+                images: 1,
+                videos: 1,
+                html: 1,
+            })
+            .as_deref(),
+            Some("1 screenshot · 1 video · 1 HTML report")
+        );
+        assert_eq!(
+            format_thread_evidence(&ThreadEvidenceCounts {
+                images: 2,
+                videos: 0,
+                html: 3,
+            })
+            .as_deref(),
+            Some("2 screenshots · 3 HTML reports")
+        );
+
+        // build_flexpane_metadata: display_order, date_updated, omitted description
+        let meta = build_flexpane_metadata(FlexpaneDetails {
+            entity_type: "slack#/entities/task",
+            external_ref_type: "thread",
+            external_ref_id: "t1".into(),
+            canonical_url: "https://foundry.tryhamster.dev/threads/t1",
+            display_type: "Thread",
+            title: "My Thread",
+            status_label: "In review",
+            description: None,
+            date_updated: Some(1_765_000_000),
+            custom_fields: vec![
+                json!({"key": "waiting_on", "label": "Waiting on", "value": "Alice", "type": "string"}),
+                json!({"key": "changes", "label": "Changes", "value": "1 in review", "type": "string"}),
+            ],
+            actions: default_flexpane_actions("https://foundry.tryhamster.dev/threads/t1"),
+        });
+        let payload = &meta["entity_payload"];
+        assert!(payload["fields"].get("description").is_none());
+        assert_eq!(payload["fields"]["date_updated"]["value"], 1_765_000_000);
+        assert_eq!(
+            payload["display_order"],
+            json!(["status", "waiting_on", "changes", "date_updated"])
+        );
+
+        // content_item must NOT emit date_updated
+        let doc_meta = build_flexpane_metadata(FlexpaneDetails {
+            entity_type: "slack#/entities/content_item",
+            external_ref_type: "knowledge",
+            external_ref_id: "p:d".into(),
+            canonical_url: "https://foundry.tryhamster.dev/projects/p/knowledge/d",
+            display_type: "Decision",
+            title: "Doc",
+            status_label: "Decision (Accepted)",
+            description: Some("Body"),
+            date_updated: Some(1_765_000_000),
+            custom_fields: vec![
+                json!({"key": "project", "label": "Project", "value": "System", "type": "string"}),
+            ],
+            actions: default_flexpane_actions("https://foundry.tryhamster.dev/projects/p/knowledge/d"),
+        });
+        assert!(
+            doc_meta["entity_payload"]["fields"]
+                .get("date_updated")
+                .is_none()
+        );
+        assert_eq!(
+            doc_meta["entity_payload"]["display_order"],
+            json!(["status", "project", "description"])
+        );
     }
 
     // ── Postgres + mock-Slack integration tests ──────────────────────────────────────────────
@@ -4819,6 +5629,496 @@ mod tests {
             match prev_s3_sec {
                 Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", v),
                 None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY"),
+            }
+        }
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_flexpane_enrichment_postgres_suite() -> anyhow::Result<()> {
+        let (slack_url, calls) = stub_slack_unfurl().await;
+        let origin = "https://foundry.tryhamster.dev";
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_origin = std::env::var("STUDIO_CHAT_PUBLIC_ORIGIN").ok();
+        // SAFETY: ignored test runs serialized with --test-threads=1.
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+            std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", origin);
+        }
+
+        let result = studio_db::test_util::isolated("slack_thread_flexpane_suite", |pool| {
+            let calls = calls.clone();
+            async move {
+                let state = unfurl_test_state(pool.clone(), origin).await;
+
+                // Seed org, owner, second participant (with read-only NO git_read), and 2 projects
+                // (so `multi_project` is true and `Project` custom field is emitted).
+                let owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Edwin Chow')")
+                    .bind(owner)
+                    .bind(format!("{owner}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+
+                let no_git_reader = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Carol Viewer')")
+                    .bind(no_git_reader)
+                    .bind(format!("{no_git_reader}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true)")
+                    .bind(org)
+                    .bind(no_git_reader)
+                    .execute(&pool)
+                    .await?;
+
+                let project = Uuid::new_v4();
+                let other_project = Uuid::new_v4();
+                for (pid, name, slug) in [
+                    (project, "System", format!("system-{project}")),
+                    (other_project, "Docs", format!("docs-{other_project}")),
+                ] {
+                    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+                        .bind(pid)
+                        .bind(org)
+                        .bind(name)
+                        .bind(slug)
+                        .execute(&pool)
+                        .await?;
+                    sqlx::query(
+                        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
+                         VALUES($1,$2,$1,$2,'project','{}',$3)",
+                    )
+                    .bind(pid)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                }
+
+                // Grant `no_git_reader` a role with `read` ONLY (no `git_read`) on `project`.
+                let read_no_git_role = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO authz_roles(id,org_id,name,actions) \
+                     VALUES($1,$2,'ReadNoGit',ARRAY['read'])",
+                )
+                .bind(read_no_git_role)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) \
+                     VALUES($1,$2,$3,'user',$4,$5,'allow','role')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(org)
+                .bind(project)
+                .bind(no_git_reader)
+                .bind(read_no_git_role)
+                .execute(&pool)
+                .await?;
+
+                // Install + links for owner and no_git_reader.
+                let install_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) \
+                     VALUES($1,$2,'slack','T1','UBOT','ref-1',13,$3)",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+                for (actor, slack_user, hash) in [
+                    (owner, "U_OWNER", "h-owner"),
+                    (no_git_reader, "U_NO_GIT", "h-nogit"),
+                ] {
+                    let conn_id = Uuid::new_v4();
+                    sqlx::query(
+                        "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                         VALUES($1,$2,$3,$4,'slack','Slack',$5,now() + interval '1 day')",
+                    )
+                    .bind(conn_id)
+                    .bind(org)
+                    .bind(project)
+                    .bind(actor)
+                    .bind(hash)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                         VALUES($1,$2,$3,$4,$5)",
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(install_id)
+                    .bind(slack_user)
+                    .bind(actor)
+                    .bind(conn_id)
+                    .execute(&pool)
+                    .await?;
+                }
+                let install = Install {
+                    id: install_id,
+                    provider: super::super::Provider::Slack,
+                    app_user_id: "UBOT".into(),
+                    token: "xoxb-test".into(),
+                    project_id: Some(project),
+                    app_version: super::super::slack::MANIFEST_VERSION,
+                };
+
+                // ── Case 1: Enriched thread (brief == title, message, 2 changes, 2 participants,
+                //            2 ready media + excluded deleted/uploading/cross-project media,
+                //            open question, plus secret sub-discussion & forwarded messages) ──
+                let enriched_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
+                     VALUES($1,$2,$3,$3,'thread','{}',$4)",
+                )
+                .bind(enriched_id)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO workspace_threads(id,title,brief,phase) \
+                     VALUES($1,'Enrich Slack thread Flexpane','Enrich Slack thread Flexpane','building')",
+                )
+                .bind(enriched_id)
+                .execute(&pool)
+                .await?;
+
+                // Top-level non-forwarded message (visible)
+                sqlx::query(
+                    "INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id,context_id,provenance,created_at) \
+                     VALUES($1,$2,$3,'Implemented parallel bounded Flexpane queries.','op-1',NULL,'{}'::jsonb,now() - interval '2 minutes')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(enriched_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                // Newer sub-discussion message (context_id IS NOT NULL -> MUST NOT LEAK)
+                sqlx::query(
+                    "INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id,context_id,provenance,created_at) \
+                     VALUES($1,$2,$3,'SECRET_SUBDISCUSSION_TEXT','op-2',$4,'{}'::jsonb,now() - interval '1 minute')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(enriched_id)
+                .bind(owner)
+                .bind(Uuid::new_v4())
+                .execute(&pool)
+                .await?;
+                // Newest forwarded message (provenance->>'sourceId' IS NOT NULL -> MUST NOT LEAK)
+                sqlx::query(
+                    "INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id,context_id,provenance,created_at) \
+                     VALUES($1,$2,$3,'SECRET_FORWARDED_TEXT','op-3',NULL,'{\"sourceId\":\"slack-1\"}'::jsonb,now())",
+                )
+                .bind(Uuid::new_v4())
+                .bind(enriched_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                // Open question assigned to Carol -> populates Waiting on + Open question
+                sqlx::query(
+                    "INSERT INTO workspace_questions(id,thread_id,text,assignee_id,status) \
+                     VALUES($1,$2,'Should we keep date_updated on task entities?',$3,'open')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(enriched_id)
+                .bind(no_git_reader)
+                .execute(&pool)
+                .await?;
+
+                // Participants: owner + Carol Viewer
+                for (uid, role) in [(owner, "owner"), (no_git_reader, "reviewer")] {
+                    sqlx::query(
+                        "INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,$3)",
+                    )
+                    .bind(enriched_id)
+                    .bind(uid)
+                    .bind(role)
+                    .execute(&pool)
+                    .await?;
+                }
+
+                // Repo + 2 changes (1 pending, 1 merged)
+                let repo_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) \
+                     VALUES($1,'flex','our-git','token','flex','organization',$2,'flex','flex','flex','active')",
+                )
+                .bind(repo_id)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) \
+                     VALUES($1,$2,'gethamster/oss-system','main',true)",
+                )
+                .bind(repo_id)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,file_stats,description,updated_at) \
+                     VALUES($1,$2,$3,$4,'a1','b1','c1','pending',$5,'fix-flexpane',$6,'SECRET_CHANGE_DESC',now())",
+                )
+                .bind(Uuid::new_v4())
+                .bind(project)
+                .bind(enriched_id)
+                .bind(repo_id)
+                .bind(owner)
+                .bind(json!({
+                    "files": [
+                        {"path": "unfurl.rs", "additions": 40, "deletions": 8},
+                        {"path": "tests.rs", "additions": 5, "deletions": 2}
+                    ]
+                }))
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,updated_at) \
+                     VALUES($1,$2,$3,$4,'a2','b2','c2','merged',$5,'prep-refactor',now() - interval '1 hour')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(project)
+                .bind(enriched_id)
+                .bind(repo_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                // Evidence: 1 ready image + 1 ready html (included), plus 1 removed image,
+                // 1 uploading image, and 1 ready image in another project (all excluded!).
+                let ready_img = Uuid::new_v4();
+                let ready_html = Uuid::new_v4();
+                let removed_img = Uuid::new_v4();
+                let uploading_img = Uuid::new_v4();
+                let other_proj_img = Uuid::new_v4();
+                for (mid, pid, kind, mtype, state_str, obj, ready_at) in [
+                    (ready_img, project, "image", "image/png", "ready", Some(json!({})), true),
+                    (ready_html, project, "html", "text/html", "ready", Some(json!({})), true),
+                    (removed_img, project, "image", "image/png", "ready", Some(json!({})), true),
+                    (uploading_img, project, "image", "image/png", "uploading", None, false),
+                    (other_proj_img, other_project, "image", "image/png", "ready", Some(json!({})), true),
+                ] {
+                    sqlx::query(
+                        "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) \
+                         VALUES($1,$2,$3,$4,$5,$6,100,repeat('a',64),'cap',$7,$8,CASE WHEN $9 THEN now() ELSE NULL END)",
+                    )
+                    .bind(mid)
+                    .bind(org)
+                    .bind(pid)
+                    .bind(owner)
+                    .bind(kind)
+                    .bind(mtype)
+                    .bind(obj)
+                    .bind(state_str)
+                    .bind(ready_at)
+                    .execute(&pool)
+                    .await?;
+                }
+                for (mid, removed) in [
+                    (ready_img, false),
+                    (ready_html, false),
+                    (removed_img, true),
+                    (uploading_img, false),
+                    (other_proj_img, false),
+                ] {
+                    sqlx::query(
+                        "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by,removed_by,removed_at) \
+                         VALUES($1,$2,'thread',$3,'upload',$4,CASE WHEN $5 THEN $4 ELSE NULL END,CASE WHEN $5 THEN now() ELSE NULL END)",
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(mid)
+                    .bind(enriched_id.to_string())
+                    .bind(owner)
+                    .bind(removed)
+                    .execute(&pool)
+                    .await?;
+                }
+
+                // Request Flexpane as owner (has git_read)
+                calls.lock().unwrap().clear();
+                let ok = handle_entity_details(
+                    &state,
+                    &install,
+                    EntityDetailsRequestedEvent {
+                        user: "U_OWNER".into(),
+                        trigger_id: "TRIG_ENRICHED".into(),
+                        external_ref_type: "thread".into(),
+                        external_ref_id: enriched_id.to_string(),
+                    },
+                )
+                .await?;
+                assert!(ok);
+                let sent: Vec<Value> = calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(m, _)| m == "entity.presentDetails")
+                    .map(|(_, b)| b.clone())
+                    .collect();
+                assert_eq!(sent.len(), 1);
+                let payload = &sent[0]["metadata"]["entity_payload"];
+                let desc = payload["fields"]["description"]["value"].as_str().unwrap();
+                assert!(
+                    desc.contains("**Latest update** (Edwin Chow):\nImplemented parallel bounded Flexpane queries."),
+                    "expected top-level message in description, got: {desc}"
+                );
+                assert!(
+                    desc.contains("**Open question**: Should we keep date_updated on task entities?"),
+                    "expected open question in description, got: {desc}"
+                );
+                assert!(!desc.contains("SECRET_SUBDISCUSSION_TEXT"));
+                assert!(!desc.contains("SECRET_FORWARDED_TEXT"));
+                assert!(
+                    !desc.starts_with("Enrich Slack thread Flexpane"),
+                    "must not repeat title as brief"
+                );
+                assert!(
+                    payload["fields"]["date_updated"]["value"].as_i64().unwrap_or(0) > 1_700_000_000
+                );
+                assert_eq!(
+                    payload["display_order"],
+                    json!([
+                        "status",
+                        "waiting_on",
+                        "changes",
+                        "project",
+                        "starter",
+                        "participants",
+                        "evidence",
+                        "date_updated",
+                        "description"
+                    ])
+                );
+                let cf = payload["custom_fields"].as_array().unwrap();
+                let cf_val = |key: &str| {
+                    cf.iter()
+                        .find(|f| f["key"] == key)
+                        .and_then(|f| f["value"].as_str())
+                        .map(str::to_owned)
+                };
+                assert_eq!(cf_val("waiting_on").as_deref(), Some("Carol Viewer"));
+                assert_eq!(
+                    cf_val("changes").as_deref(),
+                    Some("1 in review · 1 merged — fix-flexpane (2 files · +45 -10), prep-refactor")
+                );
+                assert_eq!(cf_val("project").as_deref(), Some("System"));
+                assert_eq!(cf_val("starter").as_deref(), Some("Edwin Chow"));
+                assert_eq!(cf_val("participants").as_deref(), Some("Edwin Chow, Carol Viewer"));
+                assert_eq!(cf_val("evidence").as_deref(), Some("1 screenshot · 1 HTML report"));
+
+                // ── Case 2: Viewer WITHOUT git_read gets Flexpane with Changes omitted & no change
+                //            description leaked ──
+                // Remove the top-level message so change description would be the fallback if leaked!
+                sqlx::query("DELETE FROM workspace_messages WHERE thread_id=$1")
+                    .bind(enriched_id)
+                    .execute(&pool)
+                    .await?;
+                calls.lock().unwrap().clear();
+                let ok = handle_entity_details(
+                    &state,
+                    &install,
+                    EntityDetailsRequestedEvent {
+                        user: "U_NO_GIT".into(),
+                        trigger_id: "TRIG_NO_GIT".into(),
+                        external_ref_type: "thread".into(),
+                        external_ref_id: enriched_id.to_string(),
+                    },
+                )
+                .await?;
+                assert!(ok, "viewer without git_read must still receive Flexpane");
+                let sent_no_git: Vec<Value> = calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(m, _)| m == "entity.presentDetails")
+                    .map(|(_, b)| b.clone())
+                    .collect();
+                assert_eq!(sent_no_git.len(), 1);
+                let payload_no_git = &sent_no_git[0]["metadata"]["entity_payload"];
+                let cf_no_git = payload_no_git["custom_fields"].as_array().unwrap();
+                assert!(
+                    cf_no_git.iter().all(|f| f["key"] != "changes"),
+                    "Changes field must be omitted when viewer lacks git_read"
+                );
+                let desc_no_git = payload_no_git["fields"]["description"]["value"]
+                    .as_str()
+                    .unwrap_or_default();
+                assert!(
+                    !desc_no_git.contains("SECRET_CHANGE_DESC"),
+                    "change description must never leak when viewer lacks git_read"
+                );
+
+                // ── Case 3: Thread with brief == title and NO other updates -> description omitted ──
+                let bare_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
+                     VALUES($1,$2,$3,$3,'thread','{}',$4)",
+                )
+                .bind(bare_id)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO workspace_threads(id,title,brief,phase) \
+                     VALUES($1,'Bare thread title','  bare thread title... ','discovery')",
+                )
+                .bind(bare_id)
+                .execute(&pool)
+                .await?;
+                calls.lock().unwrap().clear();
+                let ok = handle_entity_details(
+                    &state,
+                    &install,
+                    EntityDetailsRequestedEvent {
+                        user: "U_OWNER".into(),
+                        trigger_id: "TRIG_BARE".into(),
+                        external_ref_type: "thread".into(),
+                        external_ref_id: bare_id.to_string(),
+                    },
+                )
+                .await?;
+                assert!(ok);
+                let sent_bare: Vec<Value> = calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(m, _)| m == "entity.presentDetails")
+                    .map(|(_, b)| b.clone())
+                    .collect();
+                assert_eq!(sent_bare.len(), 1);
+                let bare_payload = &sent_bare[0]["metadata"]["entity_payload"];
+                assert!(
+                    bare_payload["fields"].get("description").is_none(),
+                    "fields.description must be omitted when brief duplicates title and no updates exist"
+                );
+                assert_eq!(
+                    bare_payload["display_order"],
+                    json!(["status", "project", "starter", "date_updated"])
+                );
+
+                Ok::<_, anyhow::Error>(())
+            }
+        })
+        .await;
+
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_origin {
+                Some(v) => std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", v),
+                None => std::env::remove_var("STUDIO_CHAT_PUBLIC_ORIGIN"),
             }
         }
         result
