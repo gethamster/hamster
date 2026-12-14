@@ -350,7 +350,8 @@ Follow up in the same conversation to carry on; do not open a second ask for the
   change and no proposal is on the thread yet; if the choice was already settled, write
   `decision: none` in the work file.
 - **Media as you go.** After a screenshot or short recording that shows a working
-  state, put it on the thread: `create media?key=media-<slug>&type=<type>&size=<size>&sha256=<sha256>&target=thread:<threadId>`
+  state, run `python3 scripts/media.py describe <file>` to get its `type`, `size` and
+  `sha256`, then put it on the thread: `create media?key=media-<slug>&type=<type>&size=<size>&sha256=<sha256>&target=thread:<threadId>`
   with a caption, then `curl --upload-file` to the link it returns, then record the item
   in the work file's `## Media` ([media](references/media.md#as-you-go)). Joining the
   thread with the developer's yes covers sharing screenshots on it; if they say they do not
