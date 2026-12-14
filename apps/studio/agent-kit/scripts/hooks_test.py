@@ -2480,21 +2480,16 @@ class CapyHooksTest(unittest.TestCase):
         ))
 
 
-class CapyWorkspaceTest(unittest.TestCase):
+class CapyWorkspaceTest(Base):
     """Capy device workspaces: a folder of checkouts that is not one itself."""
 
     THREAD = "11111111-1111-1111-1111-111111111111"
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        super().setUp()
         base = Path(self.tmp.name).resolve()
-        self.home = base / "home"
-        self.home.mkdir()
         self.ws = base / "ws"
         self.ws.mkdir()
-        # The kit's Git token store and state stay in the test's home.
-        self.saved_home = os.environ.get("HAMSTER_OSS_HOME")
-        os.environ["HAMSTER_OSS_HOME"] = str(self.home / ".hamster-oss")
         self.app = self.checkout("app", "https://foundry.tryhamster.dev/git/acme/app.git")
         self.app2 = self.checkout("app2", "https://foundry.tryhamster.dev/git/acme/app2.git")
         self.other = self.checkout("other", "https://github.com/acme/other.git")
@@ -2516,13 +2511,6 @@ class CapyWorkspaceTest(unittest.TestCase):
         ]}, self.home, self.now)
         plugin = self.home / ".capy" / "plugins" / "hamster-oss"
         hooks._write_json(plugin / "mcp.json", {"mcpServers": {"hamster-foundry": {"url": URL}}})
-
-    def tearDown(self):
-        if self.saved_home is None:
-            os.environ.pop("HAMSTER_OSS_HOME", None)
-        else:
-            os.environ["HAMSTER_OSS_HOME"] = self.saved_home
-        self.tmp.cleanup()
 
     def checkout(self, name, remote, folder=None):
         repo = (folder or self.ws) / name
@@ -2584,6 +2572,10 @@ class CapyWorkspaceTest(unittest.TestCase):
                      self.ws / "out" / "a.txt", self.app / ".." / ".." / "a.txt",
                      self.app / ".hamster-oss" / "work.md"):
             self.assertIsNone(self.edit(path), path)
+        relative = self.run_capy("pre", {"tool": "edit", "input": {"filePath": "app/a.txt"}})
+        self.assertTrue(relative["block"].startswith("In app: "))
+        self.assertIsNone(self.run_capy("pre", {"tool": "write", "input": {
+            "filePath": "app/.hamster-oss/work.md", "content": "scale: small\n"}}))
         spanning = self.run_capy("pre", {"tool": "apply_patch", "input": {
             "patch": "", "filePaths": [str(self.other / "a.txt"), str(self.app / "a.txt")]}})
         self.assertIn("joined", spanning["block"])
@@ -2599,7 +2591,8 @@ class CapyWorkspaceTest(unittest.TestCase):
             return self.run_capy("post", {"tool": "bash", "input": {"command": command},
                                           "isError": False, "exitCode": 0, "summary": ""})
 
-        self.assertIn("Progress", bash("cd app && git commit -m 'feat: change'")["context"])
+        body = "word " * 80  # one argument longer than a file name may be
+        self.assertIn("Progress", bash(f"cd app && git commit -m 'feat: change' -m '{body}'")["context"])
         self.assertIsNone(bash("git commit -m 'feat: change'"))
         self.assertIsNone(bash("git -C app commit -m x && git -C app2 commit -m x"))
 
@@ -2611,6 +2604,28 @@ class CapyWorkspaceTest(unittest.TestCase):
                                "isError": False, "summary": "{}"})
         self.assertIn("joined: yes", work.read_text())
         self.assertIn("joined: no", other_work.read_text())
+
+    def test_instance_call_naming_no_thread_acts_in_the_only_feature_checkout(self):
+        work = self.join(self.app, joined="yes")
+        self.run_capy("post", {"tool": "foundry.create", "input": {
+            "path": "media?key=m&target=change:submission:abc&side=before"},
+            "isError": False, "summary": "{}"})
+        self.assertIn("media-before: yes", work.read_text())
+        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
+        other_work = self.join(self.app2, thread="22222222-2222-2222-2222-222222222222")
+        self.run_capy("post", {"tool": "foundry.create", "input": {
+            "path": "media?key=n&target=change:submission:abc&side=after"},
+            "isError": False, "summary": "{}"})
+        self.assertNotIn("media-after", work.read_text() + other_work.read_text())
+
+    def test_start_refreshes_each_feature_checkout_and_nudges_an_unsaved_list(self):
+        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
+        with mock.patch.object(hooks, "refresh_lessons") as refresh:
+            self.run_capy("start", {"source": "start"})
+        self.assertEqual([call.args[0] for call in refresh.call_args_list], [self.app, self.app2])
+        hooks._write_json(hooks.instances_path(self.home), {hooks.normal_url(URL): {}})
+        context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertIn("no saved repository list", context)
 
     def test_stop_checks_checkouts_on_a_feature_branch_once_per_session(self):
         self.join(self.app, joined="yes")

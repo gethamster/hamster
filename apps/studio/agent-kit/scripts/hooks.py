@@ -188,12 +188,10 @@ def workspace_checkout(folder, path):
     folder = Path(folder).resolve()
     try:
         relative = (folder / path).resolve().relative_to(folder)
+        child = folder / relative.parts[0] if relative.parts else None
+        return child if child and child.is_dir() and repo_root(child) == child else None
     except (ValueError, OSError, RuntimeError):
         return None
-    if not relative.parts:
-        return None
-    child = folder / relative.parts[0]
-    return child if child.is_dir() and repo_root(child) == child else None
 
 
 def workspace_checkouts(folder):
@@ -2358,12 +2356,11 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
         payload = {}
     if args.event == "pre-inv":
         return pop_pending_nudge(payload, args.client)
+    cwd = payload.get("cwd") or workspace_of(payload) or os.getcwd()
     if (args.event == "post" and tool_event(payload) is None
             and not _needs_lesson_post(payload)
-            and not idle_due(
-                payload.get("cwd") or workspace_of(payload) or os.getcwd(), now)):
+            and not idle_due(cwd, now)):
         return None  # most tool calls: decided without git or files
-    cwd = payload.get("cwd") or workspace_of(payload) or os.getcwd()
     root = repo_root(cwd)
     if root is None and args.client == "capy":
         return workspace_hook(args, cwd, payload, home, now, fetch)
@@ -2451,10 +2448,7 @@ def on_feature_branch(root):
 
 
 def workspace_hook(args, folder, payload, home, now, fetch):
-    """A Capy event whose folder is a device workspace, not a checkout. Session start speaks
-    once per instance and for each checkout on a feature branch, an edit is gated in the
-    checkout that holds each file, stop checks the checkouts on a feature branch, and any
-    other event acts in the one checkout it names."""
+    """A Capy event whose folder is a device workspace, which holds checkouts but is not one."""
     if args.event == "start":
         context = workspace_start(args.client, folder, home, now, fetch)
         return {"context": context} if context else None
@@ -2462,58 +2456,75 @@ def workspace_hook(args, folder, payload, home, now, fetch):
         session = stop_session(payload)
         fresh = []
         for root in workspace_checkouts(folder) if session else []:
-            reasons = stop_reasons(args.client, root, home, now) if on_feature_branch(root) else []
-            fresh += [(key, f"In {root.name}: {sentence}")
-                      for key, sentence in (unseen(root, session, reasons) if reasons else [])]
+            if not on_feature_branch(root):
+                continue
+            reasons = stop_reasons(args.client, root, home, now)
+            if reasons:
+                fresh += [(key, f"In {root.name}: {sentence}")
+                          for key, sentence in unseen(root, session, reasons)]
         return {"block": stop_output(fresh)["reason"]} if fresh else None
     if args.event == "pre":
-        roots = dict.fromkeys(filter(None, (workspace_checkout(folder, path)
-                                            for path in edited_paths(payload, args.client) or [])))
-        outputs = [out for out in (checkout_hook(args, root, payload, home, now, fetch)
-                                   for root in roots) if out]
-        blocked = next((out for out in outputs if out.get("block")), None)
-        context = "\n\n".join(out["context"] for out in outputs if out.get("context"))
-        return blocked or ({"context": context} if context else None)
-    root = named_checkout(folder, payload, args.client)
+        name, given = edit_call(payload)
+        paths = [str(Path(folder) / path) for path in edited_paths(payload, args.client) or []]
+        if paths:  # relative to the workspace folder, not to the checkout that holds them
+            key, value = ("filePaths", paths) if name == "apply_patch" else ("filePath", paths[0])
+            payload = {**payload, "input": {**(given if isinstance(given, dict) else {}), key: value}}
+        contexts = []
+        for root in dict.fromkeys(filter(None, (workspace_checkout(folder, path) for path in paths))):
+            out = checkout_hook(args, root, payload, home, now, fetch) or {}
+            if out.get("block"):
+                return {"block": f"In {root.name}: {out['block']}"}
+            if out.get("context"):
+                contexts.append(out["context"])
+        return {"context": "\n\n".join(contexts)} if contexts else None
+    root = named_checkout(folder, payload, args.client, home)
     return checkout_hook(args, root, payload, home, now, fetch) if root else None
 
 
 def workspace_start(client, folder, home, now, fetch):
-    """The session-start context for a workspace folder: each instance's lines once, then the
-    work of each checkout on a feature branch. Lessons refresh only on a feature branch."""
-    switched = []
+    """Each instance's session-start lines once, then the work of each switched-on checkout on a
+    feature branch, after refreshing its lesson index."""
+    lines, instances = [], set()
     for root in workspace_checkouts(folder):
         on, want, _ = switched_on(root, home)
-        if on:
-            switched.append((on_feature_branch(root), root, want))
-    switched.sort(key=lambda item: not item[0])
-    lines, instances = [], set()
-    for feature, root, want in switched:
+        if not on:
+            continue
         if want not in instances:
             instances.add(want)
-            lines.append(start_context(client, root, home, now, fetch=fetch,
-                                       refresh=refresh_lessons if feature else None, work=False))
-        if feature:
+            lines.append(start_context(client, root, home, now, fetch=fetch, refresh=None,
+                                       work=False))
+        if on_feature_branch(root):
+            if want:
+                try:
+                    refresh_lessons(root, want, home, now)
+                except Exception:  # noqa: BLE001 - the lesson index never fails a session start
+                    pass
             lines.append(f"In {root.name}: {work_context(root, home)}")
+    if not instances:
+        return _unpopulated_instance_nudge(client, Path(folder), home)
     return " ".join(line for line in lines if line) or None
 
 
-def named_checkout(folder, payload, client):
+def named_checkout(folder, payload, client, home):
     """The one checkout a tool call names, or None. An instance call names the checkout whose
-    thread it is on; any other call names checkouts by the paths in its file argument or
-    command."""
+    thread it is on, else the only switched-on checkout on a feature branch; any other call
+    names checkouts by the paths in its file argument or command."""
     event = tool_event(payload)
-    if event and event[0] == "posted":
-        roots = []
+    _, given = edit_call(payload)
+    command = given.get("command") if isinstance(given, dict) else None
+    if (event and event[0] == "posted") or (not command and _needs_lesson_post(payload)):
+        active, on_thread = [], []
         for root in workspace_checkouts(folder):
+            if not (on_feature_branch(root) and switched_on(root, home)[0]):
+                continue
+            active.append(root)
             work = read_work(root)
             thread = thread_id(work["fields"].get("thread") or "") if work else ""
-            if thread and about_thread(event[1], thread):
-                roots.append(root)
-        return roots[0] if len(roots) == 1 else None
-    _, given = edit_call(payload)
+            if event and event[0] == "posted" and thread and about_thread(event[1], thread):
+                on_thread.append(root)
+        named = on_thread or active
+        return named[0] if len(named) == 1 else None
     words = list(edited_paths(payload, client) or [])
-    command = given.get("command") if isinstance(given, dict) else None
     if isinstance(command, str):
         try:
             words += shlex.split(command)
