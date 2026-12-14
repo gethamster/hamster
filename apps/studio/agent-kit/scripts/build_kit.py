@@ -7,7 +7,7 @@
 `--out` receives the kit's files directly (unpack target, for example
 `~/.hamster-oss/agent-kit/<version>/`). `--tar` also writes them as a gzipped tarball
 whose members sit at its root. The version is `<release>+<first 8 hex of the sha256
-over the kit's source files>`. The bundle holds no instance: `hooks.py install --url
+over the kit's source files and settings>`. The bundle holds no instance: `hooks.py install --url
 <MCP address>` names the instance the kit is installed for, so every instance on a
 release serves the same bytes. This is the reference layout Studio serves (agent-kit
 step 2); `manifest.json` lists every file's sha256.
@@ -32,7 +32,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from kit import CAPY_PLUGIN_REPOSITORY  # noqa: E402 - the plugin's public repository
 SCRIPTS = ("hooks.py", "kit.py", "git_credential.py", "design.py", "lesson_triggers.py")
 # The clients and their minimum versions: shared with Studio, which serves the kit.
-_SETTINGS = json.loads((ROOT / "kit.json").read_text())
+_SETTINGS_BYTES = (ROOT / "kit.json").read_bytes()
+_SETTINGS = json.loads(_SETTINGS_BYTES)
 CLIENTS = _SETTINGS["clients"]
 COORDINATORS = _SETTINGS["coordinators"]
 MINIMUM_CLIENT = _SETTINGS["minimumClient"]
@@ -55,7 +56,7 @@ def source_files():
 
 def kit_version(files, release):
     digest = hashlib.sha256()
-    for name, data in sorted(files.items()):
+    for name, data in sorted([*files.items(), ("kit.json", _SETTINGS_BYTES)]):
         digest.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
     return f"{release}+{digest.hexdigest()[:8]}"
 

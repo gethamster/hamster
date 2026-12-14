@@ -92,6 +92,7 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
     let files = unpack(&kit.bundle);
     assert_eq!(files, kit.files);
     assert!(!files.contains_key("instance.json"));
+    assert!(!files.contains_key("kit.json"));
     assert!(!files.contains_key("capy/mcp.json"));
     let manifest: Value = serde_json::from_slice(&files["manifest.json"]).expect("manifest");
     assert!(manifest.get("instance").is_none(), "{manifest}");
@@ -158,7 +159,7 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
     );
     assert_eq!(served["coordinators"], json!(["grok-bot"]));
     assert!(served["minimumClient"]["claudeCode"].is_string());
-    assert!(served["minimumClient"]["capy"].is_string());
+    assert!(served["minimumClient"].get("capy").is_none(), "{served}");
 }
 
 #[test]
@@ -265,8 +266,16 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
     );
     let capy = steps::result(&kit, Some("capy"));
     assert_eq!(
-        capy["steps"]["install"][0]["run"],
-        json!("capy dock version")
+        capy["steps"]["install"][0]["step"],
+        json!("Confirm with the person")
+    );
+    assert_eq!(
+        capy["steps"]["update"][0]["step"],
+        json!("Download and check the kit")
+    );
+    assert!(
+        !capy["steps"].to_string().contains("capy dock version"),
+        "{capy}"
     );
     let capy_install = capy["steps"]["install"].to_string();
     assert!(
