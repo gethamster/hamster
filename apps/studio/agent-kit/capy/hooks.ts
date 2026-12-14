@@ -161,6 +161,7 @@ export default definePlugin({
           } else if (MCP_READ_TOOL.test(tool)) {
             const path = typeof input.path === "string" ? input.path : "";
             shouldRun =
+              path.includes("openFiles=") ||
               path.includes("lesson-index") ||
               path.includes("/guidance") ||
               idleMarkerDue(ctx.repoDir);

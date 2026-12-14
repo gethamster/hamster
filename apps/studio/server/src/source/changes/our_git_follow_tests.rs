@@ -203,3 +203,190 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_only_new_or_returning_conflicting_paths_notify_both_threads() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("conflict_notices", conflict_notices).await
+}
+
+async fn conflict_notices(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ]);
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+    commit(&repo, "original")?;
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, a, b, repository) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let (remote, server, _) = http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    seed(&pool, org, actor, project, a, repository, &remote).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+        .bind(b).bind(org).bind(project).bind(actor).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Rates','Rates'),($2,'Tax','Tax')",
+    )
+    .bind(a)
+    .bind(b)
+    .execute(&pool)
+    .await?;
+    let mut changes = Vec::new();
+    for (thread_id, branch) in [(a, "rates"), (b, "tax")] {
+        git(&repo, &["checkout", "-qb", branch, "main"])?;
+        if thread_id == b {
+            std::fs::write(repo.join("second.txt"), "tax")?;
+        }
+        let head_sha = commit(&repo, branch)?;
+        let id = raise_as(
+            &state,
+            actor,
+            org,
+            project,
+            Raise {
+                operation_id: Uuid::new_v4(),
+                thread_id,
+                repository_id: repository,
+                branch: branch.into(),
+                head_sha,
+                title: None,
+                description: None,
+                media: Vec::new(),
+            },
+        )
+        .await?;
+        changes.push(id);
+    }
+    use crate::source::changes::rejection::{RejectInput, reject_as};
+    use crate::workspace::{lifecycle, scope};
+
+    // Hold the same pair lock as a newer push. Once the earlier trial merge
+    // is waiting to write, advance the other thread in the winning transaction.
+    let mut winner = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("conflict:{repository}:{}:{}", a.min(b), a.max(b)))
+        .execute(&mut *winner)
+        .await?;
+    let older = scope::on_raise(&state, actor, org, project, b, changes[1]);
+    let advance = async {
+        let blocked = "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE NOT granted AND locktype='advisory' AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))";
+        while !sqlx::query_scalar::<_, bool>(blocked)
+            .fetch_one(&mut *winner)
+            .await?
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        sqlx::query("UPDATE source_submissions SET head_sha=$1 WHERE id=$2")
+            .bind(git(&repo, &["rev-parse", "main"])?)
+            .bind(changes[0])
+            .execute(&mut *winner)
+            .await?;
+        winner.commit().await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (_, advanced) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(older, advance)
+    })
+    .await?;
+    advanced?;
+    let active = "SELECT count(*) FROM source_change_conflicts";
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(active)
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+    sqlx::query("UPDATE source_submissions SET head_sha=$1 WHERE id=$2")
+        .bind(git(&repo, &["rev-parse", "rates"])?)
+        .bind(changes[0])
+        .execute(&pool)
+        .await?;
+    let receipt = scope::on_raise(&state, actor, org, project, b, changes[1])
+        .await
+        .unwrap();
+    assert_eq!(receipt["links"][0]["firstLinked"], true, "{receipt}");
+
+    // Push from the opposite side. A README-only push and a shrinking set
+    // stay quiet. An old path can re-enter, including after a clean merge.
+    git(&repo, &["checkout", "-q", "rates"])?;
+    std::fs::write(repo.join("README.md"), "Documentation")?;
+    let second = repo.join("second.txt");
+    for (contents, add_second, count) in [
+        ("rates", false, 1),
+        ("rates", true, 2),
+        ("rates", false, 2),
+        ("rates", true, 3),
+        ("original", false, 3),
+        ("rates again", false, 4),
+    ] {
+        if add_second {
+            std::fs::write(&second, "rates")?;
+        } else if second.exists() {
+            std::fs::remove_file(&second)?;
+        }
+        commit(&repo, contents)?;
+        assert!(crate::source::follow::follow(&state, org, project, changes[0]).await?);
+        for thread in [a, b] {
+            let entries: Vec<Value> = sqlx::query_scalar(
+                "SELECT data->'conflictingFiles' FROM thread_activity WHERE thread_id=$1 AND kind='overlap' ORDER BY created_at"
+            ).bind(thread).fetch_all(&pool).await?;
+            let one = json!(["file with spaces.txt"]);
+            let both = json!(["file with spaces.txt", "second.txt"]);
+            assert_eq!(entries, [one.clone(), both.clone(), both, one][..count]);
+        }
+    }
+
+    // Roll back each terminal operation so the next starts with the same conflict.
+    for (thread, id) in [(a, changes[0]), (b, changes[1])] {
+        let mut tx = pool.begin().await?;
+        lifecycle::close_workless_in_tx(&mut tx, actor, thread, None).await?;
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(active)
+                .fetch_one(&mut *tx)
+                .await?,
+            0
+        );
+        tx.rollback().await?;
+        let mut tx = pool.begin().await?;
+        assert!(super::landed::record(&mut tx, id).await?);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(active)
+                .fetch_one(&mut *tx)
+                .await?,
+            0
+        );
+        tx.rollback().await?;
+    }
+    reject_as(
+        &state,
+        actor,
+        org,
+        project,
+        &format!("submission:{}", changes[0]),
+        RejectInput {
+            operation_id: Uuid::new_v4(),
+            head_sha: git(&repo, &["rev-parse", "rates"])?,
+        },
+    )
+    .await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(active)
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+    server.abort();
+    Ok(())
+}

@@ -3700,6 +3700,17 @@ CREATE TABLE public.slack_thread_list_stop_notices (
 );
 
 --
+-- Name: source_change_conflicts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_change_conflicts (
+    first_change uuid NOT NULL,
+    second_change uuid NOT NULL,
+    files text[] NOT NULL,
+    CONSTRAINT source_change_conflicts_check CHECK (((first_change < second_change) AND (cardinality(files) > 0)))
+);
+
+--
 -- Name: source_change_landings; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6931,6 +6942,13 @@ ALTER TABLE ONLY public.slack_thread_list_stop_notices
     ADD CONSTRAINT slack_thread_list_stop_notices_pkey PRIMARY KEY (install_id, channel_id, reason, external_user_id);
 
 --
+-- Name: source_change_conflicts source_change_conflicts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_change_conflicts
+    ADD CONSTRAINT source_change_conflicts_pkey PRIMARY KEY (first_change, second_change);
+
+--
 -- Name: source_change_landings source_change_landings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8331,6 +8349,12 @@ CREATE UNIQUE INDEX slack_thread_list_media_msg_uniq ON public.slack_thread_list
 --
 
 CREATE INDEX slack_thread_list_project_channels_install_channel_idx ON public.slack_thread_list_project_channels USING btree (install_id, channel_id) WHERE (channel_id IS NOT NULL);
+
+--
+-- Name: source_change_conflicts_second_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_change_conflicts_second_idx ON public.source_change_conflicts USING btree (second_change);
 
 --
 -- Name: source_change_landings_updated_idx; Type: INDEX; Schema: public; Owner: -
@@ -11116,6 +11140,20 @@ ALTER TABLE ONLY public.slack_thread_list_rows
 
 ALTER TABLE ONLY public.slack_thread_list_stop_notices
     ADD CONSTRAINT slack_thread_list_stop_notices_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: source_change_conflicts source_change_conflicts_first_change_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_change_conflicts
+    ADD CONSTRAINT source_change_conflicts_first_change_fkey FOREIGN KEY (first_change) REFERENCES public.source_submissions(id) ON DELETE CASCADE;
+
+--
+-- Name: source_change_conflicts source_change_conflicts_second_change_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_change_conflicts
+    ADD CONSTRAINT source_change_conflicts_second_change_fkey FOREIGN KEY (second_change) REFERENCES public.source_submissions(id) ON DELETE CASCADE;
 
 --
 -- Name: source_change_landings source_change_landings_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
