@@ -583,6 +583,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .execute(&pool)
     };
     merge_follow_up("other/follow-up", "g").await?;
+    assert_eq!(
+        statuses(&state, other, org, project).await?[&stopped.to_string()]["key"],
+        "done",
+        "a reopened stopped delivery must read done once its follow-up change merges"
+    );
     let settled_follow_up = stopped_candidate().await?.expect("settled candidate");
     assert_eq!(
         (
@@ -613,6 +618,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         run(&state, actor, stopped, action, payload).await?;
     }
     merge_follow_up("other/next-follow-up", "i").await?;
+    let more_coming_status =
+        statuses(&state, other, org, project).await?[&stopped.to_string()].clone();
+    assert_eq!(more_coming_status["key"], "in_progress");
+    assert_eq!(
+        more_coming_status["detail"],
+        "More coming: Another follow-up is coming"
+    );
     assert!(
         !stopped_candidate()
             .await?
