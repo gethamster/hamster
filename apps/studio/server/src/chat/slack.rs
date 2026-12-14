@@ -789,32 +789,32 @@ pub(crate) async fn classify_unfurl_channel(
         json!({ "channel": conversation }),
     )
     .await?;
-    let channel = &info["channel"];
+    Ok(unfurl_channel_kind(&info["channel"], slack_user))
+}
+
+/// Which preview channel a `conversations.info` channel is, for a link `slack_user` shared.
+pub(crate) fn unfurl_channel_kind(channel: &Value, slack_user: &str) -> UnfurlChannel {
     let flag = |name: &str| channel[name] == json!(true);
-    let shared = flag("is_shared")
-        || flag("is_ext_shared")
-        || flag("is_org_shared")
-        || flag("is_pending_ext_shared");
-    if shared {
-        return Ok(UnfurlChannel::Ineligible);
+    if is_shared_channel(channel) {
+        return UnfurlChannel::Ineligible;
     }
     if flag("is_im") {
-        return Ok(if channel["user"].as_str() == Some(slack_user) {
+        return if channel["user"].as_str() == Some(slack_user) {
             UnfurlChannel::DirectIm
         } else {
             UnfurlChannel::Ineligible
-        });
+        };
     }
     if closed_audience(channel) {
-        return Ok(UnfurlChannel::ClosedPrivate);
+        return UnfurlChannel::ClosedPrivate;
     }
     if !flag("is_private") && !flag("is_mpim") {
         if flag("is_channel") && channel["is_private"] == json!(false) && !flag("is_group") {
-            return Ok(UnfurlChannel::OrgPublic);
+            return UnfurlChannel::OrgPublic;
         }
-        return Ok(UnfurlChannel::Ineligible);
+        return UnfurlChannel::Ineligible;
     }
-    Ok(UnfurlChannel::Ineligible)
+    UnfurlChannel::Ineligible
 }
 
 const IMAGE_LABEL_MAX: usize = 2000;
