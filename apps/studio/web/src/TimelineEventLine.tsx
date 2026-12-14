@@ -38,7 +38,7 @@ export function TimelineEventLine({ event, onOpenArtifact, answering }: { event:
     : href ? <a className={LINK} href={href}>{label}</a> : <span>{label}</span>;
   if (event.kind === "conversation" && event.overlaps) {
     return <TimelineFold summary={event.text}>
-      {event.overlaps.map((item, index) => <TimelineRow key={item.href ?? index} icon={<Icon aria-hidden="true" />}>
+      {event.overlaps.map((item, index) => <TimelineRow key={`${item.href ?? "private"}-${index}`} icon={<Icon aria-hidden="true" />}>
         <span className="wrap-anywhere" dir="auto">{link(item.title, null, item.href)}</span>
       </TimelineRow>)}
     </TimelineFold>;
