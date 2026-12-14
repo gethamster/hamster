@@ -18,7 +18,9 @@ pub(super) const DISPLAY_NAME: &str = "Knowledge dreaming";
 const SEEDS: usize = 24;
 
 pub(super) const RUN_NOW_COOLDOWN_SECS: i64 = 300;
-const STALE_RUN_MINUTES: i32 = 15;
+// A single observed Vertex step took 11m17s. Allow nearly four such steps
+// without a durable event, independent of the total length of the review.
+const IDLE_MINUTES: i32 = 45;
 
 pub use quiet::run;
 
@@ -38,20 +40,26 @@ pub(super) struct RunNowResult {
     pub already_active: bool,
 }
 
+// The loop and the sweeper use the same locked decision. Also reconcile
+// receipts stranded by the old absolute deadline, once per expired review.
 async fn expire_stale_runs(pool: &sqlx::PgPool, project: Option<Uuid>) -> AppResult<()> {
-    sqlx::query(
-        "UPDATE knowledge_maintenance_runs
-         SET state = 'failed', finished_at = now(), error = 'expired'
-         WHERE state IN ('queued', 'running')
-           AND started_at < now() - make_interval(mins => $1)
-           AND ($2::uuid IS NULL OR project_id = $2)",
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM knowledge_maintenance_runs
+         WHERE ($2::uuid IS NULL OR project_id=$2)
+           AND ((state IN ('queued','running') AND started_at < now()-make_interval(mins=>$1))
+                OR (state='failed' AND error IN ('expired','The knowledge review expired.')))",
     )
-    .bind(STALE_RUN_MINUTES)
+    .bind(IDLE_MINUTES)
     .bind(project)
-    .execute(pool)
+    .fetch_all(pool)
     .await?;
+    for id in ids {
+        chief::observe(pool, id, None).await?;
+    }
     Ok(())
 }
+
+pub(crate) use chief::record_answers;
 
 pub(super) async fn active_and_cooldown(
     pool: &sqlx::PgPool,
@@ -387,16 +395,7 @@ async fn has_pending_work(pool: &sqlx::PgPool) -> AppResult<bool> {
 
 async fn fail_run(pool: &sqlx::PgPool, run_id: Uuid, reason: &str) {
     tracing::warn!(%run_id, %reason, "Chief knowledge review failed");
-    if let Err(error) = sqlx::query(
-        "UPDATE knowledge_maintenance_runs
-         SET state = 'failed', finished_at = now(), error = $2
-         WHERE id = $1 AND state IN ('queued', 'running')",
-    )
-    .bind(run_id)
-    .bind(reason)
-    .execute(pool)
-    .await
-    {
+    if let Err(error) = chief::observe(pool, run_id, Some(reason)).await {
         tracing::error!(%run_id, %error, "Could not record the failed knowledge review");
     }
 }
