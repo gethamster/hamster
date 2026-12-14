@@ -6809,6 +6809,24 @@ pub(in crate::chat) mod tests {
         use axum::http::{HeaderValue, StatusCode, Uri};
         use axum::response::IntoResponse;
         use std::sync::{Arc, Mutex};
+
+        const CHILD: &str = "STUDIO_PREVIEW_LOOKUP_TEST_CHILD";
+        let test_name = "chat::worker::tests::postgres_slack_preview_lookup_waits_for_retry_after";
+        if std::env::var(CHILD).as_deref() != Ok(test_name) {
+            let output = tokio::process::Command::new(std::env::current_exe()?)
+                .args([test_name, "--exact", "--ignored", "--nocapture"])
+                .env(CHILD, test_name)
+                .output()
+                .await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+
         let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
         let fault = Arc::new(Mutex::new(None::<&'static str>));
         let calls = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
