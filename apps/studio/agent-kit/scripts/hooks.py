@@ -189,7 +189,7 @@ def workspace_checkout(folder, path):
     try:
         relative = (folder / path).resolve().relative_to(folder)
         child = folder / relative.parts[0] if relative.parts else None
-        return child if child and child.is_dir() and repo_root(child) == child else None
+        return child if child and (child / ".git").exists() else None
     except (ValueError, OSError, RuntimeError):
         return None
 
@@ -199,7 +199,8 @@ def workspace_checkouts(folder):
     WORKSPACE_CHILDREN entries."""
     try:
         names = sorted(child.name for child in Path(folder).iterdir()
-                       if not child.name.startswith("."))
+                       if not child.name.startswith(".") and not child.is_symlink()
+                       and (child / ".git").exists())
     except OSError:
         return []
     found = (workspace_checkout(folder, name) for name in names[:WORKSPACE_CHILDREN])
@@ -598,9 +599,9 @@ def changed_files(root):
     base = merge_base(root)
     names = set()
     if base:
-        names.update((git(root, "diff", "--name-only", base) or "").splitlines())
+        names.update((git(root, "-c", "core.fsmonitor=false", "diff", "--name-only", base) or "").splitlines())
     names.update(
-        (git(root, "ls-files", "--others", "--exclude-standard") or "").splitlines()
+        (git(root, "-c", "core.fsmonitor=false", "ls-files", "--others", "--exclude-standard") or "").splitlines()
     )
     skip = (WORK_DIR + "/", OLD_WORK_DIR + "/")
     return sorted(n for n in names if n and not n.startswith(skip))
@@ -2442,9 +2443,9 @@ def stop_session(payload):
                or payload.get("threadCode") or "unknown")
 
 
-def on_feature_branch(root):
+def workspace_active(root):
     branch = current_branch(root)
-    return bool(branch) and branch not in MAIN_BRANCHES
+    return branch not in MAIN_BRANCHES and (bool(branch) or (work_dir(root) / WORK_FILE).is_file())
 
 
 def workspace_hook(args, folder, payload, home, now, fetch):
@@ -2456,7 +2457,7 @@ def workspace_hook(args, folder, payload, home, now, fetch):
         session = stop_session(payload)
         fresh = []
         for root in workspace_checkouts(folder) if session else []:
-            if not on_feature_branch(root):
+            if not workspace_active(root):
                 continue
             reasons = stop_reasons(args.client, root, home, now)
             if reasons:
@@ -2477,8 +2478,10 @@ def workspace_hook(args, folder, payload, home, now, fetch):
             if out.get("context"):
                 contexts.append(out["context"])
         return {"context": "\n\n".join(contexts)} if contexts else None
-    root = named_checkout(folder, payload, args.client, home)
-    return checkout_hook(args, root, payload, home, now, fetch) if root else None
+    outputs = (checkout_hook(args, root, payload, home, now, fetch)
+               for root in post_checkouts(folder, payload, args.client, home))
+    context = "\n\n".join(dict.fromkeys(out["context"] for out in outputs if out))
+    return {"context": context} if context else None
 
 
 def workspace_start(client, folder, home, now, fetch):
@@ -2486,6 +2489,7 @@ def workspace_start(client, folder, home, now, fetch):
     feature branch, a refreshed lesson index and, when its instance is connected, its work."""
     lines, instances = [], set()
     for root in workspace_checkouts(folder):
+        ignore_work_dir(root)
         on, want, _ = switched_on(root, home)
         if not on:
             continue
@@ -2495,39 +2499,56 @@ def workspace_start(client, folder, home, now, fetch):
             instances.add(instance)
             lines.append(start_context(client, root, home, now, fetch=fetch, refresh=None,
                                        work_line=False))
-        if not on_feature_branch(root):
+        if not workspace_active(root):
             continue
         if instance:
             try:
                 refresh_lessons(root, instance, home, now)
             except Exception:  # noqa: BLE001 - the lesson index never fails a session start
                 pass
-        if found:
+        if found and current_branch(root):
             lines.append(f"In {root.name}: {work_context(root, home)}")
     if not instances:
         return _unpopulated_instance_nudge(client, Path(folder), home)
     return " ".join(line for line in lines if line) or None
 
 
-def named_checkout(folder, payload, client, home):
-    """The one checkout a tool call names, or None. An instance call names the checkout whose
-    thread it is on, else the only switched-on checkout on a feature branch; any other call
-    names checkouts by the paths in its file argument or command."""
+def post_checkouts(folder, payload, client, home):
+    """Route a post event by its thread, or by an unambiguous checkout."""
     event = tool_event(payload)
     _, given = edit_call(payload)
     command = given.get("command") if isinstance(given, dict) else None
     if (event and event[0] == "posted") or (not command and _needs_lesson_post(payload)):
-        active, on_thread = [], []
+        path = event[1] if event and event[0] == "posted" else given.get("path", "")
+        route, _, raw_query = path.partition("?")
+        route = route.lstrip("/")
+        query = urllib.parse.parse_qs(raw_query)
+        targets = query.get("target", [])
+        thread_route = re.match(PROJECT_PREFIX + r"threads/([^/]+)/", route)
+        thread_targets = set(query.get("thread", []))
+        thread_targets.update(target[7:] for target in targets if target.startswith("thread:"))
+        if thread_route:
+            thread_targets.add(thread_route.group(1))
+        change_targets = {target[7:] for target in targets if target.startswith("change:")}
+        repository = (query.get("repository") or [None])[0]
+        active, named = [], []
         for root in workspace_checkouts(folder):
-            if not (on_feature_branch(root) and switched_on(root, home)[0]):
+            if not (workspace_active(root) and switched_on(root, home)[0]):
                 continue
             active.append(root)
             work = read_work(root)
-            thread = thread_id(work["fields"].get("thread") or "") if work else ""
-            if event and event[0] == "posted" and thread and about_thread(event[1], thread):
-                on_thread.append(root)
-        named = on_thread or active
-        return named[0] if len(named) == 1 else None
+            fields = work["fields"] if work else {}
+            if ((thread_targets or change_targets)
+                    and (not thread_targets or thread_id(fields.get("thread", "")) in thread_targets)
+                    and (not change_targets or fields.get("change") in change_targets)):
+                named.append(root)
+        if thread_targets or change_targets:
+            if repository and route.endswith("/participants"):
+                return [root for root in named if repository_name(root, home) == repository]
+            if change_targets or route.endswith("/changes"):
+                return named if len(named) == 1 else []
+            return named
+        return active if len(active) == 1 else []
     words = list(edited_paths(payload, client) or [])
     if isinstance(command, str):
         try:
@@ -2536,7 +2557,7 @@ def named_checkout(folder, payload, client, home):
             words += command.split()
     roots = {workspace_checkout(folder, word) for word in words if word and word[0] not in "-$"}
     roots.discard(None)
-    return roots.pop() if len(roots) == 1 else None
+    return list(roots) if len(roots) == 1 else []
 
 
 HOOK_CLIENTS = ("claude", "codex", "cursor", "antigravity", "capy")

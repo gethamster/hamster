@@ -55,12 +55,12 @@ it that are their own repository root (at most 64). A path that leaves the folde
 - Session start speaks once per instance, then refreshes the lesson index and adds the work
   line for each switched-on checkout on a feature branch.
 - An edit is gated in the checkout that holds the file; a refusal names that checkout.
-- Stop checks the checkouts on a feature branch. A checkout on a detached HEAD or the main
-  branch is skipped, so checkouts the session never branched run no `git status` or diff.
-- An instance call acts in the checkout whose thread it names, else in the only switched-on
-  checkout on a feature branch. Any other call acts only when its paths or command name
-  exactly one checkout. The idle reminder needs such a call, because the plugin and the kit
-  look for its marker in the workspace folder.
+- Stop checks feature branches and detached checkouts with a work file; it skips the main
+  branch and untouched detached checkouts.
+- A create call on a named thread goes to the checkouts working on that thread. A join that
+  names a repository goes only there, and an ambiguous change submission is not recorded.
+  Untargeted instance calls need one active checkout. A file or command post needs exactly one
+  checkout and must pass the plugin's after-tool filter; the workspace itself has no idle marker.
 
 ## Join before code
 

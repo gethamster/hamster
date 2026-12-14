@@ -2601,10 +2601,10 @@ class CapyWorkspaceTest(Base):
             return self.run_capy("post", {"tool": "bash", "input": {"command": command},
                                           "isError": False, "exitCode": 0, "summary": ""})
 
-        body = "word " * 80  # one argument longer than a file name may be
-        self.assertIn("Progress", bash(f"cd app && git commit -m 'feat: change' -m '{body}'")["context"])
         self.assertIsNone(bash("git commit -m 'feat: change'"))
         self.assertIsNone(bash("git -C app commit -m x && git -C app2 commit -m x"))
+        body = "word " * 80  # one argument longer than a file name may be
+        self.assertIn("Progress", bash(f"cd app && git commit -m 'feat: change' -m '{body}'")["context"])
 
         work = self.join(self.app)
         sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
@@ -2615,18 +2615,37 @@ class CapyWorkspaceTest(Base):
         self.assertIn("joined: yes", work.read_text())
         self.assertIn("joined: no", other_work.read_text())
 
-    def test_instance_call_naming_no_thread_acts_in_the_only_feature_checkout(self):
+    def test_shared_thread_join_and_stop_include_detached_checkout_with_work(self):
+        sh(self.app2, "git", "checkout", "-q", "--detach")
+        first = self.join(self.app)
+        second = self.join(self.app2)
+        context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
+        self.assertTrue((second.parent / ".gitignore").is_file())
+        self.run_capy("post", {"tool": "foundry.create", "input": {
+            "path": f"threads/{self.THREAD}/participants?key=k"}, "summary": "{}"})
+        for work in (first, second):
+            self.assertIn("joined: yes", work.read_text())
+        self.commit(self.app2)
+        if self.marker.exists():
+            self.marker.unlink()
+        stopped = self.run_capy("stop", {"session_id": "APP-1", "attempt": 1})
+        self.assertIn("In app2:", stopped["block"])
+        self.assertFalse(self.marker.exists())
+
+    def test_media_evidence_requires_the_named_work_file(self):
         work = self.join(self.app, joined="yes")
-        self.run_capy("post", {"tool": "foundry.create", "input": {
-            "path": "media?key=m&target=change:submission:abc&side=before"},
-            "isError": False, "summary": "{}"})
+
+        def post(target):
+            self.run_capy("post", {"tool": "foundry.create", "input": {
+                "path": f"media?key=m&target={target}&side=before"}, "summary": "{}"})
+
+        post("thread:22222222-2222-2222-2222-222222222222")
+        post("change:submission:abc")
+        self.assertNotIn("media-before", work.read_text())
+        work.write_text(work.read_text().replace("change: none", "change: submission:abc"))
+        post("change:submission:abc")
         self.assertIn("media-before: yes", work.read_text())
-        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
-        other_work = self.join(self.app2, thread="22222222-2222-2222-2222-222222222222")
-        self.run_capy("post", {"tool": "foundry.create", "input": {
-            "path": "media?key=n&target=change:submission:abc&side=after"},
-            "isError": False, "summary": "{}"})
-        self.assertNotIn("media-after", work.read_text() + other_work.read_text())
 
     def test_start_refreshes_each_feature_checkout_and_nudges_an_unsaved_list(self):
         sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
