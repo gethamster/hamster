@@ -186,7 +186,7 @@ pub(super) async fn bytes(
 
 /// Whether the request is a top-level browser document navigation rather than an API call,
 /// subresource fetch (`<img>`, `<iframe>`, `<video>`, `fetch()`), or CLI client.
-pub(super) fn is_document_navigation(headers: &HeaderMap) -> bool {
+pub(crate) fn is_document_navigation(headers: &HeaderMap) -> bool {
     if let Some(dest) = headers.get("sec-fetch-dest") {
         let Ok(dest) = dest.to_str() else {
             return false;
