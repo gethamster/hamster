@@ -170,6 +170,14 @@ impl Observed for DecisionKey {
         status: &Value,
         since: DateTime<Utc>,
     ) -> Vec<(&'static str, String, Value)> {
+        // A card needs a fresh set of buttons on edits, including cards from
+        // before we tracked content. Agent subscribers still get one request.
+        if previous.is_some_and(|old| old.waiting() && old.awaited)
+            && now.waiting()
+            && status["refreshCard"] != true
+        {
+            return Vec::new();
+        }
         Self::recent_changes(previous, now, status, since)
             .into_iter()
             .map(|change| {
@@ -849,7 +857,8 @@ pub(super) async fn observe<K: Observed>(
                     store::CHANGED_LIMIT as i64,
                     // The member's own comments meant for their agent reach an agent
                     // connection, never their chat direct messages.
-                    (subscription.origin != super::chat::ORIGIN).then_some(subscription.grant_id),
+                    (subscription.origin != super::chat::ORIGIN)
+                        .then_some((subscription.grant_id, subscription.id.as_str())),
                 )
                 .await?
             }
@@ -1062,6 +1071,12 @@ pub(super) async fn observe<K: Observed>(
                         public_origin.trim_end_matches('/')
                     ));
                 } else if offer.name == DECISION_REQUESTED && data["standing"] != GONE {
+                    if subscription.origin == super::chat::ORIGIN && change == "requested"
+                        && let Some(text) = super::observe::proposal_text(&status["document"])
+                        && data["excerpt"] != text && data["title"] != text
+                    {
+                        data["proposalText"] = json!(text.chars().take(750).collect::<String>());
+                    }
                     let thread_info = match crate::thread_conversation::document_thread_summary(
                         &scope.state,
                         grant.actor_id,
@@ -1077,6 +1092,16 @@ pub(super) async fn observe<K: Observed>(
                         }
                     };
                     if let Some((thread_id, thread_title)) = thread_info {
+                        if subscription.origin == super::chat::ORIGIN && change == "requested" {
+                            data["build"] = knowledge_files::build::choices(
+                                &super::unscoped(state),
+                                grant.actor_id,
+                                grant.org_id,
+                                grant.project_id,
+                                thread_id,
+                            )
+                            .await?;
+                        }
                         let thread_id_str = thread_id.to_string();
                         data["thread"] = json!({
                             "threadId": thread_id_str,
@@ -1411,6 +1436,9 @@ async fn decision_statuses(
         if DecisionKey::of(status).waiting() && status.get("proposedBy").is_none() {
             let read = document(state, grant, *resource).await;
             read_in_full(status, read, *resource);
+        }
+        if subscription.origin == super::chat::ORIGIN {
+            status["refreshCard"] = json!(true);
         }
     }
     Ok(Some(statuses.into_iter().collect()))

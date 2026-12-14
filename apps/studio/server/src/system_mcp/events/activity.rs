@@ -164,7 +164,9 @@ pub fn facts(
 fn own_words(data: &Value, actor: uuid::Uuid) -> bool {
     data["by"]["memberId"].as_str() == Some(actor.to_string().as_str())
         && data["data"]["agent"].is_null()
-        && (crate::workspace::by_person(&data["data"]) || data["about"]["kind"] == "change")
+        && (crate::workspace::by_person(&data["data"])
+            || data["data"]["via"] == "decision"
+            || data["about"]["kind"] == "change")
         && !matches!(data["data"]["kind"].as_str(), Some("help" | "claim"))
 }
 

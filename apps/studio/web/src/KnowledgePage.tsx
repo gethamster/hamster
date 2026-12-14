@@ -23,7 +23,7 @@ import { Panel, ReorderablePanels, useStackedPanes } from "./components/Reordera
 import { LoadingPulse } from "./components/LoadingPulse";
 import { KnowledgeDocument } from "./KnowledgeDocument";
 import { KnowledgeEditor } from "./KnowledgeEditor";
-import type { Summary, DocumentView } from "./knowledge-types";
+import type { Summary, BuildRequest, DocumentView } from "./knowledge-types";
 import { withinTextLimit } from "./text-limit.mjs";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { awaitsDecision, DECISION_REFRESH_MS } from "./decision-freshness.mjs";
@@ -178,12 +178,12 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     if (outcome === "toast") toast.warning("Changes saved, but the latest knowledge could not be loaded. Refresh to see it.", { id: "knowledge:reload", description: userMessage(failure, "Knowledge is unavailable. Refresh the page.") });
   });
   /** `file` decides a pending version of the open document instead of the document itself. */
-  async function decide(action: "accept" | "reject" | "retire", file?: string) {
+  async function decide(action: "accept" | "reject" | "retire", file?: string, build?: BuildRequest) {
     if (!view || !route.project) return;
     if (!withinTextLimit(rationale)) { setDecisionError("Keep the reason to 4,000 bytes or fewer."); return; }
     setPending(true); setDecisionError("");
     try {
-      const decided = await post<{ revision: string | null; action?: string }>(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: file ?? view.document.id, revision: view.revision, action, rationale });
+      const decided = await post<{ revision: string | null; action?: string; buildStatus?: string }>(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: file ?? view.document.id, revision: view.revision, action, rationale, build });
       setRationale("");
       const revision = decided.revision ?? view.revision;
       // The action is the decision the server just confirmed, so this status is the one it recorded.
@@ -191,6 +191,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
       // The refresh below rereads the document; a read of its own here would report the same failure beside the refresh warning.
       show(view.document.id);
       await refresh();
+      return decided.buildStatus;
     } catch (failure) {
       if ((failure as { status?: number })?.status !== 409) { setDecisionError(userMessage(failure, "The decision was not recorded. Refresh the page.")); return; }
       // Someone else decided or changed it first: show the latest. The page says what changed, and the reason stays.

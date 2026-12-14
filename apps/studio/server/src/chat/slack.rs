@@ -1523,7 +1523,13 @@ pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -
 fn option_elements(prompt: uuid::Uuid, options: &[Value]) -> Option<Vec<Value>> {
     let values: Vec<String> = options
         .iter()
-        .map(|o| format!("{prompt}:{}", o["id"].as_str().unwrap_or_default()))
+        .map(|o| {
+            let action = o["id"].as_str().unwrap_or_default();
+            match o["revision"].as_str() {
+                Some(revision) => format!("{prompt}:{action}:{revision}"),
+                None => format!("{prompt}:{action}"),
+            }
+        })
         .collect();
     if options.len() > SELECT_MAX || values.iter().any(|v| v.len() > VALUE_MAX) {
         return None;
@@ -2414,7 +2420,11 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
         } else {
             format!(" — {}", escaped(&cut(reason, 300)))
         };
-        format!("{mark}*{done}*{who}{when}{reason}{open}")
+        let build = outcome["buildStatus"]
+            .as_str()
+            .map(|s| format!(" · {}", escaped(s)))
+            .unwrap_or_default();
+        format!("{mark}*{done}*{who}{when}{reason}{build}{open}")
     } else if detail["card"]["kind"] == "approval" {
         let done = said.unwrap_or("Settled");
         let mark = if done.starts_with("Approved") {

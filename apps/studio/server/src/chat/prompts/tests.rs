@@ -3290,7 +3290,7 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
             conversation: "DUBOB".into(),
             message_ts: "1.0".into(),
             prompt: prompt_id,
-            option: "accept".into(),
+            option: format!("accept:{revision}"),
         };
         assert!(click(&state, &install, action, "action:1.0:1:UBOB").await?);
 
@@ -3332,7 +3332,7 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
             conversation: "DUBOB".into(),
             message_ts: "1.0".into(),
             prompt: prompt_id,
-            option: "accept".into(),
+            option: format!("accept:{revision}"),
         };
         assert!(click(&state, &install, second, "action:1.0:2:UBOB").await?);
         let posts: Vec<String> = calls
@@ -3399,7 +3399,7 @@ async fn postgres_refused_decision_click_restores_buttons_and_tells_member() -> 
             conversation: "DUOLGA".into(),
             message_ts: "2.0".into(),
             prompt: prompt_id,
-            option: "accept".into(),
+            option: format!("accept:{revision}"),
         };
         assert!(click(&state, &install, action, "action:2.0:1:UOLGA").await?);
 
@@ -3499,7 +3499,7 @@ async fn postgres_decision_click_keeps_the_outcome_the_sweep_showed_first() -> a
             conversation: "DUBOB".into(),
             message_ts: "1.0".into(),
             prompt: prompt_id,
-            option: "accept".into(),
+            option: format!("accept:{revision}"),
         };
 
         // Holding Bob's summary row pauses the click right after it settles the prompt, before
@@ -6179,3 +6179,176 @@ fn in_thread_and_web_dm_discovery_cards_have_product_copy_and_expected_links() {
 }
 
 mod burst;
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL and knowledge storage"]
+async fn postgres_decision_revisions_edit_one_dm_and_only_current_click_can_build()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_proposal_refresh", check_edited_proposal).await
+}
+
+async fn check_edited_proposal(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    // Starting cloud work registers a delivery principal before the job is queued.
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    identity.enable_management();
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        std::env::set_var(
+            "STUDIO_SECRETS_KEYS",
+            "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+    }
+    crate::variables::sealed::register(&pool);
+    let state = events::state_for(pool.clone()).await?;
+    let (bob, olga) = events::decider_and_editor(&state).await?;
+    // The queued conversation records this route. No runtime is called.
+    // SAFETY: ignored database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON",
+                json!({bob.org_id.to_string():{"tenantId":"decision-test","projectId":"chief",
+                    "runtimeUrl":"http://127.0.0.1:1/","applicationId":"system-agent","revision":"decision-test"}}).to_string());
+    }
+    let app_id = app(&pool, &bob).await?;
+    let token = crate::variables::secret_store::store(app_id, Uuid::new_v4(), "xoxb-test").await?;
+    sqlx::query("UPDATE chat_installs SET token_reference=$2 WHERE id=$1")
+        .bind(app_id)
+        .bind(token)
+        .execute(&pool)
+        .await?;
+    link(&pool, app_id, "UBOB", &bob).await?;
+    let sender = crate::webhooks::Sender::loopback();
+    let sweep = || crate::system_mcp::events::sweep(&state, &sender);
+    sweep().await?;
+    let created = crate::workspace::create_thread_in_context(
+        &state,
+        bob.actor_id,
+        crate::workspace::CreateThread {
+            org_id: bob.org_id,
+            project_id: Some(bob.project_id),
+            idea: "Keep the queue current".into(),
+            operation_id: "proposal-thread".into(),
+            attachment_ids: vec![],
+        },
+        Some(bob.project_id),
+    )
+    .await?;
+    let thread: Uuid = serde_json::from_value(created["id"].clone())?;
+    let content = |version: &str| format!(
+        "---\ntype: Decision\ntitle: Queue\nsupabuild:\n  status: proposed\n  deciders: [{}]\n---\n{version}.\n",
+        bob.actor_id
+    );
+    let created = events::knowledge(
+        &state,
+        &olga,
+        "knowledge.create",
+        json!({"operationId": "propose-queue", "path": "decisions/queue.md", "content": content("Queue v1")}),
+    )
+    .await?;
+    let doc: Uuid = serde_json::from_value(created["documentId"].clone())?;
+    events::knowledge(
+        &state,
+        &bob,
+        "knowledge.attach",
+        json!({"threadId":thread,"documentId":doc}),
+    )
+    .await?;
+    sweep().await?;
+    assert!(post_next(&state).await?);
+    let (id, first): (Uuid, String) = sqlx::query_as(
+        "SELECT id,request_id FROM chat_prompts WHERE target_id=$1 AND kind='proposal'",
+    )
+    .bind(doc)
+    .fetch_one(&pool)
+    .await?;
+    let mut revision = first.clone();
+    for version in ["Queue v2", "Queue v3"] {
+        let edited = events::knowledge(
+            &state,
+            &olga,
+            "knowledge.revise",
+            json!({
+                "id": doc, "revision": revision,
+                "operationId": format!("edit-{}", version.replace(' ', "-")),
+                "content": content(version),
+            }),
+        ).await?;
+        revision = edited["revision"].as_str().unwrap().to_owned();
+        sweep().await?;
+        assert!(refresh_next(&state).await?, "{version} must edit the DM");
+        let log = calls.lock().await;
+        let (method, body) = log.last().unwrap();
+        assert_eq!(method, "chat.update");
+        let fields: std::collections::HashMap<_, _> =
+            url::form_urlencoded::parse(body.as_bytes()).collect();
+        assert_eq!(fields["ts"], "1.0");
+        assert!(
+            fields["blocks"].contains(version)
+                && fields["blocks"].contains(&format!("{id}:build:{revision}")),
+            "{}",
+            fields["blocks"]
+        );
+        assert!(
+            fields["blocks"].contains("No local agent")
+                && !fields["blocks"].contains("build locally\"")
+        );
+    }
+    events::propose(&state, &olga, "other", "Another document").await?;
+    sweep().await?;
+    assert!(!refresh_next(&state).await?);
+    let install = install(&state, app_id).await?.unwrap();
+    let click_at = |rev: &str| Click {
+        user: "UBOB".into(),
+        conversation: "DUBOB".into(),
+        message_ts: "1.0".into(),
+        prompt: id,
+        option: format!("build:{rev}"),
+    };
+    click(&state, &install, click_at(&first), "old").await?;
+    assert!(
+        calls
+            .lock()
+            .await
+            .last()
+            .unwrap()
+            .1
+            .contains("proposal+changed")
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM knowledge_file_acceptances WHERE file_id=$1"
+        )
+        .bind(doc)
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
+    click(&state, &install, click_at(&revision), "current").await?;
+    let log = calls.lock().await;
+    assert!(log.iter().any(|(method, body)| {
+        method == "chat.update" && body.contains("Cloud+delivery+queued")
+    }), "the accepted DM must show the cloud queue outcome");
+    drop(log);
+    click(&state, &install, click_at(&revision), "repeat").await?;
+    let detail: Value = sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        detail["outcome"]["buildStatus"], "Cloud delivery queued on this thread.",
+        "{detail}"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM team_deliveries d JOIN team_work w USING(thread_id)
+             JOIN team_delivery_environments e USING(thread_id)
+             WHERE d.thread_id=$1 AND w.scope_binding IS NOT NULL AND e.provider='openshell'"
+        )
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?,
+        1
+    );
+    Ok(())
+}

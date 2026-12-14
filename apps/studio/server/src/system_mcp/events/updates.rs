@@ -221,6 +221,12 @@ pub(crate) fn allows_event(profile: &str, event: &serde_json::Value, viewer: Opt
     match profile {
         "all" => true,
         "none" => false,
+        _ if event["name"] == "thread.activity"
+            && event["data"]["yours"] == true
+            && event["data"]["data"]["via"] == "decision" =>
+        {
+            true
+        }
         _ => crate::chat::prompts::aimed_at(event, viewer),
     }
 }

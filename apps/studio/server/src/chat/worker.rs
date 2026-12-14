@@ -691,7 +691,11 @@ pub(super) async fn attach_slack_media_to_thread(
 
 /// Whether the linked Slack user behind `grant` is, by Slack's own account, a full member of
 /// the install's workspace (`slack::proven_member`). Other chat providers prove nothing yet.
-async fn slack_member_proven(state: &AppState, install: &Install, grant: &Grant) -> AppResult<bool> {
+pub(super) async fn slack_member_proven(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+) -> AppResult<bool> {
     if install.provider != super::Provider::Slack {
         return Ok(false);
     }

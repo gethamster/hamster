@@ -1,0 +1,205 @@
+//! A build is an explicit, member-authorized consequence of one proposal acceptance.
+//! The thread comes from the document, never from a client-selected destination.
+use super::*;
+use crate::{team_work, thread_conversation as conversation};
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Destination {
+    Cloud,
+    Local,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Request {
+    pub thread_id: Uuid,
+    pub destination: Destination,
+}
+
+pub(crate) const DISCONNECTED: &str =
+    "No local agent is connected. Connect an agent in Settings to build locally.";
+
+// Only an active agent connection listening for this project's thread activity.
+// Prefer the member's own session on this thread. A generic notification webhook
+// or a chat account is not an agent that can take a build.
+async fn receiver(
+    pool: &sqlx::PgPool,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+) -> AppResult<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT s.id FROM agent_connections c
+         JOIN mcp_event_subscriptions s ON s.grant_id=c.id
+         JOIN projects p ON p.id=$3 AND p.org_id=c.org_id AND p.archived_at IS NULL
+         WHERE c.actor_id=$1 AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now()
+           AND c.token_hash IS NOT NULL AND c.client_id NOT IN ('slack','incident-handoff','studio-web','webhook')
+           AND (c.project_id=p.id OR EXISTS (SELECT 1 FROM agent_connection_projects x WHERE x.connection_id=c.id AND x.project_id=p.id))
+           AND s.event='thread.activity' AND s.origin IN ('client','studio')
+           AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL
+           AND (s.arguments->>'threadId' IS NULL OR s.arguments->>'threadId'=$4::uuid::text)
+           AND (s.arguments->>'project'=p.id::text OR (s.arguments->>'project' IS NULL AND (s.arguments->>'threadId' IS NULL OR c.project_id=p.id)))
+           AND NOT EXISTS (SELECT 1 FROM member_notification_profiles n WHERE n.org_id=c.org_id AND n.member_id=c.actor_id AND n.target=c.id::text AND n.profile='none')
+         ORDER BY (SELECT max(j.id) FROM audit_events j WHERE j.org_id=$2 AND j.resource_id=$4 AND j.actor_id=$1 AND j.action='local_session' AND j.data->>'connection'=c.id::text) DESC NULLS LAST,
+                  c.last_used_at DESC NULLS LAST,s.last_delivery_at DESC NULLS LAST,s.created_at DESC,s.id LIMIT 1")
+        .bind(actor).bind(org).bind(project).bind(thread).fetch_optional(pool).await?)
+}
+
+pub(crate) async fn choices(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+) -> AppResult<Value> {
+    // Execute is the permission to spend on work. The normal delivery path still
+    // owns capacity, model limits and billing.
+    let rights = state
+        .authz
+        .permissions(actor, org, project, &["approve", "edit", "execute"])
+        .await?;
+    if !rights.allows("approve") || !rights.allows("edit") || !rights.allows("execute") {
+        return Ok(Value::Null);
+    }
+    let access = state
+        .authz
+        .permissions(actor, org, thread, &["execute", "comment"])
+        .await?;
+    if !access.allows("execute") || !access.allows("comment") {
+        return Ok(Value::Null);
+    }
+    let local = receiver(&state.pool, actor, org, project, thread)
+        .await?
+        .is_some();
+    Ok(json!({"threadId":thread,"local":local}))
+}
+
+pub(crate) async fn accept(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    input: acceptance::Decide,
+    channel: acceptance::Channel,
+    build: Request,
+) -> AppResult<Value> {
+    let (actor, org, project) = (grant.actor_id, grant.org_id, grant.project_id);
+    let file = input.file_id;
+    let thread = build.thread_id;
+    if input.action != "accept" {
+        return Err(invalid("Only accepting a proposal can start a build."));
+    }
+    team_work::in_project(state, grant, thread).await?;
+    let Some((origin, title)) =
+        conversation::document_thread_summary(state, actor, org, file).await?
+    else {
+        return Err(invalid(
+            "This proposal has no thread. Open it in Studio to review it.",
+        ));
+    };
+    if thread != origin {
+        return Err(invalid(
+            "The proposal’s thread changed. Open it again before building.",
+        ));
+    }
+    let graph = retrieval::graph_at(
+        state,
+        &Authority::from(grant),
+        Some(input.revision),
+        &Storage::configured()?,
+    )
+    .await?;
+    if graph.standing(file) != "proposed" {
+        return Err(invalid("Only a pending proposal can start a build."));
+    }
+    let mut tx = state.pool.begin().await?;
+    for (resource, right) in [
+        (project, "execute"),
+        (project, "edit"),
+        (thread, "execute"),
+        (thread, "comment"),
+    ] {
+        state
+            .authz
+            .check_in_tx(&mut tx, actor, org, resource, right)
+            .await?;
+    }
+    let local = if build.destination == Destination::Local {
+        Some(
+            receiver(&state.pool, actor, org, project, thread)
+                .await?
+                .ok_or_else(|| invalid(DISCONNECTED))?,
+        )
+    } else {
+        None
+    };
+    // decide_tx serializes concurrent decisions, checks approve and verifies the
+    // reviewed bytes. Neither a replay nor an unchanged standing starts work.
+    let mut result = acceptance::decide_tx(
+        state,
+        &mut tx,
+        actor,
+        org,
+        project,
+        Some(thread),
+        operation,
+        input,
+        channel,
+    )
+    .await?;
+    if result["replayed"] == true || result["unchanged"] == true {
+        return Ok(result);
+    }
+    let revision: Uuid =
+        serde_json::from_value(result["revision"].clone()).map_err(anyhow::Error::from)?;
+    let key = format!("decision-build:{revision}");
+    let brief = "Implement the decision I just accepted on this thread. Verify the result and raise the change here.";
+    if let Some(subscription) = local {
+        // Only server-authored text is an instruction. The proposal itself stays
+        // in Knowledge under its normal read policy.
+        conversation::record(
+            &mut tx,
+            conversation::Entry {
+                org,
+                project: Some(project),
+                thread: Some(thread),
+                actor: Some(actor),
+                kind: "comment",
+                subject: None,
+                addressed: Vec::new(),
+                body: Some(brief),
+                data: json!({"via":"decision","forAgent":true,"buildReceiver":subscription,
+                    "documentId":file,"revision":revision}),
+                operation: key.clone(),
+            },
+        )
+        .await?;
+        result["buildStatus"] = json!("Build queued for your local agent.");
+    }
+    tx.commit().await?;
+    crate::chat::unfurl::mark_dirty(&state.pool, "knowledge", file).await;
+    if build.destination == Destination::Cloud {
+        let scoped = AppState {
+            authz: std::sync::Arc::new(state.authz.within_project(org, project, grant.id)),
+            ..state.clone()
+        };
+        let brief = format!(
+            "{brief} Read knowledge/{file} at revision {revision} and follow the accepted document if it replaced this proposal."
+        );
+        let outcome =
+            team_work::start_in_thread(&scoped, grant, thread, &key, &title, &brief, None).await;
+        result["buildStatus"] = json!(match outcome {
+            Ok(team_work::ThreadStart::Started) => "Cloud delivery queued on this thread.",
+            Ok(team_work::ThreadStart::AlreadyHasWork) =>
+                "This thread already has a delivery. No second build started.",
+            Ok(team_work::ThreadStart::MemberLacks(_)) =>
+                "Cloud delivery needs permission. Ask a project admin for access.",
+            Err(error) => {
+                tracing::warn!(%thread, %error, "cloud delivery after decision not confirmed");
+                "Cloud delivery could not be confirmed. Check the thread before starting again."
+            }
+        });
+    }
+    Ok(result)
+}

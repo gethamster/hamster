@@ -3050,6 +3050,51 @@ pub(crate) async fn delegate(
     Ok(receipt)
 }
 
+/// The same member-owned connection for web delegation and decision builds.
+pub(crate) async fn web_grant_id(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Uuid> {
+    let mut tx = state.pool.begin().await?;
+    let lock_key = format!("studio-web-grant:{}:{project}", actor);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(&lock_key)
+        .execute(&mut *tx)
+        .await?;
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM agent_connections \
+                 WHERE actor_id = $1 AND org_id = $2 AND project_id = $3 \
+                   AND client_id = $4 AND revoked_at IS NULL AND token_hash IS NOT NULL \
+                 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(actor)
+    .bind(org)
+    .bind(project)
+    .bind(agent_access::WEB_CLIENT)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let id = if let Some(id) = existing {
+        tx.commit().await?;
+        agent_access::renew_internal(&state.pool, &[id], agent_access::WEB_CLIENT).await?;
+        id
+    } else {
+        let id = agent_access::create_internal(
+            state,
+            actor,
+            project,
+            agent_access::WEB_CLIENT,
+            agent_access::WEB_CLIENT_LABEL,
+        )
+        .await?
+        .id;
+        tx.commit().await?;
+        id
+    };
+    Ok(id)
+}
+
 async fn delegate_thread(
     state: &AppState,
     context: &ExecutionContext,
@@ -3092,42 +3137,13 @@ async fn delegate_thread(
     let grant_id = match context.external_grant_id {
         Some(id) => id,
         None => {
-            let project = context.project_id.ok_or(AppError::Forbidden)?;
-            let mut tx = state.pool.begin().await?;
-            let lock_key = format!("studio-web-grant:{}:{project}", context.actor_id);
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                .bind(&lock_key)
-                .execute(&mut *tx)
-                .await?;
-            let existing: Option<Uuid> = sqlx::query_scalar(
-                "SELECT id FROM agent_connections \
-                 WHERE actor_id = $1 AND org_id = $2 AND project_id = $3 \
-                   AND client_id = $4 AND revoked_at IS NULL AND token_hash IS NOT NULL \
-                 ORDER BY created_at DESC LIMIT 1",
+            web_grant_id(
+                state,
+                context.actor_id,
+                context.organization_id,
+                context.project_id.ok_or(AppError::Forbidden)?,
             )
-            .bind(context.actor_id)
-            .bind(context.organization_id)
-            .bind(project)
-            .bind(agent_access::WEB_CLIENT)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if let Some(id) = existing {
-                tx.commit().await?;
-                agent_access::renew_internal(&state.pool, &[id], agent_access::WEB_CLIENT).await?;
-                id
-            } else {
-                let id = agent_access::create_internal(
-                    state,
-                    context.actor_id,
-                    project,
-                    agent_access::WEB_CLIENT,
-                    agent_access::WEB_CLIENT_LABEL,
-                )
-                .await?
-                .id;
-                tx.commit().await?;
-                id
-            }
+            .await?
         }
     };
     // Delivery uses the resolved project; the conversation keeps its original project.

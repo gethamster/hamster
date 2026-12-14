@@ -5,6 +5,7 @@ mod amend;
 pub mod artifacts;
 #[cfg(test)]
 mod binding_repair_smoke;
+pub(crate) mod build;
 pub(crate) mod context;
 mod create;
 pub(crate) mod decision_items;
