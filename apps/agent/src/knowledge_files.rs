@@ -615,7 +615,7 @@ pub async fn execute(
             ),
         "A delivery sandbox has a read-only knowledge copy; ask Chief to change scope"
     );
-    let authority = client.context().await?;
+    let authority = client.context_for_turn().await?;
     let drafts = authority
         .capabilities
         .iter()
@@ -1183,7 +1183,7 @@ async fn observe_saved(
     phase: &str,
     saved: Option<&[u8]>,
 ) -> anyhow::Result<()> {
-    let authority = client.context().await?;
+    let authority = client.context_for_turn().await?;
     if !authority.capabilities.iter().any(|c| c == "team.workspace") {
         return Ok(());
     }
