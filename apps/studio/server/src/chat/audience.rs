@@ -386,23 +386,10 @@ fn linked_actors_from_people(people: Vec<Person>) -> Option<Vec<Uuid>> {
     Some(actors)
 }
 
-/// Returns every linked human member's actor UUID in a closed private channel or group DM
-/// (≤`MAX_MEMBERS`, no unlinked humans, bots/apps ignored), or `None` when the channel is
-/// public, shared, too large, or contains an unlinked person.
-pub(crate) async fn private_linked_actors(
-    state: &AppState,
-    install: &Install,
-    conversation: &str,
-) -> AppResult<Option<Vec<Uuid>>> {
-    let Some(people) = people(state, install, conversation).await? else {
-        return Ok(None);
-    };
-    Ok(linked_actors_from_people(people))
-}
-
-/// Same as [`private_linked_actors`], for callers that already verified `ClosedPrivate` via
-/// `conversations.info` in the same turn (e.g. `unfurl::handle` after `classify_unfurl_channel`).
-/// Skips the duplicate `conversations.info` call and only fetches live `conversations.members`.
+/// Returns every linked human member's actor UUID in a private channel or group DM already
+/// verified as a closed audience via `conversations.info` in the same turn (≤`MAX_MEMBERS`, no
+/// unlinked humans, bots/apps ignored), or `None` when it is too large or contains an unlinked
+/// person. Only fetches live `conversations.members`.
 pub(crate) async fn private_linked_actors_verified_closed(
     state: &AppState,
     install: &Install,

@@ -24,11 +24,95 @@ use uuid::Uuid;
 
 /// The most threads one post shows media for.
 pub(crate) const MAX_THREADS: usize = 3;
+/// The most Chief-created prototypes one post shows media for.
+pub(crate) const MAX_CREATED_MEDIA: usize = 3;
 /// The newest items shown per thread; the rest are counted, with the thread's link.
 const ITEMS_PER_THREAD: i64 = 4;
+/// Maximum inline image blocks attached to a single chat reply across all shown threads,
+/// keeping replies compact even when multiple threads carry screenshots.
+pub(crate) const MAX_INLINE_IMAGES: usize = 4;
 /// Image types a chat provider shows inline from a link (Slack: PNG, JPEG, GIF). A preview
 /// is always JPEG; an original of another type stays a link.
 const INLINE_TYPES: [&str; 3] = ["image/png", "image/jpeg", "image/gif"];
+
+/// Unambiguous media/visual terms that indicate a user asked to see thread media in chat.
+const MEDIA_REQUEST_TERMS: [&str; 22] = [
+    "media",
+    "screenshot",
+    "screenshots",
+    "image",
+    "images",
+    "photo",
+    "photos",
+    "picture",
+    "pictures",
+    "video",
+    "videos",
+    "recording",
+    "recordings",
+    "visual",
+    "visuals",
+    "attachment",
+    "attachments",
+    "diagram",
+    "diagrams",
+    "chart",
+    "charts",
+    "mockup",
+];
+
+/// Returns `true` when `prompt` explicitly asks for media or visual artifacts (whole-word match,
+/// ASCII case-insensitive).
+pub(crate) fn prompt_requests_media(prompt: &str) -> bool {
+    prompt
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| {
+            !word.is_empty()
+                && (MEDIA_REQUEST_TERMS
+                    .iter()
+                    .any(|term| word.eq_ignore_ascii_case(term))
+                    || word.eq_ignore_ascii_case("mockups"))
+        })
+}
+
+/// Returns `true` when Chief's reply text explicitly links to a Studio media item.
+pub(crate) fn reply_references_media(result: &Value, origin: &str) -> bool {
+    let base = origin.trim_end_matches('/');
+    if base.is_empty() {
+        return false;
+    }
+    let marker = format!("{base}/api/v1/media/");
+    result["result"]["text"]
+        .as_str()
+        .is_some_and(|text| text.contains(&marker))
+}
+
+/// Threads whose media should be attached to a chat reply:
+/// - Always includes threads started in this turn (`startedThreads`).
+/// - Includes threads linked in `result["result"]["text"]` only when the user's prompt
+///   explicitly asked for media/visuals or Chief's reply itself links to Studio media.
+///   Compact summaries and tables that merely cite existing threads stay uncluttered.
+pub(crate) fn threads_for_reply(
+    result: &Value,
+    origin: &str,
+    prompt: Option<&str>,
+) -> Vec<Uuid> {
+    if prompt.is_some_and(prompt_requests_media) || reply_references_media(result, origin) {
+        return threads_named(result, origin);
+    }
+    let mut threads: Vec<Uuid> = Vec::new();
+    for thread in result["startedThreads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|thread| thread["threadId"].as_str()?.parse().ok())
+    {
+        if !threads.contains(&thread) {
+            threads.push(thread);
+        }
+    }
+    threads
+}
 
 /// Who reads the conversation a post goes to, which decides how far its media goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +176,113 @@ pub(crate) fn threads_named(result: &Value, origin: &str) -> Vec<Uuid> {
     threads
 }
 
+/// One Chief-created media item reported on a `chief.get` result (`result["media"]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CreatedItem {
+    pub(crate) id: Uuid,
+    pub(crate) caption: String,
+    pub(crate) thread_ids: Vec<Uuid>,
+}
+
+/// Chief-created media items carried in `result["media"]`, capped at [`MAX_CREATED_MEDIA`].
+pub(crate) fn created_items(result: &Value) -> Vec<CreatedItem> {
+    let mut out = Vec::new();
+    for entry in result["media"].as_array().into_iter().flatten() {
+        if out.len() >= MAX_CREATED_MEDIA {
+            break;
+        }
+        let Some(id) = entry["mediaId"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
+            continue;
+        };
+        if out.iter().any(|known: &CreatedItem| known.id == id) {
+            continue;
+        }
+        let Some(caption) = entry["caption"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let thread_ids = entry["targets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.as_str()?.strip_prefix("thread:")?.parse().ok())
+            .collect();
+        out.push(CreatedItem {
+            id,
+            caption: caption.to_owned(),
+            thread_ids,
+        });
+    }
+    out
+}
+
+/// Formats Chief-created prototypes (`result["media"]`) for a chat post, each with its own
+/// [`Reach`]: DMs get member links and inline JPEG previews (`Reach::Member`); shared channels
+/// get inline previews only when attached to a thread passing audience checks (`Reach::Readers`),
+/// and otherwise fall back to caption + sign-in link only (`Reach::Shared`).
+pub(crate) async fn created_section(
+    state: &AppState,
+    grant: &Grant,
+    items: &[(CreatedItem, Reach)],
+) -> AppResult<Option<Section>> {
+    if items.is_empty() {
+        return Ok(None);
+    }
+    let link_ids: Vec<Uuid> = items
+        .iter()
+        .filter(|(_, reach)| *reach != Reach::Shared)
+        .map(|(item, _)| item.id)
+        .collect();
+    let member_links = if link_ids.is_empty() {
+        Vec::new()
+    } else {
+        media::issue_member_links(state, grant.id, &link_ids).await?
+    };
+    let origin = state.config.origin().trim_end_matches('/');
+    let all_member = items.iter().all(|(item, reach)| {
+        *reach == Reach::Member && member_links.iter().any(|l| l.media_id == item.id)
+    });
+    let mut text = String::from(if all_member {
+        "\n\n**Interactive prototypes**:"
+    } else {
+        "\n\n**Interactive prototypes** (sign in to Hamster to open):"
+    });
+    let mut images = Vec::new();
+    for (item, reach) in items {
+        let link = (*reach != Reach::Shared)
+            .then(|| member_links.iter().find(|l| l.media_id == item.id))
+            .flatten();
+        if *reach == Reach::Member
+            && let Some(link) = link
+        {
+            text.push_str(&format!(
+                "\n• [{}]({}) · private link, 24h",
+                escape(&item.caption),
+                link.url
+            ));
+        } else {
+            text.push_str(&format!(
+                "\n• [{}]({origin}/api/v1/media/{})",
+                escape(&item.caption),
+                item.id
+            ));
+        }
+        if let Some(link) = link
+            && let Some(preview) = &link.preview_url
+        {
+            images.push(Image {
+                media_id: Some(item.id),
+                url: preview.clone(),
+                caption: item.caption.clone(),
+            });
+        }
+    }
+    Ok(Some(Section { text, images }))
+}
+
 /// One thread's media, as a post shows it.
 #[derive(Debug, PartialEq)]
 struct Shown {
@@ -118,15 +309,28 @@ struct Item {
 
 /// The media section to add to a post about `threads`, or `None` when the member can see
 /// no media there. `reach` says who reads the conversation.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn section(
     state: &AppState,
     grant: &Grant,
     threads: &[Uuid],
     reach: Reach,
 ) -> AppResult<Option<Section>> {
+    section_excluding(state, grant, threads, reach, &[]).await
+}
+
+/// Like [`section`], omitting any media IDs listed in `exclude` (for example, prototypes
+/// already shown in earlier turns of the same chat conversation).
+pub(crate) async fn section_excluding(
+    state: &AppState,
+    grant: &Grant,
+    threads: &[Uuid],
+    reach: Reach,
+    exclude: &[Uuid],
+) -> AppResult<Option<Section>> {
     let mut shown = Vec::new();
     for &thread in threads.iter().take(MAX_THREADS) {
-        if let Some(found) = thread_media(state, grant, thread).await? {
+        if let Some(found) = thread_media(state, grant, thread, exclude).await? {
             shown.push(found);
         }
     }
@@ -161,6 +365,7 @@ pub(crate) async fn section(
                     caption: item.caption.clone(),
                 })
             })
+            .take(MAX_INLINE_IMAGES)
             .collect(),
     }))
 }
@@ -186,9 +391,14 @@ fn inline_link(item: &Item, link: &media::MemberLinks) -> Option<String> {
     })
 }
 
-/// The newest ready items on `thread`, when the member behind `grant` can read it in the
-/// grant's project.
-async fn thread_media(state: &AppState, grant: &Grant, thread: Uuid) -> AppResult<Option<Shown>> {
+/// The newest ready items on `thread` (excluding `exclude`), when the member behind `grant`
+/// can read it in the grant's project.
+async fn thread_media(
+    state: &AppState,
+    grant: &Grant,
+    thread: Uuid,
+    exclude: &[Uuid],
+) -> AppResult<Option<Shown>> {
     let target = media::TargetRef::Thread(thread);
     if !media::allows(
         state,
@@ -202,10 +412,11 @@ async fn thread_media(state: &AppState, grant: &Grant, thread: Uuid) -> AppResul
     {
         return Ok(None);
     }
-    let rows = sqlx::query("SELECT m.id,m.caption,m.kind,m.media_type,count(*) OVER () AS total FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='thread' AND a.target_id=$1 AND a.removed_at IS NULL AND m.state='ready' AND m.project_id=$2 ORDER BY a.attached_at DESC,a.id DESC LIMIT $3")
+    let rows = sqlx::query("SELECT m.id,m.caption,m.kind,m.media_type,count(*) OVER () AS total FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='thread' AND a.target_id=$1 AND a.removed_at IS NULL AND m.state='ready' AND m.project_id=$2 AND NOT (m.id = ANY($4)) ORDER BY a.attached_at DESC,a.id DESC LIMIT $3")
         .bind(thread.to_string())
         .bind(grant.project_id)
         .bind(ITEMS_PER_THREAD)
+        .bind(exclude)
         .fetch_all(&state.pool)
         .await?;
     let Some(total) = rows.first().map(|row| row.get::<i64, _>("total")) else {
@@ -240,27 +451,35 @@ fn render(origin: &str, shown: &[Shown]) -> String {
     let origin = origin.trim_end_matches('/');
     let mut text = String::new();
     for thread in shown {
-        text.push_str(&format!(
-            "\n\n**Media on {}** (sign in to Hamster to open):",
-            escape(&thread.title)
-        ));
+        let all_member =
+            !thread.items.is_empty() && thread.items.iter().all(|i| i.member_link.is_some());
+        if all_member {
+            text.push_str(&format!("\n\n**Media on {}**:", escape(&thread.title)));
+        } else {
+            text.push_str(&format!(
+                "\n\n**Media on {}** (sign in to Hamster to open):",
+                escape(&thread.title)
+            ));
+        }
         for item in &thread.items {
             let kind = if item.video { " (video)" } else { "" };
-            text.push_str(&format!(
-                "\n• [{}]({origin}/api/v1/media/{}){kind}",
-                escape(&item.caption),
-                item.id
-            ));
             if let Some(link) = &item.member_link {
                 text.push_str(&format!(
-                    " · [your link]({link}), for you only, for 24 hours"
+                    "\n• [{}]({}){kind} · private link, 24h",
+                    escape(&item.caption),
+                    link
+                ));
+            } else {
+                text.push_str(&format!(
+                    "\n• [{}]({origin}/api/v1/media/{}){kind}",
+                    escape(&item.caption),
+                    item.id
                 ));
             }
         }
-        let page = links::thread(origin, &thread.thread.to_string());
-        match thread.more {
-            0 => text.push_str(&format!("\n• All of it on the thread: {page}")),
-            more => text.push_str(&format!("\n• {more} more on the thread: {page}")),
+        if thread.more > 0 {
+            let page = links::thread(origin, &thread.thread.to_string());
+            text.push_str(&format!("\n• {} more on the thread: {page}", thread.more));
         }
     }
     text
@@ -330,9 +549,10 @@ mod tests {
         }];
         let text = render("https://s.example/", &shown);
         assert!(text.contains("**Media on Login \\[page\\]** (sign in to Hamster to open):"));
-        assert!(text.contains(&format!(
-            "• [Sign-in form \\*after\\* the fix](https://s.example/api/v1/media/{image}) · [your link](https://s.example/m/x/original/1/sig)"
-        )));
+        assert!(text.contains(
+            "• [Sign-in form \\*after\\* the fix](https://s.example/m/x/original/1/sig) · private link, 24h\n"
+        ));
+        assert!(!text.contains(&format!("/api/v1/media/{image}")));
         assert!(text.contains(&format!(
             "• [Walkthrough](https://s.example/api/v1/media/{video}) (video)\n"
         )));
@@ -340,6 +560,34 @@ mod tests {
             "• 2 more on the thread: https://s.example/threads/{thread}"
         )));
         assert!(!text.contains("data:"), "no bytes go to chat");
+    }
+
+    #[test]
+    fn member_only_thread_omits_sign_in_prompt_raw_media_url_and_all_of_it_footer() {
+        let (thread, proto) = (Uuid::new_v4(), Uuid::new_v4());
+        let shown = vec![Shown {
+            thread,
+            title: "Onboarding Prototype".into(),
+            items: vec![Item {
+                id: proto,
+                caption: "Interactive flow".into(),
+                video: false,
+                page: true,
+                media_type: "text/html".into(),
+                member_link: Some("https://s.example/m/p/original/1/sig".into()),
+                inline: Some("https://s.example/m/p/preview/1/sig".into()),
+            }],
+            more: 0,
+        }];
+        let text = render("https://s.example/", &shown);
+        assert_eq!(
+            text,
+            "\n\n**Media on Onboarding Prototype**:\n• [Interactive flow](https://s.example/m/p/original/1/sig) · private link, 24h"
+        );
+        assert!(!text.contains("sign in to Hamster to open"));
+        assert!(!text.contains("/api/v1/media/"));
+        assert!(!text.contains("All of it on the thread"));
+        assert!(!text.contains("your link"));
     }
 
     #[test]
@@ -404,6 +652,69 @@ mod tests {
         assert_eq!(
             escape("[x](https://evil)\nok"),
             "\\[x\\]\\(https://evil\\) ok"
+        );
+    }
+
+    #[test]
+    fn threads_for_reply_skips_linked_threads_on_compact_summaries_unless_media_requested() {
+        let (started_id, linked_a, linked_b) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let summary_result = json!({
+            "result": {
+                "text": format!(
+                    "| Project | Item |\n|---|---|\n| Platform | [A](https://s.example/threads/{linked_a}) |\n| System | [B](https://s.example/threads/{linked_b}) |"
+                )
+            }
+        });
+        assert!(
+            super::threads_for_reply(
+                &summary_result,
+                "https://s.example",
+                Some("Can you summarize just the top 2 items from that in a markdown table?"),
+            )
+            .is_empty(),
+            "compact summary prompt must not attach media from incidentally linked threads"
+        );
+        assert!(
+            super::threads_for_reply(&summary_result, "https://s.example", None).is_empty(),
+            "missing prompt falls back to quiet (no unrequested media dump)"
+        );
+        // Non-media engineering words ("evidence", "preview") must not trigger media dumps.
+        assert!(!super::prompt_requests_media(
+            "Give me evidence for why the staging preview failed"
+        ));
+        assert!(super::prompt_requests_media(
+            "Can you show me the screenshots from those threads?"
+        ));
+        assert!(super::prompt_requests_media("Share the mockups and chart"));
+        assert_eq!(
+            super::threads_for_reply(
+                &summary_result,
+                "https://s.example",
+                Some("Show me the screenshots from those threads"),
+            ),
+            vec![linked_a, linked_b]
+        );
+        // Explicitly linking a Studio media item in the reply enables media attachment.
+        let media_linked_result = json!({
+            "result": {
+                "text": format!(
+                    "See https://s.example/threads/{linked_a} and https://s.example/api/v1/media/{}",
+                    Uuid::new_v4()
+                )
+            }
+        });
+        assert_eq!(
+            super::threads_for_reply(&media_linked_result, "https://s.example", Some("status?")),
+            vec![linked_a]
+        );
+        // Threads started in the turn are always included even without a media keyword.
+        let started_result = json!({
+            "result": {"text": format!("Opened https://s.example/threads/{started_id} (related: https://s.example/threads/{linked_a})")},
+            "startedThreads": [{"threadId": started_id.to_string()}],
+        });
+        assert_eq!(
+            super::threads_for_reply(&started_result, "https://s.example", Some("open a thread")),
+            vec![started_id]
         );
     }
 }

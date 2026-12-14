@@ -623,6 +623,7 @@ fn activity_for(tool: &str, input: Option<&Value>) -> String {
         "feature_context" | "knowledge_neighbors" => "reading related knowledge".into(),
         "knowledge_files" => "reading and publishing your project's knowledge".into(),
         "media_files" => "inspecting attached media".into(),
+        "create_prototype" => "building an interactive prototype".into(),
         "write_file" | "edit_file" => "drafting documents".into(),
         "read_file" | "list_files" | "glob" | "grep" => "reading files".into(),
         "memory_search" | "memory_remember" | "memory_forget" => "checking team memory".into(),
@@ -752,6 +753,13 @@ fn started_threads(turn: &[Value], origin: &str) -> Vec<Value> {
             continue;
         };
         let mut started = json!({"threadId": thread, "state": result["output"]["state"]});
+        if let Some(title) = result["output"]["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        {
+            started["title"] = json!(title);
+        }
         if let Ok(id) = Uuid::parse_str(thread) {
             started["studioUrl"] = json!(links::thread(origin, &id.to_string()));
         }
@@ -776,12 +784,33 @@ pub(crate) async fn observed_threads(
     origin: &str,
 ) -> AppResult<Vec<Value>> {
     let mut started = Vec::new();
-    for thread in crate::team_work::started_by(&state.pool, org, invocation).await? {
-        started.push(json!({
+    let thread_ids = crate::team_work::started_by(&state.pool, org, invocation).await?;
+    let titles: std::collections::HashMap<Uuid, String> = if thread_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT id, title FROM workspace_threads WHERE id = ANY($1)",
+        )
+        .bind(&thread_ids)
+        .fetch_all(&state.pool)
+        .await?
+        .into_iter()
+        .collect()
+    };
+    for thread in thread_ids {
+        let mut entry = json!({
             "threadId": thread,
             "state": crate::team_work::observed_state(&state.pool, thread).await?,
             "studioUrl": links::thread(origin, &thread.to_string()),
-        }));
+        });
+        if let Some(title) = titles
+            .get(&thread)
+            .map(|title| title.trim())
+            .filter(|title| !title.is_empty())
+        {
+            entry["title"] = json!(title);
+        }
+        started.push(entry);
     }
     for reported in started_threads(turn, origin) {
         if !started
@@ -799,18 +828,41 @@ pub(crate) async fn observed_threads(
 /// or a safe link fallback. Carries only non-secret state fields (never OAuth URLs, tokens, or
 /// widget-only `_meta` keys).
 fn inline_card(turn: &[Value]) -> Option<Value> {
-    let mut latest: Option<Value> = None;
-    for result in turn
-        .iter()
-        .filter(|e| e["type"] == "action.result")
-        .map(|e| &e["data"]["result"])
-    {
+    let mut latest: Option<(crate::cards::CardKind, Value)> = None;
+    for event in turn {
+        if matches!(
+            event["type"].as_str(),
+            Some("input.requested" | "authorization.required")
+        ) {
+            if latest
+                .as_ref()
+                .is_some_and(|(kind, _)| *kind == crate::cards::CardKind::Threads)
+            {
+                latest = None;
+            }
+            continue;
+        }
+        if event["type"] != "action.result" {
+            continue;
+        }
+        let result = &event["data"]["result"];
+        let tool_name = result["toolName"].as_str().unwrap_or_default();
+        // A `threads` list card is a transient read-list lookup: if any subsequent non-housekeeping
+        // tool call runs after it in the same turn (including an empty/silent `threads` lookup that
+        // returns a raw JSON array, or an errored follow-up tool), that earlier thread list was an
+        // intermediate research step and must not trail the reply.
+        if latest
+            .as_ref()
+            .is_some_and(|(kind, _)| *kind == crate::cards::CardKind::Threads)
+            && !matches!(tool_name, "clock" | "load_skill")
+        {
+            latest = None;
+        }
         let output = &result["output"];
         if result["isError"] == true || !output.is_object() || output.get("error").is_some() {
             continue;
         }
         let declared = &output["card"];
-        let tool_name = result["toolName"].as_str().unwrap_or_default();
         let raw_kind = declared["kind"].as_str().or(match tool_name {
             "source_readiness"
             | "source_repositories_list"
@@ -818,7 +870,8 @@ fn inline_card(turn: &[Value]) -> Option<Value> {
             | "source_repositories_new" => Some("github"),
             _ => None,
         });
-        let Some(parsed_kind) = raw_kind.and_then(crate::cards::CardKind::parse) else {
+        let parsed_kind = raw_kind.and_then(crate::cards::CardKind::parse);
+        let Some(parsed_kind) = parsed_kind else {
             continue;
         };
         if parsed_kind == crate::cards::CardKind::Source {
@@ -863,14 +916,14 @@ fn inline_card(turn: &[Value]) -> Option<Value> {
             if declared["newRepository"].is_object() {
                 card.insert("newRepository".into(), json!(true));
             }
-            latest = Some(Value::Object(card));
+            latest = Some((parsed_kind, Value::Object(card)));
         } else if let Some(projected) =
             crate::cards::chief::sanitize_projected_card(parsed_kind, declared)
         {
-            latest = Some(projected);
+            latest = Some((parsed_kind, projected));
         }
     }
-    latest
+    latest.map(|(_, card)| card)
 }
 
 /// Documents a turn published, from the results of its `knowledge_files` calls that published.
@@ -900,6 +953,65 @@ fn published(turn: &[Value]) -> Vec<Value> {
         }
     }
     documents
+}
+
+/// Interactive prototypes created during a turn, from the results of its `create_prototype`
+/// calls. IDs and URLs are validated and rebuilt from Studio's origin so Chief cannot forge
+/// links. Deduplicated by `mediaId`, preserving first-seen order with the latest metadata.
+pub(crate) fn created_media(turn: &[Value], origin: &str) -> Vec<Value> {
+    let base = origin.trim_end_matches('/');
+    let mut items: Vec<Value> = Vec::new();
+    for event in turn.iter().filter(|e| {
+        e["type"] == "action.result" && e["data"]["result"]["toolName"] == "create_prototype"
+    }) {
+        let result = &event["data"]["result"];
+        if result["isError"] == true {
+            continue;
+        }
+        let output = &result["output"];
+        let Some(id_str) = output["mediaId"].as_str() else {
+            continue;
+        };
+        let Ok(id) = Uuid::parse_str(id_str) else {
+            continue;
+        };
+        let Some(caption) = output["caption"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let kind = output["kind"].as_str().unwrap_or("html");
+        let url = format!("{base}/api/v1/media/{id}");
+        let preview_url = output["previewUrl"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|_| format!("{base}/api/v1/media/{id}/preview"));
+        let targets: Vec<String> = output["targets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        let mut entry = json!({
+            "mediaId": id.to_string(),
+            "kind": kind,
+            "caption": caption,
+            "url": url,
+        });
+        if let Some(preview_url) = preview_url {
+            entry["previewUrl"] = json!(preview_url);
+        }
+        if !targets.is_empty() {
+            entry["targets"] = json!(targets);
+        }
+        match items.iter_mut().find(|known| known["mediaId"] == id.to_string()) {
+            Some(known) => *known = entry,
+            None => items.push(entry),
+        }
+    }
+    items
 }
 
 /// A failed ask's fields: its error with the recovery that fits what the turn had done, what it
@@ -1254,6 +1366,29 @@ async fn invocation_with(
             observed_threads(state, grant.org_id, id, events, state.config.origin()).await?;
         if !started.is_empty() {
             value["startedThreads"] = json!(started);
+        }
+        let mut media_items = created_media(events, state.config.origin());
+        if !media_items.is_empty() {
+            let ids: Vec<Uuid> = media_items
+                .iter()
+                .filter_map(|item| item["mediaId"].as_str()?.parse().ok())
+                .collect();
+            let member_links = crate::media::issue_member_links(state, grant.id, &ids)
+                .await
+                .unwrap_or_default();
+            for item in &mut media_items {
+                if let Some(media_id) = item["mediaId"]
+                    .as_str()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    && let Some(link) = member_links.iter().find(|l| l.media_id == media_id)
+                {
+                    item["memberUrl"] = json!(link.url);
+                    if let Some(preview) = &link.preview_url {
+                        item["memberPreviewUrl"] = json!(preview);
+                    }
+                }
+            }
+            value["media"] = json!(media_items);
         }
     }
     Ok(value)
@@ -2022,6 +2157,109 @@ mod tests {
         assert!(inline_card(&[empty_threads_legacy_card]).is_none());
         assert!(inline_card(&[empty_guidance_legacy_card]).is_none());
         assert!(inline_card(&[empty_decisions_legacy_card]).is_none());
+    }
+
+    #[test]
+    fn inline_card_drops_intermediate_threads_list_card_when_later_tool_runs() {
+        let threads_lookup = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "list_threads",
+                    "output": {
+                        "threads": [{"id": "t1", "title": "Unrelated thread"}],
+                        "card": {
+                            "kind": "threads",
+                            "title": "Threads",
+                            "status": {"label": "3 threads", "tone": "neutral"},
+                            "summary": "3 thread(s) in this project.",
+                            "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+                            "data": {"items": [{"id": "t1", "title": "Unrelated thread"}], "total": 3, "truncated": false}
+                        }
+                    }
+                }
+            }
+        });
+        let later_project_read = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "projects_read",
+                    "output": {"ok": true}
+                }
+            }
+        });
+        let housekeeping_clock = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "clock",
+                    "output": {"now": "2026-12-12T00:00:00Z"}
+                }
+            }
+        });
+
+        // Standalone threads lookup (or followed only by housekeeping) still projects the card.
+        let kept = inline_card(&[threads_lookup.clone(), housekeeping_clock])
+            .expect("terminal threads lookup keeps its card");
+        assert_eq!(kept["kind"], "threads");
+
+        // Intermediate threads lookup followed by another real tool call must not leak onto the reply.
+        assert!(
+            inline_card(&[threads_lookup.clone(), later_project_read]).is_none(),
+            "intermediate list_threads card must be cleared by subsequent tool calls"
+        );
+
+        // An empty subsequent threads lookup (e.g. second project with 0 threads) also clears the earlier one.
+        let empty_threads_lookup = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "list_threads",
+                    "output": {
+                        "threads": [],
+                        "card": {
+                            "kind": "threads",
+                            "title": "Threads",
+                            "status": {"label": "0 threads", "tone": "neutral"},
+                            "summary": "No threads found.",
+                            "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+                            "data": {"items": [], "total": 0, "truncated": false}
+                        }
+                    }
+                }
+            }
+        });
+        assert!(
+            inline_card(&[threads_lookup.clone(), empty_threads_lookup]).is_none(),
+            "subsequent empty list_threads lookup must clear earlier Threads card"
+        );
+
+        // An ask_question / input.requested after a pre-flight threads lookup also clears it.
+        let input_requested = json!({
+            "type": "input.requested",
+            "data": {"requests": [{"requestId": "req-1"}]}
+        });
+        assert!(
+            inline_card(&[threads_lookup.clone(), input_requested]).is_none(),
+            "input.requested after pre-flight threads lookup must clear earlier Threads card"
+        );
+
+        // A real workspace.context(kind: "threads", q: "...") returning a raw JSON array `[]`
+        // (or silent: true returning `[...]`) also clears the earlier Threads card.
+        let raw_array_threads_lookup = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "context",
+                    "output": []
+                }
+            }
+        });
+        assert!(
+            inline_card(&[threads_lookup, raw_array_threads_lookup]).is_none(),
+            "raw-array follow-up context(kind: threads) must clear earlier Threads card"
+        );
     }
 
     /// A `knowledge_files` publication receipt changing the given documents.

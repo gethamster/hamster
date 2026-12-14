@@ -16,6 +16,8 @@ pub(crate) enum TargetRef {
     Change(String),
     /// A Releases build id (64 hexadecimal characters).
     Release(String),
+    /// A Chief conversation (`conversation:<id>`). Never accepted by [`TargetRef::parse`].
+    Conversation(Uuid),
 }
 
 impl TargetRef {
@@ -27,10 +29,13 @@ impl TargetRef {
             )
         };
         let (kind, id) = target.split_once(':').ok_or_else(refused)?;
+        if kind == "conversation" {
+            return Err(refused());
+        }
         Self::from_parts(kind, id).ok_or_else(refused)
     }
 
-    fn from_parts(kind: &str, id: &str) -> Option<Self> {
+    pub(crate) fn from_parts(kind: &str, id: &str) -> Option<Self> {
         match kind {
             "thread" => id.parse().ok().map(Self::Thread),
             "change" => {
@@ -47,6 +52,7 @@ impl TargetRef {
             }
             "release" => (id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
                 .then(|| Self::Release(id.to_ascii_lowercase())),
+            "conversation" => id.parse().ok().map(Self::Conversation),
             _ => None,
         }
     }
@@ -56,12 +62,13 @@ impl TargetRef {
             Self::Thread(_) => "thread",
             Self::Change(_) => "change",
             Self::Release(_) => "release",
+            Self::Conversation(_) => "conversation",
         }
     }
 
     pub(crate) fn id(&self) -> String {
         match self {
-            Self::Thread(id) => id.to_string(),
+            Self::Thread(id) | Self::Conversation(id) => id.to_string(),
             Self::Change(id) | Self::Release(id) => id.clone(),
         }
     }
@@ -106,6 +113,7 @@ pub(crate) enum Source {
     Walkthrough,
     Local,
     Composer,
+    Chief,
 }
 
 impl Source {
@@ -115,6 +123,7 @@ impl Source {
             Self::Walkthrough => "walkthrough",
             Self::Local => "local",
             Self::Composer => "composer",
+            Self::Chief => "chief",
         }
     }
 }
@@ -244,6 +253,34 @@ pub(crate) async fn allows(
             .permissions(actor, org, org, &["manage_org"])
             .await?
             .allows("manage_org")),
+        TargetRef::Conversation(conversation) => {
+            let owner: Option<(Uuid, Option<Uuid>, Uuid)> = sqlx::query_as(
+                "SELECT org_id,project_id,creator_id FROM agent_conversations WHERE id=$1",
+            )
+            .bind(conversation)
+            .fetch_optional(&state.pool)
+            .await?;
+            let Some((conv_org, conv_project, creator_id)) = owner else {
+                return Ok(false);
+            };
+            if conv_org != org || conv_project != Some(project) || actor != creator_id {
+                return Ok(false);
+            }
+            let action = match access {
+                Access::Read => "read",
+                Access::Comment => "comment",
+            };
+            Ok(state
+                .authz
+                .permissions(actor, org, *conversation, &[action])
+                .await?
+                .allows(action)
+                && state
+                    .authz
+                    .permissions(actor, org, project, &["read"])
+                    .await?
+                    .allows("read"))
+        }
     }
 }
 
@@ -473,6 +510,24 @@ pub(super) async fn attach_in_tx(
         if items >= kind::THREAD_ITEMS || bytes + item.size > kind::THREAD_BYTES {
             return Err(AppError::Invalid(
                 "This thread holds its limit of 500 media items or 2 GiB. Remove an item from the thread first.".into(),
+            ));
+        }
+    }
+    if let TargetRef::Conversation(conversation) = &target.target {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("media-conversation:{conversation}"))
+            .execute(&mut *conn)
+            .await?;
+        let items: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='conversation' AND a.target_id=$1 AND a.removed_at IS NULL AND m.state<>'deleted' AND m.id<>$2",
+        )
+        .bind(&id)
+        .bind(item.id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if items >= super::chief::CONVERSATION_ITEMS {
+            return Err(AppError::Invalid(
+                "This conversation holds its limit of 20 prototypes. Start a new conversation to create more.".into(),
             ));
         }
     }

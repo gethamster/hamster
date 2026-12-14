@@ -62,7 +62,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 ///
 /// 2: the normal-runtime image's `docker` asks to move the workspace to its Kata guest
 /// (the Docker request wrapper, `.dagger/src/system_build/environments.py`).
-pub const WORKSPACE_IMAGE_REVISION: u32 = 2;
+/// 3: `team-workspace-base` carries `chrome-headless-shell` and its runtime libraries for
+/// Chief's local prototype poster snapshots.
+pub const WORKSPACE_IMAGE_REVISION: u32 = 3;
 
 /// The pinned image inputs [`WORKSPACE_IMAGE_REVISION`] was last decided for, as
 /// `sandboxes/environments/Dockerfile` names them.

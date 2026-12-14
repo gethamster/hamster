@@ -214,7 +214,8 @@ async fn post_unfurl(token: &str, channel: &str, ts: &str, body: &Value) -> AppR
     let status = sent.status();
     if !status.is_success() {
         tracing::warn!(%status, channel, ts, "chat.unfurl non-2xx HTTP response");
-        return Err(slack_refused("chat.unfurl", status));
+        return Err(slack_rate_limited("chat.unfurl", &sent)
+            .unwrap_or_else(|| slack_refused("chat.unfurl", status)));
     }
     sent.json().await.map_err(|error| {
         tracing::warn!(%error, channel, ts, "chat.unfurl unreadable JSON response");
@@ -296,7 +297,8 @@ async fn post_present_entity_details(token: &str, mut body: Value) -> AppResult<
     let status = sent.status();
     if !status.is_success() {
         tracing::warn!(%status, "entity.presentDetails non-2xx HTTP response");
-        return Err(slack_refused("entity.presentDetails", status));
+        return Err(slack_rate_limited("entity.presentDetails", &sent)
+            .unwrap_or_else(|| slack_refused("entity.presentDetails", status)));
     }
     let answer: Value = sent.json().await.map_err(|error| {
         tracing::warn!(%error, "entity.presentDetails unreadable JSON response");
@@ -346,8 +348,40 @@ pub(crate) async fn send_dm_blocks(
     Ok(())
 }
 
+/// A 429 that names its wait in whole seconds; any other answer is an ordinary refusal.
+fn slack_rate_limited(method: &str, response: &reqwest::Response) -> Option<AppError> {
+    if response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return None;
+    }
+    let seconds = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()?;
+    Some(AppError::SlackRateLimited {
+        message: refused_text(method, response.status()),
+        seconds,
+    })
+}
+
+/// Seconds before a failed Slack write is tried again: `fallback`, or longer when Slack asked
+/// for a longer wait.
+pub(crate) fn retry_secs(error: &AppError, fallback: i64) -> i64 {
+    match error {
+        AppError::SlackRateLimited { seconds, .. } => fallback.max(i64::from(*seconds)),
+        _ => fallback,
+    }
+}
+
 fn slack_refused(method: &str, error: impl std::fmt::Display) -> AppError {
-    AppError::Unavailable(format!("Slack refused {method} ({error})."))
+    AppError::Unavailable(refused_text(method, error))
+}
+
+fn refused_text(method: &str, error: impl std::fmt::Display) -> String {
+    format!("Slack refused {method} ({error}).")
 }
 
 /// Studio's messages are Markdown. As adam does, Slack's `markdown_text` renders them as
@@ -439,10 +473,7 @@ pub(crate) fn plain(text: &str) -> String {
 /// Slack's section text holds at most 3000 characters.
 pub(crate) fn bounded_section(text: &str) -> String {
     let text = super::markdown::gfm_to_slack_mrkdwn(text);
-    if text.chars().count() <= 3000 {
-        return text;
-    }
-    text.chars().take(2999).collect::<String>() + "…"
+    super::markdown::truncate_mrkdwn(&text, 3000)
 }
 
 /// The thread a `chat.postMessage` response landed in. Slack puts it on `message`.

@@ -1918,7 +1918,11 @@ CREATE TABLE public.identity_invitations (
     proof_required boolean DEFAULT false NOT NULL,
     email text,
     join_token_hash text,
-    issued_at timestamp with time zone DEFAULT now() NOT NULL
+    issued_at timestamp with time zone DEFAULT now() NOT NULL,
+    projects uuid[],
+    tier smallint,
+    note text,
+    scope_join_token_hash text
 );
 
 --
@@ -2504,7 +2508,34 @@ CREATE TABLE public.knowledge_maintenance_reviews (
     undone_revision uuid,
     reason text NOT NULL,
     model_used boolean NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    run_id uuid,
+    action text
+);
+
+--
+-- Name: knowledge_maintenance_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.knowledge_maintenance_runs (
+    id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    state text NOT NULL,
+    trigger text NOT NULL,
+    requested_by uuid,
+    started_at timestamp with time zone DEFAULT now() NOT NULL,
+    finished_at timestamp with time zone,
+    compared bigint DEFAULT 0 NOT NULL,
+    repaired bigint DEFAULT 0 NOT NULL,
+    model_calls bigint DEFAULT 0 NOT NULL,
+    error text,
+    conversation_id uuid,
+    review_revision uuid,
+    review_documents uuid[],
+    next_cursor uuid,
+    submitted_at timestamp with time zone,
+    CONSTRAINT knowledge_maintenance_runs_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'completed'::text, 'failed'::text]))),
+    CONSTRAINT knowledge_maintenance_runs_trigger_check CHECK ((trigger = ANY (ARRAY['scheduled'::text, 'manual'::text])))
 );
 
 --
@@ -2744,9 +2775,7 @@ CREATE TABLE public.media_attachments (
     CONSTRAINT media_attachments_head_sha_check CHECK ((head_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'::text)),
     CONSTRAINT media_attachments_pair_check CHECK ((pair ~ '^[a-z0-9][a-z0-9-]{0,39}$'::text)),
     CONSTRAINT media_attachments_side_check CHECK ((side = ANY (ARRAY['before'::text, 'after'::text]))),
-    CONSTRAINT media_attachments_source_check CHECK ((source = ANY (ARRAY['upload'::text, 'walkthrough'::text, 'local'::text, 'composer'::text]))),
     CONSTRAINT media_attachments_target_id_check CHECK (((octet_length(target_id) >= 1) AND (octet_length(target_id) <= 128))),
-    CONSTRAINT media_attachments_target_kind_check CHECK ((target_kind = ANY (ARRAY['thread'::text, 'change'::text, 'release'::text]))),
     CONSTRAINT media_attachments_walkthrough_index_check CHECK (((walkthrough_index >= 0) AND (walkthrough_index <= 7)))
 );
 
@@ -4476,6 +4505,28 @@ CREATE TABLE public.thread_knowledge_fetches (
 );
 
 --
+-- Name: thread_lesson_triggers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_lesson_triggers (
+    thread_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    document_id uuid NOT NULL,
+    kind text NOT NULL,
+    via text NOT NULL,
+    path text DEFAULT ''::text NOT NULL,
+    title text DEFAULT ''::text NOT NULL,
+    actor_id uuid,
+    times bigint DEFAULT 1 NOT NULL,
+    first_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_lesson_triggers_check CHECK ((((kind = 'served'::text) AND (via = ANY (ARRAY['trigger:error'::text, 'trigger:path'::text]))) OR ((kind = 'recovered'::text) AND (via = ANY (ARRAY['delivery'::text, 'local'::text]))))),
+    CONSTRAINT thread_lesson_triggers_path_check CHECK ((char_length(path) <= 512)),
+    CONSTRAINT thread_lesson_triggers_times_check CHECK ((times > 0)),
+    CONSTRAINT thread_lesson_triggers_title_check CHECK ((char_length(title) <= 500))
+);
+
+--
 -- Name: thread_lesson_uses; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6120,6 +6171,13 @@ ALTER TABLE ONLY public.knowledge_maintenance_reviews
     ADD CONSTRAINT knowledge_maintenance_reviews_project_id_fingerprint_key UNIQUE (project_id, fingerprint);
 
 --
+-- Name: knowledge_maintenance_runs knowledge_maintenance_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.knowledge_maintenance_runs
+    ADD CONSTRAINT knowledge_maintenance_runs_pkey PRIMARY KEY (id);
+
+--
 -- Name: local_auth_attempts local_auth_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6244,6 +6302,20 @@ ALTER TABLE ONLY public.mcp_feedback
 
 ALTER TABLE ONLY public.media_attachments
     ADD CONSTRAINT media_attachments_pkey PRIMARY KEY (id);
+
+--
+-- Name: media_attachments media_attachments_source_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.media_attachments
+    ADD CONSTRAINT media_attachments_source_check CHECK ((source = ANY (ARRAY['upload'::text, 'walkthrough'::text, 'local'::text, 'composer'::text, 'chief'::text]))) NOT VALID;
+
+--
+-- Name: media_attachments media_attachments_target_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.media_attachments
+    ADD CONSTRAINT media_attachments_target_kind_check CHECK ((target_kind = ANY (ARRAY['thread'::text, 'change'::text, 'release'::text, 'conversation'::text]))) NOT VALID;
 
 --
 -- Name: media_links media_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7307,6 +7379,13 @@ ALTER TABLE ONLY public.thread_knowledge_fetches
     ADD CONSTRAINT thread_knowledge_fetches_pkey PRIMARY KEY (id);
 
 --
+-- Name: thread_lesson_triggers thread_lesson_triggers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_lesson_triggers
+    ADD CONSTRAINT thread_lesson_triggers_pkey PRIMARY KEY (thread_id, document_id, kind, via);
+
+--
 -- Name: thread_lesson_uses thread_lesson_uses_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7972,6 +8051,18 @@ CREATE INDEX knowledge_maintenance_recent ON public.knowledge_maintenance_review
 CREATE INDEX knowledge_maintenance_result ON public.knowledge_maintenance_reviews USING btree (project_id, result_revision) WHERE (result_revision IS NOT NULL);
 
 --
+-- Name: knowledge_maintenance_runs_one_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX knowledge_maintenance_runs_one_active ON public.knowledge_maintenance_runs USING btree (project_id) WHERE (state = ANY (ARRAY['queued'::text, 'running'::text]));
+
+--
+-- Name: knowledge_maintenance_runs_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX knowledge_maintenance_runs_recent ON public.knowledge_maintenance_runs USING btree (project_id, started_at DESC);
+
+--
 -- Name: knowledge_maintenance_undone; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8492,6 +8583,18 @@ CREATE INDEX thread_knowledge_fetches_at ON public.thread_knowledge_fetches USIN
 --
 
 CREATE INDEX thread_knowledge_fetches_thread_at ON public.thread_knowledge_fetches USING btree (thread_id, at);
+
+--
+-- Name: thread_lesson_triggers_document; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_lesson_triggers_document ON public.thread_lesson_triggers USING btree (project_id, document_id);
+
+--
+-- Name: thread_lesson_triggers_local; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_lesson_triggers_local ON public.thread_lesson_triggers USING btree (actor_id, document_id, last_at) WHERE (actor_id IS NOT NULL);
 
 --
 -- Name: thread_lesson_uses_document; Type: INDEX; Schema: public; Owner: -
@@ -10224,6 +10327,20 @@ ALTER TABLE ONLY public.knowledge_maintenance_reviews
     ADD CONSTRAINT knowledge_maintenance_reviews_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.resources(id) ON DELETE CASCADE;
 
 --
+-- Name: knowledge_maintenance_runs knowledge_maintenance_runs_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.knowledge_maintenance_runs
+    ADD CONSTRAINT knowledge_maintenance_runs_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: knowledge_maintenance_runs knowledge_maintenance_runs_requested_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.knowledge_maintenance_runs
+    ADD CONSTRAINT knowledge_maintenance_runs_requested_by_fkey FOREIGN KEY (requested_by) REFERENCES public.users(id);
+
+--
 -- Name: local_auth_grants local_auth_grants_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11566,6 +11683,13 @@ ALTER TABLE ONLY public.thread_idle_notices
 
 ALTER TABLE ONLY public.thread_knowledge_fetches
     ADD CONSTRAINT thread_knowledge_fetches_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_work(thread_id) ON DELETE CASCADE;
+
+--
+-- Name: thread_lesson_triggers thread_lesson_triggers_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_lesson_triggers
+    ADD CONSTRAINT thread_lesson_triggers_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.workspace_threads(id) ON DELETE CASCADE;
 
 --
 -- Name: thread_lesson_uses thread_lesson_uses_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

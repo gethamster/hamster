@@ -34,7 +34,38 @@ Knowledge dreaming is Chief’s background review of shared project guidance. De
 
 A revision can consolidate several records. Once it takes effect, a historical record links to the surviving document and retains its own versions. An accepted decision may give exact partial replacements in `supabuild.replaces_passages`, using the target document ID, the unique `before` passage and an `after` passage quoted in the decision body. Chief checks the current versions and the project audience before committing. A merge can bring a topic up for comparison. Binding wording requires an accepted decision as its source.
 
+Studio claims a review every twelve hours for each enabled project. **Run review now**
+wakes the same scheduler. If a review is queued or running, Studio returns that review
+and refuses a second start. Before claiming work, Studio checks for saturated connection
+pools and lock waits on the tables used for knowledge publication and review. It checks
+those tables again before publishing. Waits in unrelated tables or schemas leave the
+review free to proceed.
 
-A due review waits for five quiet one-minute samples of the Studio database, shared by all serving processes. A newly started process uses a ceiling of one transaction per second. Once it has a full day of samples, it can also admit a sustained trough at or below the day’s lower quartile and 90% of its upper quartile. Two active database clients or a client waiting on a lock defer a review. Studio checks again before publishing repairs and allows only one project to run knowledge dreaming at a time. The normal project comparison budget still applies.
+Each claim starts an isolated Chief conversation using the usual chat runtime and model.
+Chief can read shared published guidance, propose and publish one checked batch, and undo
+only changes from this review. The batch can repair a passage using accepted evidence,
+retire obsolete reference material or consolidate duplicate lessons. Studio checks the
+grant, audience and revision before applying the batch.
 
-After publication the writer warms the new revision’s search index. Other serving processes check committed repair heads during quiet periods and warm one per minute. A reader that arrives earlier can reuse documents indexed from the parent revision when their paths and immutable object references match. Each read still checks current access.
+Studio counts completed model steps from the conversation and records each change with
+its action, documents and before and after revisions. Older receipts without a published
+revision remain in history and no longer prevent Chief from reviewing the same pair.
+Chief retries missed passage comparisons before the ordinary sweep, without advancing its
+cursor. Only unchanged, still eligible pairs qualify. Those pairs counted toward earlier
+windows, so a recovery review can retry up to 32 pairs within a 180 KiB document budget
+(one oversized pair can run alone). The project limit still caps new comparisons and
+changes. Chief reads the shared documents in pages, then submits a batch. Only that
+submission records the rechecks. An undo still protects the restored pair from the same
+change.
+
+An individual model step has taken over eleven minutes. Studio allows 45 minutes of
+inactivity from the latest start, conversation event or submission. A review can span
+several such windows while it makes progress. Studio counts each answered step once,
+including responses recorded after a timeout. If the review stops, Studio saves and logs
+the cause. A submitted batch stays completed with a warning if the summary times out or
+fails. The publishing process warms search after the commit.
+
+Serving processes check committed repair heads and warm one search index per pass when
+the database is free of contention. A reader that arrives earlier can reuse documents
+indexed from the parent revision when their paths and immutable object references match.
+Each read still checks current access.

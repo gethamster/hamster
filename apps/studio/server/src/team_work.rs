@@ -163,6 +163,7 @@ async fn authorize(state: &AppState, grant: &Grant, thread: Uuid, action: &str) 
 /// Re-reads the owner's tenant role: never call while this request holds an organization
 /// row; use `rechecked_thread_grant` there.
 pub(crate) async fn thread_grant(state: &AppState, grant: Uuid, thread: Uuid) -> AppResult<Grant> {
+    agent_access::renew_internal(&state.pool, &[grant], agent_access::WEB_CLIENT).await?;
     agent_access::active_grant(state, grant, thread_project(state, thread).await?).await
 }
 /// `thread_grant` for an owner whose role `recheck_member` re-read before the transaction:
@@ -217,10 +218,22 @@ async fn recheck_owner(state: &AppState, thread: Uuid) -> OwnerRecheck {
         .fetch_optional(&state.pool)
         .await;
     match grant {
-        Ok(Some(grant)) => OwnerRecheck {
-            grant: Some(grant),
-            rechecked: agent_access::recheck_member(state, grant).await,
-        },
+        Ok(Some(grant)) => {
+            let rechecked = match agent_access::renew_internal(
+                &state.pool,
+                &[grant],
+                agent_access::WEB_CLIENT,
+            )
+            .await
+            {
+                Ok(_) => agent_access::recheck_member(state, grant).await,
+                Err(error) => Err(error),
+            };
+            OwnerRecheck {
+                grant: Some(grant),
+                rechecked,
+            }
+        }
         Ok(None) => OwnerRecheck {
             grant: None,
             rechecked: Err(AppError::Forbidden),
@@ -2200,7 +2213,15 @@ pub(crate) async fn native(
     // a role sync takes (`completion::complete`).
     let owner = if operation == "team.complete" {
         Some(match binding.as_ref() {
-            Some(binding) => agent_access::recheck_member(state, binding.grant).await,
+            Some(binding) => {
+                agent_access::renew_internal(
+                    &state.pool,
+                    &[binding.grant],
+                    agent_access::WEB_CLIENT,
+                )
+                .await?;
+                agent_access::recheck_member(state, binding.grant).await
+            }
             None => Err(AppError::Forbidden),
         })
     } else {
@@ -3052,6 +3073,7 @@ async fn delegate_thread(
         None => None,
     };
     let references = knowledge_bundle::requested(args)?;
+    let media_ids = requested_media_ids(args)?;
     // `startDelivery: false` opens the thread as a record of the idea only: no scope and no
     // delivery sandbox (decision ee25dd77, rule 4.2), for work a member builds elsewhere.
     let start_delivery = match args.get("startDelivery").filter(|v| !v.is_null()) {
@@ -3064,29 +3086,46 @@ async fn delegate_thread(
         None => true,
     };
     let requested_agent = coding_agent(args)?;
-    // The member's own live grant: the session's, or their single active grant in
-    // this project. Ambiguity is refused rather than choosing another authority.
+    // The member's own live grant: the session's external grant when present, or the
+    // Studio-held internal `"studio-web"` grant for browser/Web Chief delegation.
     let grant_id = match context.external_grant_id {
         Some(id) => id,
         None => {
             let project = context.project_id.ok_or(AppError::Forbidden)?;
-            // The incident hand-off's connection is Studio's, never a client to delegate under.
-            let grants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agent_connections WHERE actor_id=$1 AND org_id=$2 AND agent_connection_covers(id,$3) AND revoked_at IS NULL AND expires_at>now() AND client_id<>$4")
-                .bind(context.actor_id).bind(context.organization_id).bind(project).bind(crate::signal_discovery::HANDOFF_CLIENT).fetch_all(&state.pool).await?;
-            match grants.as_slice() {
-                [only] => *only,
-                [] => {
-                    return Err(AppError::Conflict(
-                        "Delegated threads run under your own agent connection; connect an agent to this project in Settings > Agents, then delegate again."
-                            .into(),
-                    ));
-                }
-                _ => {
-                    return Err(AppError::Conflict(
-                        "Select one connected client to delegate under; several grants are active."
-                            .into(),
-                    ));
-                }
+            let mut tx = state.pool.begin().await?;
+            let lock_key = format!("studio-web-grant:{}:{project}", context.actor_id);
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(&lock_key)
+                .execute(&mut *tx)
+                .await?;
+            let existing: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM agent_connections \
+                 WHERE actor_id = $1 AND org_id = $2 AND project_id = $3 \
+                   AND client_id = $4 AND revoked_at IS NULL AND token_hash IS NOT NULL \
+                 ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(context.actor_id)
+            .bind(context.organization_id)
+            .bind(project)
+            .bind(agent_access::WEB_CLIENT)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(id) = existing {
+                tx.commit().await?;
+                agent_access::renew_internal(&state.pool, &[id], agent_access::WEB_CLIENT).await?;
+                id
+            } else {
+                let id = agent_access::create_internal(
+                    state,
+                    context.actor_id,
+                    project,
+                    agent_access::WEB_CLIENT,
+                    agent_access::WEB_CLIENT_LABEL,
+                )
+                .await?
+                .id;
+                tx.commit().await?;
+                id
             }
         }
     };
@@ -3096,6 +3135,7 @@ async fn delegate_thread(
     if grant.actor_id != context.actor_id || grant.org_id != context.organization_id {
         return Err(AppError::Forbidden);
     }
+    let raw_state = state;
     // Create and admit exactly as the member's own client would: grant-scoped authority.
     let scoped = AppState {
         authz: Arc::new(
@@ -3115,10 +3155,20 @@ async fn delegate_thread(
         // Thread work (a minion's conversation) cannot fan out new threads.
         return Err(AppError::Forbidden);
     }
+    // Validate mediaIds before drafting scopes or creating a thread (fail fast, no orphans).
+    // Uses `raw_state` so cross-project `can_read` checks on the conversation's home project
+    // succeed when delivery routes to a different target project.
+    let validated_media =
+        validate_conversation_media(raw_state, &grant, conversation, &media_ids).await?;
     // Extended only when named, so a request without it keeps its earlier fingerprint.
     let mut identity = json!([title, message, scope, references, start_delivery]);
     if let (Some(agent), Some(parts)) = (requested_agent, identity.as_array_mut()) {
         parts.push(json!(agent));
+    }
+    if !media_ids.is_empty()
+        && let Some(parts) = identity.as_array_mut()
+    {
+        parts.push(json!(media_ids));
     }
     let fingerprint = format!("{:x}", Sha256::digest(identity.to_string().as_bytes()));
     // One thread per invocation: a retry, a reworded call or a second dispatch resumes the
@@ -3134,10 +3184,12 @@ async fn delegate_thread(
             .contains(&thread);
         let has_work = has_work(&state.pool, thread).await?;
         if delegated || has_work || observed_state(&state.pool, thread).await? == "closed" {
-            return receipt(state, thread, true).await;
+            return receipt(state, thread, true, &[]).await;
         }
         if !start_delivery {
-            return record_origin(state, &grant, conversation, thread, true).await;
+            let attached =
+                attach_conversation_media(state, &grant, thread, &validated_media).await?;
+            return record_origin(state, &grant, conversation, thread, true, &attached).await;
         }
     }
     if !start_delivery {
@@ -3147,7 +3199,16 @@ async fn delegate_thread(
             Some(thread) => thread,
             None => create_or_existing(state, &grant, conversation, op, title).await?,
         };
-        return record_origin(state, &grant, conversation, thread, existing.is_some()).await;
+        let attached = attach_conversation_media(state, &grant, thread, &validated_media).await?;
+        return record_origin(
+            state,
+            &grant,
+            conversation,
+            thread,
+            existing.is_some(),
+            &attached,
+        )
+        .await;
     }
     // Chief's own value wins; otherwise the one the member's ask carried (`chief.start`).
     let coding_agent: Option<String> = match requested_agent {
@@ -3187,6 +3248,7 @@ async fn delegate_thread(
         Some(thread) => thread,
         None => create_or_existing(state, &grant, conversation, op, title).await?,
     };
+    let attached = attach_conversation_media(state, &grant, thread, &validated_media).await?;
     // The thread row is locked by the start, so of two racing starts one writes the work and the
     // other finds it. A start refused for another request's work is that race, not a failure.
     if !has_work(&state.pool, thread).await? {
@@ -3227,7 +3289,129 @@ async fn delegate_thread(
     let recorded = sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
         .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?.rows_affected() == 1;
     tx.commit().await?;
-    receipt(state, thread, !recorded || existing.is_some()).await
+    receipt(state, thread, !recorded || existing.is_some(), &attached).await
+}
+
+const MAX_DELEGATE_MEDIA: usize = 8;
+
+fn requested_media_ids(args: &Value) -> AppResult<Vec<Uuid>> {
+    let Some(raw) = args.get("mediaIds").filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let Some(items) = raw.as_array() else {
+        return Err(AppError::Invalid(
+            "mediaIds must be an array of at most 8 media IDs.".into(),
+        ));
+    };
+    if items.len() > MAX_DELEGATE_MEDIA {
+        return Err(AppError::Invalid(format!(
+            "mediaIds can hold at most {MAX_DELEGATE_MEDIA} media IDs."
+        )));
+    }
+    let mut ids = Vec::with_capacity(items.len());
+    for entry in items {
+        let id = entry
+            .as_str()
+            .and_then(|s| s.parse::<Uuid>().ok())
+            .ok_or_else(|| {
+                AppError::Invalid("Each entry in mediaIds must be a valid media ID.".into())
+            })?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+async fn validate_conversation_media(
+    state: &AppState,
+    grant: &agent_access::Grant,
+    conversation: Uuid,
+    media_ids: &[Uuid],
+) -> AppResult<Vec<crate::media::Item>> {
+    let mut items = Vec::with_capacity(media_ids.len());
+    let conv_id = conversation.to_string();
+    for &media_id in media_ids {
+        let item = crate::media::item(state, media_id)
+            .await
+            .map_err(|error| match error {
+                AppError::NotFound => AppError::Invalid(format!(
+                    "Media {media_id} is not available in this conversation."
+                )),
+                other => other,
+            })?;
+        if item.org != grant.org_id || item.state != crate::media::State::Ready {
+            return Err(AppError::Invalid(format!(
+                "Media {media_id} is not available in this conversation."
+            )));
+        }
+        let readable = if item.uploader == grant.actor_id {
+            true
+        } else if item.project == grant.project_id {
+            crate::media::can_read(state, grant.actor_id, &item).await?
+        } else {
+            let cross = AppState {
+                authz: Arc::new(state.authz.across_projects()),
+                ..state.clone()
+            };
+            crate::media::can_read(&cross, grant.actor_id, &item).await?
+        };
+        if !readable {
+            return Err(AppError::Invalid(format!(
+                "Media {media_id} is not available in this conversation."
+            )));
+        }
+        let attached_to_conversation: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM media_attachments WHERE media_id=$1 AND target_kind='conversation' AND target_id=$2 AND removed_at IS NULL)",
+        )
+        .bind(media_id)
+        .bind(&conv_id)
+        .fetch_one(&state.pool)
+        .await?;
+        if !attached_to_conversation {
+            return Err(AppError::Invalid(format!(
+                "Media {media_id} is not attached to this conversation."
+            )));
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
+async fn attach_conversation_media(
+    state: &AppState,
+    grant: &agent_access::Grant,
+    thread: Uuid,
+    items: &[crate::media::Item],
+) -> AppResult<Vec<Uuid>> {
+    let mut attached = Vec::with_capacity(items.len());
+    for item in items {
+        if item.project == grant.project_id {
+            crate::media::attach(
+                state,
+                grant.actor_id,
+                item.id,
+                crate::media::Target::new(
+                    crate::media::TargetRef::Thread(thread),
+                    crate::media::Source::Chief,
+                ),
+            )
+            .await?;
+            attached.push(item.id);
+        } else {
+            let copied = crate::media::copy_for_thread(
+                state,
+                grant.actor_id,
+                grant.project_id,
+                thread,
+                item,
+                crate::media::Source::Chief,
+            )
+            .await?;
+            attached.push(copied);
+        }
+    }
+    Ok(attached)
 }
 
 async fn has_work(pool: &sqlx::PgPool, thread: Uuid) -> AppResult<bool> {
@@ -3655,6 +3839,7 @@ async fn record_origin(
     conversation: Uuid,
     thread: Uuid,
     replayed: bool,
+    attached_media_ids: &[Uuid],
 ) -> AppResult<Value> {
     // Serialize concurrent record-only calls so they cannot both record the origin.
     let mut tx = state.pool.begin().await?;
@@ -3670,7 +3855,7 @@ async fn record_origin(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    receipt(state, thread, replayed).await
+    receipt(state, thread, replayed, attached_media_ids).await
 }
 
 /// What a replayed receipt tells Chief, so the person hears of it and a second, different request
@@ -3680,7 +3865,12 @@ const REPLAY_NOTE: &str = "This ask already started this thread, so this call st
 /// A delegation receipt names the thread, its Studio link and its binding; the thread's
 /// progress is read separately with team.get and is not a source of this conversation.
 /// The link is here so Chief cites a real one: without it a model composes its own.
-async fn receipt(state: &AppState, thread: Uuid, replayed: bool) -> AppResult<Value> {
+async fn receipt(
+    state: &AppState,
+    thread: Uuid,
+    replayed: bool,
+    attached_media_ids: &[Uuid],
+) -> AppResult<Value> {
     let row =
         sqlx::query("SELECT state,scope_binding,coding_agent FROM team_work WHERE thread_id=$1")
             .bind(thread)
@@ -3703,6 +3893,9 @@ async fn receipt(state: &AppState, thread: Uuid, replayed: bool) -> AppResult<Va
         None => json!({"threadId":thread,"state":record_state,"studioUrl":studio_url,
             "scopeBinding":null,"startDelivery":false,"replayed":replayed}),
     };
+    if !attached_media_ids.is_empty() {
+        receipt["attachedMediaIds"] = json!(attached_media_ids);
+    }
     if replayed {
         receipt["note"] = json!(REPLAY_NOTE);
     }
@@ -4072,6 +4265,7 @@ async fn owner_can_run(
     grant: Uuid,
     thread: Uuid,
 ) -> AppResult<()> {
+    agent_access::renew_internal(&state.pool, &[grant], agent_access::WEB_CLIENT).await?;
     let refused = match owner_may_execute(state, owner, grant, thread).await {
         Ok(()) => return Ok(()),
         Err(error) => error,

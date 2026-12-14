@@ -38,19 +38,19 @@ impl LanguageModel for TimingModel {
         mut request: ModelRequest,
     ) -> adam::BoxFuture<'_, ModelResult<u64>> {
         super::earlier_files_as_names(&mut request);
-        super::confine_signals_model(&mut request, self.inner.provider());
+        super::confine_model(&mut request, self.inner.provider());
         self.inner.count_input_tokens(request)
     }
     fn stream(&self, mut request: ModelRequest) -> adam::BoxFuture<'_, ModelResult<ModelStream>> {
         super::earlier_files_as_names(&mut request);
-        let confined = super::confine_signals_model(&mut request, self.inner.provider());
+        let confined = super::confine_model(&mut request, self.inner.provider());
         Box::pin(async move {
             let mut call = Call::start(self.provider(), self.model_id(), request.abort.clone());
             call.dispatch("model_dispatch");
             let observation =
                 crate::telemetry::inference::Observation::current(self.provider(), self.model_id());
             call.open(self.inner.stream(request).await)
-                .map(|stream| super::signals_stream(observation.stream(stream), confined))
+                .map(|stream| super::confined_stream(observation.stream(stream), confined))
         })
     }
     fn stream_with_output_token_ceiling(
@@ -59,7 +59,7 @@ impl LanguageModel for TimingModel {
         ceiling: u64,
     ) -> adam::BoxFuture<'_, ModelResult<ModelStream>> {
         super::earlier_files_as_names(&mut request);
-        let confined = super::confine_signals_model(&mut request, self.inner.provider());
+        let confined = super::confine_model(&mut request, self.inner.provider());
         Box::pin(async move {
             let mut call = Call::start(self.provider(), self.model_id(), request.abort.clone());
             call.dispatch("model_dispatch");
@@ -70,7 +70,7 @@ impl LanguageModel for TimingModel {
                     .stream_with_output_token_ceiling(request, ceiling)
                     .await,
             )
-            .map(|stream| super::signals_stream(observation.stream(stream), confined))
+            .map(|stream| super::confined_stream(observation.stream(stream), confined))
         })
     }
 }

@@ -131,6 +131,9 @@ pub enum AppError {
     IdentityUnanswered,
     #[error("{0}")]
     Unavailable(String),
+    /// Slack answered 429 and asked for `seconds` before the same call is tried again.
+    #[error("{message}")]
+    SlackRateLimited { message: String, seconds: u32 },
     #[error("{0}")]
     WorkspaceStartFailed(String),
     /// Something only an operator can install or configure is missing; retrying won't help.
@@ -328,6 +331,7 @@ impl AppError {
                 (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
             }
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),
+            Self::SlackRateLimited { .. } => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
             Self::WorkspaceStartFailed(message) => (StatusCode::FAILED_DEPENDENCY, message.clone()),
             Self::NotConfigured(message) => (StatusCode::NOT_IMPLEMENTED, message.clone()),
             Self::TooMany(message) => (StatusCode::TOO_MANY_REQUESTS, message.clone()),

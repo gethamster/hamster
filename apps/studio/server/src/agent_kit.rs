@@ -14,6 +14,7 @@
 //! address does not change it.
 
 mod coordinator;
+mod lessons;
 pub mod setup;
 mod steps;
 #[cfg(test)]
@@ -293,6 +294,7 @@ pub fn router() -> Router<AppState> {
         .route(CONNECT_GUIDE_PATH, get(connect_guide))
         .route(MANIFEST_PATH, get(manifest))
         .route("/agent-kit/{version}/agent-kit.tar.gz", get(bundle))
+        .route(lessons::PATH, get(lessons::lesson_index))
 }
 
 fn connect_guide_response(kit: &Kit, client: Option<&str>) -> Response {

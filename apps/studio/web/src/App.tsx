@@ -1,7 +1,7 @@
 import { useProjectSelection } from "./components/useProjectSelection";
 import { gitHubCallbackPage, gitHubCallbackPending, restoreChiefGitHubReturnHash } from './github';
 import { toast } from "./components/ui/sonner";
-import { leavesSettingsToPageBeneath, recordSettingsLinkReturn, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./settings-route";
+import { leavesSettingsToPageBeneath, recordSettingsLinkReturn, settingsPageFromHash, settingsProjectFromHash, settingsTabFromHash, type SettingsPage, type SettingsTab } from "./settings-route";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationResource, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { readThreadGroup, saveThreadGroup } from "./list-preferences.mjs";
@@ -140,6 +140,7 @@ function WorkspaceApp() {
   useEffect(() => { if (settingsOpen) setSettingsMounted(true); }, [settingsOpen]);
   const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => gitHubCallbackPending() ? gitHubCallbackPage() : new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : settingsPageFromHash() || undefined);
   const [settingsInitialProjectId, setSettingsInitialProjectId] = useState<string | undefined>(() => settingsProjectFromHash() ?? undefined);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(() => settingsTabFromHash() ?? undefined);
   const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(() => {
     const hash = effectiveHash();
     return releasesRoute(hash) ? "Releases" : isSignalsHash(hash) ? "Signals" : (!hash || hash === "#" || isSystemHash(hash)) ? "System" : isKnowledgeHash(hash) ? "Knowledge" : "Threads";
@@ -502,11 +503,12 @@ function WorkspaceApp() {
       if(settings!==null){
         recordSettingsLinkReturn(effectiveHash(new URL(event.oldURL)));
         const targetProject = settingsProjectFromHash();
+        const targetTab = settingsTabFromHash();
         const targetOrganization = projectOrganization(session.projects, targetProject);
         if(targetOrganization)setOrgId(targetOrganization);
-        setSettingsInitialPage(settings||undefined);setSettingsInitialProjectId(targetProject??undefined);setSettingsOpen(true);return;
+        setSettingsInitialPage(settings||undefined);setSettingsInitialProjectId(targetProject??undefined);setSettingsInitialTab(targetTab??undefined);setSettingsOpen(true);return;
       }
-      if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);setSettingsInitialProjectId(undefined);}
+      if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);setSettingsInitialProjectId(undefined);setSettingsInitialTab(undefined);}
       if(leavesSettingsToPageBeneath(event))return;
       if(isKnowledgeHash(hash)){const targetOrganization=projectOrganization(session.projects,knowledgeRoute(hash).project);if(targetOrganization)setOrgId(targetOrganization);}
       const system = systemRoute(hash);
@@ -814,7 +816,7 @@ function WorkspaceApp() {
   return (
     <UncertainLinesContext.Provider value={uncertain}>
     <div className="app-shell has-navigation">
-      {settingsMounted && <Suspense fallback={null}><SettingsPanel orgId={orgId} projectId={projectId} open={settingsOpen} onOpenChange={open => { setSettingsOpen(open); if (!open) { setSettingsInitialPage(undefined); setSettingsInitialProjectId(undefined); } }} initialPage={settingsInitialPage} initialProjectId={settingsInitialProjectId} /></Suspense>}
+      {settingsMounted && <Suspense fallback={null}><SettingsPanel orgId={orgId} projectId={projectId} open={settingsOpen} onOpenChange={open => { setSettingsOpen(open); if (!open) { setSettingsInitialPage(undefined); setSettingsInitialProjectId(undefined); setSettingsInitialTab(undefined); } }} initialPage={settingsInitialPage} initialProjectId={settingsInitialProjectId} initialTab={settingsInitialTab} /></Suspense>}
       <WorkspaceNavigation
         orgId={orgId}
         projects={availableProjects}

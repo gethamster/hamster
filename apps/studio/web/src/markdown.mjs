@@ -100,3 +100,277 @@ export function safeMarkdownImageSrc(src) {
     return null;
   }
 }
+
+const SETTINGS_PROJECT_HASH =
+  /^#settings\/projects\/([^/]+)\/(source|delivery|knowledge|build|dependencies|variables|telemetry|access)(?:\?.*)?$/;
+const SETTINGS_PAGE_HASH = /^#settings(?:\/([\w-]+))?(?:\?.*)?$/;
+
+function isSettingsModalHash(hash) {
+  const project = SETTINGS_PROJECT_HASH.exec(hash);
+  if (project) {
+    try { return decodeURIComponent(project[1]).length > 0; } catch { return false; }
+  }
+  const page = SETTINGS_PAGE_HASH.exec(hash);
+  return Boolean(page && page[1] !== "releases");
+}
+
+/** Returns the `#settings` hash when `href` is a same-origin Studio Settings modal link
+ * (e.g. `https://<origin>/#settings/agents` or `/#settings/agents`), or `null` otherwise.
+ * Bare `#fragment` links return `null` so GFM footnotes and in-document anchors stay in place.
+ * Matches the Settings modal route grammar (`settings-route.ts`) and excludes legacy Releases settings
+ * routes (which navigate the workspace to Releases instead of opening the modal). */
+export function sameOriginSettingsHash(href, currentLocation = typeof window !== "undefined" ? window.location : null) {
+  if (typeof href !== "string" || !currentLocation?.origin) return null;
+  const raw = href.trim();
+  if (!raw || raw.startsWith("#")) return null;
+  let url;
+  try {
+    url = new URL(raw, currentLocation.href || `${currentLocation.origin}${currentLocation.pathname || "/"}`);
+  } catch {
+    return null;
+  }
+  if (url.origin !== currentLocation.origin) return null;
+  const currentPathname = currentLocation.pathname || "/";
+  if (url.pathname !== "/" && url.pathname !== currentPathname) return null;
+  if (url.search !== "") return null;
+  if (!isSettingsModalHash(url.hash)) return null;
+  return url.hash;
+}
+
+const SETTINGS_LINK_ROUTES = [
+  // Inference + sub-tabs (longest-match-first)
+  [String.raw`Instance(?:[ \t]*(?:→|->|>)[ \t]*|[ \t]+)Inference[ \t]*(?:→|->|>)[ \t]*Models`, "#settings/instance-inference?tab=models"],
+  [String.raw`Instance(?:[ \t]*(?:→|->|>)[ \t]*|[ \t]+)Inference[ \t]*(?:→|->|>)[ \t]*Connections`, "#settings/instance-inference?tab=connections"],
+  [String.raw`Instance(?:[ \t]*(?:→|->|>)[ \t]*|[ \t]+)Inference`, "#settings/instance-inference"],
+  [String.raw`Personal(?:[ \t]*(?:→|->|>)[ \t]*|[ \t]+)Inference[ \t]*(?:→|->|>)[ \t]*Models`, "#settings/personal-inference?tab=models"],
+  [String.raw`Personal(?:[ \t]*(?:→|->|>)[ \t]*|[ \t]+)Inference[ \t]*(?:→|->|>)[ \t]*Connections`, "#settings/personal-inference?tab=connections"],
+  [String.raw`Personal(?:[ \t]*(?:→|->|>)[ \t]*|[ \t]+)Inference`, "#settings/personal-inference"],
+  // Personal
+  [String.raw`Personal[ \t]*(?:→|->|>)[ \t]*Profile`, "#settings/profile"],
+  [String.raw`Personal[ \t]*(?:→|->|>)[ \t]*Appearance`, "#settings/appearance"],
+  [String.raw`Personal[ \t]*(?:→|->|>)[ \t]*Security`, "#settings/security"],
+  [String.raw`Personal[ \t]*(?:→|->|>)[ \t]*Agents`, "#settings/agents"],
+  [String.raw`Personal[ \t]*(?:→|->|>)[ \t]*Source`, "#settings/personal-source"],
+  [String.raw`Agents`, "#settings/agents"],
+  // Organization
+  [String.raw`Organization[ \t]*(?:→|->|>)[ \t]*Agents`, "#settings/organization-agents"],
+  [String.raw`Organization[ \t]*(?:→|->|>)[ \t]*Source`, "#settings/organization-source"],
+  [String.raw`Organization[ \t]*(?:→|->|>)[ \t]*People`, "#settings/people"],
+  [String.raw`Organization[ \t]*(?:→|->|>)[ \t]*Sign-in`, "#settings/sign-in"],
+  [String.raw`Organization[ \t]*(?:→|->|>)[ \t]*Business[ \t]+units`, "#settings/units"],
+  [String.raw`Organization[ \t]*(?:→|->|>)[ \t]*Projects`, "#settings/projects"],
+  [String.raw`Organization[ \t]*(?:→|->|>)[ \t]*Groups`, "#settings/groups"],
+  [String.raw`Organization[ \t]*(?:→|->|>)[ \t]*Roles`, "#settings/roles"],
+  [String.raw`Organization[ \t]*(?:→|->|>)[ \t]*Activity`, "#settings/activity"],
+  [String.raw`Organization[ \t]*(?:→|->|>)[ \t]*Usage`, "#settings/usage"],
+  // Instance
+  [String.raw`Instance[ \t]*(?:→|->|>)[ \t]*Alerts`, "#settings/alerts"],
+  [String.raw`Instance[ \t]*(?:→|->|>)[ \t]*Networks`, "#settings/networks"],
+  [String.raw`Instance[ \t]*(?:→|->|>)[ \t]*Web[ \t]+search`, "#settings/web-search"],
+  [String.raw`Instance[ \t]*(?:→|->|>)[ \t]*Source`, "#settings/instance-source"],
+  [String.raw`Instance[ \t]*(?:→|->|>)[ \t]*Build`, "#settings/build-providers"],
+  [String.raw`Instance[ \t]*(?:→|->|>)[ \t]*Updates`, "#settings/updates"],
+  [String.raw`Instance[ \t]*(?:→|->|>)[ \t]*Secrets`, "#settings/secrets"],
+];
+
+const SETTINGS_PATH_RE = new RegExp(
+  SETTINGS_LINK_ROUTES.map(([tail]) => `(\\bSettings[ \\t]*(?:→|->|>)[ \\t]*${tail}\\b)`).join("|"),
+  "gi",
+);
+
+function parseFenceOpen(line) {
+  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match) return null;
+  const char = match[1][0];
+  if (char === "`" && match[2].includes("`")) return null;
+  return { char, len: match[1].length };
+}
+
+function isFenceClose(line, fence) {
+  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+  return Boolean(match && match[1][0] === fence.char && match[1].length >= fence.len);
+}
+
+function findInlineCodeEnd(text, start) {
+  let ticks = 0;
+  while (start + ticks < text.length && text[start + ticks] === "`") ticks += 1;
+  let i = start + ticks;
+  while (i < text.length) {
+    if (text[i] === "`") {
+      let run = 0;
+      while (i + run < text.length && text[i + run] === "`") run += 1;
+      if (run === ticks) return i + run;
+      i += run;
+    } else {
+      i += 1;
+    }
+  }
+  return -1;
+}
+
+function findMarkdownLinkEnd(text, start) {
+  let i = start + 1;
+  let depth = 1;
+  while (i < text.length && depth > 0) {
+    const ch = text[i];
+    if (ch === "\\" && i + 1 < text.length) {
+      i += 2;
+    } else if (ch === "`") {
+      const end = findInlineCodeEnd(text, i);
+      if (end >= 0) {
+        i = end;
+      } else {
+        while (i < text.length && text[i] === "`") i += 1;
+      }
+    } else if (ch === "[") {
+      depth += 1;
+      i += 1;
+    } else if (ch === "]") {
+      depth -= 1;
+      i += 1;
+    } else {
+      i += 1;
+    }
+  }
+  if (depth !== 0 || i >= text.length) return -1;
+  if (text[i] === "(") {
+    let j = i + 1;
+    let parens = 1;
+    while (j < text.length && parens > 0) {
+      const ch = text[j];
+      if (ch === "\\" && j + 1 < text.length) {
+        j += 2;
+      } else if (ch === "(") {
+        parens += 1;
+        j += 1;
+      } else if (ch === ")") {
+        parens -= 1;
+        j += 1;
+      } else if (ch === "\n" && text[j + 1] === "\n") {
+        return -1;
+      } else {
+        j += 1;
+      }
+    }
+    return parens === 0 ? j : -1;
+  }
+  if (text[i] === "[") {
+    let j = i + 1;
+    while (j < text.length) {
+      const ch = text[j];
+      if (ch === "\\" && j + 1 < text.length) {
+        j += 2;
+      } else if (ch === "[" || ch === "\n") {
+        return -1;
+      } else if (ch === "]") {
+        return j + 1;
+      } else {
+        j += 1;
+      }
+    }
+    return -1;
+  }
+  return -1;
+}
+
+function findAutolinkEnd(text, start) {
+  const close = text.indexOf(">", start + 1);
+  if (close < 0) return -1;
+  const inner = text.slice(start + 1, close);
+  if (!inner || /[\s<]/.test(inner)) return -1;
+  const lower = inner.toLowerCase();
+  if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:")) {
+    return close + 1;
+  }
+  return -1;
+}
+
+function linkifyPlainSettings(plain) {
+  SETTINGS_PATH_RE.lastIndex = 0;
+  return plain.replace(SETTINGS_PATH_RE, (full, ...args) => {
+    for (let i = 0; i < SETTINGS_LINK_ROUTES.length; i += 1) {
+      if (args[i] !== undefined) {
+        return `[${full}](/${SETTINGS_LINK_ROUTES[i][1]})`;
+      }
+    }
+    return full;
+  });
+}
+
+function linkifyInlineMarkdown(chunk) {
+  let out = "";
+  let i = 0;
+  let plainStart = 0;
+  while (i < chunk.length) {
+    const ch = chunk[i];
+    if (ch === "`") {
+      const end = findInlineCodeEnd(chunk, i);
+      if (end >= 0) {
+        out += linkifyPlainSettings(chunk.slice(plainStart, i));
+        out += chunk.slice(i, end);
+        i = end;
+        plainStart = end;
+      } else {
+        while (i < chunk.length && chunk[i] === "`") i += 1;
+      }
+    } else if (ch === "[") {
+      const end = findMarkdownLinkEnd(chunk, i);
+      if (end >= 0) {
+        out += linkifyPlainSettings(chunk.slice(plainStart, i));
+        out += chunk.slice(i, end);
+        i = end;
+        plainStart = end;
+      } else {
+        i += 1;
+      }
+    } else if (ch === "<") {
+      const end = findAutolinkEnd(chunk, i);
+      if (end >= 0) {
+        out += linkifyPlainSettings(chunk.slice(plainStart, i));
+        out += chunk.slice(i, end);
+        i = end;
+        plainStart = end;
+      } else {
+        i += 1;
+      }
+    } else {
+      i += 1;
+    }
+  }
+  out += linkifyPlainSettings(chunk.slice(plainStart));
+  return out;
+}
+
+/** Deterministically hyperlinks bare canonical `Settings → ...` breadcrumb paths in Markdown prose
+ * to relative `/#settings/...` links (handled in-place by `sameOriginSettingsHash`), skipping fenced
+ * code blocks, inline code spans, existing Markdown links, and autolinks. Project-scoped paths
+ * (`Settings → Project → ...`) are intentionally left untouched. */
+export function linkifySettingsPaths(markdown) {
+  const text = String(markdown ?? "");
+  if (!text) return text;
+  let out = "";
+  let fence = null;
+  let plainBuf = "";
+  const lines = text.match(/[^\n]*\n|[^\n]+/g) ?? [];
+  for (const line of lines) {
+    const stripped = line.replace(/\r?\n$/, "");
+    if (fence) {
+      out += line;
+      if (isFenceClose(stripped, fence)) fence = null;
+    } else {
+      const opened = parseFenceOpen(stripped);
+      if (opened) {
+        if (plainBuf) {
+          out += linkifyInlineMarkdown(plainBuf);
+          plainBuf = "";
+        }
+        out += line;
+        fence = opened;
+      } else {
+        plainBuf += line;
+      }
+    }
+  }
+  if (plainBuf) out += linkifyInlineMarkdown(plainBuf);
+  return out;
+}

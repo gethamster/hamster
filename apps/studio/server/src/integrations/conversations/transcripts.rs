@@ -422,6 +422,7 @@ pub(crate) async fn sync(
     let copied = store(
         &state.pool,
         conversation.id,
+        conversation.dream_run,
         generation.number,
         start,
         &events,
@@ -466,6 +467,7 @@ fn stream_request(
 async fn store(
     pool: &PgPool,
     conversation: Uuid,
+    dream_run: Option<&str>,
     generation: i64,
     start: i64,
     events: &[Value],
@@ -494,6 +496,9 @@ async fn store(
         crate::team_work::workspace::touch_conversation(&mut *tx, conversation, generation, route)
             .await?;
         super::summary::record(&mut tx, conversation, events).await?;
+        if dream_run == Some("knowledge") && events.iter().any(|e| e["type"] == "step.completed") {
+            crate::knowledge_files::maintenance::record_answers(&mut tx, conversation).await?;
+        }
     }
     tx.commit().await?;
     log_failed_turns(conversation, generation, start, events, &inserted);
@@ -745,6 +750,7 @@ impl Live {
             store(
                 &self.state.pool,
                 self.conversation.id,
+                self.conversation.dream_run,
                 self.generation,
                 self.cursor,
                 &events,
@@ -1009,19 +1015,37 @@ pub async fn backfill(state: &AppState) -> AppResult<Backfill> {
     Ok(report)
 }
 
-/// Copies every active session in a project; a workspace sleeps only after this succeeds.
+/// Active Chief conversations placed in a project's team workspace.
+/// Excludes `team_work` delivery conversations and non-`system-agent` conversations,
+/// matching `workspace::chief_project` 1:1.
+pub(crate) async fn active_workspace_conversations(
+    pool: &PgPool,
+    project: Uuid,
+) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT s.conversation_id \
+         FROM conversation_sessions s \
+         JOIN agent_conversations c ON c.id = s.conversation_id \
+         WHERE c.project_id = $1 \
+           AND c.application_id = 'system-agent' \
+           AND s.state = 'active' \
+           AND NOT EXISTS (SELECT 1 FROM team_work w WHERE w.conversation_id = c.id)",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Copies every active workspace session in a project; a workspace sleeps only after this succeeds.
 pub(crate) async fn sync_project(state: &AppState, project: Uuid) -> AppResult<()> {
-    let conversations: Vec<Uuid> = sqlx::query_scalar("SELECT s.conversation_id FROM conversation_sessions s JOIN agent_conversations c ON c.id=s.conversation_id WHERE c.project_id=$1 AND s.state='active'")
-        .bind(project)
-        .fetch_all(&state.pool)
-        .await?;
+    let conversations = active_workspace_conversations(&state.pool, project).await?;
     for conversation in conversations {
         sync_conversation(state, conversation).await?;
     }
     Ok(())
 }
 
-/// Copies every active conversation of a project, carrying on past a failure, and
+/// Copies every active workspace conversation of a project, carrying on past a failure, and
 /// returns each conversation that could not be copied with why (at most 200 bytes).
 /// The owner asks for this before it ends a workspace for its image (ADR 0008):
 /// the harness session store does not move with the workspace.
@@ -1029,10 +1053,7 @@ pub(crate) async fn sync_project_each(
     state: &AppState,
     project: Uuid,
 ) -> AppResult<Vec<(Uuid, String)>> {
-    let conversations: Vec<Uuid> = sqlx::query_scalar("SELECT s.conversation_id FROM conversation_sessions s JOIN agent_conversations c ON c.id=s.conversation_id WHERE c.project_id=$1 AND s.state='active'")
-        .bind(project)
-        .fetch_all(&state.pool)
-        .await?;
+    let conversations = active_workspace_conversations(&state.pool, project).await?;
     let mut unsynced = Vec::new();
     for conversation in conversations {
         if let Err(error) = sync_conversation(state, conversation).await {
@@ -1175,7 +1196,7 @@ mod tests {
                 .bind(install_id).bind(link_id).bind(conv_answered).execute(&pool).await?;
 
             // Non-terminal event must not pull next_check_at forward.
-            let copied = store(&pool, conv_open, 1, 0, &[json!({"type": "turn.delta"})], None).await?;
+            let copied = store(&pool, conv_open, None, 1, 0, &[json!({"type": "turn.delta"})], None).await?;
             assert_eq!(copied, 1);
             let due_after_delta: bool = sqlx::query_scalar(
                 "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
@@ -1186,7 +1207,7 @@ mod tests {
             assert!(!due_after_delta, "non-terminal delta should not wake open ask");
 
             // Terminal event pulls open working ask's next_check_at to now().
-            let copied = store(&pool, conv_open, 1, 1, &[json!({"type": "turn.completed"})], None).await?;
+            let copied = store(&pool, conv_open, None, 1, 1, &[json!({"type": "turn.completed"})], None).await?;
             assert_eq!(copied, 1);
             let due_after_complete: bool = sqlx::query_scalar(
                 "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
@@ -1197,7 +1218,7 @@ mod tests {
             assert!(due_after_complete, "turn.completed must pull open ask next_check_at to now()");
 
             // Already-answered ask must stay untouched.
-            let _ = store(&pool, conv_answered, 1, 0, &[json!({"type": "turn.completed"})], None).await?;
+            let _ = store(&pool, conv_answered, None, 1, 0, &[json!({"type": "turn.completed"})], None).await?;
             let due_answered: bool = sqlx::query_scalar(
                 "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
             )

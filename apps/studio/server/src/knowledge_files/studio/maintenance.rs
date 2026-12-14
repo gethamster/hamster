@@ -46,6 +46,10 @@ pub(super) async fn settings(
                 .await
                 .is_ok()
     );
+    let (active_run, cooldown_until) =
+        super::super::maintenance::active_and_cooldown(&state.pool, project).await?;
+    status["activeRun"] = json!(active_run);
+    status["cooldownUntil"] = json!(cooldown_until);
     if view.permission_only {
         return Ok(Json(status));
     }
@@ -59,7 +63,7 @@ pub(super) async fn settings(
         status["repaired"] = json!(counts.get::<i64, _>("repaired"));
         status["modelComparisons"] = json!(counts.get::<i64, _>("calls"));
     }
-    let repairs=sqlx::query("SELECT m.id,m.survivor,m.other_id,m.reason,m.reviewed_revision,m.result_revision,m.undone_revision,r.data->>'title' AS title FROM knowledge_maintenance_reviews m LEFT JOIN resources r ON r.id=m.survivor WHERE m.project_id=$1 AND result_revision IS NOT NULL AND ($2::uuid IS NULL OR $2 IN (m.survivor,m.other_id)) AND ($3::uuid IS NULL OR m.result_revision=$3) ORDER BY m.created_at DESC LIMIT 25")
+    let repairs=sqlx::query("SELECT m.id,m.action,m.run_id,m.survivor,m.other_id,m.reason,m.reviewed_revision,m.result_revision,m.undone_revision,r.data->>'title' AS title FROM knowledge_maintenance_reviews m LEFT JOIN resources r ON r.id=m.survivor WHERE m.project_id=$1 AND result_revision IS NOT NULL AND ($2::uuid IS NULL OR $2 IN (m.survivor,m.other_id)) AND ($3::uuid IS NULL OR m.result_revision=$3) ORDER BY m.created_at DESC LIMIT 25")
         .bind(project).bind(view.document).bind(view.revision).fetch_all(&state.pool).await?;
     let viewer = Authority {
         actor_id: user.user_id,
@@ -74,7 +78,7 @@ pub(super) async fn settings(
         .collect();
     let visible = readable_files(&state, &viewer, ids).await?;
     status["repairs"]=json!(repairs.iter().filter(|r| visible.contains(&r.get("survivor")) && visible.contains(&r.get("other_id"))).map(|r| json!({
-        "id":r.get::<Uuid,_>("id"),"survivor":r.get::<Uuid,_>("survivor"),"other":r.get::<Uuid,_>("other_id"),"title":r.get::<Option<String>,_>("title").unwrap_or_else(||"Current guidance".into()),
+        "id":r.get::<Uuid,_>("id"),"action":r.get::<Option<String>,_>("action"),"runId":r.get::<Option<Uuid>,_>("run_id"),"survivor":r.get::<Uuid,_>("survivor"),"other":r.get::<Uuid,_>("other_id"),"title":r.get::<Option<String>,_>("title").unwrap_or_else(||"Current guidance".into()),
         "resultRevision":r.get::<Uuid,_>("result_revision"),"reviewedRevision":r.get::<Uuid,_>("reviewed_revision"),"reason":r.get::<String,_>("reason"),"undone":r.get::<Option<Uuid>,_>("undone_revision").is_some()
     })).collect::<Vec<_>>());
     Ok(Json(status))
@@ -102,6 +106,23 @@ pub(super) async fn update(
         .bind(project).bind(user.user_id).bind(input.enabled).bind(input.comparisons).bind(view.permission_only).execute(&mut *tx).await?;
     tx.commit().await?;
     settings(State(state), user, Path(project), Query(view)).await
+}
+
+pub(super) async fn run_now(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(project): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    let org = authority(&state, &user, project).await?;
+    for action in ["approve", "edit", "manage_access"] {
+        state
+            .authz
+            .check(user.user_id, org, project, action)
+            .await?;
+    }
+    let result =
+        super::super::maintenance::request_run_now(&state, project, user.user_id).await?;
+    Ok(Json(json!(result)))
 }
 
 pub(super) async fn undo(

@@ -18,6 +18,7 @@ import { Choice, Field, FormActions, formClass, formValue, ADMIN_RELOAD_TOAST, r
 import { useAdminForm } from './useAdminForm';
 import { kindLabels, personLabel, permissions, type Access, type AccessPageProps, type Resource } from './admin-types';
 import { failedReadOutcome, isAccessRefusal, userMessage } from "../api-errors.mjs";
+import { ProjectInvite } from './InviteAccess';
 
 const roleLabel = (name: string) => name.startsWith('Owner:') ? 'Owner' : name;
 
@@ -114,10 +115,11 @@ export function useResourceAccess(base: string, resourceId: string, orgId = '') 
 
 /** A project's access as loaded: who holds which role on it, its inheritance and parent, and the form to add access.
  * Every change goes through `mutate`, then `reload`. */
-export function AccessView({ data, busy, base, mutate, canManageOrganization = false, projectId, access, loading, error, retryable, reload }: AccessPageProps & {
-  projectId: string; access: Access | null; loading: boolean; error: string; retryable: boolean; reload: () => Promise<void>;
+export function AccessView({ data, busy, base, mutate, canManageOrganization = false, projectId, orgId, access, loading, error, retryable, reload }: AccessPageProps & {
+  projectId: string; orgId?: string; access: Access | null; loading: boolean; error: string; retryable: boolean; reload: () => Promise<void>;
 }) {
   const [adding, setAdding] = useState(false);
+  const [inviting, setInviting] = useState(false);
   const form = useAdminForm(mutate);
   const [subjectType, setSubjectType] = useState('user');
   const [subjectId, setSubjectId] = useState('');
@@ -167,7 +169,10 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
     return resource.projectId === chosen.projectId;
   }) : [];
   return <>
-    <PanelContentHeader title="Access" actions={current && canAdd && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setInheritance(false); setMoving(false); form.clear(); }} />} />
+    <PanelContentHeader title="Access" actions={current && <div className="flex flex-wrap gap-2">
+      {canManageOrganization && orgId && chosen?.kind === 'project' && <Button size="sm" variant="secondary" aria-expanded={inviting} disabled={busy} onClick={() => { setInviting(!inviting); setAdding(false); }}>Invite people</Button>}
+      {canAdd && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setInviting(false); setInheritance(false); setMoving(false); form.clear(); }} />}
+    </div>} />
     {!selected && <SettingsStatus label={data.projects.length ? 'Open a project to manage its access.' : 'No projects available'} />}
     {loading && <LoadingPulse label="Loading access…" />}
     {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><p>{error}</p>{retryable && <Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button>}</div>}
@@ -186,6 +191,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
         }}><fieldset disabled={busy} className="grid gap-3"><Choice label="New parent" name="parent" items={parentChoices.map(resource => ({ id: resource.id, name: resourceLabel(resource) }))} defaultValue={current.resource.parentId || ''} disabled={busy} />
           <p className="text-sm text-muted-foreground">Inherited permissions and denials will follow the new parent.</p>{form.feedback}<FormActions busy={busy} label="Change parent" /></fieldset></form>}
       </SettingsSection>
+      {inviting && orgId && chosen && <ProjectInvite orgId={orgId} project={{ id: chosen.id, name: chosen.name }} onDone={() => void reload()} />}
       {canAdd && adding && <form onSubmit={submit} className={formClass} aria-describedby={form.describedBy}>
         <fieldset disabled={busy} className="grid gap-4">
           <Choice label="Share with" items={[{ id: 'user', name: 'Person' }, { id: 'group', name: 'Group' }]} value={subjectType} onValueChange={value => { setSubjectType(value); setSubjectId(''); }} disabled={busy} />

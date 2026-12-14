@@ -419,7 +419,7 @@ fn effect(operation: &str) -> Effect {
         // Hides a question whose session ended; it starts and changes no agent work.
         "chief.dismiss" => Effect::Records,
         // Lists the member on a thread they can read and records their local session.
-        "threads.join" | "threads.finish" => Effect::Records,
+        "threads.join" | "threads.finish" | "threads.lesson_uses" => Effect::Records,
         // Close, Reopen and follows-from: records on the thread; they start and stop no agent work.
         "threads.close" | "threads.reopen" | "threads.follow" => Effect::Records,
         // Adds a media item, shows it on another target, or removes it from one.
@@ -471,6 +471,7 @@ fn effect(operation: &str) -> Effect {
         // Settings > People and Access under the member's own admin permissions.
         | "invitations.create"
         | "invitations.revoke"
+        | "invitations.update"
         | "grants.create"
         | "grants.remove"
         | "members.suspend"
@@ -579,6 +580,7 @@ fn search_and_read_split_queries_from_lookups() {
             "threads.holds.place",
             "threads.subscribe",
             "threads.participants.add",
+            "threads.lesson_uses",
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::REPORT_OPERATION,
@@ -607,6 +609,7 @@ fn search_and_read_split_queries_from_lookups() {
         routes(Verb::Update),
         [
             "invitations.revoke",
+            "invitations.update",
             "grants.remove",
             "members.suspend",
             "members.restore",
@@ -1488,6 +1491,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"threadId":T}),
         ),
         (
+            Verb::Create,
+            format!("threads/{T}/lesson-uses"),
+            Some(r#"{"events":[],"recovered":[]}"#),
+            "threads.lesson_uses",
+            json!({"threadId":T,"body":r#"{"events":[],"recovered":[]}"#}),
+        ),
+        (
             Verb::Read,
             format!("/threads/{T}/questions"),
             None,
@@ -2279,6 +2289,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "invitations.revoke",
             json!({"invitationId":D}),
+        ),
+        (
+            Verb::Update,
+            format!("invitations/{D}?projects=Descubre,Atlas&role=Read%20only&note=Hola"),
+            None,
+            "invitations.update",
+            json!({"invitationId":D,"projects":["Descubre","Atlas"],"role":"Read only","note":"Hola"}),
         ),
         (
             Verb::Create,
@@ -4214,12 +4231,17 @@ fn agent_kit_declination_route_and_root_helper() {
     );
     assert!(
         text.contains("hooks.py repos --client <client> --url https://acme.tryhamster.dev/mcp")
-            && text.contains("hooks.py signed-in --client <client> --url https://acme.tryhamster.dev/mcp")
+            && text.contains(
+                "hooks.py signed-in --client <client> --url https://acme.tryhamster.dev/mcp"
+            )
+            && text.contains("Omit Git, GitHub")
+            && text.contains("Only for `our_git`")
+            && text.contains("not_signed_in, expired or revoked")
             && text.contains("git ls-remote <cloneUrl>"),
         "{text}"
     );
     assert!(
-        text.contains("\n- If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --client <client> --url https://acme.tryhamster.dev/mcp`), record `hooks.py signed-in --client <client> --url https://acme.tryhamster.dev/mcp`, and configure its Git helper if needed, without asking, reinstalling the kit or asking for another restart.\n"),
+        text.contains("\n- If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --client <client> --url https://acme.tryhamster.dev/mcp`), record `hooks.py signed-in --client <client> --url https://acme.tryhamster.dev/mcp` without asking, reinstalling the kit or asking for another restart.\n"),
         "{text}"
     );
     assert!(

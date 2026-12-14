@@ -11,6 +11,8 @@ use sqlx::Row;
 use uuid::Uuid;
 mod delivery;
 #[cfg(test)]
+mod github_warning_smoke;
+#[cfg(test)]
 mod listing_scale_smoke;
 #[cfg(test)]
 mod orientation_smoke;
@@ -33,6 +35,15 @@ pub async fn audience_read(
     context: &ExecutionContext,
     resource: Uuid,
 ) -> AppResult<()> {
+    audience_read_checked(state, context, resource, false).await
+}
+
+pub(super) async fn audience_read_checked(
+    state: &AppState,
+    context: &ExecutionContext,
+    resource: Uuid,
+    require_org_wide: bool,
+) -> AppResult<()> {
     let org: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM resources WHERE id=$1")
         .bind(resource)
         .fetch_optional(&state.pool)
@@ -50,7 +61,69 @@ pub async fn audience_read(
             .check(*recipient, context.organization_id, resource, "read")
             .await?;
     }
+    if require_org_wide {
+        let open = super::projects::permitted_by_all_active_members(
+            &state.pool,
+            context.organization_id,
+            &[resource],
+            "read",
+        )
+        .await?;
+        if !open.contains(&resource) {
+            return Err(AppError::Forbidden);
+        }
+    }
     Ok(())
+}
+
+/// Resolve the single-project authorization state and execution context for reading `resource`.
+///
+/// When `resource` belongs to another project in [`super::projects::AllowedProjects`] for this
+/// conversation (for example in a Slack DM whose external grant is fenced to the home project),
+/// returns that project's `within_project` state and scoped context so cross-project reads
+/// succeed under the same audience boundary as `projects.read`. In `fallback = true` channels,
+/// sets `require_org_wide = true` for non-home projects so every checked resource (including
+/// thread descendants, artifacts, and forwarded sources) must be readable by all active
+/// organization members.
+///
+/// When `missing_falls_back` is true (used by `document_revisions` / `document_revision`, which
+/// also serve unlinked OKF files that have no row in `resources`), a missing `resources` row
+/// keeps the caller's original `(state, context)` instead of returning `Forbidden`.
+async fn resolve_resource_scope(
+    state: &AppState,
+    context: &ExecutionContext,
+    resource: Uuid,
+    missing_falls_back: bool,
+) -> AppResult<(AppState, ExecutionContext, bool)> {
+    let row: Option<(Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT org_id, project_id FROM resources WHERE id = $1")
+            .bind(resource)
+            .fetch_optional(&state.pool)
+            .await?;
+    let Some((org_id, project_id)) = row else {
+        return if missing_falls_back {
+            Ok((state.clone(), context.clone(), false))
+        } else {
+            Err(AppError::Forbidden)
+        };
+    };
+    if org_id != context.organization_id {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(target_project) = project_id
+        && Some(target_project) != context.project_id
+    {
+        let allowed = super::projects::AllowedProjects::load(state, context).await?;
+        if allowed.contains(target_project) {
+            let require_org_wide = allowed.fallback() && Some(target_project) != allowed.home();
+            return Ok((
+                allowed.state_for(state, target_project)?,
+                allowed.context_for(context, target_project)?,
+                require_org_wide,
+            ));
+        }
+    }
+    Ok((state.clone(), context.clone(), false))
 }
 
 /// A shared organizational request may target its exact authorized descendant project.
@@ -85,7 +158,16 @@ pub(super) async fn projected_thread(
     context: &ExecutionContext,
     thread: Uuid,
 ) -> AppResult<Value> {
-    audience_read(state, context, thread).await?;
+    projected_thread_checked(state, context, thread, false).await
+}
+
+pub(super) async fn projected_thread_checked(
+    state: &AppState,
+    context: &ExecutionContext,
+    thread: Uuid,
+    require_org_wide: bool,
+) -> AppResult<Value> {
+    audience_read_checked(state, context, thread, require_org_wide).await?;
     // Fail closed before any projection fetches linked private text. The owner
     // projection still controls versions, reviews, execution and release evidence.
     let descendants:Vec<Uuid>=sqlx::query_scalar("WITH RECURSIVE children AS (SELECT id FROM resources WHERE parent_id=$1 AND org_id=$2 UNION SELECT r.id FROM resources r JOIN children c ON r.parent_id=c.id WHERE r.org_id=$2) SELECT id FROM children").bind(thread).bind(context.organization_id).fetch_all(&state.pool).await?;
@@ -96,7 +178,7 @@ pub(super) async fn projected_thread(
             .await
             .is_ok()
         {
-            audience_read(state, context, source).await?;
+            audience_read_checked(state, context, source, require_org_wide).await?;
         }
     }
     let forwarded:Vec<String>=sqlx::query_scalar("SELECT DISTINCT provenance->>'sourceId' FROM workspace_messages WHERE thread_id=$1 AND provenance->>'sourceId' IS NOT NULL").bind(thread).fetch_all(&state.pool).await?;
@@ -108,7 +190,7 @@ pub(super) async fn projected_thread(
             .await
             .is_ok()
         {
-            audience_read(state, context, source).await?;
+            audience_read_checked(state, context, source, require_org_wide).await?;
         }
     }
     crate::workspace::project_thread(state, context.actor_id, thread).await
@@ -243,22 +325,47 @@ pub async fn execute(
                 "threads" => {
                     threads_for(state, context, args.get("q").and_then(Value::as_str)).await
                 }
-                "thread" => projected_thread(state, context, id(&args, "id")?).await,
-                "thread_delivery" => delivery::inspect(state, context, id(&args, "id")?).await,
-                "document" => {
-                    let document = id(&args, "id")?;
-                    audience_read(state, context, document).await?;
-                    crate::knowledge_files::artifacts::project(state, context.actor_id, document)
-                        .await
-                }
-                "thread_events" => {
+                "thread" => Box::pin(async {
                     let thread = id(&args, "id")?;
-                    audience_read(state, context, thread).await?;
+                    let (scoped_state, scoped_ctx, require_org_wide) =
+                        resolve_resource_scope(state, context, thread, false).await?;
+                    projected_thread_checked(&scoped_state, &scoped_ctx, thread, require_org_wide)
+                        .await
+                })
+                .await,
+                "thread_delivery" => Box::pin(async {
+                    let thread = id(&args, "id")?;
+                    let (scoped_state, scoped_ctx, require_org_wide) =
+                        resolve_resource_scope(state, context, thread, false).await?;
+                    delivery::inspect_checked(&scoped_state, &scoped_ctx, thread, require_org_wide)
+                        .await
+                })
+                .await,
+                "document" => Box::pin(async {
+                    let document = id(&args, "id")?;
+                    let (scoped_state, scoped_ctx, require_org_wide) =
+                        resolve_resource_scope(state, context, document, false).await?;
+                    audience_read_checked(&scoped_state, &scoped_ctx, document, require_org_wide)
+                        .await?;
+                    crate::knowledge_files::artifacts::project(
+                        &scoped_state,
+                        scoped_ctx.actor_id,
+                        document,
+                    )
+                    .await
+                })
+                .await,
+                "thread_events" => Box::pin(async {
+                    let thread = id(&args, "id")?;
+                    let (scoped_state, scoped_ctx, require_org_wide) =
+                        resolve_resource_scope(state, context, thread, false).await?;
+                    audience_read_checked(&scoped_state, &scoped_ctx, thread, require_org_wide)
+                        .await?;
                     let query = serde_json::from_value(json!({"cursor":args.get("cursor")}))
                         .map_err(|_| AppError::Invalid("Invalid event cursor.".into()))?;
                     let result = crate::workspace::events(
-                        State(state.clone()),
-                        user(context),
+                        State(scoped_state.clone()),
+                        user(&scoped_ctx),
                         Path(thread),
                         Query(query),
                     )
@@ -273,24 +380,50 @@ pub async fn execute(
                             .or_else(|| event["data"]["resourceId"].as_str())
                             .and_then(|s| s.parse().ok());
                         if let Some(source) = source
-                            && audience_read(state, context, source).await.is_err()
+                            && audience_read_checked(
+                                &scoped_state,
+                                &scoped_ctx,
+                                source,
+                                require_org_wide,
+                            )
+                            .await
+                            .is_err()
                         {
                             continue;
                         }
                         visible.push(event.clone());
                     }
                     Ok(json!(visible))
-                }
-                "document_revisions" => {
+                })
+                .await,
+                "document_revisions" => Box::pin(async {
                     let document = id(&args, "id")?;
-                    crate::knowledge_files::native_history(state, context, document, None).await
-                }
-                "document_revision" => {
+                    let (scoped_state, scoped_ctx, require_org_wide) =
+                        resolve_resource_scope(state, context, document, true).await?;
+                    if require_org_wide {
+                        audience_read_checked(&scoped_state, &scoped_ctx, document, true).await?;
+                    }
+                    crate::knowledge_files::native_history(&scoped_state, &scoped_ctx, document, None)
+                        .await
+                })
+                .await,
+                "document_revision" => Box::pin(async {
                     let document = id(&args, "id")?;
                     let revision = id(&args, "revision").or_else(|_| id(&args, "checkpointId"))?;
-                    crate::knowledge_files::native_history(state, context, document, Some(revision))
-                        .await
-                }
+                    let (scoped_state, scoped_ctx, require_org_wide) =
+                        resolve_resource_scope(state, context, document, true).await?;
+                    if require_org_wide {
+                        audience_read_checked(&scoped_state, &scoped_ctx, document, true).await?;
+                    }
+                    crate::knowledge_files::native_history(
+                        &scoped_state,
+                        &scoped_ctx,
+                        document,
+                        Some(revision),
+                    )
+                    .await
+                })
+                .await,
                 _ => Err(AppError::Invalid("Unknown context type.".into())),
             }
         }
@@ -319,7 +452,13 @@ pub async fn execute(
             };
             let input = serde_json::from_value(request)
                 .map_err(|_| AppError::Invalid("Invalid work creation request.".into()))?;
-            crate::workspace::create_thread_in_context(state, context.actor_id, input, parent).await
+            let mut created =
+                crate::workspace::create_thread_in_context(state, context.actor_id, input, parent)
+                    .await?;
+            if let Some(project) = project {
+                add_unlinked_github_warning(state, context, project, &mut created).await;
+            }
+            Ok(created)
         }
         "workspace.command" => {
             let mut request = args;
@@ -382,8 +521,11 @@ pub async fn execute(
         }
         "workspace.read_document" => {
             let document = id(&args, "documentId")?;
-            audience_read(state, context, document).await?;
-            crate::knowledge_files::artifacts::project(state, context.actor_id, document).await
+            let (scoped_state, scoped_ctx, require_org_wide) =
+                resolve_resource_scope(state, context, document, false).await?;
+            audience_read_checked(&scoped_state, &scoped_ctx, document, require_org_wide).await?;
+            crate::knowledge_files::artifacts::project(&scoped_state, scoped_ctx.actor_id, document)
+                .await
         }
         _ => Err(AppError::Invalid("Unknown workspace capability.".into())),
     }
@@ -801,6 +943,51 @@ pub(super) async fn audience_visible(
     Ok(ids.into_iter().filter(|id| !hidden.contains(id)).collect())
 }
 
+const UNLINKED_GITHUB_WARNING: &str = "Your personal GitHub account is not connected yet. Delivery can start, but opening a pull request on GitHub requires connecting your GitHub account in Settings -> Personal -> Source.";
+
+/// Attaches the non-blocking GitHub connection warning only when authorization is known false.
+fn apply_unlinked_github_warning(created: &mut Value, authorized: Option<bool>) {
+    if authorized == Some(false)
+        && let Some(obj) = created.as_object_mut()
+    {
+        obj.insert("mustConnectGitHub".into(), json!(true));
+        obj.insert("warning".into(), json!(UNLINKED_GITHUB_WARNING));
+    }
+}
+
+/// Non-blocking pre-flight warning when starting a thread on a GitHub-backed project
+/// without a linked personal GitHub account. Uses only the local DB and authority links
+/// cache (never the external GitHub API).
+async fn add_unlinked_github_warning(
+    state: &AppState,
+    context: &ExecutionContext,
+    project: Uuid,
+    created: &mut Value,
+) {
+    let uses_github: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM project_repositories WHERE project_id=$1 AND org_id=$2)
+         AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected)",
+    )
+    .bind(project)
+    .bind(context.organization_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false);
+    if !uses_github {
+        return;
+    }
+    let app = crate::github::GitHubApp::current().await.ok();
+    if let Ok(authorized) = crate::github::repositories::member_authorized(
+        &state.pool,
+        app.as_deref(),
+        context.actor_id,
+    )
+    .await
+    {
+        apply_unlinked_github_warning(created, authorized);
+    }
+}
+
 #[cfg(test)]
 mod summary_tests {
     use super::*;
@@ -914,5 +1101,23 @@ mod summary_tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn unlinked_github_warning_applies_only_when_unauthorized() {
+        let mut unauthorized = json!({"id": "t1", "title": "Ship fix"});
+        apply_unlinked_github_warning(&mut unauthorized, Some(false));
+        assert_eq!(unauthorized["mustConnectGitHub"], json!(true));
+        assert_eq!(unauthorized["warning"], json!(UNLINKED_GITHUB_WARNING));
+
+        let mut authorized = json!({"id": "t2", "title": "Ship fix"});
+        apply_unlinked_github_warning(&mut authorized, Some(true));
+        assert!(authorized.get("mustConnectGitHub").is_none());
+        assert!(authorized.get("warning").is_none());
+
+        let mut unknown = json!({"id": "t3", "title": "Ship fix"});
+        apply_unlinked_github_warning(&mut unknown, None);
+        assert!(unknown.get("mustConnectGitHub").is_none());
+        assert!(unknown.get("warning").is_none());
     }
 }

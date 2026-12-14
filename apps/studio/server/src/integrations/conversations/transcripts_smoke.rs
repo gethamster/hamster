@@ -1160,3 +1160,349 @@ async fn postgres_received_messages_are_counted_past_one_history_page() -> anyho
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real Pg and conversations::send, mocked harness; no model calls"]
+async fn postgres_conversation_media_surfaces_in_host_context_across_turns_and_rollover()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("transcripts_media_host_context", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let actor = Uuid::new_v4();
+        let other_actor = Uuid::new_v4();
+        let state = AppState {
+            pool: pool.clone(),
+            authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+            config: Arc::new(Config {
+                local_auth: Default::default(),
+                federation: Default::default(),
+                bind: "127.0.0.1:0".parse()?,
+                database_url: String::new(),
+                public_origin: "http://localhost".into(),
+                web_dir: "web/dist".into(),
+                google_client_id: None,
+                google_client_secret: None,
+                bootstrap_subject: None,
+                installation: "transcripts-media-smoke".into(),
+                smoke_token: Some("synthetic-isolated-token".into()),
+                local_container: false,
+                agent_oauth_clients: vec![],
+                harness_service_secret: None,
+            }),
+        };
+
+        let project = Uuid::new_v4();
+        let other_project = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Person A'),($2,'Person B')")
+            .bind(actor)
+            .bind(other_actor)
+            .execute(&mut *tx)
+            .await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+        let other_org = Uuid::new_v4();
+        sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Other','other')")
+            .bind(other_org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2)")
+            .bind(other_org)
+            .bind(other_actor)
+            .execute(&mut *tx)
+            .await?;
+        assert_ne!(org, other_org);
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Main','main')")
+            .bind(project)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Other','other')")
+            .bind(other_project)
+            .bind(other_org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(other_project)
+            .bind(other_org)
+            .bind(other_actor)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        let harness = Harness::default();
+        let (runtime, server) = harness.serve().await?;
+        // SAFETY: database smokes run one at a time; Environment restores these on drop.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_ORGANIZATION_EXECUTION_JSON",
+                json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}})
+                    .to_string(),
+            );
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+            std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+        }
+
+        let conversation = super::super::create_chief(
+            &state,
+            actor,
+            &super::super::Create {
+                org_id: org,
+                thread_id: None,
+                project_id: Some(project),
+                operation_id: Uuid::new_v4().to_string(),
+                scope: Some(super::super::ChiefScope::Personal),
+            },
+            super::super::ChiefScope::Personal,
+        )
+        .await?;
+        let other_conversation = super::super::create_chief(
+            &state,
+            actor,
+            &super::super::Create {
+                org_id: org,
+                thread_id: None,
+                project_id: Some(project),
+                operation_id: Uuid::new_v4().to_string(),
+                scope: Some(super::super::ChiefScope::Personal),
+            },
+            super::super::ChiefScope::Personal,
+        )
+        .await?;
+
+        // Turn 1: no prototypes attached yet -> no media block in [HOST CONTEXT].
+        let _ = super::super::send(
+            &state,
+            actor,
+            conversation,
+            &Uuid::new_v4().to_string(),
+            "Draft a pricing calculator prototype",
+        )
+        .await?;
+        assert!(sync_due(&state).await?);
+        let turn1 = harness.messages.lock().unwrap()[0].clone();
+        let turn1_ctx = model_context(&turn1);
+        assert!(
+            turn1_ctx
+                .iter()
+                .all(|c| !c.contains("Prototypes and media attached to this conversation")),
+            "no media block before anything is attached: {turn1_ctx:?}"
+        );
+
+        // Attach one live HTML prototype plus excluded rows (removed, uploading, other conv, other org).
+        let live_proto_id = Uuid::new_v4();
+        let removed_proto_id = Uuid::new_v4();
+        let uploading_proto_id = Uuid::new_v4();
+        let other_conv_proto_id = Uuid::new_v4();
+        let other_org_proto_id = Uuid::new_v4();
+        let sha = "a".repeat(64);
+        let conv_text = conversation.to_string();
+        let other_conv_text = other_conversation.to_string();
+
+        // Live ready prototype on this conversation
+        sqlx::query(
+            "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) \
+             VALUES($1,$2,$3,$4,'html','text/html',512,$5,'Interactive pricing calculator v1','{}','ready',now())",
+        )
+        .bind(live_proto_id)
+        .bind(org)
+        .bind(project)
+        .bind(actor)
+        .bind(&sha)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) \
+             VALUES(gen_random_uuid(),$1,'conversation',$2,'chief',$3)",
+        )
+        .bind(live_proto_id)
+        .bind(&conv_text)
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+
+        // Removed attachment on this conversation
+        sqlx::query(
+            "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) \
+             VALUES($1,$2,$3,$4,'html','text/html',512,$5,'Removed draft','{}','ready',now())",
+        )
+        .bind(removed_proto_id)
+        .bind(org)
+        .bind(project)
+        .bind(actor)
+        .bind(&sha)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by,removed_at,removed_by) \
+             VALUES(gen_random_uuid(),$1,'conversation',$2,'chief',$3,now(),$3)",
+        )
+        .bind(removed_proto_id)
+        .bind(&conv_text)
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+
+        // Uploading (not ready) media on this conversation
+        sqlx::query(
+            "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,state,expires_at) \
+             VALUES($1,$2,$3,$4,'html','text/html',512,$5,'Still uploading','uploading',now()+interval '1 hour')",
+        )
+        .bind(uploading_proto_id)
+        .bind(org)
+        .bind(project)
+        .bind(actor)
+        .bind(&sha)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) \
+             VALUES(gen_random_uuid(),$1,'conversation',$2,'chief',$3)",
+        )
+        .bind(uploading_proto_id)
+        .bind(&conv_text)
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+
+        // Ready media on a different conversation in the same org
+        sqlx::query(
+            "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) \
+             VALUES($1,$2,$3,$4,'html','text/html',512,$5,'Other conversation prototype','{}','ready',now())",
+        )
+        .bind(other_conv_proto_id)
+        .bind(org)
+        .bind(project)
+        .bind(actor)
+        .bind(&sha)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) \
+             VALUES(gen_random_uuid(),$1,'conversation',$2,'chief',$3)",
+        )
+        .bind(other_conv_proto_id)
+        .bind(&other_conv_text)
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+
+        // Ready media in another org with the same target_id string
+        sqlx::query(
+            "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) \
+             VALUES($1,$2,$3,$4,'html','text/html',512,$5,'Other org prototype','{}','ready',now())",
+        )
+        .bind(other_org_proto_id)
+        .bind(other_org)
+        .bind(other_project)
+        .bind(other_actor)
+        .bind(&sha)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) \
+             VALUES(gen_random_uuid(),$1,'conversation',$2,'chief',$3)",
+        )
+        .bind(other_org_proto_id)
+        .bind(&conv_text)
+        .bind(other_actor)
+        .execute(&pool)
+        .await?;
+
+        // Direct SQL query check: returns only the live ready prototype for this org & conversation.
+        let queried = super::super::conversation_media_entries(&pool, org, conversation).await?;
+        assert_eq!(queried.len(), 1, "{queried:?}");
+        assert_eq!(queried[0].id, live_proto_id);
+        assert_eq!(queried[0].kind, "html");
+        assert_eq!(queried[0].source, "chief");
+        assert_eq!(queried[0].caption, "Interactive pricing calculator v1");
+
+        // Turn 2: stable_digest changed -> resend triggers and delivers the prototype mediaId in [HOST CONTEXT].
+        let _ = super::super::send(
+            &state,
+            actor,
+            conversation,
+            &Uuid::new_v4().to_string(),
+            "Looks great, let's refine the tiers",
+        )
+        .await?;
+        let turn2 = harness.messages.lock().unwrap()[1].clone();
+        let turn2_ctx = model_context(&turn2);
+        let turn2_media = turn2_ctx
+            .iter()
+            .find(|c| c.starts_with("[HOST CONTEXT] Prototypes and media attached to this conversation"))
+            .expect("Turn 2 resends [HOST CONTEXT] with attached prototype");
+        assert!(turn2_media.contains(&live_proto_id.to_string()), "{turn2_media}");
+        assert!(
+            turn2_media.contains("\"Interactive pricing calculator v1\""),
+            "{turn2_media}"
+        );
+        assert!(!turn2_media.contains(&removed_proto_id.to_string()));
+        assert!(!turn2_media.contains(&uploading_proto_id.to_string()));
+        assert!(!turn2_media.contains(&other_conv_proto_id.to_string()));
+        assert!(!turn2_media.contains(&other_org_proto_id.to_string()));
+
+        // Turn 3: no change to attached media -> context is omitted (no redundant resend).
+        let _ = super::super::send(
+            &state,
+            actor,
+            conversation,
+            &Uuid::new_v4().to_string(),
+            "Hold on one sec",
+        )
+        .await?;
+        let turn3 = harness.messages.lock().unwrap()[2].clone();
+        assert!(
+            turn3.get("context").is_none(),
+            "unchanged digest should not resend context: {turn3}"
+        );
+
+        // Session rollover: replace sandbox so generation 2 starts with host_context_sha256 IS NULL.
+        harness.replace_sandbox();
+        let _ = super::super::send(
+            &state,
+            actor,
+            conversation,
+            &Uuid::new_v4().to_string(),
+            "go ahead",
+        )
+        .await?;
+        let generation: i64 = sqlx::query_scalar(
+            "SELECT generation FROM conversation_sessions WHERE conversation_id=$1 AND state='active'",
+        )
+        .bind(conversation)
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            generation > 1,
+            "expected session rollover generation > 1, got {generation}"
+        );
+        let turn4 = harness.messages.lock().unwrap()[3].clone();
+        let turn4_ctx = model_context(&turn4);
+        let turn4_media = turn4_ctx
+            .iter()
+            .find(|c| c.starts_with("[HOST CONTEXT] Prototypes and media attached to this conversation"))
+            .expect("post-rollover Turn 4 delivers [HOST CONTEXT] with attached prototype");
+        assert!(turn4_media.contains(&live_proto_id.to_string()), "{turn4_media}");
+        assert!(
+            turn4_media.contains("\"Interactive pricing calculator v1\""),
+            "{turn4_media}"
+        );
+        assert!(
+            turn4_ctx
+                .iter()
+                .any(|c| c.starts_with("This conversation continues")),
+            "post-rollover Turn 4 also carries transcript seed: {turn4_ctx:?}"
+        );
+
+        server.abort();
+        Ok(())
+    })
+    .await
+}

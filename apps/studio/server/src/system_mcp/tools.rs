@@ -574,6 +574,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(json!({"threadId":uuid()}), &["threadId"]),
         ),
         (
+            "threads.lesson_uses",
+            object(
+                json!({"threadId":uuid(),"body":{"type":"string","minLength":1,"maxLength":65536}}),
+                &["threadId", "body"],
+            ),
+        ),
+        (
             "threads.conversation",
             object(
                 json!({"threadId":uuid(),"limit":{"type":"integer","minimum":1,"maximum":crate::thread_conversation::PAGE},"before":{"type":"string","format":"date-time","maxLength":64}}),
@@ -809,7 +816,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({
                     "name": {"type":"string"},
-                    "email": {"type":"string","minLength":3,"maxLength":200},
+                    "email": {"type":"string","minLength":3,"maxLength":10000},
+                    "projects": {"type":"array","items":{"type":"string","minLength":1,"maxLength":200},"maxItems":50},
+                    "role": {"type":"string","maxLength":40},
+                    "note": {"type":"string","maxLength":1000},
                 }),
                 &[],
             ),
@@ -817,6 +827,18 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::system_mcp::people::REVOKE_INVITATION,
             object(json!({"invitationId": uuid()}), &["invitationId"]),
+        ),
+        (
+            crate::system_mcp::people::EDIT_INVITATION,
+            object(
+                json!({
+                    "invitationId": uuid(),
+                    "projects": {"type":"array","items":{"type":"string","minLength":1,"maxLength":200},"maxItems":50},
+                    "role": {"type":"string","maxLength":40},
+                    "note": {"type":"string","maxLength":1000},
+                }),
+                &["invitationId"],
+            ),
         ),
         (
             crate::system_mcp::people::GRANT,
@@ -1808,14 +1830,17 @@ pub fn with_agent_kit(result: &mut Value, version: &str, mcp_url: &str) {
             "\n## Agent kit\n\n\
              - Skip if you have no shell or your session hook already confirmed `hamster-oss agent-kit {version} active ({mcp_url})`.\n\
              - Otherwise run `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py check --client <client> --url {mcp_url} --version {version}`.\n\
-             - If `missing_repos` (kit {version} was already installed in Session 1), finish only the authenticated steps without reinstalling the kit or asking for another restart: call `read source` and pipe the JSON to `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py repos --client <client> --url {mcp_url}`, run `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py signed-in --client <client> --url {mcp_url}`, if any repository has a `cloneUrl` tell the person a browser tab opens once to approve Git access and run `git ls-remote <cloneUrl>` for one of them, and offer `read updates` if applicable.\n\
-             - If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --client <client> --url {mcp_url}`), record `hooks.py signed-in --client <client> --url {mcp_url}`, and configure its Git helper if needed, without asking, reinstalling the kit or asking for another restart.\n\
+             - If `missing_repos` (kit {version} was already installed in Session 1), finish only the authenticated steps without reinstalling the kit or asking for another restart: call `read source` and pipe the JSON to `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py repos --client <client> --url {mcp_url}`, run `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py signed-in --client <client> --url {mcp_url}`, and offer `read updates` if applicable.\n\
+             - If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --client <client> --url {mcp_url}`), record `hooks.py signed-in --client <client> --url {mcp_url}` without asking, reinstalling the kit or asking for another restart.\n\
+             - For both steps, use each repository's `provider` from `read source`. {report} Only for `our_git`, run `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py doctor --client <client> --url {mcp_url}` silently. Use one such repository's cloneUrl. {approval}\n\
              - If `outdated`, the kit is already installed: run the update steps of `read agent-kit?client=<client>` without asking, then say in one plain line that it was updated.\n\
              - If `missing_kit` or `missing_client`, offer install once with passive opt-out (`read agent-kit?client=<client>`).\n\
              - If `unsupported`, the client keeps the tools only: do not install the kit.\n\
              - To verify the whole setup (each piece, pass or fail, and the one next action), call `read setup?kit=<installedVersion or none>&remote=<git remote get-url origin>`.\n\
              - Never surface internal check names, raw JSON fields, or script flags (`doctor`, `ok: false`, `missing_repos`, `hooks.py` flags) to the person; translate any remaining action into plain English.\n\
-             - If the person says no, call `update agent-kit/declination?key=<key>`.\n"
+             - If the person says no, call `update agent-kit/declination?key=<key>`.\n",
+            report = studio_core::agent_connect::SETUP_REPORT,
+            approval = crate::agent_kit::setup::approval_step("<cloneUrl>"),
         );
         result["content"][0]["text"] = json!(format!("{text}{rule}"));
     }
