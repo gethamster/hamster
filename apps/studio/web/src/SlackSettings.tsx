@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronRight, ExternalLink, MessageSquare } from 'lucide-react';
+import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
+import { SlackGlyph } from './components/brand-glyphs';
 import { Button, buttonVariants } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { toast } from './components/ui/sonner';
@@ -528,7 +529,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     <Button size="sm" type="button" variant="link" className="justify-self-start p-0" onClick={() => open('manual')}>Set up by hand instead</Button>
   </div>;
 
-  const pendingRow = pending && <DetailRow icon={<MessageSquare size={16} />} title="Waiting for you in Slack"
+  const pendingRow = pending && <DetailRow icon={<SlackGlyph size={16} />} title="Waiting for you in Slack"
     meta={pending.failure ? <span role="alert" className="text-destructive">{pending.failure}</span> : 'Choose Allow in Slack. This page updates by itself. Closed the Slack window? Choose Continue in Slack.'}
     actions={<>
       <Button size="sm" disabled={busy} onClick={resume}>Continue in Slack</Button>
@@ -536,7 +537,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     </>} />;
 
   if (!install) return section(<DividedList card>
-    {pendingRow || <DetailRow icon={<MessageSquare size={16} />} title="Not connected"
+    {pendingRow || <DetailRow icon={<SlackGlyph size={16} />} title="Not connected"
       meta={settings.available ? 'People ask Hamster from Slack and answer its questions there.' : unavailable}
       actions={!mode && settings.available && <Button size="sm" onClick={() => open('setup')}>Connect</Button>}
       panel={mode === 'setup' ? guided : mode === 'manual' ? <div className="grid gap-4">{settings.available ? manual : unavailable}</div> : null} />}
@@ -571,7 +572,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const reachable = !!install.verifiedAt || !!install.verifyUrl;
   return section(<div className="grid gap-3">
     <DividedList card>
-      <DetailRow icon={<MessageSquare size={16} />} title={reachable
+      <DetailRow icon={<SlackGlyph size={16} />} title={reachable
           ? <span className="flex w-full min-w-0 items-center gap-x-2">
               <span className="min-w-0 truncate">{workspaceName}</span>
               <span className="inline-flex shrink-0 items-center gap-1 font-normal whitespace-nowrap text-muted-foreground">
