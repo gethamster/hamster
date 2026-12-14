@@ -359,6 +359,19 @@ async fn post_full(
 ) -> AppResult<bool> {
     let public = super::public_origin(state);
     match item {
+        Item::DeliveryReceipt => {
+            let Some(body) = data["body"].as_str() else {
+                return Ok(false);
+            };
+            super::slack::api::post_in_thread_raw_mrkdwn(
+                &install.token,
+                &origin.channel,
+                &origin.thread,
+                &list::mrkdwn_escape_text(body),
+            )
+            .await?;
+            Ok(true)
+        }
         Item::Media => {
             let (mut images, mut videos, other) = list::activity_images(state, install, data).await;
             if !already_mirrored.is_empty() {
@@ -430,19 +443,6 @@ async fn post_full(
                 )
                 .await?;
             }
-            Ok(true)
-        }
-        Item::DeliveryReceipt => {
-            let Some(body) = data["body"].as_str() else {
-                return Ok(false);
-            };
-            super::slack::api::post_in_thread_raw_mrkdwn(
-                &install.token,
-                &origin.channel,
-                &origin.thread,
-                &list::mrkdwn_escape_text(body),
-            )
-            .await?;
             Ok(true)
         }
         Item::Comment | Item::Answer => {
