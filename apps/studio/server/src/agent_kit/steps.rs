@@ -140,10 +140,7 @@ fn client_parts(client: &str) -> (&'static str, &'static str, &'static str, &'st
 fn client_steps(kit: &Kit, client: &str) -> Value {
     let (flag, label, version_command, minimum_key) = client_parts(client);
     let manifest = kit.manifest();
-    let minimum = manifest["minimumClient"][minimum_key]
-        .as_str()
-        .unwrap_or("0")
-        .to_owned();
+    let minimum = manifest["minimumClient"][minimum_key].as_str();
     let version = &kit.version;
     let folder = format!("{HOME}/{version}");
     let mcp_url = &kit.instance.mcp_url;
@@ -221,13 +218,15 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     } else {
         format!("When it is not found, say {label} must be installed first and stop for {label}.")
     };
-    let check = step(
-        "Check the client",
-        Some(version_command),
-        &format!(
-            "{label} must be version {minimum} or newer. When it is older, say so and stop for {label}. {missing}"
-        ),
-    );
+    let check = minimum.map(|minimum| {
+        step(
+            "Check the client",
+            Some(version_command),
+            &format!(
+                "{label} must be version {minimum} or newer. When it is older, say so and stop for {label}. {missing}"
+            ),
+        )
+    });
     let repos = step(
         "Save the repository list",
         Some(&format!("{hooks} repos --client {flag} --url {mcp_url}")),
@@ -242,8 +241,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         ),
     );
     json!({
-        "install": [
-            check,
+        "install": check.iter().cloned().chain([
             step("Confirm with the person", None, &format!(
                 "Only for a first install the person did not ask for (offered from read /): ask once, in one message, before anything is written: set up the Hamster OSS agent kit for {label}, which writes {writes}. Write nothing before a yes, and do not ask again once they say yes. Skip this step when the person asked for setup, and say what was set up in the report."
             )),
@@ -254,10 +252,10 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
                 "Points {HOME}/current at this version and installs the skill and session hooks for {label}. Stop if any step fails."
             )),
             step("Connect this instance", None, &mcp),
-            repos,
+            repos.clone(),
             step("Record sign-in", Some(&format!("{hooks} signed-in --client {flag} --url {mcp_url}")), "Record this connection on the machine."),
             step("Check the install", Some(&format!("{hooks} doctor --client {flag} --url {mcp_url}")), "Its ok must be true. It also says whether the current checkout is switched on, and lists Git checks only for repositories hosted by this instance. Never quote doctor, raw JSON fields (like ok: false or client_setup.plugin: false), or hooks.py flags to the person; translate any remaining action into plain English (for example, \"Start a new Claude Code session to load the plugin and sign in via /mcp.\")."),
-            sign_in,
+            sign_in.clone(),
             step("Try one session", Some(session), &format!(
                 "Run it in a checkout of one of the project's repositories, with <server name> the name `claude mcp list` or `codex mcp list` gives this instance: a session without a person cannot approve its read. It passes when the answer gives the message count. {restart}"
             )),
@@ -267,9 +265,8 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             step("Offer updates", None,
                 "Call read updates. Only when it returns a suggestion (the person has nowhere for updates yet and did not decline), ask its question once and follow it, ending with its test round trip. A no is recorded there, so it is never asked again."
             ),
-        ],
-        "update": [
-            check,
+        ]).collect::<Vec<_>>(),
+        "update": check.iter().cloned().chain([
             step("Download and check the kit", Some(&fetch), &format!(
                 "Unpacks kit {version} next to the installed one, in {folder}."
             )),
@@ -282,7 +279,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             step("Report", None, &format!(
                 "The kit was already installed, so the update runs without asking. Tell the person in one plain line that the Hamster OSS agent kit for {label} is now {version}. {SETUP_REPORT}"
             )),
-        ],
+        ]).collect::<Vec<_>>(),
         "uninstall": [
             step("Confirm with the person", None, &format!(
                 "Ask once: remove the Hamster OSS agent kit from {label}. The connection to this instance stays."
