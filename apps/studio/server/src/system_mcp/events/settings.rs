@@ -523,7 +523,7 @@ fn settings_step(agents: &str, provider: &str) -> String {
         ""
     };
     format!(
-        "Only when the person will not paste the receiver's values into this chat: as a last resort, in {PRODUCT_NAME}, open Settings > Agents ({agents}), choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save. Never send them to Settings first.{grok}"
+        "Only when the person will not paste the receiver's values into this chat: as a last resort, in {PRODUCT_NAME}, open [Settings → Agents]({agents}), choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save. Never send them to Settings first.{grok}"
     )
 }
 
@@ -682,6 +682,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
                 )
             };
         }
+        offer["settingsUrl"] = json!(agents);
         help["suggestion"] = offer;
     }
     Ok(help)
@@ -743,8 +744,9 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
                 "Its API token is shown only to the person. In your next message, say the routine exists but is not connected yet, and ask for one thing: open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, Add trigger, API, and copy the token here. Then call update with path webhook?url=<the webhook URL> and the token as body, as they pasted it.".to_string(),
                 format!("Only after update webhook succeeds, tell the person that {routine} now come to them, and name the host from the result."),
             ],
-            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {CLAUDE_ROUTINE_INSTRUCTIONS} Then they remove every connector other than this {PRODUCT} instance on its Connectors tab under Advanced settings, add an API trigger (in the Trigger row, click + and select API) and paste its URL and token here, and you call update webhook. Only if they will not paste them into this chat, they can add it in {PRODUCT} instead: Settings > Agents > Webhook, at {agents}. If routines are unsupported, follow ifUnsupported instead."),
+            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {CLAUDE_ROUTINE_INSTRUCTIONS} Then they remove every connector other than this {PRODUCT} instance on its Connectors tab under Advanced settings, add an API trigger (in the Trigger row, click + and select API) and paste its URL and token here, and you call update webhook. Only if they will not paste them into this chat, they can add it in {PRODUCT} instead: [Settings → Agents → Webhook]({agents}). If routines are unsupported, follow ifUnsupported instead."),
             "onNo": format!("Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask for {routine} at any time."),
+            "settingsUrl": agents,
         });
     }
     if provider == "grok" {
@@ -779,13 +781,14 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
             format!("Create a {receiver} with a webhook trigger. Use the name the person gave, or \"{routine}\"."),
             format!("Give it these instructions: {ROUTINE_INSTRUCTIONS}"),
             format!(
-                "{grok_bot_save}First ask the person to paste the webhook URL and secret or Authorization value (if the receiver uses one) directly into this chat, then call update with path webhook?url=<its webhook URL> and that secret or Authorization value as body (or no body if the receiver requires none). Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Name each value with the label the routine's panel shows. Grok Bot's panel shows \"POST to\", \"key\" and \"header\": for an existing routine, ask for the \"POST to\" address and the \"key\" or the \"header\", and say that either one works, because {PRODUCT} accepts both. Do not wait for the person to ask for the link. Send the key or header as they pasted it: {PRODUCT} accepts a bare key, Bearer <key>, or Authorization: Bearer <key>. Never call update webhook with a placeholder address: call it only with the URL and secret or key you have. Never send the person to Settings first; only as a last resort if they will not paste the values into this chat, mention they can save it themselves in {PRODUCT} under Settings > Agents > Webhook ({agents})."
+                "{grok_bot_save}First ask the person to paste the webhook URL and secret or Authorization value (if the receiver uses one) directly into this chat, then call update with path webhook?url=<its webhook URL> and that secret or Authorization value as body (or no body if the receiver requires none). Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Name each value with the label the routine's panel shows. Grok Bot's panel shows \"POST to\", \"key\" and \"header\": for an existing routine, ask for the \"POST to\" address and the \"key\" or the \"header\", and say that either one works, because {PRODUCT} accepts both. Do not wait for the person to ask for the link. Send the key or header as they pasted it: {PRODUCT} accepts a bare key, Bearer <key>, or Authorization: Bearer <key>. Never call update webhook with a placeholder address: call it only with the URL and secret or key you have. Never send the person to Settings first; only as a last resort if they will not paste the values into this chat, mention they can save it themselves in {PRODUCT} under [Settings → Agents → Webhook]({agents})."
             ),
             input_box_step,
             format!("Only after update webhook succeeds, tell the person that {routine} now come to this chat, and name the host from the result."),
         ],
-        "ifYouCannotCreateIt": format!("Only if this host has a supported webhook receiver, ask the person to create a {receiver} with a webhook trigger and paste its URL and secret or Authorization value (if it uses one) directly into this chat, then call update webhook?url=<url> (with that value as body, or no body if the receiver requires none). Never send them to Settings first; only as a last resort if they will not paste them into this chat, they can save it in {PRODUCT} instead: Settings > Agents > Webhook, at {agents}. If no receiver is supported, follow ifUnsupported instead."),
+        "ifYouCannotCreateIt": format!("Only if this host has a supported webhook receiver, ask the person to create a {receiver} with a webhook trigger and paste its URL and secret or Authorization value (if it uses one) directly into this chat, then call update webhook?url=<url> (with that value as body, or no body if the receiver requires none). Never send them to Settings first; only as a last resort if they will not paste them into this chat, they can save it in {PRODUCT} instead: [Settings → Agents → Webhook]({agents}). If no receiver is supported, follow ifUnsupported instead."),
         "onNo": format!("Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask for {routine} at any time."),
+        "settingsUrl": agents,
     })
 }
 
@@ -823,7 +826,7 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
         ),
         "codex" => (
             format!(
-                "Let's set up your webhook {notify} Codex cannot receive updates by itself. Paste the webhook URL and secret (if it uses one) of any automation with a webhook trigger here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under Settings → Agents → Webhook instead). {skip}"
+                "Let's set up your webhook {notify} Codex cannot receive updates by itself. Paste the webhook URL and secret (if it uses one) of any automation with a webhook trigger here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under [Settings → Agents → Webhook]({agents}) instead). {skip}"
             ),
             format!(
                 "Let's set up your updates {notify} Codex cannot receive updates by itself. I can send them as Slack direct messages from the {PRODUCT} app, or connect any automation with a webhook trigger once you paste its URL and secret (if it uses one) here. Which one should we set up? {skip}"
@@ -845,7 +848,7 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
         ),
         "cursor" => (
             format!(
-                "Let's set up your webhook {notify} In Grok Bot, I'll create a new \"{routine}\" webhook routine for you (just confirm the card) and wire up its secret automatically without you pasting any secret in chat — you'll only copy the webhook URL from the routine's sidebar if it isn't returned. For Cursor or any other webhook receiver: Paste the webhook URL and secret (if it uses one) here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under Settings → Agents → Webhook instead). {skip}"
+                "Let's set up your webhook {notify} In Grok Bot, I'll create a new \"{routine}\" webhook routine for you (just confirm the card) and wire up its secret automatically without you pasting any secret in chat — you'll only copy the webhook URL from the routine's sidebar if it isn't returned. For Cursor or any other webhook receiver: Paste the webhook URL and secret (if it uses one) here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under [Settings → Agents → Webhook]({agents}) instead). {skip}"
             ),
             format!(
                 "Let's set up your updates {notify} I can create a new \"{routine}\" webhook routine in Grok Bot (without you pasting any secret in chat), connect a Cursor automation or other webhook receiver once you paste its URL and secret (if it uses one) here, or send them as Slack direct messages from the {PRODUCT} app. Which one should we set up? {skip}"
@@ -856,7 +859,7 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
         ),
         _ => (
             format!(
-                "Let's set up your webhook {notify} Paste the webhook URL and secret (if it uses one) of any automation with a webhook trigger, such as a Cursor automation or any webhook receiver, here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under Settings → Agents → Webhook instead). {skip}"
+                "Let's set up your webhook {notify} Paste the webhook URL and secret (if it uses one) of any automation with a webhook trigger, such as a Cursor automation or any webhook receiver, here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under [Settings → Agents → Webhook]({agents}) instead). {skip}"
             ),
             format!(
                 "Let's set up your updates {notify} I can connect any automation with a webhook trigger (such as a Cursor automation or any webhook receiver) once you paste its URL and secret (if it uses one) here, or send them as Slack direct messages from the {PRODUCT} app. Which one should we set up? {skip}"
@@ -889,6 +892,7 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
     offer["ask"] = json!(ask);
     offer["onYes"] = choices[0]["steps"].clone();
     offer["choices"] = Value::Array(choices);
+    offer["settingsUrl"] = json!(agents);
     offer
 }
 
@@ -966,8 +970,9 @@ mod repair_tests {
                 "Its API token is shown only to the person. In your next message, say the routine exists but is not connected yet, and ask for one thing: open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, Add trigger, API, and copy the token here. Then call update with path webhook?url=<the webhook URL> and the token as body, as they pasted it.",
                 format!("Only after update webhook succeeds, tell the person that {routine} now come to them, and name the host from the result."),
             ],
-            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {CLAUDE_ROUTINE_INSTRUCTIONS} Then they remove every connector other than this {PRODUCT} instance on its Connectors tab under Advanced settings, add an API trigger (in the Trigger row, click + and select API) and paste its URL and token here, and you call update webhook. Only if they will not paste them into this chat, they can add it in {PRODUCT} instead: Settings > Agents > Webhook, at http://localhost/#settings/agents. If routines are unsupported, follow ifUnsupported instead."),
+            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {CLAUDE_ROUTINE_INSTRUCTIONS} Then they remove every connector other than this {PRODUCT} instance on its Connectors tab under Advanced settings, add an API trigger (in the Trigger row, click + and select API) and paste its URL and token here, and you call update webhook. Only if they will not paste them into this chat, they can add it in {PRODUCT} instead: [Settings → Agents → Webhook](http://localhost/#settings/agents). If routines are unsupported, follow ifUnsupported instead."),
             "onNo": format!("Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask for {routine} at any time."),
+            "settingsUrl": AGENTS,
         });
         let actual = claude();
         assert_eq!(
@@ -1581,19 +1586,21 @@ mod receiver_tests {
         assert!(text.contains("paste them here"), "{text}");
     }
 
-    /// Every sentence that sends the person to Settings > Agents says it is only for a person
+    /// Every sentence that sends the person to Settings → Agents says it is only for a person
     /// who will not paste the values into this chat.
     #[test]
     fn every_settings_sentence_carries_the_condition() {
         for provider in ["grok", "cursor", "claude", "codex", "other", "openai"] {
             let text = told(provider);
-            for (at, _) in text.match_indices("Settings > Agents") {
-                let start = text[..at].rfind(". ").map_or(0, |dot| dot + 2);
-                let sentence = &text[start..at];
-                assert!(
-                    sentence.contains("will not paste") && sentence.contains("into this chat"),
-                    "{provider}: {sentence}"
-                );
+            for needle in ["Settings → Agents", "Settings > Agents"] {
+                for (at, _) in text.match_indices(needle) {
+                    let start = text[..at].rfind(". ").map_or(0, |dot| dot + 2);
+                    let sentence = &text[start..at];
+                    assert!(
+                        sentence.contains("will not paste") && sentence.contains("into this chat"),
+                        "{provider}: {sentence}"
+                    );
+                }
             }
         }
     }
@@ -1680,9 +1687,12 @@ mod receiver_tests {
             assert!(
                 ask.contains("Paste the webhook URL and secret (if it uses one)")
                     && ask.contains("if you prefer not to paste it in chat")
-                    && ask.contains("Hamster under Settings → Agents → Webhook instead"),
+                    && ask.contains(&format!(
+                        "Hamster under [Settings → Agents → Webhook]({AGENTS}) instead"
+                    )),
                 "{provider}: {ask}"
             );
+            assert_eq!(single["settingsUrl"], AGENTS, "{provider}: {single}");
             assert!(!ask.contains("Studio") && !ask.contains("Supabuild"));
 
             let webhook_choice = single["choices"]
@@ -1771,10 +1781,13 @@ mod receiver_tests {
                 && ask.contains("confirm the card")
                 && ask.contains("without you pasting any secret in chat")
                 && ask.contains("only copy the webhook URL from the routine's sidebar")
-                && ask.contains("Hamster under Settings → Agents → Webhook instead")
+                && ask.contains(&format!(
+                    "Hamster under [Settings → Agents → Webhook]({AGENTS}) instead"
+                ))
                 && ask.contains("If you'd rather skip this, just say no"),
             "cursor single ask: {ask}"
         );
+        assert_eq!(single["settingsUrl"], AGENTS);
         assert!(!ask.contains("Studio") && !ask.contains("Supabuild"));
 
         let multi = where_updates_go("cursor", receiver("cursor"), AGENTS, true);
@@ -1800,7 +1813,7 @@ mod receiver_tests {
             "never rotate or overwrite the secret on an existing routine",
             "copy only the webhook URL (\"POST to\") from the routine's sidebar",
             "never ask for the secret or key",
-            "Settings > Agents > Webhook",
+            "[Settings → Agents → Webhook](",
         ] {
             assert!(
                 choice_steps.contains(required),
@@ -1852,5 +1865,58 @@ mod receiver_tests {
             }
             assert!(!text.contains("Studio") && !text.contains("Supabuild"));
         }
+    }
+
+    /// `where_updates_go()` and `suggestion()` emit clickable Markdown hyperlinks for
+    /// `[Settings → Agents → Webhook]({agents})` / `[Settings → Agents]({agents})` and expose a
+    /// structured `settingsUrl` field pointing to `#settings/agents`.
+    #[test]
+    fn where_updates_go_and_suggestion_include_clickable_webhook_settings_link_and_url() {
+        let agents = "https://studio.example/#settings/agents";
+        let expected_webhook_link = format!("[Settings → Agents → Webhook]({agents})");
+        let expected_agents_link = format!("[Settings → Agents]({agents})");
+
+        for provider in ["codex", "cursor", "other"] {
+            let single = where_updates_go(provider, receiver(provider), agents, false);
+            assert_eq!(single["settingsUrl"], agents, "{provider}: {single}");
+            assert!(
+                single["ask"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&expected_webhook_link),
+                "{provider}: {}",
+                single["ask"]
+            );
+            assert!(
+                single["onYes"][2]
+                    .as_str()
+                    .unwrap()
+                    .contains(&expected_webhook_link),
+                "{provider}: {}",
+                single["onYes"][2]
+            );
+            assert!(
+                single["ifYouCannotCreateIt"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&expected_webhook_link),
+                "{provider}: {}",
+                single["ifYouCannotCreateIt"]
+            );
+        }
+
+        let claude = where_updates_go("claude", receiver("claude"), agents, false);
+        assert_eq!(claude["settingsUrl"], agents);
+        assert!(
+            claude["ifYouCannotCreateIt"]
+                .as_str()
+                .unwrap()
+                .contains(&expected_webhook_link),
+            "{claude}"
+        );
+
+        let step = settings_step(agents, "cursor");
+        assert!(step.contains(&expected_agents_link), "{step}");
+        assert!(!step.contains("Settings > Agents"), "{step}");
     }
 }

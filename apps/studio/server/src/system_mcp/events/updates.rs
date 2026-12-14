@@ -503,6 +503,13 @@ async fn send_tests(
     Ok(json!({"tests": results, "summary": summary}))
 }
 
+fn attach_settings_url(mut result: Value, origin: &str) -> Value {
+    result["settingsUrl"] = json!(
+        crate::system_mcp::links::SettingsPage::PersonalAgents.url(origin)
+    );
+    result
+}
+
 /// `read updates`, `update updates?to=slack`, `update updates/declination` and
 /// `create updates/tests` for the connection's member.
 pub async fn execute(
@@ -514,7 +521,10 @@ pub async fn execute(
     let (org, member) = (grant.org_id, grant.actor_id);
     match operation {
         "updates.get" => {
-            let mut result = self::state(&state.pool, org, member).await?;
+            let mut result = attach_settings_url(
+                self::state(&state.pool, org, member).await?,
+                state.config.origin(),
+            );
             if result["setUp"] == false && result["declined"] == false {
                 let help = settings::help(state, grant).await?;
                 result["suggestion"] = help["suggestion"].clone();
@@ -659,4 +669,25 @@ async fn put_profile(
         tx.commit().await?;
     }
     Ok(Json(self::state(&state.pool, org, member).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_updates_attaches_personal_agents_settings_url() {
+        let base = json!({
+            "setUp": false,
+            "declined": false,
+            "destinations": [],
+            "lastDeliveredAt": null,
+            "slack": null,
+        });
+        let enriched = attach_settings_url(base, "https://studio.example/");
+        assert_eq!(
+            enriched["settingsUrl"],
+            "https://studio.example/#settings/agents"
+        );
+    }
 }

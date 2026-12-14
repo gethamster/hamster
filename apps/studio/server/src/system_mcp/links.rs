@@ -177,10 +177,18 @@ const SETTINGS_LINK_ROUTES: &[(&str, &str)] = &[
         r"Personal[ \t]*(?:→|->|>)[ \t]*Security",
         "#settings/security",
     ),
+    (
+        r"Personal[ \t]*(?:→|->|>)[ \t]*Agents[ \t]*(?:→|->|>)[ \t]*Webhook",
+        "#settings/agents",
+    ),
     (r"Personal[ \t]*(?:→|->|>)[ \t]*Agents", "#settings/agents"),
     (
         r"Personal[ \t]*(?:→|->|>)[ \t]*Source",
         "#settings/personal-source",
+    ),
+    (
+        r"Agents[ \t]*(?:→|->|>)[ \t]*Webhook",
+        "#settings/agents",
     ),
     (r"Agents", "#settings/agents"),
     // Organization
@@ -1046,6 +1054,23 @@ mod tests {
         assert_eq!(
             linkify_settings("Check Settings → Agents and Settings → Instance → Build.", origin),
             "Check [Settings → Agents](https://example.com/#settings/agents) and [Settings → Instance → Build](https://example.com/#settings/build-providers)."
+        );
+
+        // Agents → Webhook routes (longest-match-first, no dangling `→ Webhook`)
+        assert_eq!(
+            linkify_settings("Settings → Agents → Webhook", origin),
+            "[Settings → Agents → Webhook](https://example.com/#settings/agents)"
+        );
+        assert_eq!(
+            linkify_settings("Settings → Personal → Agents → Webhook", origin),
+            "[Settings → Personal → Agents → Webhook](https://example.com/#settings/agents)"
+        );
+        assert_eq!(
+            linkify_settings(
+                "Save it under Settings > Agents > Webhook or Settings -> Personal -> Agents -> Webhook.",
+                origin
+            ),
+            "Save it under [Settings > Agents > Webhook](https://example.com/#settings/agents) or [Settings -> Personal -> Agents -> Webhook](https://example.com/#settings/agents)."
         );
 
         // Untouched cases: already-linked, inline code, fenced code blocks, autolinks, project-scoped, empty origin
