@@ -15,6 +15,12 @@
       "serves": {"min": 1, "max": 1},
       "consumers": {}
     },
+    "studio-own-comments-reach-own-agent": {
+      "summary": "Studio sends a member's own comment meant for their agent as thread.activity to the live connection that joined the thread, else their other connections, with yours and respondWith; threads/<id>/comments takes optional replyTo, and an answer to a Slack reply posts in that Slack thread. Additive.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "studio-system-mcp-feedback": {
       "summary": "Studio serves additive project feedback reads and entries through System MCP path tools.",
       "provider": "studio",
@@ -22,7 +28,19 @@
       "consumers": {}
     },
     "studio-agent-kit": {
-      "summary": "Studio serves the agent kit without sign-in (GET /agent-kit/manifest.json, GET /agent-kit/<version>/agent-kit.tar.gz) and System MCP read agent-kit[?client=claude-code|codex] with install, update, uninstall and doctor steps. The account MCP's onboarding guide relies on read agent-kit; an instance without it answers not_found.",
+      "summary": "Studio serves the agent kit without sign-in (GET /agent-kit/manifest.json, /agent-kit/<version>/agent-kit.tar.gz, /connect.md[?client=]) and System MCP read agent-kit[?client=] with install, update, uninstall and doctor steps, plus read setup. The bundle names no instance. The account MCP's onboarding relies on read agent-kit; an instance without it or read setup answers not_found.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "studio-open-changes": {
+      "summary": "Studio serves GET /agent-kit/open-changes?repository=<owner/name> with Git and thread read checks. For GitHub the signed-in MCP client can request changes?openFiles=<owner/name> and pass the compact response to its local hook. The kit can use regular change reads on older instances. Delivery knowledge bundles include an optional open-changes.json snapshot using the existing files layout.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "studio-agent-kit-lesson-index": {
+      "summary": "Studio serves GET /agent-kit/lesson-index?repository=<owner/name>[&revision=] to a member's hog_ Git token: the lesson index of each project connecting that Our Git repository where the member has Read Git and knowledge read, or {revision, unchanged} when current. The kit's session-start hook caches it; without the route it answers 404 and the kit stays quiet.",
       "provider": "studio",
       "serves": {"min": 1, "max": 1},
       "consumers": {}
@@ -70,11 +88,11 @@
       }
     },
     "agent-harness": {
-      "summary": "Studio calls /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers; all levels accept session cancellation. L3: turn.failed data.failure. L4: ES384 session proofs bound to tagged P384 keys. L5: compatible endpoint chat/responses selections, brokered when hosted.",
+      "summary": "Studio calls /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers; all levels accept session cancellation. L3: turn.failed data.failure. L4: ES384 session proofs bound to tagged P384 keys. L5: compatible endpoint chat/responses selections, brokered when hosted. L6: signed knowledge review with a confined Chief tool catalog.",
       "provider": "agent",
-      "serves": {"min": 4, "max": 5},
+      "serves": {"min": 4, "max": 6},
       "consumers": {
-        "studio": {"speaks": 4}
+        "studio": {"speaks": 6}
       }
     },
     "model-broker-api": {
@@ -127,9 +145,9 @@
       "consumers": {}
     },
     "sandbox-access-github": {
-      "summary": "Studio asks sandbox access for App details, links, device sign-in, tokens, checks and PRs (/v1/github/...). Level 2 adds optional levels on POST /v1/github/checks?levels=1 (omitted when empty). Level 3 adds POST /v1/github/pulls using the member's stored user token, with refusal codes github_member_credential_unusable, github_pull_request_exists and github_pull_request_refused.",
+      "summary": "Studio asks sandbox access for App details, links, device sign-in, tokens, checks and PRs (/v1/github/...). L2: optional levels on /checks?levels=1. L3: POST /v1/github/pulls. L4: POST /v1/github/links/{member}/sync refreshes a member's installations and reach from their stored user token.",
       "provider": "sandbox-access",
-      "serves": {"min": 1, "max": 3},
+      "serves": {"min": 1, "max": 4},
       "consumers": {
         "studio": {"speaks": 3}
       }
@@ -158,9 +176,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio native ops & model auth. L30: ES384 proofs; L31: team.pickup; L32: web.search/fetch; L33: endpointCapable transport; L34: web.search.report; L35: projects.search/read & optional projectId on research.list/team.delegate.",
+      "summary": "Studio native ops & model auth. L30: ES384 proofs; L31: team.pickup; L32: web.search/fetch; L33: endpointCapable transport; L34: web.search.report; L35: projects.search/read & optional projectId on research.list/team.delegate; L36: optional triggers on team.knowledge.used. L37: isolated Chief knowledge review read, publish and undo.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 35},
+      "serves": {"min": 30, "max": 37},
       "consumers": {
         "agent": {"speaks": 35}
       }

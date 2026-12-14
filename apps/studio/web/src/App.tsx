@@ -1,7 +1,7 @@
 import { useProjectSelection } from "./components/useProjectSelection";
 import { gitHubCallbackPage, gitHubCallbackPending, restoreChiefGitHubReturnHash } from './github';
 import { toast } from "./components/ui/sonner";
-import { leavesSettingsToPageBeneath, recordSettingsLinkReturn, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./settings-route";
+import { leavesSettingsToPageBeneath, recordSettingsLinkReturn, settingsPageFromHash, settingsProjectFromHash, settingsTabFromHash, type SettingsPage, type SettingsTab } from "./settings-route";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationResource, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { readThreadGroup, saveThreadGroup } from "./list-preferences.mjs";
@@ -23,6 +23,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } 
 import { MessageCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { WorkspaceNavigation, type PrefetchableSection } from "./components/WorkspaceNavigation";
+import { CreateProjectDialog } from "./components/CreateProjectDialog";
 import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
 import { PageHeader } from "./components/PageHeader";
@@ -42,7 +43,7 @@ import { ThreadScopeContext, UncertainLinesContext, useUncertainLines, type Unce
 import { useAuth } from "./auth/AuthBoundary";
 import { releasesRoute } from "./managed-releases";
 import { loadChanges, navigateReleases, releaseLocation } from "./release-changes";
-import { releasesChangesKey, signalsQueryKey, threadDetailKey } from "./workspace-query-keys.mjs";
+import { releasesChangesKey, settingsQueryKey, signalsQueryKey, threadDetailKey } from "./workspace-query-keys.mjs";
 import { applyOptimisticThreadClosure } from "./optimistic-ui.mjs";
 import { isSignalsHash, signalsHash, signalsRoute } from "./signals.mjs";
 import { isKnowledgeHash, knowledgeRoute } from "./knowledge.mjs";
@@ -139,6 +140,7 @@ function WorkspaceApp() {
   useEffect(() => { if (settingsOpen) setSettingsMounted(true); }, [settingsOpen]);
   const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => gitHubCallbackPending() ? gitHubCallbackPage() : new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : settingsPageFromHash() || undefined);
   const [settingsInitialProjectId, setSettingsInitialProjectId] = useState<string | undefined>(() => settingsProjectFromHash() ?? undefined);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(() => settingsTabFromHash() ?? undefined);
   const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(() => {
     const hash = effectiveHash();
     return releasesRoute(hash) ? "Releases" : isSignalsHash(hash) ? "Signals" : (!hash || hash === "#" || isSystemHash(hash)) ? "System" : isKnowledgeHash(hash) ? "Knowledge" : "Threads";
@@ -226,14 +228,24 @@ function WorkspaceApp() {
   const refreshConnectStatus = useMemo(() => async (signal?: AbortSignal) => {
     if (!orgId) return;
     const [connectionsResult, slackResult] = await Promise.all([
-      loadAgentConnections(signal).catch(() => null),
-      loadSlackDirectMessages(orgId, signal).catch(() => null),
+      queryClient.fetchQuery({
+        queryKey: settingsQueryKey('', '', session.user.id, 'agent-connections'),
+        queryFn: ({ signal: querySignal }) => loadAgentConnections(querySignal ?? signal),
+        staleTime: 30_000,
+        retry: false,
+      }).catch(() => null),
+      queryClient.fetchQuery({
+        queryKey: settingsQueryKey(orgId, '', session.user.id, 'slack-dm'),
+        queryFn: ({ signal: querySignal }) => loadSlackDirectMessages(orgId, querySignal ?? signal),
+        staleTime: 30_000,
+        retry: false,
+      }).catch(() => null),
     ]);
     if (signal?.aborted) return;
     if (connectionsResult) setConnectData(connectionsResult);
     setConnectSlack(slackResult);
     return { connectionsResult, slackResult };
-  }, [orgId]);
+  }, [orgId, queryClient, session.user.id]);
   useEffect(() => {
     if (!orgId) { setConnectData(null); setConnectSlack(null); return; }
     const controller = new AbortController();
@@ -287,18 +299,32 @@ function WorkspaceApp() {
       setBrowserOnlyBusy(false);
     }
   }
-  const [createdProjectId, setCreatedProjectId] = useState("");
+  const canCreateProject = session.organizations.some(org => org.id === orgId && org.canManageOrganization);
+  const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [createdProject, setCreatedProject] = useState<{ id: string; openChief: boolean } | null>(null);
+  function switchProject(id: string) {
+    setProjectId(id);
+    if (section === "Threads") backToThreads();
+    if (section === "System") { setChiefConversationId(null); navigate(hashUrl(systemHash())); }
+    if (section === "Signals") navigate(hashUrl(signalsHash(signalsRoute(effectiveHash()).view, "", { project: id })));
+    if (section === "Knowledge") navigate(hashUrl(`knowledge&project=${encodeURIComponent(id)}`));
+    if (section === "Releases") navigateReleases(id, { change: null, file: null });
+  }
   useEffect(() => {
     normalizeLegacyHashInPlace();
   }, []);
   useEffect(() => {
-    if (!createdProjectId || !availableProjects.some(project => project.id === createdProjectId)) return;
-    setProjectId(createdProjectId);
-    setCreatedProjectId("");
-    setSection("System");
-    setChiefConversationId(null);
-    navigate(hashUrl(systemHash()));
-  }, [createdProjectId, availableProjects, setProjectId]);
+    if (!createdProject || !availableProjects.some(project => project.id === createdProject.id)) return;
+    if (createdProject.openChief) {
+      setProjectId(createdProject.id);
+      setSection("System");
+      setChiefConversationId(null);
+      navigate(hashUrl(systemHash()));
+    } else {
+      switchProject(createdProject.id);
+    }
+    setCreatedProject(null);
+  }, [createdProject, availableProjects, setProjectId]);
   const [archiveReleaseProject, setArchiveReleaseProject] = useState(() =>
     releasesRoute(effectiveHash())?.projectId || "");
   const releaseProject = session.projects.some(project => project.id === archiveReleaseProject && project.orgId === orgId && project.archived)
@@ -477,11 +503,12 @@ function WorkspaceApp() {
       if(settings!==null){
         recordSettingsLinkReturn(effectiveHash(new URL(event.oldURL)));
         const targetProject = settingsProjectFromHash();
+        const targetTab = settingsTabFromHash();
         const targetOrganization = projectOrganization(session.projects, targetProject);
         if(targetOrganization)setOrgId(targetOrganization);
-        setSettingsInitialPage(settings||undefined);setSettingsInitialProjectId(targetProject??undefined);setSettingsOpen(true);return;
+        setSettingsInitialPage(settings||undefined);setSettingsInitialProjectId(targetProject??undefined);setSettingsInitialTab(targetTab??undefined);setSettingsOpen(true);return;
       }
-      if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);setSettingsInitialProjectId(undefined);}
+      if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);setSettingsInitialProjectId(undefined);setSettingsInitialTab(undefined);}
       if(leavesSettingsToPageBeneath(event))return;
       if(isKnowledgeHash(hash)){const targetOrganization=projectOrganization(session.projects,knowledgeRoute(hash).project);if(targetOrganization)setOrgId(targetOrganization);}
       const system = systemRoute(hash);
@@ -789,12 +816,13 @@ function WorkspaceApp() {
   return (
     <UncertainLinesContext.Provider value={uncertain}>
     <div className="app-shell has-navigation">
-      {settingsMounted && <Suspense fallback={null}><SettingsPanel orgId={orgId} projectId={projectId} open={settingsOpen} onOpenChange={open => { setSettingsOpen(open); if (!open) { setSettingsInitialPage(undefined); setSettingsInitialProjectId(undefined); } }} initialPage={settingsInitialPage} initialProjectId={settingsInitialProjectId} /></Suspense>}
+      {settingsMounted && <Suspense fallback={null}><SettingsPanel orgId={orgId} projectId={projectId} open={settingsOpen} onOpenChange={open => { setSettingsOpen(open); if (!open) { setSettingsInitialPage(undefined); setSettingsInitialProjectId(undefined); setSettingsInitialTab(undefined); } }} initialPage={settingsInitialPage} initialProjectId={settingsInitialProjectId} initialTab={settingsInitialTab} /></Suspense>}
       <WorkspaceNavigation
         orgId={orgId}
         projects={availableProjects}
         projectId={projectId}
-        onProjectChange={id => { setProjectId(id); if (section === "Threads") backToThreads(); if (section === "System") { setChiefConversationId(null); navigate(hashUrl(systemHash())); } if (section === "Signals") navigate(hashUrl(signalsHash(signalsRoute(effectiveHash()).view, "", { project: id }))); if (section === "Knowledge") navigate(hashUrl(`knowledge&project=${encodeURIComponent(id)}`)); if (section === "Releases") navigateReleases(id, { change: null, file: null }); }}
+        onProjectChange={switchProject}
+        onCreateProject={canCreateProject ? () => setCreateProjectOpen(true) : undefined}
         onOrganizationChange={id => {
           if (!session.organizations.some(org => org.id === id) || id === orgId) return;
           organizationGeneration.current += 1;
@@ -846,11 +874,22 @@ function WorkspaceApp() {
           busy: browserOnlyBusy,
         } : undefined}
       />
+      {canCreateProject && (
+        <CreateProjectDialog
+          open={createProjectOpen}
+          onOpenChange={setCreateProjectOpen}
+          orgId={orgId}
+          onCreated={id => setCreatedProject({ id, openChief: false })}
+        />
+      )}
       {connectModalMounted && connectData?.connectGuideUrl && (
         <Suspense fallback={null}>
         <PostInviteConnectModal
           open={connectModalOpen}
-          onOpenChange={setConnectModalOpen}
+          onOpenChange={open => {
+            setConnectModalOpen(open);
+            if (!open) void firstRun.refetch();
+          }}
           orgId={orgId}
           orgName={currentOrgName}
           connectGuideUrl={connectData.connectGuideUrl}
@@ -864,7 +903,7 @@ function WorkspaceApp() {
         screenKey={`${section}:${selected || "list"}:${recordTarget?.id || ""}`}
       >
         {firstModel.needed === undefined && !session.projects.length ? <PageContent fill><LoadingPulse label="Loading setup…" /></PageContent>
-        : firstModel.needed ? <Suspense fallback={SurfaceFallback}><FirstModel userId={session.user.id} onDone={firstModel.finish} /></Suspense> : !availableProjects.length ? <Suspense fallback={SurfaceFallback}><FirstProject key={orgId} orgId={orgId} onCreated={setCreatedProjectId} /></Suspense> : <>
+        : firstModel.needed ? <Suspense fallback={SurfaceFallback}><FirstModel userId={session.user.id} onDone={firstModel.finish} /></Suspense> : !availableProjects.length ? <Suspense fallback={SurfaceFallback}><FirstProject key={orgId} orgId={orgId} onCreated={id => setCreatedProject({ id, openChief: true })} /></Suspense> : <>
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><Suspense fallback={SurfaceFallback}><SignalsPage orgId={orgId} active={section === "Signals"} /></Suspense></RetainedPage>
         <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><Suspense fallback={SurfaceFallback}><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></Suspense></RetainedPage>
 

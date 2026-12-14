@@ -90,26 +90,30 @@ where
     PF: std::future::Future<Output = ()>,
 {
     let started = tokio::time::Instant::now();
-    let deadline = started + wait;
+    let settle_deadline = started + wait;
+    let confirm_deadline = started + wait.max(CHIEF_START_CONFIRM_MIN);
     let new_ask = operation == "chief.start" && chief::new_ask(arguments);
+    let confirm_timeout_error = || {
+        AppError::Unavailable(
+            concat!(
+                studio_core::product_name!(),
+                " could not confirm in time that Chief has the ask. \
+                 Send it again with the same key: it applies once."
+            )
+            .into(),
+        )
+    };
     // The first send and read have their own bounded retries, but nothing else bounds them:
-    // hold them to the call's deadline too. A retry with the same key applies once.
+    // hold them to the confirmation deadline (at least `CHIEF_START_CONFIRM_MIN` so short
+    // settle holds like Slack's `ASK_HOLD` still confirm delivery). A retry with the same key
+    // applies once.
     let mut first = if operation == "chief.start" {
         tokio::time::timeout_at(
-            deadline,
+            confirm_deadline,
             Box::pin(perform(state, guard, grant, operation, arguments)),
         )
         .await
-        .unwrap_or_else(|_| {
-            Err(AppError::Unavailable(
-                concat!(
-                    studio_core::product_name!(),
-                    " could not confirm in time that Chief has the ask. \
-                     Send it again with the same key: it applies once."
-                )
-                .into(),
-            ))
-        })
+        .unwrap_or_else(|_| Err(confirm_timeout_error()))
     } else {
         perform(state, guard, grant, operation, arguments).await
     };
@@ -120,18 +124,23 @@ where
             .as_ref()
             .is_err_and(crate::team_work::workspace::is_starting)
     {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = settle_deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             break;
         }
         report(started.elapsed(), Some("Chief is starting.".into())).await;
         tokio::time::sleep(remaining.min(std::time::Duration::from_secs(1))).await;
-        if tokio::time::Instant::now() >= deadline {
+        if tokio::time::Instant::now() >= settle_deadline {
             break;
         }
         let guard = agent_access::operation_guard(state, grant.id).await?;
         let current = agent_access::active_grant(state, grant.id, grant.project_id).await?;
-        first = perform(state, guard, &current, operation, arguments).await;
+        first = tokio::time::timeout_at(
+            confirm_deadline,
+            Box::pin(perform(state, guard, &current, operation, arguments)),
+        )
+        .await
+        .unwrap_or_else(|_| Err(confirm_timeout_error()));
     }
     // A new ask the workspace refused at every try while starting is kept, not dropped:
     // Studio's Chief message dispatcher sends it once the route is up. One it did not
@@ -154,6 +163,7 @@ where
     }
     let first = first?;
     if wait.is_zero()
+        || tokio::time::Instant::now() >= settle_deadline
         || !holds(operation, arguments)
         || first["status"] != "working"
         || first["teammateAsk"] == true
@@ -171,7 +181,7 @@ where
         let conversation = super::conversations::load(&scoped, grant.actor_id, id, "read").await?;
         super::conversations::transcripts::Live::open(&scoped, &conversation, grant.actor_id).await
     };
-    let live = match tokio::time::timeout_at(deadline, open).await {
+    let live = match tokio::time::timeout_at(settle_deadline, open).await {
         Ok(Ok(Some(live))) => tokio::sync::Mutex::new(live),
         Ok(Ok(None)) | Err(_) => return Ok(follow(state, grant, first).await),
         Ok(Err(error)) => {
@@ -187,13 +197,13 @@ where
     };
     let next = || async {
         use super::conversations::transcripts::Read;
-        Ok(match live.lock().await.next(deadline).await? {
+        Ok(match live.lock().await.next(settle_deadline).await? {
             Read::Events(events) => chief::signal(&events),
             Read::Quiet => chief::Signal::Quiet,
             Read::Lost => chief::Signal::Lost,
         })
     };
-    let settled = chief::settle(first, deadline, next, &reread, |activity| {
+    let settled = chief::settle(first, settle_deadline, next, &reread, |activity| {
         report(started.elapsed(), activity)
     })
     .await;
@@ -208,6 +218,10 @@ where
     };
     Ok(follow(state, grant, settled).await)
 }
+
+/// Minimum budget for `chief.start` delivery confirmation, decoupled from the settle hold `wait`
+/// so short holds (such as Slack's `ASK_HOLD`) still confirm delivery to Chief.
+const CHIEF_START_CONFIRM_MIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Longest the last progress read before a held call returns may take.
 const FRESH_READ: std::time::Duration = std::time::Duration::from_secs(3);
@@ -442,6 +456,7 @@ async fn execute_observed(
         | "knowledge.accepted"
         | "knowledge.search"
         | "knowledge.list"
+        | "knowledge.lesson_index"
         | "knowledge.neighbors"
         | "knowledge.context"
         | "vocabulary.glossary"
@@ -619,6 +634,24 @@ async fn execute_observed(
                 "use": "decisions and method bind the work. lessons are what earlier work learned that matches this thread, best match first: they apply without an accept; know each one and apply it where it fits. The strongest come with their text; a lesson with full false comes with one line: read it when it fits. Name each lesson you applied on the change's \"Lessons applied:\" line by the first 8 characters of its fileId. vocabulary names the words to use.",
             }))
         }
+        // Records lessons injected by local session hooks and post-trigger recoveries on a thread.
+        "threads.lesson_uses" => {
+            let thread = target(state, grant, args, "threadId").await?;
+            let body = args["body"].as_str().unwrap_or_default();
+            let records = crate::knowledge_files::lesson_uses::TriggerRecord::parse_local_body(body)?;
+            let recorded = crate::knowledge_files::lesson_uses::record_triggers(
+                state,
+                thread,
+                Some(grant.actor_id),
+                &records,
+                true,
+            )
+            .await?;
+            Ok(json!({
+                "threadId": thread,
+                "recorded": recorded,
+            }))
+        }
         // A member joins a thread they can read from a local session (`workspace/join.rs`).
         "threads.join" => {
             let thread = target(state, grant, args, "threadId").await?;
@@ -628,6 +661,8 @@ async fn execute_observed(
                     session.insert(key.into(), value.clone());
                 }
             }
+            // The member's own comments on the thread reach this connection while it is live.
+            session.insert("connection".into(), json!(grant.id));
             workspace::execute_command(
                 state,
                 grant.actor_id,
@@ -752,8 +787,9 @@ async fn execute_observed(
         )),
         "threads.command" => {
             let thread = target(state, grant, args, "threadId").await?;
-            let payload = args.get("payload").cloned().unwrap_or_else(|| json!({}));
+            let mut payload = args.get("payload").cloned().unwrap_or_else(|| json!({}));
             command_scope(state, grant, &payload).await?;
+            workspace::from_connection(text(args, "action")?, &mut payload, grant.id);
             let expected_version = args
                 .get("expectedVersion")
                 .filter(|v| !v.is_null())
@@ -815,7 +851,7 @@ async fn execute_observed(
 
 mod chief;
 #[cfg(test)]
-pub(crate) use chief::observed_threads;
+pub(crate) use chief::{created_media as chief_created_media, observed_threads};
 pub(crate) mod decisions;
 pub(crate) mod features;
 #[cfg(test)]

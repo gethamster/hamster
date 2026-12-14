@@ -72,6 +72,11 @@ async fn serve() -> anyhow::Result<()> {
         .connect_with(connect.clone())
         .await?;
     studio_core::db_pool::register(&pool);
+    let background = studio::db_watch::pool_options(
+        studio::db_watch::PoolConfig::default().background_max_connections,
+    )
+    .connect_with(connect.clone())
+    .await?;
     studio::db_watch::start(connect, pool.clone());
     studio_db::migrate(&pool).await?;
     studio::variables::start_app_secrets(&pool);
@@ -218,6 +223,14 @@ async fn serve() -> anyhow::Result<()> {
             }
         }
     });
+    let knowledge = tokio::spawn(studio::knowledge_files::run_maintenance(
+        AppState {
+            authz: Arc::new(state.authz.on_pool(background.clone())),
+            pool: background.clone(),
+            config: state.config.clone(),
+        },
+        pool.clone(),
+    ));
     // As `studio serve`: private memory dreaming runs on its own loop.
     let dreaming = tokio::spawn(studio::intelligence::memory::dreaming::run(state.clone()));
     // As `studio serve`: MCP Events reach subscribers and Studio-configured webhooks.
@@ -321,6 +334,8 @@ async fn serve() -> anyhow::Result<()> {
     }
     worker.abort();
     dreaming.abort();
+    knowledge.abort();
+    background.close().await;
     workspace_sweep.abort();
     status_facts.abort();
     pool.close().await;

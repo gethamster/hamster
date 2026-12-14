@@ -348,6 +348,9 @@ const ENVIRONMENT: Query = Query::Text("environment", "environment");
 const Q: Query = Query::Text("q", "q");
 const CURSOR: Query = Query::Text("cursor", "cursor");
 const SERVICE: Query = Query::Text("service", "service");
+/// `via=card`: the query the MCP Apps card's Connect button sends (`mcp_apps::from_card`). A
+/// caller that sends it by hand starts a sign-in and gets no link back.
+const VIA: Query = Query::Text("via", "via");
 const HEAD: Query = Query::Text("head", "headSha");
 const VERSION: Query = Query::Int("version", "expectedVersion");
 const LIMIT: Query = Query::Int("limit", "limit");
@@ -371,14 +374,19 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 153] = [
+pub(super) static ROUTES: [Route; 157] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
     Route {
         verb: Verb::Create,
         body: Body::Optional("name"),
-        query: &[Query::Text("email", "email")],
+        query: &[
+            Query::Text("email", "email"),
+            Query::List("projects", "projects"),
+            Query::Text("role", "role"),
+            Query::Text("note", "note"),
+        ],
         ..base(&[Seg::Lit("invitations")], people::INVITE)
     },
     Route {
@@ -386,6 +394,18 @@ pub(super) static ROUTES: [Route; 153] = [
         ..base(
             &[Seg::Lit("invitations"), INVITATION, Seg::Lit("revocation")],
             people::REVOKE_INVITATION,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        query: &[
+            Query::List("projects", "projects"),
+            Query::Text("role", "role"),
+            Query::Text("note", "note"),
+        ],
+        ..base(
+            &[Seg::Lit("invitations"), INVITATION],
+            people::EDIT_INVITATION,
         )
     },
     base(&[Seg::Lit("members")], people::MEMBERS),
@@ -586,6 +606,8 @@ pub(super) static ROUTES: [Route; 153] = [
             Query::List("to", "recipientIds"),
             Query::Text("kind", "kind"),
             Query::Int("item", "item"),
+            // The comment this one answers: an answer to a Slack reply posts in that Slack thread.
+            Query::Text("replyTo", "replyTo"),
         ],
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("comments")],
@@ -698,6 +720,16 @@ pub(super) static ROUTES: [Route; 153] = [
         &[Seg::Lit("threads"), THREAD, Seg::Lit("guidance")],
         "threads.guidance",
     ),
+    // Records lessons injected by local session hooks and post-trigger recoveries on this thread.
+    // Safe to repeat: calling again with the same session snapshot updates counts idempotently.
+    Route {
+        verb: Verb::Create,
+        body: Body::Required("body"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("lesson-uses")],
+            "threads.lesson_uses",
+        )
+    },
     Route {
         project: Some(("questions", Empty::List)),
         ..base(
@@ -1031,6 +1063,15 @@ pub(super) static ROUTES: [Route; 153] = [
             "knowledge.neighbors",
         )
     },
+    // Compact revision-keyed trigger index of effective lessons (`knowledge_files/lesson_index.rs`).
+    // Before `knowledge/<documentId>` and `knowledge/<document path>` so the literal path wins.
+    Route {
+        query: &[REVISION],
+        ..base(
+            &[Seg::Lit("knowledge"), Seg::Lit("lesson-index")],
+            "knowledge.lesson_index",
+        )
+    },
     Route {
         query: &[REVISION],
         ..base(&[Seg::Lit("knowledge"), DOCUMENT], "knowledge.get")
@@ -1166,7 +1207,11 @@ pub(super) static ROUTES: [Route; 153] = [
     // at the exact head it read, submits, approves or rejects one under the member's own Git
     // permissions: no card and no further consent, including for a change this agent wrote.
     Route {
-        query: &[Query::List("state", "states"), LIMIT],
+        query: &[
+            Query::List("state", "states"),
+            LIMIT,
+            Query::Text("openFiles", "openFiles"),
+        ],
         ..base(&[Seg::Lit("changes")], CHANGES_LIST)
     },
     base(&[Seg::Lit("changes"), CHANGE], CHANGES_GET),
@@ -1339,6 +1384,7 @@ pub(super) static ROUTES: [Route; 153] = [
     // Install stays on GitHub. This starts the connect flow, which calls Studio back.
     Route {
         verb: Verb::Update,
+        query: &[VIA],
         ..base(
             &[Seg::Lit("github"), Seg::Lit("installations")],
             crate::system_mcp::setup::GITHUB_CONNECT,
@@ -1347,6 +1393,7 @@ pub(super) static ROUTES: [Route; 153] = [
     // Any member links their own GitHub account, by device code or the browser link.
     Route {
         verb: Verb::Update,
+        query: &[VIA],
         ..base(
             &[Seg::Lit("github"), Seg::Lit("account")],
             crate::system_mcp::setup::GITHUB_LINK,
@@ -1355,6 +1402,7 @@ pub(super) static ROUTES: [Route; 153] = [
     Route {
         verb: Verb::Update,
         body: Body::Required("body"),
+        query: &[VIA],
         ..base(
             &[Seg::Lit("providers"), Seg::Lit("subscription")],
             crate::system_mcp::setup::SUBSCRIPTION_START,
@@ -1376,7 +1424,6 @@ pub(super) static ROUTES: [Route; 153] = [
         verb: Verb::Update,
         body: Body::Required("code"),
         query: &[Query::Text("attempt", "attemptId")],
-        requires: Some("attempt"),
         ..base(
             &[
                 Seg::Lit("providers"),
@@ -1386,7 +1433,7 @@ pub(super) static ROUTES: [Route; 153] = [
             crate::system_mcp::setup::SUBSCRIPTION_CODE,
         )
     },
-    // Settings > Models: the model each job runs on (`models.rs`). Setting or clearing the same
+    // Settings → Personal → Inference / Instance → Inference (Models tab): the model each job runs on (`models.rs`). Setting or clearing the same
     // choice again changes nothing more, so these need no key.
     base(&[Seg::Lit("models")], crate::system_mcp::models::SETTINGS),
     base(
@@ -1439,6 +1486,15 @@ pub(super) static ROUTES: [Route; 153] = [
     Route {
         query: &[Query::Text("client", "client")],
         ..base(&[Seg::Lit("agent-kit")], crate::agent_kit::READ)
+    },
+    // This connection's whole setup, layer by layer, with the one next action (`agent_kit/setup.rs`).
+    Route {
+        query: &[
+            Query::Text("client", "client"),
+            Query::Text("kit", "kit"),
+            Query::List("remote", "remote"),
+        ],
+        ..base(&[Seg::Lit("setup")], crate::agent_kit::setup::READ)
     },
     Route {
         verb: Verb::Update,

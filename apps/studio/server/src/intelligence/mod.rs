@@ -456,7 +456,7 @@ async fn native_context(
         .as_deref()
         .unwrap_or(&claims.session_id);
     let current = || {
-        sqlx::query("SELECT thread_id,project_id,creator_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND (harness_session_id=$3 OR $4) AND application_id='system-agent'").bind(id).bind(claims.organization_id).bind(root).bind(runtime)
+        sqlx::query("SELECT thread_id,project_id,creator_id,isolated,creation_operation FROM agent_conversations WHERE id=$1 AND org_id=$2 AND (harness_session_id=$3 OR $4) AND application_id='system-agent'").bind(id).bind(claims.organization_id).bind(root).bind(runtime)
     };
     let mut row = current().fetch_optional(&state.pool).await?;
     // `binding`: the verified current thread binding. A replacement sandbox can resume the
@@ -519,6 +519,15 @@ async fn native_context(
     channels::validate_native_context(state, &context).await?;
     crate::team_work::scope(state, &mut context).await?;
     sources::revalidate(state, &context).await?;
+    if crate::integrations::conversations::dream_run(
+        row.get("isolated"),
+        row.get("creation_operation"),
+    ) == Some("knowledge")
+    {
+        context.capabilities = crate::knowledge_files::maintenance::CAPABILITIES
+            .map(String::from)
+            .to_vec();
+    }
     Ok(context)
 }
 
@@ -724,6 +733,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "knowledge.neighbors",
         "knowledge.context",
         "media.read",
+        "media.create",
         "collaboration.decisions",
         "collaboration.feature",
         "vocabulary.glossary",
@@ -1074,12 +1084,15 @@ async fn native_operation_inner(
     // knowledge_files call once a project's tree passed the per-result source limit.
     if input.capability != "team.delegate"
         && input.capability != "knowledge.read"
+        && !crate::knowledge_files::maintenance::CAPABILITIES.contains(&input.capability.as_str())
         && !crate::vocabulary::dreaming::is_run_capability(&input.capability)
     {
         sources::capture(&state, &context, &result).await?;
     }
+    let silent_threads_lookup = suppresses_threads_card(&input.capability, &arguments);
     if input.capability == "workspace.context"
         && arguments.get("kind").and_then(Value::as_str) == Some("threads")
+        && !silent_threads_lookup
         && result.is_array()
         && let Some(descriptor) = crate::cards::chief::descriptor_for_capability_for_actor(
             &input.capability,
@@ -1092,7 +1105,8 @@ async fn native_operation_inner(
     {
         let threads = std::mem::replace(&mut result, Value::Null);
         result = serde_json::json!({ "threads": threads, "card": card });
-    } else if result.is_object()
+    } else if !silent_threads_lookup
+        && result.is_object()
         && result.get("card").is_none()
         && result.get("error").is_none()
     {
@@ -1241,6 +1255,12 @@ pub async fn execute(
         return crate::integrations::external_agents::decisions::read_native(state, context, &args)
             .await;
     }
+    if crate::knowledge_files::maintenance::CAPABILITIES.contains(&capability) {
+        let review: futures::future::BoxFuture<'_, AppResult<Value>> = Box::pin(
+            crate::knowledge_files::maintenance::execute(state, context, capability, args),
+        );
+        return review.await;
+    }
     if capability.starts_with("knowledge.")
         || matches!(
             capability,
@@ -1277,6 +1297,9 @@ pub async fn execute(
         "media" if capability == "media.read" => {
             crate::media::layout::execute_native(state, context, args).await
         }
+        "media" if capability == "media.create" => {
+            crate::media::chief::execute_native(state, context, args).await
+        }
         "outreach" => outreach::execute(state, context, capability, args).await,
         "outbound" => outbound_connections::execute(state, context, capability, args).await,
         "event" => events::execute(state, context, capability, args).await,
@@ -1286,5 +1309,48 @@ pub async fn execute(
         }
         "source" => source::execute(state, context, capability, args).await,
         _ => Err(AppError::Invalid("Unknown intelligence capability.".into())),
+    }
+}
+
+/// Returns `true` when a `workspace.context(kind: "threads")` call explicitly opted out of
+/// emitting an inline `threads` card (for example, silent pre-flight overlap checks before
+/// `create_thread`). Explicit thread list lookups omit `silent` or pass `silent: false`.
+pub(crate) fn suppresses_threads_card(capability: &str, arguments: &Value) -> bool {
+    capability == "workspace.context"
+        && arguments.get("kind").and_then(Value::as_str) == Some("threads")
+        && arguments.get("silent").and_then(Value::as_bool) == Some(true)
+}
+
+#[cfg(test)]
+mod threads_card_suppression_tests {
+    use super::suppresses_threads_card;
+    use serde_json::json;
+
+    #[test]
+    fn silent_threads_context_suppresses_card_while_explicit_lookups_keep_it() {
+        assert!(suppresses_threads_card(
+            "workspace.context",
+            &json!({"kind": "threads", "silent": true})
+        ));
+        assert!(suppresses_threads_card(
+            "workspace.context",
+            &json!({"kind": "threads", "q": "dark mode", "silent": true})
+        ));
+        assert!(!suppresses_threads_card(
+            "workspace.context",
+            &json!({"kind": "threads"})
+        ));
+        assert!(!suppresses_threads_card(
+            "workspace.context",
+            &json!({"kind": "threads", "silent": false})
+        ));
+        assert!(!suppresses_threads_card(
+            "workspace.context",
+            &json!({"kind": "thread", "id": "t1", "silent": true})
+        ));
+        assert!(!suppresses_threads_card(
+            "team.status",
+            &json!({"silent": true})
+        ));
     }
 }

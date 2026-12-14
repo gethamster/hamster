@@ -177,6 +177,10 @@ struct Knowledge {
     kind: String,
     title: String,
     body: String,
+    #[serde(default)]
+    applies_to: Vec<String>,
+    #[serde(default)]
+    triggers: Option<crate::knowledge_files::okf::Triggers>,
 }
 
 /// One line of at most [`TITLE_CHARS`], or what is wrong with it.
@@ -213,15 +217,23 @@ pub(crate) fn slug(title: &str) -> String {
 
 /// The OKF document for a sandbox's lesson or proposal. The title is a JSON string, which YAML
 /// reads as a double-quoted scalar.
-pub(crate) fn document(kind: &str, title: &str, body: &str, member: &str) -> String {
+pub(crate) fn document(
+    kind: &str,
+    title: &str,
+    body: &str,
+    member: &str,
+    applies_to: &[String],
+    triggers: Option<&crate::knowledge_files::okf::Triggers>,
+) -> String {
     let quoted = serde_json::to_string(title).unwrap_or_else(|_| "\"Untitled\"".into());
-    let (okf_type, status, why) = match kind {
+    let (okf_type, status, why, recorded_line) = match kind {
         "proposal" => (
             "decision",
             "  status: proposed\n",
             format!(
                 "Proposed by the delivery sandbox on this thread, for {member}, while it worked. The work carries on with the option it recommends; steer the thread to change it."
             ),
+            String::new(),
         ),
         _ => (
             "lesson",
@@ -229,11 +241,51 @@ pub(crate) fn document(kind: &str, title: &str, body: &str, member: &str) -> Str
             format!(
                 "Saved by the delivery sandbox on this thread, for {member}, when this cost it time."
             ),
+            format!("  recorded: '{}'\n", chrono::Utc::now().format("%Y-%m-%d")),
         ),
     };
     let why = serde_json::to_string(&why).unwrap_or_else(|_| "\"\"".into());
+    let applies_line = if applies_to.is_empty() {
+        String::new()
+    } else {
+        let items: Vec<String> = applies_to
+            .iter()
+            .map(|k| k.trim())
+            .filter(|k| !k.is_empty())
+            .take(6)
+            .filter_map(|k| serde_json::to_string(k).ok())
+            .collect();
+        if items.is_empty() {
+            String::new()
+        } else {
+            format!("  applies_to: [{}]\n", items.join(", "))
+        }
+    };
+    let triggers_block = triggers
+        .filter(|t| !t.is_empty())
+        .map(|t| {
+            let mut block = String::from("triggers:\n");
+            for (name, list) in [
+                ("paths", &t.paths),
+                ("errors", &t.errors),
+                ("commands", &t.commands),
+            ] {
+                let items: Vec<String> = list
+                    .iter()
+                    .map(|v| v.trim())
+                    .filter(|v| !v.is_empty())
+                    .take(12)
+                    .filter_map(|v| serde_json::to_string(v).ok())
+                    .collect();
+                if !items.is_empty() {
+                    block.push_str(&format!("  {name}: [{}]\n", items.join(", ")));
+                }
+            }
+            block
+        })
+        .unwrap_or_default();
     format!(
-        "---\ntype: {okf_type}\ntitle: {quoted}\nsupabuild:\n{status}  rationale: {why}\n---\n\n# {title}\n\n{}\n",
+        "---\ntype: {okf_type}\ntitle: {quoted}\n{triggers_block}supabuild:\n{status}{applies_line}{recorded_line}  rationale: {why}\n---\n\n# {title}\n\n{}\n",
         body.trim()
     )
 }
@@ -265,7 +317,14 @@ pub(super) async fn knowledge(
         .await?
         .map(|row| row.get("name"))
         .unwrap_or_else(|| "a teammate".into());
-    let content = document(&input.kind, title, body, &member);
+    let content = document(
+        &input.kind,
+        title,
+        body,
+        &member,
+        &input.applies_to,
+        input.triggers.as_ref(),
+    );
     let operation = format!("sandbox-{}:{thread}:{}", input.kind, input.operation_id);
     if input.kind == "lesson"
         && let Some(found) = same_lesson(state, context, title).await?
@@ -289,7 +348,8 @@ pub(super) async fn knowledge(
     Ok(published)
 }
 
-/// The published lesson whose title is `title`, ignoring case and spacing.
+/// The published lesson whose title matches `title` (exact or high word overlap), so a
+/// delivery sandbox revises an existing lesson instead of publishing a near-duplicate.
 async fn same_lesson(
     state: &AppState,
     context: &ExecutionContext,
@@ -301,18 +361,39 @@ async fn same_lesson(
             .join(" ")
             .to_lowercase()
     };
+    let want_tokens: std::collections::BTreeSet<String> =
+        crate::knowledge_files::graph::tokens(title)
+            .into_iter()
+            .collect();
     let found = crate::knowledge_files::execute_native(
         state,
         context,
         "knowledge.search",
-        &json!({"query": title, "types": ["lesson"], "limit": 5}),
+        &json!({"query": title, "types": ["lesson"], "limit": 8}),
     )
     .await?;
     Ok(found["results"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|hit| hit["title"].as_str().map(norm) == Some(norm(title)))
+        .find(|hit| {
+            let Some(other) = hit["title"].as_str() else {
+                return false;
+            };
+            if norm(other) == norm(title) {
+                return true;
+            }
+            if want_tokens.len() < 4 {
+                return false;
+            }
+            let other_tokens: std::collections::BTreeSet<String> =
+                crate::knowledge_files::graph::tokens(other)
+                    .into_iter()
+                    .collect();
+            let shared = want_tokens.intersection(&other_tokens).count() as f64;
+            let union = want_tokens.union(&other_tokens).count() as f64;
+            union > 0.0 && shared >= 4.0 && (shared / union) >= 0.72
+        })
         .cloned())
 }
 
@@ -370,14 +451,32 @@ mod tests {
 
     #[test]
     fn a_proposal_is_proposed_and_a_lesson_is_reference_text() {
-        let proposal = document("proposal", "Use \"SQLite\" here", "Body.", "Max");
+        let proposal = document("proposal", "Use \"SQLite\" here", "Body.", "Max", &[], None);
         assert!(proposal.contains("type: decision\n"));
         assert!(proposal.contains("  status: proposed\n"));
         assert!(proposal.contains("title: \"Use \\\"SQLite\\\" here\"\n"));
-        let lesson = document("lesson", "Builds run out of memory", "Body.", "Max");
+        let triggers = crate::knowledge_files::okf::Triggers {
+            paths: vec!["apps/studio/server/src".into()],
+            errors: vec!["out of memory".into()],
+            commands: vec!["cargo test".into()],
+        };
+        let lesson = document(
+            "lesson",
+            "Builds run out of memory",
+            "Body.",
+            "Max",
+            &["studio".into()],
+            Some(&triggers),
+        );
         assert!(lesson.contains("type: lesson\n"));
         assert!(!lesson.contains("status:"));
-        assert!(crate::knowledge_files::okf::split(&lesson).is_ok());
+        assert!(lesson.contains("recorded:"));
+        assert!(lesson.contains("applies_to: [\"studio\"]"));
+        assert!(lesson.contains("triggers:\n"));
+        let parsed = crate::knowledge_files::okf::parse(&lesson).expect("valid OKF lesson");
+        assert_eq!(parsed.triggers, triggers);
+        assert_eq!(parsed.applies_to, vec!["studio"]);
+        assert!(parsed.recorded.is_some());
         assert!(crate::knowledge_files::okf::split(&proposal).is_ok());
     }
 

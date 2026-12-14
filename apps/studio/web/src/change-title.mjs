@@ -50,6 +50,10 @@ export function changeTitle(change, work, threadTitle) {
   // Studio sends the change's own title as its subject, already read as a title.
   const subject = String(change?.subject ?? '').trim();
   if (subject) return subject;
+  if (change?.provider === 'github' || String(change?.id ?? '').startsWith('github:')) {
+    const title = String(change?.title ?? '').trim();
+    if (title) return title;
+  }
   const origin = changeOrigin(change ?? {});
   if (origin.branch) return branchTitle(origin.branch) || origin.branch;
   const delivered = [...(work?.results ?? [])].reverse().find(result => result?.delivered?.title)?.delivered.title;

@@ -373,13 +373,13 @@ pub struct Suppression {
     pub evidence_refs: Vec<String>,
 }
 
-pub async fn suppressions(
-    tx: &mut Transaction<'_, Postgres>,
-    project: Uuid,
-) -> AppResult<Vec<Suppression>> {
+pub async fn suppressions<'e, E>(executor: E, project: Uuid) -> AppResult<Vec<Suppression>>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
     Ok(sqlx::query("SELECT reason,digest,word_hashes,evidence_refs FROM vocabulary_suppressions WHERE project_id=$1 ORDER BY created_at")
         .bind(project)
-        .fetch_all(&mut **tx)
+        .fetch_all(executor)
         .await?
         .into_iter()
         .map(|r| Suppression {

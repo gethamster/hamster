@@ -18,9 +18,12 @@ import { noModelNoticeMessage } from "./first-model.mjs";
 import { dismissQuestion, useChiefConversations, useEndedQuestions } from "./chief/chief-conversations";
 import { canApplyConversationResponse, evictCachedConversationSnapshot, readCachedConversationSnapshot, updateCachedConversationEvents, writeCachedConversationSnapshot } from "./chief/chief-snapshot-cache.mjs";
 import { useChiefProgressLabel } from "./chief/chief-progress";
+import { createChiefStreamRecovery } from "./chief/chief-stream-recovery.mjs";
 import { starterLabel } from "./chief-search.mjs";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
+import { MediaCard } from "./MediaCard";
+import type { ChiefMedia } from "./agent-events";
 import { ChatTimestamp } from "./components/ChatTimestamp";
 import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { PageContent } from "./components/PageContent";
@@ -57,11 +60,15 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const [guideHidden, setGuideHidden] = useState(() => {
     try { return sessionStorage.getItem(guideHiddenKey) === "yes"; } catch { return false; }
   });
+  const [guideReopened, setGuideReopened] = useState(false);
   const hideGuide = () => {
     try { sessionStorage.setItem(guideHiddenKey, "yes"); } catch { /* Hide for this mounted visit. */ }
     setGuideHidden(true);
+    setGuideReopened(false);
   };
-  const showGuide = active && !guideHidden && firstRun && connectData && !(firstRun.localAgentConnected && (firstRun.hostedCoding || firstRun.codingSubscription)) && !connectData?.browserOnlyOrgIds?.includes(orgId);
+  const setupUnfinished = Boolean(firstRun && connectData && !(firstRun.localAgentConnected && (firstRun.hostedCoding || firstRun.codingSubscription)) && !connectData?.browserOnlyOrgIds?.includes(orgId));
+  const showGuide = active && !guideHidden && setupUnfinished;
+  const showReopenGuide = active && guideHidden && setupUnfinished;
   // Chief sessions belong to a project: each runs in that project's workspace with its files.
   // Chief opens as a new, empty chat on bare #system; #system&conversation=<id> opens that conversation.
   const queryClient=useQueryClient();
@@ -84,7 +91,17 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const [projection,setProjection]=useState(()=>projectAgentConversation(initialSnapshot?.events||[]));
   const [loadingSnapshot,setLoadingSnapshot]=useState(()=>Boolean(routeConversationId&&!initialSnapshot));
   const [cachedTitle,setCachedTitle]=useState(()=>initialSnapshot?.title||"");
-  const {messages,threadAnchors,orphanThreadAnchors,inlineCard,previousInlineCards}=projection;
+  const {messages,threadAnchors,orphanThreadAnchors,mediaAnchors,orphanMediaAnchors,inlineCard,previousInlineCards}=projection;
+  const chiefMedia=(items:ChiefMedia[]|undefined)=>{
+    if(!items?.length)return null;
+    return <MediaCard bare card={{
+      key:`chief-media:${items[0].mediaId}`,
+      label:null,
+      by:null,
+      count:items.length,
+      rows:items.map(item=>[{key:item.mediaId,kind:"html" as const,name:item.caption,src:item.url}]),
+    }}/>;
+  };
   // The card the hint at Send shows before Chief's turn; the latest placed card, read when the hint answers.
   const [earlyCard,setEarlyCard]=useState<EarlyCard|null>(null);
   const latestCard=useRef<PlacedCard|null>(projection.inlineCard);
@@ -148,6 +165,16 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const awaitingDelivery=useRef<PendingMessage|undefined>(undefined);
   const followLatest=useRef(true);
   const lastScrollTop=useRef(0);
+  const reopenGuide = () => {
+    try { sessionStorage.removeItem(guideHiddenKey); } catch { /* Reopen for this mounted visit. */ }
+    followLatest.current = false;
+    if (container.current) {
+      container.current.scrollTop = 0;
+      lastScrollTop.current = 0;
+    }
+    setGuideReopened(true);
+    setGuideHidden(false);
+  };
   const messageWindow=useVirtualWindow({
     count:messages.length,
     threshold:50,
@@ -178,6 +205,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
       if(remaining>0)ownExpiry.current=window.setTimeout(()=>{ownExpiry.current=null;setOwnRevision(value=>value+1);},remaining);
     }
     setOwnRevision(value=>value+1);
+    streamRecovery.current?.syncWaiting();
   }
   function updateOwnContact(change:Partial<ChiefResponseContact>):void {
     ownContact.current={...ownContact.current,...change};refreshOwnPresentation();
@@ -205,8 +233,9 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   function stoppedFollowing(cause:unknown){
     setStalled(userMessage(cause));awaitingDelivery.current=undefined;setResponding(false);
   }
-  /** The window-focus and online recovery of the open conversation; the stalled line's control runs it too. */
+  /** The visibilitychange, window-focus, and online recovery of the open conversation; the stalled line's control runs it too. */
   const resumeReads=useRef(()=>{});
+  const streamRecovery=useRef<ReturnType<typeof createChiefStreamRecovery>|null>(null);
   const [dismissedQuestionSets,setDismissedQuestionSets]=useState<Record<string,boolean>>({});
   const [selectedQuestionSetKey,setSelectedQuestionSetKey]=useState<string|null>(null);
   useEffect(()=>{setDismissedQuestionSets({});setSelectedQuestionSetKey(null);},[conversationId]);
@@ -298,6 +327,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
         try{
           status=await request(`/api/v1/conversations/${encodeURIComponent(targetId)}/messages/${encodeURIComponent(operationId)}?wait=true`,{signal:controller.signal});
           failures=0;
+          streamRecovery.current?.noteStreamActivity();
         }catch(cause){
           if(!isCurrent())return;
           if(!isTransientError(cause))throw cause;
@@ -370,6 +400,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
           },controller.signal,()=>{
             if(!isCurrent())return;
             if(!opened){opened=true;ownResponse.current=observeChiefResponse([],ownResponse.current,sessionId);}
+            streamRecovery.current?.noteStreamActivity();
             updateOwnContact({down:false,receivedAt:Date.now(),accessStatus:null});setAccessError("");setStalled("");
           });
         }catch(cause){
@@ -497,20 +528,10 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   useEffect(()=>{
     if(!active||!conversationId||(routeConversationId!==undefined&&conversationId!==routeConversationId))return;const abort=new AbortController();
     const identity=pendingOperation<{text:string}>(`chief-message:${conversationId}`);if(identity)setDraft(identity.value.text);
-    const load=singleFlight(async()=>{
-      if(delivery.current||stream.current&&!stream.current.signal.aborted)return;
+    const readSnapshotSafe=async()=>{
       const current=generation.current;
       try{
-        const conversation=await readSnapshot(conversationId,abort.signal);
-        if(conversation&&!delivery.current&&(!stream.current||stream.current.signal.aborted)){
-          const queued=conversation.pendingMessages?.filter(item=>item.state!=="rejected").at(-1);
-          const startFailed=conversation.pendingMessages?.some(item=>item.result?.code==="workspace_start_failed");
-          if(queued||conversation.agentSessionId&&!startFailed){
-            const controller=new AbortController();stream.current=controller;
-            if(queued)void observeAccepted(conversationId,queued.operationId,controller,generation.current,queued.result?.code==="workspace_start_failed");
-            else void observe(conversationId,conversation.agentSessionId??undefined,controller,generation.current);
-          }
-        }
+        return await readSnapshot(conversationId,abort.signal);
       }catch(cause){
         if(canApplyConversationResponse({signal:abort.signal,expectedGeneration:current,currentGeneration:generation.current,expectedConversationId:conversationId,currentConversationId:conversationIdRef.current})){
           if(isAccessRefusal(cause)||(cause instanceof ApiError&&cause.status===404)){
@@ -519,24 +540,62 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
           setLoadingSnapshot(false);
           failedObservation(cause);
         }
+        return undefined;
       }
-    });
-    const resume=()=>{
-      if(document.hidden)return;
-      refreshPanels();
-      void load();
     };
-    resumeReads.current=resume;
+    const openStream=(conversation:Conversation)=>{
+      if(delivery.current||(stream.current&&!stream.current.signal.aborted))return;
+      const queued=conversation.pendingMessages?.filter(item=>item.state!=="rejected").at(-1);
+      const startFailed=conversation.pendingMessages?.some(item=>item.result?.code==="workspace_start_failed");
+      if(queued||conversation.agentSessionId&&!startFailed){
+        const controller=new AbortController();stream.current=controller;
+        recovery.noteStreamActivity();
+        if(queued)void observeAccepted(conversationId,queued.operationId,controller,generation.current,queued.result?.code==="workspace_start_failed");
+        else void observe(conversationId,conversation.agentSessionId??undefined,controller,generation.current);
+      }
+    };
+    const load=singleFlight(async()=>{
+      if(delivery.current||stream.current&&!stream.current.signal.aborted)return;
+      const conversation=await readSnapshotSafe();
+      if(conversation)openStream(conversation);
+    });
+    const recovery=createChiefStreamRecovery({
+      isWaiting:()=>ownResponseWaiting(),
+      hasActiveDelivery:()=>Boolean(delivery.current),
+      getStream:()=>stream.current,
+      getLastContactAt:()=>ownContact.current.receivedAt,
+      refreshPanels,
+      load,
+      readSnapshot:readSnapshotSafe,
+      openStream,
+      abortStream:(controller:AbortController)=>{
+        controller.abort();
+        if(stream.current===controller)stream.current=null;
+      },
+    });
+    streamRecovery.current=recovery;
+    resumeReads.current=recovery.resume;
     void load();
-    window.addEventListener("focus",resume);
-    window.addEventListener("online",resume);
+    recovery.syncWaiting();
+    window.addEventListener("focus",recovery.resume);
+    window.addEventListener("online",recovery.resume);
+    document.addEventListener("visibilitychange",recovery.resume);
     return()=>{
+      recovery.stop();
+      if(streamRecovery.current===recovery)streamRecovery.current=null;
       abort.abort();stream.current?.abort();
       if(ownExpiry.current!==null){window.clearTimeout(ownExpiry.current);ownExpiry.current=null;}
-      window.removeEventListener("focus",resume);
-      window.removeEventListener("online",resume);
+      window.removeEventListener("focus",recovery.resume);
+      window.removeEventListener("online",recovery.resume);
+      document.removeEventListener("visibilitychange",recovery.resume);
     };
   },[active,conversationId,routeConversationId]);
+  useEffect(()=>{
+    if(!active||!showGuide||!guideReopened)return;
+    followLatest.current=false;
+    const el=container.current;
+    if(el){el.scrollTop=0;lastScrollTop.current=0;}
+  },[active,showGuide,guideReopened]);
   useEffect(()=>{
     const el=container.current;if(!active||!el)return;
     // Setup is read from the top. Expanding a step must not follow the bottom
@@ -595,6 +654,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
       if(viewingConversation.current){
         const observer=controller.signal.aborted?new AbortController():controller;
         stream.current=observer;observing=true;
+        streamRecovery.current?.noteStreamActivity();
         if(receipt.state&&receipt.state!=="complete")void observeAccepted(targetId,receipt.operationId,observer,current);
         else void observe(targetId,receipt.state==="complete"?receipt.result?.agentSessionId:receipt.agentSessionId,observer,current);
       }
@@ -639,7 +699,8 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   }
   const hasPendingSend=!!conversationId&&!!pendingOperation<{text:string}>(`chief-message:${conversationId}`);
   const recoveryAction=(sessionEnded||requestTooLarge)?{label:"Start new conversation",onSelect:recover}:undefined;
-  const actions=<div className="flex items-center gap-1">
+  const headerActions = (showSetupAction: boolean) => <div className="flex items-center gap-1">
+    {showSetupAction && <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={reopenGuide}>Finish setup</Button>}
     <Button type="button" variant="ghost" size="icon" aria-label="Search" title="Search (⌘K)" onClick={onOpenSearch}><Search/></Button>
     <Button type="button" variant="ghost" size="icon" aria-label="New chat" title="New chat" disabled={pending} onClick={()=>startNew()}><Plus/></Button>
   </div>;
@@ -729,7 +790,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   return <ReorderablePanels scope="chief-panes" className="workspace-panes" hidden={!active}>
     <Panel id="chat" label="Chief" contentWidth="wide" surface="page">
       <PageContent width="conversation" className="conversation-header shrink-0">
-        {start?<div className="page-header flex justify-end">{actions}</div>:<PageHeader title={current?.title||cachedTitle||firstAsk||"Chief"} actions={actions}/>}
+        {start?<div className="page-header flex justify-end">{headerActions(false)}</div>:<PageHeader title={current?.title||cachedTitle||firstAsk||"Chief"} actions={headerActions(showReopenGuide)}/>}
         <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active} revision={connectionRevision} onRevoked={refreshConnections}/>
       </PageContent>
       <section className="conversation data-empty:justify-center data-empty:pb-16 [&[data-empty]>.messages]:flex-none" aria-label="Chief conversation" data-empty={(empty&&!showLoading&&!showGuide)||undefined}>
@@ -750,10 +811,11 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
             </div>
           </div>}
           {empty&&!showLoading&&!accessError&&(loadError||catalogError)&&<p role="alert">{loadError||catalogError}</p>}
-          {showGuide && <FirstRunGuide key={`${session.user.id}:${orgId}:${projectId}`} userId={session.user.id} orgId={orgId} projectId={projectId} status={firstRun} onHide={hideGuide} connectGuideUrl={connectData?.connectGuideUrl} onSourceSaved={onSourceSaved} onBrowserOnly={onBrowserOnly} busy={browserOnlyBusy} />}
-          {start&&!showGuide&&<ChiefStart notice={modelNotice} waiting={waitingCount} onShowWaiting={onOpenSearch} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
+          {showGuide && <FirstRunGuide key={`${session.user.id}:${orgId}:${projectId}`} userId={session.user.id} orgId={orgId} projectId={projectId} status={firstRun!} defaultExpanded={guideReopened} onHide={hideGuide} connectGuideUrl={connectData?.connectGuideUrl} onSourceSaved={onSourceSaved} onBrowserOnly={onBrowserOnly} busy={browserOnlyBusy} />}
+          {start&&!showGuide&&<ChiefStart notice={modelNotice} waiting={waitingCount} onShowWaiting={onOpenSearch} onReopenSetup={showReopenGuide?reopenGuide:undefined} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
             composer={<ChatComposer label="Message Chief" value={draft} error={error} disabled={pending} submitLabel="Send message" textareaProps={{id:"system-message",placeholder:"Ask Chief anything…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,onChange:event=>setDraft(event.target.value)}} onSubmit={()=>void send()}/>}/>}
           {threadReferences(orphanThreadAnchors.get(null))}
+          {chiefMedia(orphanMediaAnchors.get(null))}
           {placedCard("after",null)}
           {(()=>{
             const firstUserMessageId=messages.find(first=>first.role==="user")?.id;
@@ -761,12 +823,14 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
               ? <>
                   <p role="status" data-chief-turn-status className="mt-1.5 mb-3 text-xs text-muted-foreground">{message.text}</p>
                   {threadReferences(orphanThreadAnchors.get(message.id))}
+                  {chiefMedia(orphanMediaAnchors.get(message.id))}
                   {placedCard("after",message.id)}
                 </>
               : <>
                   <ChatTimestamp at={message.at} previousAt={index?messages[index-1].at??null:undefined}/>
-                  <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}{placedCard("reply",message.id)}</>:message.text}</MessageBubble>
+                  <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} linkifySettings content={message.text}/>{chiefMedia(mediaAnchors.get(message.id))}{threadReferences(threadAnchors.get(message.id))}{placedCard("reply",message.id)}</>:message.text}</MessageBubble>
                   {threadReferences(orphanThreadAnchors.get(message.id))}
+                  {chiefMedia(orphanMediaAnchors.get(message.id))}
                   {placedCard("after",message.id)}
                 </>;
             if(!messageWindow.virtualized){

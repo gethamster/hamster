@@ -13,13 +13,13 @@ const MAX_CITED: usize = 20;
 const MAX_JSON: usize = 16 * 1024;
 const MAX_OUTPUT: usize = 8000;
 
-/// Set VERDICT_MODE in the project's Variables settings; absence means report.
+/// Set VERDICT_MODE in the project's Variables settings; absence means off.
 /// VERDICT_FROZEN_CONTRACT in the same settings names the supplied contract path.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 enum VerdictMode {
-    Off,
     #[default]
+    Off,
     Report,
     Enforce,
 }
@@ -389,8 +389,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn verdict_mode_defaults_to_report_and_parses_project_values() {
-        assert_eq!(VerdictMode::default(), VerdictMode::Report);
+    fn verdict_mode_defaults_to_off_and_parses_project_values() {
+        assert_eq!(VerdictMode::default(), VerdictMode::Off);
         for (value, expected) in [
             ("off", VerdictMode::Off),
             ("report", VerdictMode::Report),

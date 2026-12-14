@@ -134,6 +134,7 @@ export function GitHubAccount({ embedded = false }: { embedded?: boolean } = {})
     {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? <GitHubSetupNote />} />}
     {data?.configured && <>
       <GitHubWaitingApprovals authorizations={data.githubWaitingAuthorizations} now={now} />
+      {!data.account && <p role="alert" className="text-sm text-destructive">Connect your GitHub account. Deliveries you start cannot open pull requests on GitHub until your GitHub account is connected.</p>}
       {data.account?.relinkToMint && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once. Until you do, repositories you added get no GitHub access.</p>}
       {data.account?.relinkToList && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once to list the repositories you can choose. Repositories you already added keep working.</p>}
       <DividedList card>
@@ -443,7 +444,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
         const next = latestData.current;
         if (next && (next.installations.length > prevCount || next.repositories.length > prevRepos)) setAdding(false);
       });
-    });
+    }, window, { closeOnReturn: true });
     void act(async () => { await flow; }, 'github-installations:connect');
   }
   /** Opens GitHub's App installation / repository-selection page so the member can share more repositories. */
@@ -462,8 +463,10 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
           void refresh(undefined, { fresh: true });
           return;
         }
-        void refresh(undefined, result?.type === 'done' ? { fresh: true } : undefined);
+        void refresh(undefined, { fresh: true });
       },
+      window,
+      { closeOnReturn: true },
     );
     void act(async () => { await flow; }, 'github-installations:manage');
   }

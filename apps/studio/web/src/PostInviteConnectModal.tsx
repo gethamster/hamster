@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { request } from './api';
 import { CheckCircle2, Loader2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { ConnectAgentPanel } from './ConnectAgentPanel';
@@ -60,6 +61,17 @@ export function PostInviteConnectModal({
     return () => window.clearTimeout(timer);
   }, [open, connected]);
 
+  // The note the inviter wrote, if any: the invitation email cannot carry it, so it shows here once.
+  const [welcome, setWelcome] = useState<{ note: string; inviter?: string | null } | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    request<{ welcome: { note: string; inviter?: string | null; organizationId?: string } | null }>('/api/v1/identity/me/welcome')
+      .then(result => { if (active && result.welcome?.note && (!result.welcome.organizationId || result.welcome.organizationId === orgId)) setWelcome(result.welcome); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [open, orgId]);
+
   const title = orgName ? `Connect ${PRODUCT_NAME} to ${orgName}` : `Connect ${PRODUCT_NAME}`;
 
   return (
@@ -68,6 +80,10 @@ export function PostInviteConnectModal({
         <DialogHeader>
           <DialogTitle className="pr-8 text-base font-semibold tracking-tight">{title}</DialogTitle>
         </DialogHeader>
+        {welcome && <figure className="m-0 grid gap-1 rounded-lg border border-border bg-muted/40 p-3 text-sm">
+          <figcaption className="text-xs text-muted-foreground">{welcome.inviter ? `A note from ${welcome.inviter}` : 'A note from your team'}</figcaption>
+          <blockquote className="m-0 whitespace-pre-wrap wrap-anywhere">{welcome.note}</blockquote>
+        </figure>}
         <ConnectAgentPanel
           connectGuideUrl={connectGuideUrl}
           orgName={orgName}

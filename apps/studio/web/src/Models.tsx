@@ -140,7 +140,7 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
     } finally {applying.current=false;setBusy(undefined);}
   }
   const notice=settings?unusableNotice(settings.unusable,scope):'';
-  const openProvidersLabel = embedded ? 'Open connections' : 'Open Providers';
+  const openProvidersLabel = embedded ? 'Open connections' : 'Open Connections';
 
   const content = settings && <>
       {scope==='instance'&&!settings.canManageInstance&&<SettingsStatus label="Instance defaults" description="Only an instance administrator can change these defaults." />}
@@ -219,7 +219,7 @@ function ModelChoice({userId,role,name,scope,selected,connections,effective,inhe
   if(selected.modelId&&!options.some(item=>item.value===selected.modelId))options.unshift({value:selected.modelId,label:selected.modelId});
   const defaultLabel=role!=='system'?'Use default':scope==='personal'?'Use instance default':'Use installation default';
   const fallbackProvider=inherited?.provider==='vertex'?'Vertex AI':inherited?.provider;
-  const providerOptions=[{value:'',label:fallbackProvider?`${defaultLabel} · ${fallbackProvider}`:defaultLabel},...connections.map(item=>({value:item.id,label:item.state!=='active'?`${item.name} — Reconnect required`:!item.selected?`${item.name} — Select in Providers`:item.usable===false?`${item.name} — Unavailable`:item.name,disabled:item.state!=='active'||!item.selected||item.usable===false}))];
+  const providerOptions=[{value:'',label:fallbackProvider?`${defaultLabel} · ${fallbackProvider}`:defaultLabel},...connections.map(item=>({value:item.id,label:item.state!=='active'?`${item.name} — Reconnect required`:!item.selected?`${item.name} — Select in Connections`:item.usable===false?`${item.name} — Unavailable`:item.name,disabled:item.state!=='active'||!item.selected||item.usable===false}))];
   const sourceLabel=unavailable||(!selected.connectionId&&inheritedUnavailable)?'Unavailable':effective?.source==='personal'?'Personal':effective?.source==='instance'?'Instance':effective?.source==='installation'?'Installation configuration':'Unavailable';
   if(selected.connectionId&&!provider)providerOptions.push({value:selected.connectionId,label:'Unavailable provider',disabled:true});
   return <section className="grid gap-2" aria-label={`${name} model`} aria-describedby={saveError ? errorId : undefined}>
@@ -250,7 +250,7 @@ function DecisionsChoice({options,selected,busy,saving,onApply,saveError}: {opti
   const provider=options.connections.find(item=>item.id===selected.connectionId);
   const platform=selected.connectionId===options.platformConnectionId;
   const models=options.models.filter(model=>platform||model.libraryId===provider?.libraryId);
-  const providerOptions=[{value:'',label:'Automatic'},...options.connections.map(item=>({value:item.id,label:item.id===options.platformConnectionId?'Hamster (platform)':item.state!=='active'?`${item.name} — Reconnect required`:!item.selected?`${item.name} — Select in Providers`:item.usable===false?`${item.name} — Unavailable`:item.name,disabled:item.state!=='active'||!item.selected||item.usable===false}))];
+  const providerOptions=[{value:'',label:'Automatic'},...options.connections.map(item=>({value:item.id,label:item.id===options.platformConnectionId?'Hamster (platform)':item.state!=='active'?`${item.name} — Reconnect required`:!item.selected?`${item.name} — Select in Connections`:item.usable===false?`${item.name} — Unavailable`:item.name,disabled:item.state!=='active'||!item.selected||item.usable===false}))];
   if(selected.connectionId&&!provider)providerOptions.push({value:selected.connectionId,label:'Unavailable provider',disabled:true});
   const source=!selected.connectionId?'Uses the OpenRouter key saved for the organization, else for the instance, else Hamster (platform).'
     :platform?'The model broker’s own OpenRouter key. Hosted instances pay from credits. Standalone and local installs use their own key.'

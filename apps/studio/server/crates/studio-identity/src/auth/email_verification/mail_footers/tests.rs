@@ -36,6 +36,10 @@ struct Provider {
     first_pair_write: Option<PairFault>,
     stalled: Notify,
     texts: Mutex<Texts>,
+    languages: Vec<&'static str>,
+    pair_delay: std::time::Duration,
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
 }
 
 #[derive(Clone, Copy)]
@@ -73,7 +77,10 @@ async fn reply(
         return (provider.mail.0, Json(provider.mail.1.clone()));
     }
     if path == "/admin/v1/languages" {
-        return (StatusCode::OK, Json(json!({"languages":["en", "de"]})));
+        return (
+            StatusCode::OK,
+            Json(json!({"languages": provider.languages})),
+        );
     }
     if path.starts_with("/admin/v1/text/default/message/") {
         return (
@@ -104,6 +111,12 @@ async fn reply(
         let mut texts = provider.texts.lock().unwrap();
         texts.current.insert(pair.to_owned(), value);
         return (StatusCode::OK, Json(json!({})));
+    }
+    if !provider.pair_delay.is_zero() {
+        let current = provider.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        provider.max_in_flight.fetch_max(current, Ordering::SeqCst);
+        tokio::time::sleep(provider.pair_delay).await;
+        provider.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
     let texts = provider.texts.lock().unwrap();
     let current = texts.current.get(pair).cloned().unwrap_or_else(
@@ -151,6 +164,10 @@ fn provider(kind: &str, status: StatusCode) -> Arc<Provider> {
         first_pair_write: None,
         stalled: Notify::new(),
         texts: Mutex::default(),
+        languages: vec!["en", "de"],
+        pair_delay: std::time::Duration::ZERO,
+        in_flight: AtomicUsize::new(0),
+        max_in_flight: AtomicUsize::new(0),
     })
 }
 
@@ -281,6 +298,26 @@ async fn stock_text_gets_only_a_footer() -> anyhow::Result<()> {
         let footer_only = json!({"footerText":" "});
         assert_eq!(texts.writes.len(), 12);
         assert!(texts.writes.values().all(|body| *body == footer_only));
+    })
+    .await
+}
+
+#[tokio::test]
+async fn reconciliation_bounds_concurrency_to_eight() -> anyhow::Result<()> {
+    let mut provider = provider("http", StatusCode::OK);
+    {
+        let p = Arc::get_mut(&mut provider).unwrap();
+        p.languages = vec!["en", "de", "fr", "es"];
+        p.pair_delay = std::time::Duration::from_millis(30);
+    }
+    fixture(provider.clone(), async |client| {
+        fill_missing(client).await;
+        let max_in_flight = provider.max_in_flight.load(Ordering::SeqCst);
+        assert!(
+            max_in_flight > 1 && max_in_flight <= 8,
+            "expected bounded concurrency in 2..=8, got {max_in_flight}"
+        );
+        assert_eq!(provider.texts.lock().unwrap().writes.len(), 24);
     })
     .await
 }

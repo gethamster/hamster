@@ -216,26 +216,16 @@ async fn decided_during_push(pool: sqlx::PgPool) -> anyhow::Result<()> {
     git(&fixture.repo, &["checkout", "-q", "main"])?;
     let merged = fixture.head(thread)?;
     let tree = git(&fixture.repo, &["rev-parse", &format!("{merged}^{{tree}}")])?;
-    let checkout = Checkout::fetch(&fixture.remote, "main", &branch)
-        .await
-        .map_err(|e| anyhow::anyhow!("fetch: {e}"))?;
-    let binding = crate::source::submissions::recorded_repository(
-        &fixture.state,
-        fixture.org,
-        fixture.project,
-        thread,
-        Some(fixture.repository),
-    )
-    .await?;
-    let record = || {
+    let record = || async {
+        let checkout = Checkout::fetch(&fixture.remote, "main", &branch).await?;
         reconcile::record_pushed(
             &fixture.state,
             (fixture.project, thread, fixture.repository),
             &checkout,
-            &binding,
             (&base, &head),
             (&merged, &tree),
         )
+        .await
     };
 
     // Approved at the old head during the push: Our Git refuses to move the thread back, so
@@ -262,8 +252,8 @@ async fn decided_during_push(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(fixture.row(approved).await?.0, "merged");
     assert_eq!(git(&fixture.repo, &["rev-parse", "main^2"])?, head);
 
-    // Rejected at the old head: the branch is deleted, as the rejection would have deleted
-    // it at that head, so the rejected change does not come back.
+    // Rejected at the old head: the branch stays in Our Git at the merge commit and the
+    // rejection follows it there, so that head stays rejected.
     let rejected = fixture.submit(thread, &head, "rejected").await?;
     assert_eq!(
         record()
@@ -271,11 +261,11 @@ async fn decided_during_push(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("record rejected: {e}"))?,
         Pushed::Decided
     );
-    assert!(
-        fixture.head(thread).is_err(),
-        "the rejected thread's branch is gone"
+    assert_eq!(fixture.head(thread)?, merged);
+    assert_eq!(
+        fixture.row(rejected).await?,
+        ("rejected".into(), merged.clone())
     );
-    assert_eq!(fixture.row(rejected).await?.0, "rejected");
 
     // Accepted again at the old head: it is frozen at the merge, as if it had been
     // accepted before the push.
@@ -358,19 +348,10 @@ async fn record_bring_up(
     let checkout = Checkout::fetch(&fixture.remote, "main", &branch)
         .await
         .map_err(|e| anyhow::anyhow!("fetch: {e}"))?;
-    let binding = crate::source::submissions::recorded_repository(
-        &fixture.state,
-        fixture.org,
-        fixture.project,
-        thread,
-        Some(fixture.repository),
-    )
-    .await?;
     reconcile::record_pushed(
         &fixture.state,
         (fixture.project, thread, fixture.repository),
         &checkout,
-        &binding,
         (base, head),
         (&merged, &tree),
     )

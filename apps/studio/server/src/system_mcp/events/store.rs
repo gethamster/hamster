@@ -567,6 +567,59 @@ pub struct StudioView {
     pub last_delivery_error: Option<String>,
 }
 
+/// Plaintext credentials of a grant's Studio-configured webhook, opened under their
+/// subscription's AAD so edits without a new URL can re-seal them under new subscription IDs
+/// and per-connection tests can sign directly.
+pub struct StudioCredentials {
+    pub url: String,
+    pub auth_header: Option<String>,
+    pub secret: String,
+    pub batch: bool,
+}
+
+pub async fn studio_credentials(
+    pool: &PgPool,
+    grant_id: Uuid,
+    configured_secret: Option<&str>,
+) -> AppResult<Option<StudioCredentials>> {
+    let row = sqlx::query(
+        "SELECT id, url, auth_header, auth_header_sealed, secret, secret_sealed, batch \
+         FROM mcp_event_subscriptions \
+         WHERE grant_id=$1 AND origin='studio' \
+         ORDER BY updated_at DESC, id LIMIT 1",
+    )
+    .bind(grant_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let sub_id: String = row.get("id");
+    let owner = grant_id.to_string();
+    let secret = column_seal::open_required_sealed(
+        configured_secret,
+        MCP_EVENT_SUBSCRIPTION_SECRET,
+        &sub_id,
+        &owner,
+        row.get("secret"),
+        row.get("secret_sealed"),
+    )?;
+    let auth_header = column_seal::open_optional_sealed(
+        configured_secret,
+        MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+        &sub_id,
+        &owner,
+        row.get("auth_header"),
+        row.get("auth_header_sealed"),
+    )?;
+    Ok(Some(StudioCredentials {
+        url: row.get("url"),
+        auth_header,
+        secret,
+        batch: row.get("batch"),
+    }))
+}
+
 pub async fn studio(pool: &PgPool, grant_id: Uuid) -> AppResult<Option<StudioView>> {
     type Row = (
         String,

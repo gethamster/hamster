@@ -15,9 +15,9 @@ mod configure;
 mod deferred;
 pub(crate) mod host;
 mod our_git;
-mod sandbox_bridge;
 mod provision;
 mod runtime;
+mod sandbox_bridge;
 mod studio_snapshot;
 mod telemetry;
 #[cfg(test)]

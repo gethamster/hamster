@@ -124,18 +124,18 @@ pub(super) async fn rebind_initial_review(
 }
 
 /// Retain the version actually observed by this conversation; fresh access still applies.
-pub(super) async fn capture(
+pub(in crate::intelligence) async fn capture(
     state: &AppState,
     conn: &mut PgConnection,
     context: &ExecutionContext,
     conversation: &conversations::Conversation,
     request: &Value,
-) -> AppResult<Value> {
+) -> AppResult<snapshots::CapturedSnapshot> {
     if !eligible(conn, context, conversation, request).await? {
         if request["kind"] == "session-limit" {
             return Err(AppError::Forbidden);
         }
-        return capture_source_snapshot(state, conn, context, request).await;
+        return snapshots::capture_source_snapshot_checked(state, conn, context, request).await;
     }
     let rows=sqlx::query("SELECT source_id,source_version FROM intelligence_context_sources WHERE org_id=$1 AND conversation_id=$2")
         .bind(context.organization_id).bind(conversation.id).fetch_all(&mut *conn).await?;
@@ -144,20 +144,21 @@ pub(super) async fn capture(
             "Narrow the continuation source context.".into(),
         ));
     }
+    let mut scope = snapshots::SourceScope::new();
     let mut snapshot = vec![];
     for row in rows {
         let source: Uuid = row.get("source_id");
         let version: i64 = row.get("source_version");
-        if version <= 0 || !knowledge::valid_source(state, conn, context, source).await? {
+        if version <= 0 || !scope.valid_source(state, conn, context, source).await? {
             return Err(AppError::Forbidden);
         }
         snapshot.push(json!({"sourceId":source,"sourceVersion":version}));
     }
-    Ok(json!(snapshot))
+    Ok(snapshots::CapturedSnapshot::Current(json!(snapshot)))
 }
 
 /// Only a canonical ordinary Chief token-limit request uses permission-only source closure.
-pub(super) async fn valid(
+pub(in crate::intelligence) async fn valid(
     state: &AppState,
     conn: &mut PgConnection,
     context: &ExecutionContext,
@@ -174,6 +175,7 @@ pub(super) async fn valid(
     let Some(entries) = snapshot.as_array().filter(|entries| entries.len() <= 250) else {
         return Ok(false);
     };
+    let mut scope = snapshots::SourceScope::new();
     for entry in entries {
         let Some(id) = entry["sourceId"].as_str().and_then(|id| id.parse().ok()) else {
             return Ok(false);
@@ -181,7 +183,7 @@ pub(super) async fn valid(
         if !entry["sourceVersion"]
             .as_i64()
             .is_some_and(|version| version > 0)
-            || !knowledge::valid_source(state, conn, context, id).await?
+            || !scope.valid_source(state, conn, context, id).await?
         {
             return Ok(false);
         }

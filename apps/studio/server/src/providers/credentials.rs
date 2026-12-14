@@ -30,6 +30,17 @@ fn document(value: &str) -> AppResult<Value> {
     serde_json::from_str(value)
         .map_err(|_| AppError::Invalid("Enter a valid credential JSON document.".into()))
 }
+/// Whether a saved public configuration is the one the form now sends. A compatible
+/// connection saved before the API and Models fields existed holds only its endpoint, and
+/// reads as Chat Completions with no listed models, as model selection already treats it.
+pub(super) fn same_public(library: &str, saved: &Value, public: &BTreeMap<String, String>) -> bool {
+    let mut saved = saved.clone();
+    if let (true, Some(saved)) = (library == "openai-compatible", saved.as_object_mut()) {
+        saved.entry("transport").or_insert_with(|| "chat".into());
+        saved.entry("models").or_insert_with(|| "".into());
+    }
+    saved == json!(public)
+}
 pub(super) fn prepare(
     library: &str,
     method: &str,

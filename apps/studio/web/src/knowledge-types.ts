@@ -20,7 +20,7 @@ export type Term = {
 export type TermRelation = { rel: "kind_of" | "part_of" | "same_as_in"; says?: string; termId?: string; term?: string; preferred?: string; project?: string };
 export type Summary = { id: string; updatedAt?: string | null; path: string; revision: string; type?: string | null; title?: string | null; status?: string | null; standing: Standing; appliesTo?: string[]; snippet?: string; score?: number; term?: Term };
 type Link = { rel: string; document: Summary };
-export type HistoryEntry = { revision: string; path: string; actor: string; actorId?: string; at: string; status?: "proposed" | "accepted" | "rejected" | "superseded" | "retired" | null;
+export type HistoryEntry = { maintenance?: boolean; revision: string; path: string; actor: string; actorId?: string; at: string; status?: "proposed" | "accepted" | "rejected" | "superseded" | "retired" | null;
   /** Why this version changed: its change note, on the version that wrote it. */ reason?: string | null };
 type Receipt = { id: string; action: "accept" | "reject" | "retire"; reviewedRevision: string; revision: string | null; rationale: string; actor: string; actorId?: string; at: string; superseded: string[]; channel: "studio" | "mcp-app" | "system" | null };
 export type DocumentView = {
@@ -42,6 +42,8 @@ export type DocumentView = {
     /** Who published its current text. */ proposedBy?: { actor: string; actorId?: string | null; at?: string | null } | null;
   };
   receipts: Receipt[];
+  discussion?: { entryId: string; kind: string; at: string; body: string | null;
+    by?: { name?: string | null } | null; data?: { evidence?: string } | null }[];
   /** Who published a proposal's current content, when that can be told. */
   proposedBy?: { actor: string; actorId?: string | null; at?: string | null } | null;
   /** Who a proposal waits on: its named deciders and the people asked to review it. */

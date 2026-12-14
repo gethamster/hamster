@@ -617,6 +617,20 @@ async fn overview_scoped(
     if !allowed {
         return Err(AppError::Forbidden);
     }
+    // A forced read syncs what the member reaches first. Once synced, only listings whose
+    // reach changed are read again (the sync drops those); without a sync every one is.
+    let mut force_listings = force_refresh;
+    if force_refresh
+        && let Some(app) = app
+        && member_has_reach(&state.pool, user.user_id).await? == Some(true)
+    {
+        match super::flows::sync_member_installations(state, app, org, user.user_id, admin).await {
+            Ok(synced) => force_listings = !synced,
+            Err(error) => {
+                tracing::warn!(%org, user = %user.user_id, %error, "GitHub installation sync on refresh failed");
+            }
+        }
+    }
     let (connected, selected_rows, has_reach) = tokio::try_join!(
         installations(state, org),
         fetch_selected_rows(&state.pool, org, project),
@@ -645,7 +659,7 @@ async fn overview_scoped(
                         &connected_accounts,
                         has_reach,
                         shared_links.as_ref(),
-                        force_refresh,
+                        force_listings,
                     )
                     .await
                 }

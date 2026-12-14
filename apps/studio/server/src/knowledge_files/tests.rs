@@ -1550,8 +1550,9 @@ fn a_key_the_request_spells_out_needs_the_lessons_own_words() {
     assert!(lessons.contains(&keyed), "{lessons:?}");
 }
 
-/// Every lesson that clears the relevance bar is served, best match first, with no count
-/// cap: the strongest few with their text, the rest with a one-line hook (`full: false`).
+/// Session-start lessons are capped at [`MAX_SESSION_START_LESSONS`] (strongest
+/// [`FULL_LESSONS`] with full excerpts, the rest as one-line hooks), and additional matches
+/// are reported in `lessons_truncated` for runtime trigger hooks to deliver on demand.
 #[test]
 fn every_matching_lesson_is_served_the_strongest_in_full_the_rest_by_one_line() {
     let ids: Vec<Uuid> = (0..25).map(|_| Uuid::new_v4()).collect();
@@ -1583,8 +1584,11 @@ fn every_matching_lesson_is_served_the_strongest_in_full_the_rest_by_one_line() 
     let graph = graph::Graph::build(Uuid::new_v4(), files);
     let chosen = super::context::select_guidance(&graph, &[], "Invoice export times out");
     let lessons = &chosen.selected.lessons;
-    assert_eq!(lessons.len(), 25, "every match, no count cap");
-    assert_eq!(chosen.selected.lessons_truncated, 0);
+    assert_eq!(lessons.len(), super::selection::MAX_SESSION_START_LESSONS);
+    assert_eq!(
+        chosen.selected.lessons_truncated,
+        25 - super::selection::MAX_SESSION_START_LESSONS
+    );
     let served = super::context::lessons(&graph, lessons);
     for (at, lesson) in served.iter().enumerate() {
         let text = lesson["excerpt"].as_str().unwrap();
@@ -1597,6 +1601,53 @@ fn every_matching_lesson_is_served_the_strongest_in_full_the_rest_by_one_line() 
             assert!(!text.contains('\n'), "one line: {text}");
         }
     }
+}
+
+/// A broad topic key carried by many lessons (such as `delivery`) on a thread's seed
+/// document no longer floods session-start guidance with unrelated lessons when their own
+/// words do not match the request (decision 7fa5b838).
+#[test]
+fn broad_seed_key_requires_word_match_for_lessons() {
+    let scope = Uuid::new_v4();
+    let unrelated_ids: Vec<Uuid> = (0..6).map(|_| Uuid::new_v4()).collect();
+    let matching = Uuid::new_v4();
+    let mut files = vec![(
+        scope,
+        "scopes/s.md".into(),
+        concept(
+            "scope",
+            "Improve SQLite lock queue retry",
+            "  status: accepted\n  applies_to: [delivery]\n",
+        ),
+    )];
+    for (i, id) in unrelated_ids.iter().enumerate() {
+        files.push((
+            *id,
+            format!("lessons/docker-{i}.md"),
+            concept(
+                "lesson",
+                &format!("Kata symlink mount fails in docker image {i}"),
+                "  applies_to: [delivery]\n",
+            ),
+        ));
+    }
+    files.push((
+        matching,
+        "lessons/sqlite-lock.md".into(),
+        concept(
+            "lesson",
+            "SQLite lock queue returns database is locked under concurrent writes",
+            "  applies_to: [delivery]\n",
+        ),
+    ));
+    let graph = graph::Graph::build(Uuid::new_v4(), files);
+    let chosen = super::context::select_guidance(
+        &graph,
+        &[scope],
+        "Improve SQLite lock queue retry under concurrent writes",
+    );
+    let ids: Vec<Uuid> = chosen.selected.lessons.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, vec![matching], "broad seed key must not flood unrelated lessons");
 }
 
 /// A decision binds by a key the work names itself, never by the key of a note seeded only

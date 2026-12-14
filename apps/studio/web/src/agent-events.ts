@@ -34,6 +34,7 @@ export function toolProgressLabel(tool:unknown,input?:unknown):string|null {
     case "knowledge_neighbors": return "Reading related knowledge…";
     case "knowledge_files": return "Reading and publishing your project’s knowledge…";
     case "media_files": return "Inspecting attached media…";
+    case "create_prototype": return "Building an interactive prototype…";
     case "write_file":
     case "edit_file": return "Drafting documents…";
     case "read_file":
@@ -336,7 +337,7 @@ export function inlineCardOf(result:any):InlineCard|null {
   if(kind==="github"||kind==="source"){
     const newRepository=newRepositoryOf(declared?.newRepository);
     const openPicker=optionalBool(declared?.openPicker);
-    return {kind,projectId:nonEmpty(declared?.projectId)??nonEmpty(output?.projectId),provider:nonEmpty(output?.provider),sourceReady:optionalBool(output?.sourceReady),ourGitCreationAvailable:optionalBool(output?.ourGitCreationAvailable),...(openPicker!==undefined?{openPicker}:{}),...(newRepository?{newRepository}:{})};
+    return {kind,projectId:nonEmpty(declared?.projectId)??nonEmpty(output?.projectId),provider:nonEmpty(output?.provider),sourceReady:optionalBool(output?.sourceReady),ourGitCreationAvailable:optionalBool(declared?.ourGitCreationAvailable)??optionalBool(output?.ourGitCreationAvailable),...(openPicker!==undefined?{openPicker}:{}),...(newRepository?{newRepository}:{})};
   }
   const title=nonEmpty(declared?.title);
   const status=cardStatusOf(declared?.status);
@@ -394,18 +395,62 @@ export function movedInlineCards(early:EarlyCard|null,placed:PlacedCard|null,pre
 export function earlyCardFits(baseRevision:number,placed:PlacedCard|null):boolean {
   return (placed?.revision??0)===baseRevision;
 }
-export function projectAgentConversation(events:any[]):{messages:AgentMessage[];threadAnchors:Map<string,string[]>;orphanThreadAnchors:Map<string|null,string[]>;inlineCard:PlacedCard|null;previousInlineCards:CardReceipt[]}{
+/** A prototype created by Chief's `create_prototype` tool, validated for inline rendering. */
+export type ChiefMedia={mediaId:string;kind:"html";caption:string;url:string;previewUrl?:string};
+const MEDIA_UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function chiefMediaOf(result:any):ChiefMedia|null {
+  if(!result||result.toolName!=="create_prototype"||result.isError===true)return null;
+  const output=result.output;
+  if(!output||typeof output!=="object"||output.error)return null;
+  const mediaId=typeof output.mediaId==="string"?output.mediaId.trim():"";
+  if(!MEDIA_UUID.test(mediaId))return null;
+  const caption=typeof output.caption==="string"?output.caption.trim():"";
+  if(!caption)return null;
+  const expectedPath=`/api/v1/media/${mediaId}`;
+  const rawUrl=typeof output.url==="string"?output.url.trim():"";
+  if(!rawUrl)return null;
+  let validUrl=false;
+  if(rawUrl===expectedPath){
+    validUrl=true;
+  }else if(rawUrl.startsWith("https://")||rawUrl.startsWith("http://")){
+    try{
+      const parsed=new URL(rawUrl);
+      const origin=typeof globalThis.location?.origin==="string"&&globalThis.location.origin&&globalThis.location.origin!=="null"?globalThis.location.origin:null;
+      validUrl=parsed.pathname===expectedPath&&(!origin||parsed.origin===origin);
+    }catch{validUrl=false;}
+  }
+  if(!validUrl)return null;
+  const previewPath=`${expectedPath}/preview`;
+  const rawPreview=typeof output.previewUrl==="string"?output.previewUrl.trim():"";
+  const hasPreview=Boolean(rawPreview&&(rawPreview===previewPath||((rawPreview.startsWith("https://")||rawPreview.startsWith("http://"))&&(()=>{try{const parsed=new URL(rawPreview);const origin=typeof globalThis.location?.origin==="string"&&globalThis.location.origin&&globalThis.location.origin!=="null"?globalThis.location.origin:null;return parsed.pathname===previewPath&&(!origin||parsed.origin===origin);}catch{return false;}})())));
+  return {mediaId,kind:"html",caption,url:expectedPath,...(hasPreview?{previewUrl:previewPath}:{})};
+}
+
+export function projectAgentConversation(events:any[]):{messages:AgentMessage[];threadAnchors:Map<string,string[]>;orphanThreadAnchors:Map<string|null,string[]>;mediaAnchors:Map<string,ChiefMedia[]>;orphanMediaAnchors:Map<string|null,ChiefMedia[]>;inlineCard:PlacedCard|null;previousInlineCards:CardReceipt[]}{
   const messages=new Map<string,AgentMessage>();
   const models=new Map<string,AgentModel>();
   const seen=new Set<string>();
-  type Turn={assistantId?:string;hasVisibleReply:boolean;hasUserMessage:boolean;hasCard:boolean;hasInputRequest:boolean;sawEmptyMessage:boolean;failed:boolean;cancelled:boolean;threadIds:Set<string>;precedingId:string|null};
-  const emptyTurn=(preceding:string|null):Turn=>({hasVisibleReply:false,hasUserMessage:false,hasCard:false,hasInputRequest:false,sawEmptyMessage:false,failed:false,cancelled:false,threadIds:new Set(),precedingId:preceding});
+  type Turn={assistantId?:string;hasVisibleReply:boolean;hasUserMessage:boolean;hasCard:boolean;hasInputRequest:boolean;sawEmptyMessage:boolean;failed:boolean;cancelled:boolean;threadIds:Set<string>;mediaItems:ChiefMedia[];precedingId:string|null};
+  const emptyTurn=(preceding:string|null):Turn=>({hasVisibleReply:false,hasUserMessage:false,hasCard:false,hasInputRequest:false,sawEmptyMessage:false,failed:false,cancelled:false,threadIds:new Set(),mediaItems:[],precedingId:preceding});
   const sessions=new Map<string,Map<string,Turn>>();
   const createdTurns:Turn[]=[];
-  const cardTurns:Array<{turn:Turn;precedingId:string|null;card:InlineCard}>=[];
+  const mediaTurns:Turn[]=[];
+  const cardTurns:Array<{turn:Turn;precedingId:string|null;card:InlineCard;revision:number}>=[];
   let cardResults=0;
   let precedingId:string|null=null;
   let session="";let generation=0;
+  const dropTransientThreadsCard=(targetTurn:Turn|undefined)=>{
+    let idx=-1;
+    for(let i=cardTurns.length-1;i>=0;i--){
+      const entry=cardTurns[i];
+      if(entry.card.kind!=="threads")continue;
+      if(targetTurn?entry.turn===targetTurn:entry.precedingId===precedingId){idx=i;break;}
+    }
+    if(idx>=0){
+      cardTurns.splice(idx,1);
+      if(targetTurn)targetTurn.hasCard=false;
+    }
+  };
   for(const event of events){
     if(event.$eve)continue;
     if(event.meta?.id){if(seen.has(event.meta.id))continue;seen.add(event.meta.id);}
@@ -425,6 +470,24 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
       if(!creation.threadIds.size){creation.precedingId=precedingId;createdTurns.push(creation);}
       creation.threadIds.add(threadId);
     }
+    const chiefMedia=event.type==="action.result"?chiefMediaOf(data.result):null;
+    if(chiefMedia){
+      const owner=turn??emptyTurn(precedingId);
+      if(!owner.mediaItems.length){
+        if(!owner.threadIds.size)owner.precedingId=precedingId;
+        mediaTurns.push(owner);
+      }
+      const existing=owner.mediaItems.findIndex(item=>item.mediaId===chiefMedia.mediaId);
+      if(existing>=0)owner.mediaItems[existing]=chiefMedia;
+      else owner.mediaItems.push(chiefMedia);
+    }
+    // A `threads` list card is a transient read-list lookup: if any subsequent non-housekeeping
+    // tool call runs after it in the same turn (including another empty `threads` lookup), that
+    // earlier thread list was an intermediate research or pre-flight check and must not trail the reply.
+    const toolName=typeof data.result?.toolName==="string"?data.result.toolName:"";
+    if(event.type==="action.result"&&toolName!=="clock"&&toolName!=="load_skill"){
+      dropTransientThreadsCard(turn);
+    }
     const card=event.type==="action.result"?inlineCardOf(data.result):null;
     if(card){
       cardResults++;
@@ -438,9 +501,9 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
         const mergedCard=prior.card.kind===card.kind&&prior.card.newRepository&&!card.newRepository
           ? {...card,newRepository:prior.card.newRepository}
           : card;
-        cardTurns.push({turn:owner,precedingId:prior.precedingId,card:mergedCard});
+        cardTurns.push({turn:owner,precedingId:prior.precedingId,card:mergedCard,revision:cardResults});
       }else{
-        cardTurns.push({turn:owner,precedingId,card});
+        cardTurns.push({turn:owner,precedingId,card,revision:cardResults});
       }
     }
     const assistantId=`${session}:${data.turnId}:assistant:${data.stepIndex??0}`;
@@ -470,8 +533,9 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
         turn.sawEmptyMessage=true;
       }
     }
-    if((event.type==="input.requested"||event.type==="authorization.required")&&turn){
-      turn.hasInputRequest=true;
+    if(event.type==="input.requested"||event.type==="authorization.required"){
+      if(turn)turn.hasInputRequest=true;
+      dropTransientThreadsCard(turn);
     }
     if(event.type==="turn.failed"&&turn){
       turn.failed=true;
@@ -484,7 +548,7 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
         messages.set(id,{id,role:"status",text:CANCELLED_TURN_LABEL,at:event.meta?.at});
       }
     }
-    if(event.type==="turn.completed"&&turn&&!turn.hasVisibleReply&&!turn.failed&&!turn.cancelled&&!turn.hasInputRequest&&turn.threadIds.size===0&&!turn.hasCard&&(turn.hasUserMessage||turn.sawEmptyMessage)){
+    if(event.type==="turn.completed"&&turn&&!turn.hasVisibleReply&&!turn.failed&&!turn.cancelled&&!turn.hasInputRequest&&turn.threadIds.size===0&&turn.mediaItems.length===0&&!turn.hasCard&&(turn.hasUserMessage||turn.sawEmptyMessage)){
       const id=`${session}:${turnId}:status:empty`;
       if(!messages.has(id)){
         precedingId=id;
@@ -500,13 +564,25 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
     if(turn.assistantId)threadAnchors.set(turn.assistantId,threadIds);
     else orphanThreadAnchors.set(turn.precedingId,threadIds);
   }
+  const mediaAnchors=new Map<string,ChiefMedia[]>();
+  const orphanMediaAnchors=new Map<string|null,ChiefMedia[]>();
+  for(const turn of mediaTurns){
+    const list=(turn.assistantId?mediaAnchors.get(turn.assistantId):orphanMediaAnchors.get(turn.precedingId))??[];
+    for(const item of turn.mediaItems){
+      const idx=list.findIndex(known=>known.mediaId===item.mediaId);
+      if(idx>=0)list[idx]=item;
+      else list.push(item);
+    }
+    if(turn.assistantId)mediaAnchors.set(turn.assistantId,list);
+    else orphanMediaAnchors.set(turn.precedingId,list);
+  }
   const latest=cardTurns.at(-1);
-  const inlineCard=latest?{...latest.card,assistantId:latest.turn.assistantId,precedingId:latest.precedingId,revision:cardResults}:null;
+  const inlineCard=latest?{...latest.card,assistantId:latest.turn.assistantId,precedingId:latest.precedingId,revision:latest.revision}:null;
   const latestKey=inlineCard?cardReceiptKey(inlineCard):null;
   const previousInlineCards:CardReceipt[]=dedupeCardReceipts(
     cardTurns.slice(0,-1).map(entry=>({kind:entry.card.kind,...(entry.card.provider?{provider:entry.card.provider}:{}),assistantId:entry.turn.assistantId,precedingId:entry.precedingId})),
   ).filter(receipt=>cardReceiptKey(receipt)!==latestKey);
-  return {messages:[...messages.values()],threadAnchors,orphanThreadAnchors,inlineCard,previousInlineCards};
+  return {messages:[...messages.values()],threadAnchors,orphanThreadAnchors,mediaAnchors,orphanMediaAnchors,inlineCard,previousInlineCards};
 }
 export function agentMessages(events:any[]):AgentMessage[]{
   return projectAgentConversation(events).messages;

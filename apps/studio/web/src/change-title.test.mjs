@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changeDescription, plainLines, plainText, releaseTitle } from './change-title.mjs';
+import { changeDescription, changeTitle, plainLines, plainText, releaseTitle } from './change-title.mjs';
 import { threadChanges } from './thread-artifacts.mjs';
 import { timelineEvents } from './thread-timeline.mjs';
 
@@ -37,4 +37,26 @@ test('a list row reads a description as one line of plain text', () => {
 
 test('a description under a row keeps its lines as plain text', () => {
   assert.equal(plainLines('Adds **Save for later**.\n\nChecked with `npm test`.'), 'Adds Save for later.\nChecked with npm test.');
+});
+
+test('GitHub PRs use change.title when subject is absent, while Our Git still prefers branchTitle over change.title', () => {
+  // GitHub PR identified by provider or id prefix uses change.title when subject is absent.
+  assert.equal(
+    changeTitle({ id: 'github:acme/app#170', provider: 'github', title: 'Add OAuth device sign-in', branch: 'alex/oauth-device' }, null, 'Thread title'),
+    'Add OAuth device sign-in',
+  );
+  assert.equal(
+    changeTitle({ id: 'github:acme/app#171', title: 'Rotate refresh tokens', branch: 'sam/rotate-tokens' }, null, 'Thread title'),
+    'Rotate refresh tokens',
+  );
+  // Explicit subject still wins over title.
+  assert.equal(
+    changeTitle({ id: 'github:acme/app#172', provider: 'github', subject: 'Explicit subject', title: 'PR title', branch: 'sam/x' }, null, 'Thread title'),
+    'Explicit subject',
+  );
+  // Our Git non-regression: without subject, branchTitle wins over change.title (which carries the thread title).
+  assert.equal(
+    changeTitle({ id: 'submission:abc', title: 'Thread title', branch: 'feat/retry-payments', sourceBranch: 'feat/retry-payments' }, null, 'Thread title'),
+    'Retry payments',
+  );
 });

@@ -436,3 +436,148 @@ async fn purge_quietly<'a>(
         }
     }
 }
+
+/// Fixed UUID v5 namespace for deterministic cross-project media copies handed off to a thread.
+const THREAD_COPY_NAMESPACE: Uuid = Uuid::from_bytes([
+    0x6d, 0x65, 0x64, 0x69, 0x61, 0x2d, 0x74, 0x68, 0x72, 0x65, 0x61, 0x64, 0x2d, 0x63, 0x6f, 0x70,
+]);
+
+/// Deterministic ID for a cross-project media copy handed off to `thread`.
+pub(crate) fn thread_copy_id(thread: Uuid, source: Uuid) -> Uuid {
+    Uuid::new_v5(
+        &THREAD_COPY_NAMESPACE,
+        format!("item:{thread}:{source}").as_bytes(),
+    )
+}
+
+/// Copies a ready media item (and its ready poster image, when present) into `target_project`
+/// with isolated object storage keys, attaching the copied item to `thread`.
+///
+/// IDs are derived deterministically from `(thread, source.id)` so retries are idempotent.
+pub(crate) async fn copy_for_thread(
+    state: &AppState,
+    actor: Uuid,
+    target_project: Uuid,
+    thread: Uuid,
+    source: &Item,
+    attach_source: access::Source,
+) -> AppResult<Uuid> {
+    let storage = Storage::configured()?;
+    let copied_poster = if let Some(poster_id) = source.poster {
+        match item(state, poster_id).await {
+            Ok(poster)
+                if poster.state == State::Ready
+                    && poster.kind == kind::Kind::Image
+                    && poster.org == source.org =>
+            {
+                if let Some(poster_obj) = poster.object.as_ref() {
+                    let copied_poster_id = Uuid::new_v5(
+                        &THREAD_COPY_NAMESPACE,
+                        format!("poster:{thread}:{poster_id}").as_bytes(),
+                    );
+                    let poster_bytes = storage.read(poster_obj).await?;
+                    let poster_sha = crate::knowledge_files::digest(&poster_bytes);
+                    let created = create_with_id(
+                        state,
+                        copied_poster_id,
+                        NewMedia {
+                            org: source.org,
+                            project: target_project,
+                            uploader: actor,
+                            media_type: poster.media_type.as_str().to_owned(),
+                            size: poster_bytes.len() as u64,
+                            sha256: poster_sha.clone(),
+                            caption: poster.caption.clone(),
+                            poster: None,
+                            targets: vec![],
+                        },
+                    )
+                    .await;
+                    match created {
+                        Ok(_) => {
+                            finish(state, copied_poster_id, actor, poster_bytes).await?;
+                            Some(copied_poster_id)
+                        }
+                        Err(AppError::Conflict(_)) => {
+                            let existing = item(state, copied_poster_id).await?;
+                            if existing.org == source.org
+                                && existing.project == target_project
+                                && existing.kind == kind::Kind::Image
+                            {
+                                match existing.state {
+                                    State::Ready => Some(copied_poster_id),
+                                    State::Uploading if existing.sha256 == poster_sha => {
+                                        finish(state, copied_poster_id, actor, poster_bytes).await?;
+                                        Some(copied_poster_id)
+                                    }
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            }
+                        }
+                        Err(error) => return Err(error),
+                    }
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    let source_obj = source.object.as_ref().ok_or(AppError::NotFound)?;
+    let bytes = storage.read(source_obj).await?;
+    let sha256 = crate::knowledge_files::digest(&bytes);
+    let copied_id = thread_copy_id(thread, source.id);
+    let target = access::Target::new(access::TargetRef::Thread(thread), attach_source);
+
+    let created = create_with_id(
+        state,
+        copied_id,
+        NewMedia {
+            org: source.org,
+            project: target_project,
+            uploader: actor,
+            media_type: source.media_type.as_str().to_owned(),
+            size: bytes.len() as u64,
+            sha256: sha256.clone(),
+            caption: source.caption.clone(),
+            poster: copied_poster,
+            targets: vec![target.clone()],
+        },
+    )
+    .await;
+
+    match created {
+        Ok(_) => {
+            finish(state, copied_id, actor, bytes).await?;
+            Ok(copied_id)
+        }
+        Err(AppError::Conflict(_)) => {
+            let existing = item(state, copied_id).await?;
+            if existing.org != source.org || existing.project != target_project {
+                return Err(AppError::Conflict(
+                    "This media item could not be attached to the thread.".into(),
+                ));
+            }
+            match existing.state {
+                State::Ready => {
+                    access::attach(state, actor, copied_id, target).await?;
+                    Ok(copied_id)
+                }
+                State::Uploading if existing.sha256 == sha256 => {
+                    finish(state, copied_id, actor, bytes).await?;
+                    access::attach(state, actor, copied_id, target).await?;
+                    Ok(copied_id)
+                }
+                _ => Err(AppError::Conflict(
+                    "This media item could not be attached to the thread.".into(),
+                )),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}

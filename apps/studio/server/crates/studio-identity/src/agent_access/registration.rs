@@ -197,6 +197,14 @@ pub struct Host {
     pub pinned: bool,
 }
 
+/// The name this OAuth client registered with (or the configured client's name), for telling
+/// which coding client a connection is (`read setup`). `None` when it is not a live client.
+pub async fn client_name(state: &AppState, client_id: &str) -> AppResult<Option<String>> {
+    Ok(lookup(state, client_id, false)
+        .await?
+        .map(|client| client.name))
+}
+
 /// Which host this OAuth client is, or `None` when it is neither configured nor a live
 /// registration. The kind comes from the redirects first, then from the configured provider,
 /// then from the registered or published name. The kind chooses what a connection sees; only a

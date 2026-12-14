@@ -8,6 +8,28 @@ use url::Url;
 
 const MAX_BYTES: usize = 5_000_000;
 const MAX_TEXT: usize = 50_000;
+
+pub(super) const SLACK_FILE_FETCH_REFUSED: &str = "Slack file links require Slack authentication and cannot be fetched over the web. Ask the member to upload a supported text or image file directly, paste the relevant text snippet, or reference a repository file path.";
+
+/// True when `url` points to a private Slack file host or Slack file path that requires Slack
+/// authentication and can never succeed via unauthenticated web fetch.
+pub(super) fn is_slack_private_file_url(url: &Url) -> bool {
+    let Some(raw_host) = url.host_str() else {
+        return false;
+    };
+    let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
+    if matches!(host.as_str(), "files.slack.com" | "files-origin.slack.com") {
+        return true;
+    }
+    if host == "slack.com" || host.ends_with(".slack.com") {
+        let path = url.path();
+        return path.starts_with("/files/")
+            || path.starts_with("/files-pri/")
+            || path.starts_with("/files-tmb/")
+            || path.starts_with("/files-origin/");
+    }
+    false
+}
 pub(super) fn url(raw: &str) -> AppResult<Url> {
     let mut url = Url::parse(raw).map_err(|_| invalid("Choose a public HTTPS URL."))?;
     if raw.len() > 8192
@@ -104,7 +126,10 @@ async fn searx_client(target: &Url, private_allowed: bool) -> AppResult<reqwest:
         .map_err(|_| searx_unavailable())
 }
 fn searx_unavailable() -> AppError {
-    AppError::Unavailable("SearXNG could not complete the search. Try again later, or open Settings > Web search to check its public HTTPS server address or choose another provider.".into())
+    AppError::Unavailable(format!(
+        "SearXNG could not complete the search. Try again later, or open {} to check its public HTTPS server address or choose another provider.",
+        crate::system_mcp::links::SettingsPage::InstanceWebSearch.label(),
+    ))
 }
 async fn searx_response(
     settings: &settings::Settings,
@@ -180,6 +205,9 @@ pub(super) async fn fetch(raw: &str) -> AppResult<Page> {
 async fn fetch_inner(raw: &str) -> AppResult<Page> {
     let mut target = url(raw)?;
     for _ in 0..=5 {
+        if is_slack_private_file_url(&target) {
+            return Err(invalid(SLACK_FILE_FETCH_REFUSED));
+        }
         // Resolve and pin every hop, refusing the entire answer if any address is private.
         let client = public_client(&target).await?;
         let response = client
@@ -376,7 +404,10 @@ async fn search_inner(
             .as_array()
             .is_some_and(|engines| !engines.is_empty());
     if rows.is_empty() && blocked {
-        return Err(AppError::Unavailable("SearXNG’s search engines are temporarily blocked or unavailable. Try again later, or open Settings > Web search to choose another provider.".into()));
+        return Err(AppError::Unavailable(format!(
+            "SearXNG’s search engines are temporarily blocked or unavailable. Try again later, or open {} to choose another provider.",
+            crate::system_mcp::links::SettingsPage::InstanceWebSearch.label(),
+        )));
     }
     let results: Vec<Value> = rows.iter().filter_map(|r|{
         let url=url(r["url"].as_str()?).ok()?;
@@ -396,22 +427,27 @@ fn search_failure(provider: &str, status: Option<u16>, retry: Option<u64>) -> Ap
         "searxng" => "SearXNG",
         _ => "Web search",
     };
+    let web_search = crate::system_mcp::links::SettingsPage::InstanceWebSearch.label();
     let (reason, action) = match status {
         Some(429) => (
             "is temporarily rate limited",
-            "Try again later, or open Settings > Web search to add your own provider or choose another one",
+            format!(
+                "Try again later, or open {web_search} to add your own provider or choose another one"
+            ),
         ),
         Some(401 | 403) => (
             "refused access",
-            "Open Settings > Web search to update its API key or server address, or choose another provider",
+            format!(
+                "Open {web_search} to update its API key or server address, or choose another provider"
+            ),
         ),
         Some(402) => (
             "has used its search allowance",
-            "Add credit with that provider, or open Settings > Web search to choose another one",
+            format!("Add credit with that provider, or open {web_search} to choose another one"),
         ),
         _ => (
             "is temporarily unavailable",
-            "Try again later, or open Settings > Web search to choose another provider",
+            format!("Try again later, or open {web_search} to choose another provider"),
         ),
     };
     let retry = retry
@@ -525,7 +561,7 @@ mod tests {
         let limited = search_failure("brave", Some(429), Some(30)).to_string();
         assert!(limited.contains("Brave is temporarily rate limited"));
         assert!(limited.contains("Retry after 30 seconds"));
-        assert!(limited.contains("Settings > Web search"));
+        assert!(limited.contains("Settings → Instance → Web search"));
         assert!(
             search_failure("tavily", Some(401), None)
                 .to_string()

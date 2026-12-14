@@ -1008,8 +1008,10 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // A receiver that cannot echo a challenge, as a Grok routine webhook.
     let (url, callback) = listen(false).await;
     let webhook = |events: &[&str]| settings::Webhook {
-        url: url.clone(),
+        url: Some(url.clone()),
         authorization: Some("Bearer routine-token".into()),
+        clear_authorization: false,
+        label: None,
         events: events.iter().map(|e| (*e).to_owned()).collect(),
         batch: None,
     };
@@ -1169,15 +1171,16 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // Settings shows whether the receiver accepts events: delivered so far, then a 401.
     let view = store::studio(&pool, owner.id).await?.expect("webhook");
     assert!(view.last_delivery_at.is_some() && view.last_delivery_error.is_none());
-    callback.statuses.lock().unwrap().extend([401; 4]);
+    let before_401 = callback.seen.lock().unwrap().len();
+    callback.statuses.lock().unwrap().push(401);
     step(
         &state,
         thread,
         "UPDATE team_work SET state='completed',updated_at=now() WHERE thread_id=$1",
     )
     .await?;
-    received(&callback, 8).await;
-    // The outcome is recorded after the last retry's answer; wait for it rather than a fixed time.
+    let seen = received(&callback, before_401 + 1).await;
+    // Permanent 4xx fails on the first attempt without retries; wait for the recorded outcome.
     let mut view = store::studio(&pool, owner.id).await?.expect("webhook");
     for _ in 0..60 {
         if view.last_delivery_error.is_some() {
@@ -1186,9 +1189,15 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         view = store::studio(&pool, owner.id).await?.expect("webhook");
     }
+    assert_eq!(seen.len(), before_401 + 1, "401 is not retried");
+    assert_eq!(
+        callback.seen.lock().unwrap().len(),
+        before_401 + 1,
+        "401 is not retried"
+    );
     assert_eq!(
         view.last_delivery_error.as_deref(),
-        Some("Not delivered after retries. The webhook answered with a client error status.")
+        Some("Not delivered. The webhook answered with a client error status.")
     );
     // A thread-only failure does not yet establish that message delivery failed.
     let thread_only_help = settings::help(&state, &owner).await?;
@@ -2089,8 +2098,10 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         &state,
         &decider,
         settings::Webhook {
-            url: studio_url,
+            url: Some(studio_url),
             authorization: None,
+            clear_authorization: false,
+            label: None,
             events: vec![DECISION_REQUESTED.into()],
             batch: None,
         },
@@ -4193,6 +4204,278 @@ async fn postgres_source_step_scoping_dedup_bridge_and_no_replay() -> anyhow::Re
             Some(obs_key),
             "chat-origin subscription must complete its own branch and commit observations"
         );
+
+        Ok(())
+    })
+    .await
+}
+
+/// Standalone webhooks (`client_id = "webhook"`):
+/// - 0-project org returns HTTP 400 (`AppError::Invalid`) without touching `agent_connections`.
+/// - Test-first failure leaves 0 rows in `agent_connections`.
+/// - Two webhooks on the same host (`127.0.0.1`) both appear in `updates::state()` without collapsing.
+/// - Per-webhook test fires ONLY that webhook.
+/// - `PUT .../webhook` with omitted `url` preserves sealed secret + auth header (re-sealed under new AAD) and updates events & label.
+/// - `sweep` auto-renews active standalone webhooks with studio subscriptions + active org membership.
+/// - `DELETE .../webhook` removes studio subscriptions AND revokes the standalone connection.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+async fn postgres_standalone_webhooks_end_to_end() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("standalone_webhooks_e2e", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let sender = Sender::loopback();
+
+        // 1. User in an org with 0 active projects gets HTTP 400 (AppError::Invalid) and 0 DB rows.
+        let empty_user_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'NoProj',$2)")
+            .bind(empty_user_id)
+            .bind(format!("{empty_user_id}@example.test"))
+            .execute(&pool)
+            .await?;
+        let empty_org = state.authz.bootstrap_org(empty_user_id).await?;
+        let empty_user = crate::auth::CurrentUser {
+            user_id: empty_user_id,
+            session_id: Uuid::new_v4(),
+        };
+        let (ok_url_1, cb_1) = listen(false).await;
+        let err = settings::create_standalone_with(
+            &state,
+            &empty_user,
+            empty_org,
+            settings::CreateStandaloneWebhook {
+                label: Some("Empty Org Hook".into()),
+                url: ok_url_1.clone(),
+                authorization: None,
+                events: None,
+                batch: None,
+                project_ids: None,
+            },
+            &sender,
+        )
+        .await
+        .expect_err("0-project org must fail");
+        assert!(matches!(err, AppError::Invalid(_)), "expected Invalid, got {err:?}");
+        let empty_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_connections WHERE actor_id=$1",
+        )
+        .bind(empty_user_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(empty_rows, 0, "0-project failure must leave 0 connection rows");
+        assert!(cb_1.seen.lock().unwrap().is_empty(), "must fail before sending test");
+
+        // 2. Member with an active project (no MCP connections at all!).
+        let actor = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Standalone',$2)")
+            .bind(actor)
+            .bind(format!("{actor}@example.test"))
+            .execute(&pool)
+            .await?;
+        let org = state.authz.bootstrap_org(actor).await?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Main','main')")
+            .bind(project)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(actor)
+            .execute(&pool)
+            .await?;
+        let user = crate::auth::CurrentUser {
+            user_id: actor,
+            session_id: Uuid::new_v4(),
+        };
+
+        // 3. Test-first failure: receiver returns 400 -> leaves 0 rows in agent_connections.
+        let (fail_url, fail_cb) = listen(false).await;
+        fail_cb.statuses.lock().unwrap().push(400);
+        let fail_err = settings::create_standalone_with(
+            &state,
+            &user,
+            org,
+            settings::CreateStandaloneWebhook {
+                label: Some("Bad Hook".into()),
+                url: fail_url,
+                authorization: None,
+                events: None,
+                batch: None,
+                project_ids: None,
+            },
+            &sender,
+        )
+        .await
+        .expect_err("400 test response must fail creation");
+        assert!(matches!(fail_err, AppError::Invalid(_)), "expected Invalid, got {fail_err:?}");
+        let rows_after_fail: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_connections WHERE actor_id=$1",
+        )
+        .bind(actor)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(rows_after_fail, 0, "failed test-first create must leave 0 rows in agent_connections");
+
+        // 4. Create 2 standalone webhooks on the SAME host (127.0.0.1).
+        let (ok_url_2, cb_2) = listen(false).await;
+        let created_1 = settings::create_standalone_with(
+            &state,
+            &user,
+            org,
+            settings::CreateStandaloneWebhook {
+                label: Some("Claude Code".into()),
+                url: ok_url_1.clone(),
+                authorization: Some("Bearer claude-token".into()),
+                events: Some(vec![THREAD_UPDATED.into()]),
+                batch: None,
+                project_ids: None,
+            },
+            &sender,
+        )
+        .await?;
+        let created_2 = settings::create_standalone_with(
+            &state,
+            &user,
+            org,
+            settings::CreateStandaloneWebhook {
+                label: Some("Orca".into()),
+                url: ok_url_2.clone(),
+                authorization: Some("Bearer orca-secret".into()),
+                events: Some(vec![THREAD_UPDATED.into(), DECISION_REQUESTED.into()]),
+                batch: None,
+                project_ids: None,
+            },
+            &sender,
+        )
+        .await?;
+        let id_1 = Uuid::parse_str(created_1["connectionId"].as_str().unwrap())?;
+        let id_2 = Uuid::parse_str(created_2["connectionId"].as_str().unwrap())?;
+        assert_eq!(created_1["label"], "Claude Code");
+        assert_eq!(created_1["standalone"], true);
+        assert_eq!(created_2["label"], "Orca");
+        assert_eq!(created_2["standalone"], true);
+
+        // Both webhooks appear in updates::state() without collapsing despite same host (127.0.0.1).
+        let upd = updates::state(&pool, org, actor).await?;
+        let dests = upd["destinations"].as_array().unwrap();
+        assert_eq!(dests.len(), 2, "distinct webhooks on same host must not collapse: {upd}");
+        let labels: Vec<&str> = dests.iter().map(|d| d["label"].as_str().unwrap()).collect();
+        assert!(labels.contains(&"Claude Code") && labels.contains(&"Orca"), "{upd}");
+        assert!(dests.iter().all(|d| d["standalone"] == true && d["events"].is_array()), "{upd}");
+
+        // Standalone webhook is included in team_messages delivery reach.
+        let grant_1 = agent_access::home_grant(&state, id_1).await?;
+        let reach = crate::team_messages::message_delivery(&pool, &grant_1).await?;
+        assert_eq!(reach["member"], "receiving", "{reach}");
+        assert_eq!(reach["connection"], "receiving", "{reach}");
+
+        // 5. Per-webhook test fires ONLY webhook #1 (webhook #2 gets 0 new requests).
+        let before_1 = cb_1.seen.lock().unwrap().len();
+        let before_2 = cb_2.seen.lock().unwrap().len();
+        let test_res = settings::test_connection_with(&state, &grant_1, &sender).await?;
+        assert_eq!(test_res["delivered"], true, "{test_res}");
+        assert_eq!(test_res["connectionId"], id_1.to_string());
+        assert_eq!(cb_1.seen.lock().unwrap().len(), before_1 + 1);
+        assert_eq!(cb_2.seen.lock().unwrap().len(), before_2, "per-webhook test must not blast webhook #2");
+
+        // 6. PUT .../webhook with omitted URL updates events & label while preserving sealed auth & secret.
+        let grant_2 = agent_access::home_grant(&state, id_2).await?;
+        settings::configure(
+            &state,
+            &grant_2,
+            settings::Webhook {
+                url: None,
+                authorization: None,
+                clear_authorization: false,
+                label: Some("Orca Alerts".into()),
+                events: vec![DISCOVERY_UPDATED.into()],
+                batch: None,
+            },
+            &sender,
+        )
+        .await?;
+        let upd_after_edit = updates::state(&pool, org, actor).await?;
+        let edited = upd_after_edit["destinations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["connectionId"] == id_2.to_string())
+            .expect("edited webhook present");
+        assert_eq!(edited["label"], "Orca Alerts");
+        let edited_events: Vec<&str> = edited["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(edited_events.contains(&DISCOVERY_UPDATED));
+        assert!(!edited_events.contains(&THREAD_UPDATED));
+        // Prove re-sealed credentials under new subscription AAD still open & deliver with original auth header.
+        let test_2 = settings::test_connection_with(&state, &grant_2, &sender).await?;
+        assert_eq!(test_2["delivered"], true, "{test_2}");
+        let last_headers = cb_2.seen.lock().unwrap().last().unwrap().0.clone();
+        assert_eq!(
+            last_headers.get("authorization").and_then(|v| v.to_str().ok()),
+            Some("Bearer orca-secret"),
+            "preserved authorization header must be re-sealed and sent"
+        );
+
+        // 7. Scoped auto-renewal in sweep: expires_at < now()+15d with studio sub + active membership renews.
+        sqlx::query("UPDATE agent_connections SET expires_at = now() + interval '5 days' WHERE id=$1")
+            .bind(id_1)
+            .execute(&pool)
+            .await?;
+        let orphan_grant = agent_access::create_internal(
+            &state,
+            actor,
+            project,
+            agent_access::WEBHOOK_CLIENT,
+            "Orphan",
+        )
+        .await?;
+        sqlx::query("UPDATE agent_connections SET expires_at = now() + interval '5 days' WHERE id=$1")
+            .bind(orphan_grant.id)
+            .execute(&pool)
+            .await?;
+        sweep::sweep(&state, &sender).await?;
+        let renewed_1: bool = sqlx::query_scalar(
+            "SELECT expires_at > now() + interval '20 days' FROM agent_connections WHERE id=$1",
+        )
+        .bind(id_1)
+        .fetch_one(&pool)
+        .await?;
+        let renewed_orphan: bool = sqlx::query_scalar(
+            "SELECT expires_at > now() + interval '20 days' FROM agent_connections WHERE id=$1",
+        )
+        .bind(orphan_grant.id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(renewed_1, "active standalone webhook with studio sub must auto-renew");
+        assert!(!renewed_orphan, "standalone webhook without studio sub must NOT auto-renew");
+
+        // 8. DELETE .../webhook on standalone WEBHOOK_CLIENT removes subscriptions AND revokes connection.
+        let status = settings::remove(
+            axum::extract::State(state.clone()),
+            user.clone(),
+            axum::extract::Path(id_1),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let subs_left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1",
+        )
+        .bind(id_1)
+        .fetch_one(&pool)
+        .await?;
+        let revoked: bool = sqlx::query_scalar(
+            "SELECT revoked_at IS NOT NULL AND token_hash IS NULL FROM agent_connections WHERE id=$1",
+        )
+        .bind(id_1)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(subs_left, 0, "delete must remove all studio subscriptions");
+        assert!(revoked, "delete on standalone webhook must revoke connection");
 
         Ok(())
     })

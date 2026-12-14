@@ -7,8 +7,12 @@ use super::selection::{self, lesson_effective};
 use super::*;
 use std::collections::BTreeSet;
 
-/// Share of title words two lessons have in common (Jaccard) at which they say the same.
+/// Share of title words two lessons have in common (Jaccard) at which they say the same
+/// within the same topic.
 const SIMILAR_TITLES: f64 = 0.6;
+/// Higher title-word overlap at which two lessons repeat each other even across different
+/// topic keys (catches pairs like the duplicate RustFS and schema-snapshot lessons).
+const CROSS_TOPIC_SIMILAR_TITLES: f64 = 0.72;
 
 fn title_words(graph: &Graph, id: Uuid) -> BTreeSet<String> {
     graph.nodes[&id]
@@ -31,8 +35,8 @@ fn keys(graph: &Graph, id: Uuid) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// Whether two lessons say the same: their titles share most words, and they apply to the
-/// same work (a shared `applies_to` key, or neither has one).
+/// Whether two lessons say the same: their titles share most words for the same topic, or
+/// share very high title overlap even when authored under different topic keys.
 pub(super) fn similar(graph: &Graph, a: Uuid, b: Uuid) -> bool {
     let (wa, wb) = (title_words(graph, a), title_words(graph, b));
     if wa.is_empty() || wb.is_empty() {
@@ -42,7 +46,112 @@ pub(super) fn similar(graph: &Graph, a: Uuid, b: Uuid) -> bool {
     let jaccard = shared / wa.union(&wb).count() as f64;
     let (ka, kb) = (keys(graph, a), keys(graph, b));
     let same_work = (ka.is_empty() && kb.is_empty()) || !ka.is_disjoint(&kb);
-    jaccard >= SIMILAR_TITLES && same_work
+    (jaccard >= SIMILAR_TITLES && same_work)
+        || (jaccard >= CROSS_TOPIC_SIMILAR_TITLES && shared >= 4.0)
+}
+
+/// Deterministic publish-time generality lint for newly created lessons (decision 7fa5b838).
+/// Rejects personal workstation paths and already-fixed bug titles with an actionable message;
+/// never calls a model and never blocks unrelated document publishes.
+pub(super) fn publish_lint(file: &File) -> AppResult<()> {
+    let Ok(concept) = okf::parse(&file.content) else {
+        return Ok(());
+    };
+    let text = format!("{}\n{}", concept.title, concept.body);
+    if let Some(label) = personal_home_path(&text) {
+        return Err(AppError::Invalid(format!(
+            "This lesson contains {label}. Remove machine-specific paths so it applies on any checkout, or save personal setup notes with create memory instead."
+        )));
+    }
+    let lower = text.to_ascii_lowercase();
+    for (needle, label) in [
+        (
+            "/opt/homebrew/",
+            "a local Homebrew path (`/opt/homebrew/...`)",
+        ),
+        ("my laptop", "a personal laptop reference (`my laptop`)"),
+        ("my mac", "a personal machine reference (`my mac`)"),
+        ("my machine", "a personal machine reference (`my machine`)"),
+    ] {
+        if lower.contains(needle) {
+            return Err(AppError::Invalid(format!(
+                "This lesson contains {label}. Remove machine-specific paths so it applies on any checkout, or save personal setup notes with create memory instead."
+            )));
+        }
+    }
+    let title_lower = concept.title.trim().to_ascii_lowercase();
+    if title_lower.ends_with(": fixed")
+        || title_lower.ends_with("— fixed")
+        || title_lower.ends_with("- fixed")
+        || title_lower.ends_with("(fixed)")
+        || title_lower.contains(": fixed,")
+    {
+        return Err(AppError::Invalid(
+            "This lesson title describes a bug that is already fixed. Put bug-fix details on the change description instead of publishing a lesson."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Linux home folders that belong to a CI runner, container or sandbox image rather than a
+/// person, so a lesson about them applies to the whole team.
+const SHARED_HOMES: &[&str] = &[
+    "runner",
+    "app",
+    "sandbox",
+    "node",
+    "user",
+    "vscode",
+    "codespace",
+    "coder",
+    "ubuntu",
+    "debian",
+    "ci",
+    "build",
+    "builder",
+    "circleci",
+    "gitlab-runner",
+    "jenkins",
+    "linuxbrew",
+    "dev",
+    "agent",
+    "appuser",
+    "nonroot",
+    "rust",
+    "worker",
+];
+
+/// The kind of personal home path `text` names, if any: a macOS `/Users/<name>/`, a Windows
+/// `C:\Users\<name>\` or a Linux `/home/<name>/` whose name is not a shared CI or container
+/// account. A placeholder such as `/Users/<you>/` or `/home/$USER/` is not personal, and an
+/// API route such as `/users/{id}` is not a home path.
+fn personal_home_path(text: &str) -> Option<&'static str> {
+    let named = |rest: &str| {
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            .collect();
+        (!name.is_empty()).then_some(name)
+    };
+    for (marker, label) in [
+        ("/Users/", "a personal home path (`/Users/...`)"),
+        ("C:\\Users\\", "a personal Windows path (`C:\\Users\\...`)"),
+    ] {
+        for (at, _) in text.match_indices(marker) {
+            if named(&text[at + marker.len()..]).is_some_and(|n| n != "Shared") {
+                return Some(label);
+            }
+        }
+    }
+    for (at, _) in text.match_indices("/home/") {
+        if named(&text[at + "/home/".len()..])
+            .is_some_and(|n| !SHARED_HOMES.contains(&n.to_ascii_lowercase().as_str()))
+        {
+            return Some("a personal home path (`/home/<name>/...`)");
+        }
+    }
+    None
 }
 
 /// The effective lesson already published that a new lesson repeats, if any. A lesson that
@@ -82,6 +191,9 @@ fn guard(before: &BTreeSet<Uuid>, files: &[File]) -> AppResult<()> {
         .collect();
     if added.is_empty() {
         return Ok(());
+    }
+    for file in &added {
+        publish_lint(file)?;
     }
     let graph = Graph::build(
         Uuid::nil(),
@@ -162,21 +274,68 @@ mod tests {
             )
             .is_ok()
         );
-        // The same words for other work, or other words, are another lesson.
+        // A near-identical title for another topic is still refused as a cross-topic duplicate.
         let elsewhere = lesson(
             "cargo dev fails from a worktree — use pool checkout",
             "releases",
             "",
         );
         assert!(
-            guard(
-                &existing,
-                &[kept.clone(), file(new, "lessons/x.md", elsewhere)]
-            )
-            .is_ok()
+            matches!(
+                guard(
+                    &existing,
+                    &[kept.clone(), file(new, "lessons/x.md", elsewhere)]
+                ),
+                Err(AppError::Conflict(_))
+            ),
+            "cross-topic near-duplicate must be refused"
         );
         let other = lesson("Squawk refuses a lock — split the index", "cargo dev", "");
         assert!(guard(&existing, &[kept, file(new, "lessons/y.md", other)]).is_ok());
+    }
+
+    #[test]
+    fn publish_lint_allows_shared_ci_and_container_homes() {
+        for body in [
+            "The cache lives in /home/runner/.cargo on CI.",
+            "The image runs as /home/app/bin/server.",
+            "Use /home/$USER/.config or /Users/<you>/dev on your machine.",
+            "GET /users/123 returns 404 for a removed member.",
+            "Files under /Users/Shared/ are visible to every account.",
+        ] {
+            let ok = lesson("Shared cache path differs on CI", "ci", "").replace("Body", body);
+            assert!(
+                guard(
+                    &BTreeSet::new(),
+                    &[file(Uuid::new_v4(), "lessons/ci.md", ok)]
+                )
+                .is_ok(),
+                "{body}"
+            );
+        }
+        let personal = lesson("Shared cache path differs on CI", "ci", "")
+            .replace("Body", "It lives in /home/alice/.cargo.");
+        assert!(matches!(
+            guard(&BTreeSet::new(), &[file(Uuid::new_v4(), "lessons/p.md", personal)]),
+            Err(AppError::Invalid(m)) if m.contains("/home/")
+        ));
+    }
+
+    #[test]
+    fn publish_lint_rejects_personal_paths_and_already_fixed_titles() {
+        let laptop = lesson("z3 linker fails on macOS", "openshell", "").replace(
+            "Body",
+            "Point LDFLAGS at /opt/homebrew/opt/z3/lib on /Users/alice/dev.",
+        );
+        assert!(matches!(
+            guard(&BTreeSet::new(), &[file(Uuid::new_v4(), "lessons/laptop.md", laptop)]),
+            Err(AppError::Invalid(m)) if m.contains("create memory")
+        ));
+        let fixed = lesson("Studio aborted on first comment: fixed", "studio", "");
+        assert!(matches!(
+            guard(&BTreeSet::new(), &[file(Uuid::new_v4(), "lessons/fixed.md", fixed)]),
+            Err(AppError::Invalid(m)) if m.contains("already fixed")
+        ));
     }
 
     #[test]

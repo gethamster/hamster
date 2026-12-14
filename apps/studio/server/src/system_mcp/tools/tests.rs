@@ -340,6 +340,7 @@ fn effect(operation: &str) -> Effect {
         | "chief.waiting"
         | "chief.list"
         | "knowledge.list"
+        | "knowledge.lesson_index"
         | "knowledge.search"
         | "knowledge.get"
         | "knowledge.neighbors"
@@ -354,6 +355,7 @@ fn effect(operation: &str) -> Effect {
         | "memory.search"
         | "help.get"
         | "agent_kit.get"
+        | "agent_kit.setup"
         | "invitations.help"
         | "source.get"
         | "source.repositories"
@@ -417,7 +419,7 @@ fn effect(operation: &str) -> Effect {
         // Hides a question whose session ended; it starts and changes no agent work.
         "chief.dismiss" => Effect::Records,
         // Lists the member on a thread they can read and records their local session.
-        "threads.join" | "threads.finish" => Effect::Records,
+        "threads.join" | "threads.finish" | "threads.lesson_uses" => Effect::Records,
         // Close, Reopen and follows-from: records on the thread; they start and stop no agent work.
         "threads.close" | "threads.reopen" | "threads.follow" => Effect::Records,
         // Adds a media item, shows it on another target, or removes it from one.
@@ -458,7 +460,7 @@ fn effect(operation: &str) -> Effect {
         | "providers.subscription.start"
         | "providers.subscription.code"
         | "projects.create"
-        // Settings > Models under the member's own role.
+        // Settings → Personal → Inference (Models tab) under the member's own role.
         | "models.save"
         | "models.clear"
         // A message word for word to teammates: it starts no agent turn and steers no thread.
@@ -469,6 +471,7 @@ fn effect(operation: &str) -> Effect {
         // Settings > People and Access under the member's own admin permissions.
         | "invitations.create"
         | "invitations.revoke"
+        | "invitations.update"
         | "grants.create"
         | "grants.remove"
         | "members.suspend"
@@ -577,6 +580,7 @@ fn search_and_read_split_queries_from_lookups() {
             "threads.holds.place",
             "threads.subscribe",
             "threads.participants.add",
+            "threads.lesson_uses",
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::REPORT_OPERATION,
@@ -605,6 +609,7 @@ fn search_and_read_split_queries_from_lookups() {
         routes(Verb::Update),
         [
             "invitations.revoke",
+            "invitations.update",
             "grants.remove",
             "members.suspend",
             "members.restore",
@@ -1486,6 +1491,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"threadId":T}),
         ),
         (
+            Verb::Create,
+            format!("threads/{T}/lesson-uses"),
+            Some(r#"{"events":[],"recovered":[]}"#),
+            "threads.lesson_uses",
+            json!({"threadId":T,"body":r#"{"events":[],"recovered":[]}"#}),
+        ),
+        (
             Verb::Read,
             format!("/threads/{T}/questions"),
             None,
@@ -1755,6 +1767,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"client":"codex"}),
         ),
         (
+            Verb::Read,
+            "setup?client=capy&kit=none&remote=git@github.com:a/b.git,https://x.dev/git/a/b".into(),
+            None,
+            "agent_kit.setup",
+            json!({"client":"capy","kit":"none","remote":["git@github.com:a/b.git","https://x.dev/git/a/b"]}),
+        ),
+        (
             Verb::Update,
             "agent-kit/declination?key=decline-1".into(),
             None,
@@ -1832,6 +1851,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some("paste"),
             "providers.subscription.code",
             json!({"attemptId":I,"code":"paste"}),
+        ),
+        (
+            Verb::Update,
+            "providers/subscription/code".into(),
+            Some("paste"),
+            "providers.subscription.code",
+            json!({"code":"paste"}),
         ),
         (
             Verb::Create,
@@ -2037,6 +2063,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some(r#"{"rationale":"r","edits":[{"old":"a","new":"b"}]}"#),
             "knowledge.amend",
             json!({"operationId":"amend-1","id":D,"revision":D,"amendment":r#"{"rationale":"r","edits":[{"old":"a","new":"b"}]}"#}),
+        ),
+        (
+            Verb::Read,
+            "knowledge/lesson-index".into(),
+            None,
+            "knowledge.lesson_index",
+            json!({}),
         ),
         (
             Verb::Create,
@@ -2256,6 +2289,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "invitations.revoke",
             json!({"invitationId":D}),
+        ),
+        (
+            Verb::Update,
+            format!("invitations/{D}?projects=Descubre,Atlas&role=Read%20only&note=Hola"),
+            None,
+            "invitations.update",
+            json!({"invitationId":D,"projects":["Descubre","Atlas"],"role":"Read only","note":"Hola"}),
         ),
         (
             Verb::Create,
@@ -3897,6 +3937,8 @@ fn changes_take_a_state_filter_and_a_limit() {
         open.arguments,
         json!({"states": ["available", "pending", "held"], "limit": 20})
     );
+    let files = call(Verb::Read, "changes?openFiles=owner%2Frepo", None);
+    assert_eq!(files.arguments, json!({"openFiles":"owner/repo"}));
     for wrong in ["changes?state=open", "changes?limit=0", "changes?limit=201"] {
         let refusal = refused(Verb::Read, wrong, None);
         assert_eq!(refusal["code"], "invalid_input", "{wrong}: {refusal}");
@@ -4190,13 +4232,18 @@ fn agent_kit_declination_route_and_root_helper() {
         "{text}"
     );
     assert!(
-        text.contains("hooks.py repos --url https://acme.tryhamster.dev/mcp")
-            && text.contains("hooks.py signed-in --url https://acme.tryhamster.dev/mcp")
+        text.contains("hooks.py repos --client <client> --url https://acme.tryhamster.dev/mcp")
+            && text.contains(
+                "hooks.py signed-in --client <client> --url https://acme.tryhamster.dev/mcp"
+            )
+            && text.contains("Omit Git, GitHub")
+            && text.contains("Only for `our_git`")
+            && text.contains("not_signed_in, expired or revoked")
             && text.contains("git ls-remote <cloneUrl>"),
         "{text}"
     );
     assert!(
-        text.contains("\n- If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --url https://acme.tryhamster.dev/mcp`), record `hooks.py signed-in --url https://acme.tryhamster.dev/mcp`, and configure its Git helper if needed, without asking, reinstalling the kit or asking for another restart.\n"),
+        text.contains("\n- If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --client <client> --url https://acme.tryhamster.dev/mcp`), record `hooks.py signed-in --client <client> --url https://acme.tryhamster.dev/mcp` without asking, reinstalling the kit or asking for another restart.\n"),
         "{text}"
     );
     assert!(

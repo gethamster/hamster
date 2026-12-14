@@ -833,11 +833,12 @@ async fn postgres_a_studio_ask_is_held_then_posted_unless_answered() -> anyhow::
         let held = prompt(&row);
         assert_eq!(held.detail["notify"], true);
         let origin = state.config.origin().trim_end_matches('/').to_owned();
-        assert!(!origin.is_empty() && held.detail["link"] == format!("{origin}/#system").as_str());
+        let expected_link = format!("{origin}/#system&conversation={studio}");
+        assert!(!origin.is_empty() && held.detail["link"] == expected_link.as_str());
         assert_eq!(
             text(&held.detail, None),
             format!(
-                "Chief needs your input:\nWhich repo?\nAnswer it in [Hamster]({origin}/#system)."
+                "{PRODUCT_NAME} needs your input:\nWhich repo?\nAnswer it in [{PRODUCT_NAME}]({expected_link})."
             )
         );
         // A reply or click on it gets a short note, and the prompt stays as it is.
@@ -852,7 +853,7 @@ async fn postgres_a_studio_ask_is_held_then_posted_unless_answered() -> anyhow::
         .await?;
         assert_eq!(
             note,
-            format!("This one is answered in [Hamster]({origin}/#system).")
+            format!("This one is answered in [{PRODUCT_NAME}]({expected_link}).")
         );
         assert_eq!(
             prompt(
@@ -1447,7 +1448,10 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
     let card = message_card(&json!({"from": "Andrew"}), &read);
     assert_eq!(card["context"], "Andrew · on “Slack DMs both ways”");
     assert_eq!(card["quote"], "one\ntwo\n\nthree\nfour <!channel>");
-    assert_eq!(card["hint"], "Reply to answer · Mention me to ask Chief");
+    assert_eq!(
+        card["hint"],
+        concat!("Reply to answer · Mention me to ask ", studio_core::product_name!())
+    );
     // A message with a real thread deep link keeps its Open in Hamster button.
     let deep_link = message_link("https://foundry.tryhamster.dev", &read);
     assert_eq!(
@@ -1458,7 +1462,7 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
     let all = texts(&blocks);
     assert!(all.contains("Andrew · on “Slack DMs both ways”"), "{all}");
     assert!(
-        all.contains(">one\\n>two\\n>\\n>three\\n>four &lt;!channel&gt;"),
+        all.contains(">one\\n>two\\n>\\n>three\\n>four &lt;\u{200b}!channel&gt;"),
         "{all}"
     );
     assert!(
@@ -1968,8 +1972,15 @@ fn a_question_and_a_chief_input_card_keep_buttons_and_hint() {
         "",
     ));
     assert!(
-        all.contains("Chief needs your input") && all.contains("Which repo?"),
+        all.contains(concat!(studio_core::product_name!(), " needs your input"))
+            && all.contains("Which repo?"),
         "{all}"
+    );
+    assert!(!all.contains("Chief"), "{all}");
+    assert!(
+        !all.contains(concat!("Open in ", studio_core::product_name!()))
+            && !all.contains("\"open_link\""),
+        "empty link must omit Open in Hamster button: {all}"
     );
     assert!(
         all.contains("prompt_option_0") && all.contains("Or reply with your own answer"),
@@ -2934,10 +2945,10 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
 
     // 1. discovery_input: Recording & WakingChief states remove all actions blocks.
     let discovery_detail = json!({
-        "text": "Chief needs your input:\nWhich queue design should we use?",
+        "text": format!("{PRODUCT_NAME} needs your input:\nWhich queue design should we use?"),
         "link": "https://foundry.tryhamster.dev/#chief",
         "card": {
-            "context": "Chief needs your input",
+            "context": concat!(studio_core::product_name!(), " needs your input"),
             "title": "Which queue design should we use?",
         }
     });
@@ -2984,7 +2995,9 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
         .as_str()
         .unwrap();
     assert!(
-        wake_status.contains("Waking Chief to deliver *Option A: Single queue*…"),
+        wake_status.contains(&format!(
+            "Waking {PRODUCT_NAME} to deliver *Option A: Single queue*…"
+        )),
         "{wake_status}"
     );
 
@@ -3067,8 +3080,13 @@ async fn mock_slack_server() -> (
         post(move |Path(method): Path<String>, body: String| {
             let recorded = recorded.clone();
             async move {
+                let is_open = method == "conversations.open";
                 recorded.lock().await.push((method, body));
-                axum::Json(json!({"ok": true, "channel": "DUBOB", "ts": "1.0"}))
+                if is_open {
+                    axum::Json(json!({"ok": true, "channel": {"id": "DUBOB"}}))
+                } else {
+                    axum::Json(json!({"ok": true, "channel": "DUBOB", "ts": "1.0"}))
+                }
             }
         }),
     );
@@ -3145,8 +3163,20 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
         assert_eq!(updates.len(), 2, "expected progress + outcome updates: {updates:?}");
         assert!(updates[0].contains("Recording *Accept*…"), "{}", updates[0]);
         assert!(!updates[0].contains("\"type\":\"actions\""), "{}", updates[0]);
-        assert!(updates[1].contains("*Accepted*"), "{}", updates[1]);
-        assert!(updates[1].contains("<@UBOB>"), "{}", updates[1]);
+        let bob_name: String = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+            .bind(bob.actor_id)
+            .fetch_one(&pool)
+            .await?;
+        assert!(
+            updates[1].contains(&format!("*Accepted* by {bob_name}")),
+            "expected consistent display name in Decision footer: {}",
+            updates[1]
+        );
+        assert!(
+            !updates[1].contains("<@UBOB>"),
+            "Decision footer must not mix @mention when display name is known: {}",
+            updates[1]
+        );
         assert!(!updates[1].contains("\"type\":\"actions\""), "{}", updates[1]);
 
         // Already marked shown so Step 6 show_next does not double-edit.
@@ -3247,6 +3277,130 @@ async fn postgres_refused_decision_click_restores_buttons_and_tells_member() -> 
             .bind(prompt_id)
             .fetch_one(&pool)
             .await?;
+        assert!(detail.get("pending").is_none(), "pending lock cleared: {detail}");
+        Ok(())
+    })
+    .await
+}
+
+/// The prompt sweep can show a click's outcome after the click settles the prompt and before
+/// the click shows it itself. The card keeps that outcome: the click does not put the answer
+/// buttons back on a settled prompt.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_decision_click_keeps_the_outcome_the_sweep_showed_first() -> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
+    studio_db::test_util::isolated("chat_prompt_click_after_sweep", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, olga) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let document = events::propose(&state, &olga, "sweep-first", "Sweep shows first").await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
+        let revision = read["revision"].as_str().unwrap().to_owned();
+        let event = json!({
+            "name": "decision.requested",
+            "data": {
+                "change": "requested",
+                "documentId": document,
+                "revision": revision,
+                "title": "Sweep shows first",
+                "summary": "Olga proposes: sweep shows first.",
+                "studioUrl": "https://foundry.tryhamster.dev/#doc",
+                "decideWith": {"tool": "update"}
+            }
+        });
+        insert(&pool, install_id, "UBOB", &items(&event).remove(0)).await?;
+        sqlx::query("UPDATE chat_prompts SET conversation_id='DUBOB',message_ts='1.0' WHERE external_user_id='UBOB'")
+            .execute(&pool)
+            .await?;
+        let prompt_id: Uuid = sqlx::query_scalar("SELECT id FROM chat_prompts WHERE external_user_id='UBOB'")
+            .fetch_one(&pool)
+            .await?;
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,conversation_id,message_ts) VALUES($1,$2,'UBOB','overflow',$3,$4,'{\"summary\":true}','DUBOB','9.0')")
+            .bind(Uuid::new_v4()).bind(install_id).bind(Uuid::nil()).bind(SUMMARY)
+            .execute(&pool)
+            .await?;
+        let fake_gcloud = std::env::temp_dir().join(format!("fake-gcloud-{}", Uuid::new_v4()));
+        std::fs::write(&fake_gcloud, "#!/bin/sh\nprintf '%s' xoxb-test\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_gcloud, std::fs::Permissions::from_mode(0o755))?;
+        }
+        unsafe {
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &fake_gcloud);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+        }
+        sqlx::query("UPDATE chat_installs SET token_reference=$2,app_version=$3 WHERE id=$1")
+            .bind(install_id)
+            .bind(format!("system-project-{install_id}-{}", Uuid::new_v4()))
+            .bind(super::super::slack::MANIFEST_VERSION_ACTIONS)
+            .execute(&pool)
+            .await?;
+        let install = super::super::Install {
+            id: install_id,
+            project_id: Some(bob.project_id),
+            provider: super::super::Provider::Slack,
+            app_user_id: "UAPP".into(),
+            token: "xoxb-test".into(),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let action = Click {
+            user: "UBOB".into(),
+            conversation: "DUBOB".into(),
+            message_ts: "1.0".into(),
+            prompt: prompt_id,
+            option: "accept".into(),
+        };
+
+        // Holding Bob's summary row pauses the click right after it settles the prompt, before
+        // it shows the outcome itself, so the sweep runs in that window every time.
+        let mut hold = pool.begin().await?;
+        sqlx::query("SELECT 1 FROM chat_prompts WHERE kind='overflow' AND external_user_id='UBOB' FOR UPDATE")
+            .execute(&mut *hold)
+            .await?;
+        let clicking = tokio::spawn({
+            let state = state.clone();
+            async move { click(&state, &install, action, "action:1.0:1:UBOB").await }
+        });
+        let mut settled = false;
+        for _ in 0..200 {
+            let now: String = sqlx::query_scalar("SELECT state FROM chat_prompts WHERE id=$1")
+                .bind(prompt_id)
+                .fetch_one(&pool)
+                .await?;
+            if now == "answered" {
+                settled = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(settled && !clicking.is_finished(), "the click is paused after it settles");
+        assert!(show_next(&state).await?, "the sweep shows the settled outcome");
+        hold.commit().await?;
+        assert!(clicking.await??);
+        let _ = std::fs::remove_file(&fake_gcloud);
+
+        let updates: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .map(|(_, b)| url::form_urlencoded::parse(b.as_bytes()).find(|(k, _)| k == "blocks").map(|(_, v)| v.into_owned()).unwrap_or_default())
+            .collect();
+        assert_eq!(updates.len(), 2, "expected progress + outcome updates only: {updates:?}");
+        assert!(updates[0].contains("Recording *Accept*…"), "{}", updates[0]);
+        assert!(updates[1].contains("*Accepted* by"), "{}", updates[1]);
+        assert!(!updates[1].contains("\"type\":\"actions\""), "{}", updates[1]);
+        let (state_now, detail): (String, Value) =
+            sqlx::query_as("SELECT state,detail FROM chat_prompts WHERE id=$1")
+                .bind(prompt_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(state_now, "answered");
         assert!(detail.get("pending").is_none(), "pending lock cleared: {detail}");
         Ok(())
     })
@@ -3366,7 +3520,9 @@ async fn postgres_discovery_click_pending_dedup_waking_and_failure_restore() -> 
             .map(|(_, b)| b.clone())
             .collect();
         assert!(
-            posts.iter().any(|b| b.contains("Chief+took+too+long+to+wake")),
+            posts
+                .iter()
+                .any(|b| b.contains("Hamster+took+too+long+to+wake")),
             "expected waking timeout notice: {posts:?}"
         );
         Ok(())
@@ -3532,7 +3688,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     );
     let prog_all = texts(&prog_blocks);
     assert!(
-        prog_all.contains("Chief needs your input")
+        prog_all.contains(concat!(studio_core::product_name!(), " needs your input"))
             && prog_all.contains(long_prompt)
             && prog_all.contains("Recording *All 5 at once*…"),
         "{prog_all}"
@@ -3545,7 +3701,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     let (_, disc_out_blocks) = outcome_blocks(&lead(&disc_detail), &disc_detail);
     let disc_out_all = texts(&disc_out_blocks);
     assert!(
-        disc_out_all.contains("Chief needs your input")
+        disc_out_all.contains(concat!(studio_core::product_name!(), " needs your input"))
             && disc_out_all.contains(long_prompt)
             && disc_out_all.contains("*All 5 at once* — answered by <@UEDWIN>"),
         "{disc_out_all}"
@@ -3557,7 +3713,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     let (_, studio_blocks) = outcome_blocks(&lead(&disc_detail), &disc_detail);
     let studio_all = texts(&studio_blocks);
     assert!(
-        studio_all.contains("Chief needs your input")
+        studio_all.contains(concat!(studio_core::product_name!(), " needs your input"))
             && studio_all.contains(long_prompt)
             && studio_all.contains(":white_check_mark: Answered in <https://s/#chief|Hamster>"),
         "{studio_all}"
@@ -5300,7 +5456,7 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
             "UBOB",
             invocation,
             &result,
-            "https://foundry.tryhamster.dev/#chief",
+            "",
         )
         .await?;
         assert_eq!(asked, Asked::Card);
@@ -5339,6 +5495,17 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
             );
             assert_eq!(posts[1]["thread_ts"], "1700.0001");
             let blocks = posts[1]["blocks"].as_array().expect("card blocks");
+            let blocks_json = serde_json::to_string(blocks).unwrap();
+            assert!(
+                blocks_json.contains(concat!(studio_core::product_name!(), " needs your input")),
+                "{blocks_json}"
+            );
+            assert!(!blocks_json.contains("Chief"), "{blocks_json}");
+            assert!(
+                !blocks_json.contains(concat!("Open in ", studio_core::product_name!()))
+                    && !blocks_json.contains("\"open_link\""),
+                "in-thread card must omit bare-homepage Open in Hamster button: {blocks_json}"
+            );
             let actions = blocks
                 .iter()
                 .find(|b| b["type"] == "actions")
@@ -5499,6 +5666,370 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
         Ok(())
     })
     .await
+}
+
+#[test]
+fn teammate_relay_dm_converts_markdown_bold_to_slack_mrkdwn() {
+    let read = json!({
+        "from": {"name": "Max Tuzzolino"},
+        "sentAt": "2026-12-11T15:00:00Z",
+        "thread": {"threadId": "t1", "title": "Slack DM audit"},
+        "messageId": "m1",
+        "body": "**What was broken**\n1. **Long ask:** dropped timeout\n- **The bug:** raw stars in relay DMs",
+    });
+    let card = message_card(&json!({"from": "Max Tuzzolino"}), &read);
+    let blocks = super::super::slack::prompt_card_blocks(&card, Uuid::nil(), &[], "");
+    let all = texts(&blocks);
+    assert!(all.contains(">*What was broken*"), "{all}");
+    assert!(all.contains(">1. *Long ask:* dropped timeout"), "{all}");
+    assert!(all.contains(">- *The bug:* raw stars in relay DMs"), "{all}");
+    assert!(
+        !all.contains("**What was broken**")
+            && !all.contains("**Long ask:**")
+            && !all.contains("**The bug:**"),
+        "raw markdown ** must not leak into teammate relay DM: {all}"
+    );
+}
+
+#[test]
+fn decision_card_truncation_is_span_aware_and_bold_title_never_leaves_trailing_star() {
+    use super::super::slack::prompt_card_blocks;
+    // Long rationale with inline code span straddling the 200-char boundary.
+    let prefix = "Keep the onboarding check fast by reading ".repeat(4); // 168 chars
+    let excerpt = format!(
+        "Proposed by Edwin from local work on oss-system branch main. {prefix}the setup state from `read /` before launching."
+    );
+    let title = "Cleanup job *always* deletes sandbox threads/ branches\nwhen idle";
+    let item = &items(&decision(title, &excerpt))[0];
+    let blocks = prompt_card_blocks(&item.detail["card"], Uuid::nil(), &[], "https://s/#doc");
+    let section_text = blocks[2]["text"]["text"].as_str().unwrap();
+    let (lead_line, why_line) = section_text.split_once('\n').expect("lead and why lines");
+
+    // Bold lead line: single line, starts and ends with `*`, no interior `*` that breaks bold.
+    assert!(lead_line.starts_with('*') && lead_line.ends_with('*'), "{lead_line}");
+    let inner = &lead_line[1..lead_line.len() - 1];
+    assert!(
+        !inner.contains('*') && !inner.contains('\n'),
+        "bold lead must not contain interior `*` or newlines: {lead_line}"
+    );
+    assert!(lead_line.contains("deletes sandbox threads/ branches"), "{lead_line}");
+
+    // Why line: backs out cleanly before unclosed backtick span instead of `` `read… ``.
+    assert!(why_line.starts_with(">Why: "), "{why_line}");
+    assert!(!why_line.contains("`read"), "must not cut inside inline code span: {why_line}");
+    assert_eq!(
+        why_line.matches('`').count() % 2,
+        0,
+        "backticks in truncated why must stay balanced: {why_line}"
+    );
+    assert!(why_line.ends_with('…'), "{why_line}");
+}
+
+#[test]
+fn decision_footer_prefers_display_name_consistently_across_slack_and_studio() {
+    use super::super::slack::outcome_blocks;
+    let item = &items(&decision("Use one queue", "Quiet DMs matter."))[0];
+    let mut detail = item.detail.clone();
+    // Settled in Slack: both `by` and `name` present -> uses `name`, not `<@U1>`.
+    detail["outcome"] = json!({
+        "answer": "Accept",
+        "by": "UEDWIN",
+        "name": "Edwin Chow",
+        "at": 1_700_000_000
+    });
+    let (_, blocks_slack) = outcome_blocks(&lead(&detail), &detail);
+    let footer_slack = blocks_slack.last().unwrap()["elements"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(footer_slack.contains("*Accepted* by Edwin Chow"), "{footer_slack}");
+    assert!(!footer_slack.contains("<@UEDWIN>"), "{footer_slack}");
+
+    // Settled in Studio: only `name` present -> identical format.
+    detail["outcome"] = elsewhere(&json!({"name": "decision.requested", "data": {
+        "change": "accepted", "decidedBy": {"actor": "Edwin Chow"}}}));
+    let (_, blocks_studio) = outcome_blocks(&lead(&detail), &detail);
+    let footer_studio = blocks_studio.last().unwrap()["elements"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(footer_studio.contains("*Accepted* by Edwin Chow"), "{footer_studio}");
+}
+
+#[test]
+fn approval_merge_preserves_richer_fields_and_ignores_timestamp_only_updates() {
+    let thread = Uuid::new_v4();
+    let submitted_ev = json!({"name": "thread.updated", "timestamp": "2026-12-11T15:52:00Z", "data": {
+        "change": "submitted", "threadId": thread, "title": "Project invites",
+        "summary": "A change waits.",
+        "sourceChange": {
+            "id": "submission:chg-1", "forReviewer": true, "headSha": "sha1",
+            "title": "Invites carry their project access, applied when the person accepts",
+            "studioUrl": "https://foundry.tryhamster.dev/#change-1",
+            "fileCount": 3, "additions": 40, "deletions": 5
+        },
+    }});
+    let first = &items(&submitted_ev)[0];
+    assert_eq!(first.request, "submission:chg-1");
+    assert_eq!(first.detail["headSha"], "sha1");
+
+    // Sparser review_requested for same head at a later timestamp: no semantic change, preserves
+    // thread-qualified context and diff size.
+    let sparse_ev = json!({"name": "thread.activity", "timestamp": "2026-12-11T16:05:00Z", "data": {
+        "change": "review_requested", "threadId": thread, "summary": "Asked to review.",
+        "about": {"kind": "change", "id": "submission:chg-1"},
+        "reviewWith": {"tool": "read"},
+        "data": {
+            "state": "pending", "headSha": "sha1",
+            "title": "Invites carry their project access, applied when the person accepts",
+            "studioUrl": "https://foundry.tryhamster.dev/#change-1"
+        }
+    }});
+    let sparse = &items(&sparse_ev)[0];
+    assert_eq!(sparse.request, "submission:chg-1");
+    let (merged, changed) = merge_approval_detail(&first.detail, &sparse.detail);
+    assert!(!changed, "identical head/content must not trigger spurious update");
+    assert_eq!(merged["card"]["context"], "Change to approve · on “Project invites”");
+    assert_eq!(merged["card"]["source"], "3 files, +40 −5");
+
+    // New commit pushed to the same change -> same stable request id, content changed.
+    let mut pushed_ev = submitted_ev;
+    pushed_ev["timestamp"] = json!("2026-12-11T16:44:00Z");
+    pushed_ev["data"]["sourceChange"]["headSha"] = json!("sha2");
+    pushed_ev["data"]["sourceChange"]["additions"] = json!(55);
+    let pushed = &items(&pushed_ev)[0];
+    assert_eq!(pushed.request, "submission:chg-1");
+    let (merged2, changed2) = merge_approval_detail(&first.detail, &pushed.detail);
+    assert!(changed2, "new headSha/diff size must mark card dirty for in-place update");
+    assert_eq!(merged2["headSha"], "sha2");
+    assert_eq!(merged2["card"]["source"], "3 files, +55 −5");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_approval_card_updates_in_place_across_pushes_instead_of_posting_duplicates()
+-> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        std::env::set_var(
+            "STUDIO_SECRETS_KEYS",
+            "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+    }
+    studio_db::test_util::isolated("chat_prompt_approval_dedup", |pool| async move {
+        crate::variables::sealed::register(&pool);
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, _olga) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        let token_ref =
+            crate::variables::secret_store::store(install_id, Uuid::new_v4(), "xoxb-test").await?;
+        sqlx::query("UPDATE chat_installs SET token_reference=$2 WHERE id=$1")
+            .bind(install_id)
+            .bind(&token_ref)
+            .execute(&pool)
+            .await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let thread = Uuid::new_v4();
+
+        let make_submitted = |sha: &str, additions: u64, ts: &str| {
+            json!({
+                "name": "thread.updated",
+                "timestamp": ts,
+                "data": {
+                    "change": "submitted",
+                    "threadId": thread,
+                    "title": "Project invites",
+                    "summary": "A change waits.",
+                    "sourceChange": {
+                        "id": "submission:inv-1",
+                        "forReviewer": true,
+                        "headSha": sha,
+                        "title": "Invites carry their project access, applied when the person accepts",
+                        "studioUrl": "https://foundry.tryhamster.dev/#inv-1",
+                        "fileCount": 3,
+                        "additions": additions,
+                        "deletions": 2
+                    }
+                }
+            })
+        };
+
+        // 1. First push (3:52 PM) -> inserts 1 row and posts 1 DM card.
+        let item1 = items(&make_submitted("sha1", 40, "2026-12-11T15:52:00Z")).remove(0);
+        assert_eq!(insert(&pool, install_id, "UBOB", &item1).await?, Inserted::New);
+        assert!(post_next(&state).await?);
+
+        // 2. Second push (4:05 PM) -> updates existing row in place, marks dirty, NO new row.
+        let item2 = items(&make_submitted("sha2", 65, "2026-12-11T16:05:00Z")).remove(0);
+        assert_eq!(insert(&pool, install_id, "UBOB", &item2).await?, Inserted::Again);
+        assert!(!post_next(&state).await?, "must not post a second DM card");
+        assert!(refresh_next(&state).await?, "dirty approval card must refresh in place");
+
+        // 3. Duplicate event for same head (4:44 PM) -> no-op (no post, no extra update).
+        let item3 = items(&make_submitted("sha2", 65, "2026-12-11T16:44:00Z")).remove(0);
+        assert_eq!(insert(&pool, install_id, "UBOB", &item3).await?, Inserted::Again);
+        assert!(!post_next(&state).await?);
+        assert!(!refresh_next(&state).await?, "unchanged head must not trigger chat.update");
+
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM chat_prompts WHERE install_id=$1 AND external_user_id='UBOB' AND kind='approval'",
+        )
+        .bind(install_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(count, 1, "only one approval row should exist for the change");
+
+        let recorded = calls.lock().await;
+        let post_count = recorded.iter().filter(|(m, _)| m == "chat.postMessage").count();
+        let update_blocks: Vec<String> = recorded
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .map(|(_, b)| {
+                url::form_urlencoded::parse(b.as_bytes())
+                    .find(|(k, _)| k == "blocks")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(post_count, 1, "expected exactly 1 DM card post");
+        assert_eq!(update_blocks.len(), 1, "expected exactly 1 in-place chat.update");
+        assert!(update_blocks[0].contains("3 files, +65 −2"), "{}", update_blocks[0]);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_taking_a_reviewer_off_one_change_leaves_their_card_for_another()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_prompt_withdraw_one", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "UBOB", &bob).await?;
+        let subscription = chat_subscription(&bob);
+        let thread = Uuid::new_v4();
+        let asked = |change: &str| {
+            json!({"name": "thread.activity", "data": {
+                "change": "review_requested", "threadId": thread, "summary": "Asked to review.",
+                "about": {"kind": "change", "id": change},
+                "reviewWith": {"tool": "read"},
+                "data": {"state": "pending", "headSha": "abc", "title": change,
+                    "studioUrl": "https://s/#releases", "threadTitle": "Two changes"},
+            }})
+        };
+        let withdrawn = |about: Value, member: String| {
+            json!({"name": "thread.activity", "data": {
+                "change": "review_withdrawn", "threadId": thread, "summary": "Taken off.",
+                "about": about, "to": [{"memberId": member, "name": "Someone"}],
+            }})
+        };
+        let change = |id: &str| json!({"kind": "change", "id": id});
+        let states = || async {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT request_id,state FROM chat_prompts WHERE kind='approval' ORDER BY request_id",
+            )
+            .fetch_all(&pool)
+            .await
+        };
+        let row = |id: &str, state: &str| (id.to_owned(), state.to_owned());
+        for id in ["submission:a", "submission:b"] {
+            record(&state, &subscription, &asked(id).to_string()).await?;
+        }
+        let bob_id = bob.actor_id.to_string();
+        let off_a = withdrawn(change("submission:a"), bob_id.clone()).to_string();
+        record(&state, &subscription, &off_a).await?;
+        assert_eq!(
+            states().await?,
+            [row("submission:a", "closed"), row("submission:b", "open")]
+        );
+        // Taking someone else off B leaves Bob's card for B alone.
+        let other = withdrawn(change("submission:b"), Uuid::new_v4().to_string()).to_string();
+        record(&state, &subscription, &other).await?;
+        assert_eq!(states().await?[1], row("submission:b", "open"));
+        // A card recorded before cards named their change still closes on any withdrawal.
+        sqlx::query("UPDATE chat_prompts SET detail=detail-'changeId' WHERE request_id='submission:b'")
+            .execute(&pool)
+            .await?;
+        record(&state, &subscription, &off_a).await?;
+        assert_eq!(states().await?[1], row("submission:b", "closed"));
+        // A withdrawal that names no change closes every card on the thread.
+        record(&state, &subscription, &asked("submission:c").to_string()).await?;
+        record(&state, &subscription, &withdrawn(Value::Null, bob_id).to_string()).await?;
+        assert_eq!(states().await?[2], row("submission:c", "closed"));
+        Ok(())
+    })
+    .await
+}
+
+#[test]
+fn in_thread_and_web_dm_discovery_cards_have_product_copy_and_expected_links() {
+    let conversation_id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+    let event = json!({
+        "name": "discovery.updated",
+        "data": {
+            "change": "input_required",
+            "invocationId": conversation_id,
+            "answerWith": {"tool": "update"},
+            "inputRequests": {
+                "req-1": {
+                    "prompt": "Which deploy target should we use?",
+                    "options": [
+                        {"id": "staging", "label": "Staging", "style": "primary"},
+                        {"id": "prod", "label": "Production"}
+                    ],
+                    "allowFreeform": true
+                }
+            }
+        }
+    });
+    let item = &items(&event)[0];
+    assert_eq!(item.target, conversation_id);
+    assert_eq!(
+        item.detail["card"]["context"],
+        concat!(studio_core::product_name!(), " needs your input")
+    );
+    assert!(
+        item.detail["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{PRODUCT_NAME} needs your input:\n"))
+    );
+
+    // In-thread single-question card (link = "") renders option buttons and NO Open in Hamster button.
+    let opts = item.detail["options"].as_array().unwrap();
+    let in_thread_blocks =
+        super::super::slack::prompt_card_blocks(&item.detail["card"], Uuid::nil(), opts, "");
+    let in_thread_json = serde_json::to_string(&in_thread_blocks).unwrap();
+    assert!(
+        in_thread_json.contains(&format!("{PRODUCT_NAME} needs your input"))
+            && in_thread_json.contains("Staging")
+            && in_thread_json.contains("Production"),
+        "{in_thread_json}"
+    );
+    assert!(!in_thread_json.contains("Chief"), "{in_thread_json}");
+    assert!(
+        !in_thread_json.contains(&format!("Open in {PRODUCT_NAME}"))
+            && !in_thread_json.contains("\"open_link\""),
+        "in-thread card must omit Open in {PRODUCT_NAME} button: {in_thread_json}"
+    );
+
+    // Web-originated 1:1 DM discovery card deep-links to /#system&conversation=<id>.
+    let mut dm_card = item.detail["card"].clone();
+    dm_card["hint"] = json!("");
+    dm_card["open"] = json!(format!("Answer in {PRODUCT_NAME}"));
+    let deep_link = format!("https://foundry.tryhamster.dev/#system&conversation={conversation_id}");
+    let dm_blocks =
+        super::super::slack::prompt_card_blocks(&dm_card, Uuid::nil(), &[], &deep_link);
+    let dm_json = serde_json::to_string(&dm_blocks).unwrap();
+    assert!(
+        dm_json.contains(&format!("{PRODUCT_NAME} needs your input"))
+            && dm_json.contains(&format!("Answer in {PRODUCT_NAME}"))
+            && dm_json.contains(&deep_link),
+        "{dm_json}"
+    );
+    assert!(!dm_json.contains("Chief"), "{dm_json}");
 }
 
 mod burst;

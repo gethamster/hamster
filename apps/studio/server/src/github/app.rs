@@ -30,6 +30,15 @@ mod reviews;
 #[path = "app_tests.rs"]
 mod tests;
 
+/// Error returned when downloading a GitHub commit tarball.
+#[derive(Debug)]
+pub(crate) enum TarballError {
+    /// The archive exceeded the caller's byte limit (via `Content-Length` or streamed bytes).
+    TooLarge { max_bytes: usize },
+    /// Any other authentication, HTTP status, or transport error.
+    Other(AppError),
+}
+
 /// Branches of a GitHub repository, with `default_branch` sorted first.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,15 +240,18 @@ impl GitHub {
         Self::webhook_secret_from(var)
     }
 
-    fn webhook_secret_from(lookup: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<String>> {
+    fn webhook_secret_from(
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> anyhow::Result<Option<String>> {
         let get = |name: &str| {
             lookup(name)
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty())
         };
         if let Some(path) = get("STUDIO_GITHUB_WEBHOOK_SECRET_FILE") {
-            let value = std::fs::read_to_string(&path)
-                .map_err(|_| anyhow::anyhow!("STUDIO_GITHUB_WEBHOOK_SECRET_FILE is not readable"))?;
+            let value = std::fs::read_to_string(&path).map_err(|_| {
+                anyhow::anyhow!("STUDIO_GITHUB_WEBHOOK_SECRET_FILE is not readable")
+            })?;
             let trimmed = value.trim().to_owned();
             return Ok((!trimmed.is_empty()).then_some(trimmed));
         }
@@ -917,8 +929,11 @@ impl GitHubApp {
         full_name: &str,
         commit: &str,
         max_bytes: usize,
-    ) -> AppResult<Vec<u8>> {
-        let token = self.token_for(grant, None).await?;
+    ) -> Result<Vec<u8>, TarballError> {
+        let token = self
+            .token_for(grant, None)
+            .await
+            .map_err(TarballError::Other)?;
         let mut response = self
             .http
             .get(format!("{}/repos/{full_name}/tarball/{commit}", self.api))
@@ -927,17 +942,30 @@ impl GitHubApp {
             .header("x-github-api-version", "2022-11-28")
             .send()
             .await
-            .map_err(|_| unavailable())?;
-        if !response.status().is_success() {
-            tracing::warn!(status = %response.status(), "GitHub archive request failed");
-            return Err(unavailable());
+            .map_err(|_| TarballError::Other(unavailable()))?;
+        let status = response.status();
+        if let Err(error) = authority::classify(status, response.headers()) {
+            if !matches!(error, authority::Error::NotFound) {
+                tracing::warn!(%status, "GitHub archive request failed");
+            }
+            return Err(TarballError::Other(super::access::from_refusal(
+                authority::wire::Refusal::of(&error),
+            )));
+        }
+        if response
+            .content_length()
+            .is_some_and(|n| n > max_bytes as u64)
+        {
+            return Err(TarballError::TooLarge { max_bytes });
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| TarballError::Other(unavailable()))?
+        {
             if bytes.len() + chunk.len() > max_bytes {
-                return Err(AppError::Unavailable(
-                    "The repository archive is larger than the inventory limit.".into(),
-                ));
+                return Err(TarballError::TooLarge { max_bytes });
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -1274,10 +1302,7 @@ mod callback_tests {
         let random = crate::github::flows::random_state().expect("random");
         let state = app.flow_state(&random).expect("tenant host");
         let connect_url = app.install_connect_url(&state);
-        assert_eq!(
-            connect_url,
-            format!("{}?state={state}", app.install_url())
-        );
+        assert_eq!(connect_url, format!("{}?state={state}", app.install_url()));
         let (label, rest) = state.split_once('.').expect("label");
         assert_eq!(label, "acme");
         assert_eq!(rest.len(), 64, "{state}");

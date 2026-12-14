@@ -263,6 +263,58 @@ async fn postgres_media_lives_while_attached_and_is_served_to_target_readers() -
         let (status, _, _) = as_outsider.get(&format!("/api/v1/media/{}", Uuid::new_v4()), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
+        // Unauthenticated requests: non-document clients get 401; browser document navigations
+        // redirect to sign-in with canonical `next` (preserving theme and lifting OIDC error/MFA
+        // params so sign-in cannot loop); `/preview` always returns 401.
+        let anon = |uri: &str, headers: &[(&str, &str)]| {
+            let app = app.clone();
+            let mut req = Request::get(uri);
+            for (k, v) in headers {
+                req = req.header(*k, *v);
+            }
+            async move {
+                let resp = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                (resp.status(), resp.headers().clone())
+            }
+        };
+        let (status, _) = anon(&uri, &[]).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = anon(&uri, &[("Accept", "*/*")]).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, headers) = anon(&uri, &[("Sec-Fetch-Dest", "document")]).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            headers["location"],
+            format!("/?next=%2Fapi%2Fv1%2Fmedia%2F{}", item.id)
+        );
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(headers["referrer-policy"], "no-referrer");
+        let (status, headers) = anon(
+            &format!("{uri}?theme=dark"),
+            &[("Sec-Fetch-Dest", "document")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            headers["location"],
+            format!("/?next=%2Fapi%2Fv1%2Fmedia%2F{}%3Ftheme%3Ddark", item.id)
+        );
+        let (status, headers) = anon(
+            &format!("{uri}?identityError=accessDenied"),
+            &[("Sec-Fetch-Dest", "document")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            headers["location"],
+            format!(
+                "/?identityError=accessDenied&next=%2Fapi%2Fv1%2Fmedia%2F{}",
+                item.id
+            )
+        );
+        let (status, _) = anon(&format!("{uri}/preview"), &[("Sec-Fetch-Dest", "document")]).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
         // An unattached item is its uploader's alone until something attaches it.
         let draft_bytes = png(320, 200);
         let draft = create(&state, new(org, project, owner, &draft_bytes, "image/png", vec![])).await?;

@@ -6,7 +6,8 @@
 //!   nothing else between them and each within [`REVISION_GAP_MINUTES`] of the one before; only
 //!   the first may answer an exchange;
 //! - images and videos one person added within [`MEDIA_WINDOW_SECONDS`] of the first, with
-//!   nothing else between them.
+//!   nothing else between them;
+//! - consecutive overlap notices, which have no author or time limit.
 //!
 //! A grouped entry keeps its latest entry's id and lists every entry it covers (`entryIds`;
 //! a revision run also `revisions`, each with its own versions and what it changed). Stored
@@ -32,6 +33,7 @@ pub fn together(entries: Vec<Value>) -> Vec<Value> {
         .map(|run| match run.len() {
             1 => run.into_iter().next().unwrap_or(Value::Null),
             _ if run[0]["kind"] == "revision" => revisions(run),
+            _ if run[0]["kind"] == "overlap" => overlaps(run),
             _ => media(run),
         })
         .collect()
@@ -51,6 +53,9 @@ fn continues(run: &[Value], next: &Value) -> bool {
         return false;
     };
     let kind = next["kind"].as_str().unwrap_or_default();
+    if kind == "overlap" {
+        return last["kind"] == "overlap";
+    }
     let same_person =
         next["by"]["memberId"].is_string() && next["by"]["memberId"] == last["by"]["memberId"];
     if last["kind"] != kind || !same_person {
@@ -71,6 +76,32 @@ fn continues(run: &[Value], next: &Value) -> bool {
 
 fn ids(run: &[Value]) -> Value {
     json!(run.iter().map(|e| &e["entryId"]).collect::<Vec<_>>())
+}
+
+/// Keep each notice's already redacted data and recipients under the summary.
+fn overlaps(run: Vec<Value>) -> Value {
+    let mut line = run[run.len() - 1].clone();
+    line["since"] = run[0]["at"].clone();
+    line["entryIds"] = ids(&run);
+    line["to"] = json!([]);
+    line["data"] = json!({});
+    let scope = run
+        .iter()
+        .all(|entry| entry["data"]["matchedBy"] == "scope");
+    let suffix = if scope { " in the same code" } else { "" };
+    line["summary"] = json!(format!("Overlaps with {} threads{suffix}", run.len()));
+    line["overlaps"] = Value::Array(
+        run.into_iter()
+            .map(|mut entry| {
+                let mut item = entry["data"].take();
+                item["entryId"] = entry["entryId"].take();
+                item["at"] = entry["at"].take();
+                item["to"] = entry["to"].take();
+                item
+            })
+            .collect(),
+    );
+    line
 }
 
 /// One line for a run of revisions: from the first's earlier version to the last's version, the
@@ -315,6 +346,39 @@ mod tests {
         assert_eq!(
             mixed[0]["summary"],
             "Max added an image, a video and a page to the thread"
+        );
+    }
+
+    #[test]
+    fn consecutive_overlaps_keep_their_details_and_stop_at_a_comment() {
+        let first = json!({"kind": "overlap", "entryId": "a", "at": "2026-11-26T01:00:00Z",
+            "by": null, "to": [{"name": "Ana"}], "data": {"threadId": "other", "title": "Plan", "matchedBy": "scope"}});
+        let mut private = json!({"kind": "overlap", "entryId": "b", "at": "2026-11-26T04:00:00Z",
+            "by": null, "to": [], "data": {"private": true, "matchedBy": "scope"}});
+        let lone = json!({"kind": "overlap", "entryId": "d", "data": {"title": "Notes"}});
+        let told = together(vec![
+            first.clone(),
+            private.clone(),
+            comment("c", "2026-11-26T04:01:00Z"),
+            lone.clone(),
+        ]);
+        assert_eq!(told.len(), 3);
+        assert_eq!(told[0]["entryId"], "b");
+        assert_eq!(told[0]["entryIds"], json!(["a", "b"]));
+        assert_eq!(told[0]["since"], first["at"]);
+        assert_eq!(
+            told[0]["summary"],
+            "Overlaps with 2 threads in the same code"
+        );
+        assert_eq!(told[0]["overlaps"][0]["title"], "Plan");
+        assert_eq!(told[0]["overlaps"][0]["to"], first["to"]);
+        assert_eq!(told[0]["overlaps"][1]["private"], true);
+        assert!(told[0]["overlaps"][1]["threadId"].is_null());
+        assert_eq!(told[2], lone);
+        private["data"]["matchedBy"] = json!("meaning");
+        assert_eq!(
+            together(vec![first, private])[0]["summary"],
+            "Overlaps with 2 threads"
         );
     }
 }

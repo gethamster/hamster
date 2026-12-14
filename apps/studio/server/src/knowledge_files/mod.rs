@@ -13,12 +13,14 @@ mod drafts;
 pub(crate) mod graph;
 pub(crate) mod grep;
 pub(crate) mod guidance;
+pub(crate) mod lesson_index;
 mod lesson_topics;
 pub(crate) mod lesson_uses;
 #[cfg(test)]
 mod lesson_uses_smoke;
 mod lessons;
 pub(crate) mod maintenance;
+pub use maintenance::run as run_maintenance;
 pub(crate) use decisions::{SameDecision, find_same_decision};
 #[cfg(test)]
 mod lifecycle_smoke;
@@ -620,6 +622,7 @@ fn empty_read(operation: &str) -> AppResult<Value> {
     Ok(match operation {
         "knowledge.search" => json!({"revision":null,"results":[]}),
         "knowledge.list" => json!({"revision":null,"documents":[]}),
+        "knowledge.lesson_index" => lesson_index::empty(),
         "knowledge.read" => json!({"revision":null,"files":[]}),
         "knowledge.accepted" => json!({"decisions":[]}),
         "vocabulary.glossary" | "vocabulary.terms" => json!({"revision":null,"terms":[]}),
@@ -840,12 +843,11 @@ pub async fn execute_native(
             return Err(AppError::Forbidden);
         }
         let mut tx = state.pool.begin().await?;
-        crate::intelligence::knowledge::guard(
+        crate::intelligence::knowledge::guard_read(
             state,
             &mut tx,
             context,
             context.organization_id,
-            "read",
             true,
         )
         .await?;
@@ -1098,13 +1100,13 @@ async fn execute_authorized(
             Ok(json!({"decisions":decisions}))
         }
         // Before the first publication there is no revision: an empty corpus, not an error.
-        "knowledge.search" | "knowledge.list" | "knowledge.context"
+        "knowledge.search" | "knowledge.list" | "knowledge.context" | "knowledge.lesson_index"
             if args["revision"].is_null() && head(state, grant.project_id).await?.is_none() =>
         {
             authorize(state, grant, "read").await?;
             empty_read(operation)
         }
-        "knowledge.search" | "knowledge.list" | "knowledge.neighbors" => {
+        "knowledge.search" | "knowledge.list" | "knowledge.neighbors" | "knowledge.lesson_index" => {
             retrieval::execute(state, grant, operation, args, storage).await
         }
         "knowledge.get" => {

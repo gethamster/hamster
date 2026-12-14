@@ -52,6 +52,7 @@ mod models;
 mod overview;
 mod people;
 mod prompts;
+mod connect_setup;
 mod server;
 pub(crate) mod setup;
 mod signals;

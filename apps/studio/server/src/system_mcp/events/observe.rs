@@ -961,6 +961,9 @@ pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) 
     if let Some((field, act)) = act {
         data[field] = act;
     }
+    if event == super::THREAD_ACTIVITY {
+        super::activity::mark_writer(change, data, actor);
+    }
 }
 
 /// Optional decision-card reference for a compatible client; text remains the default.

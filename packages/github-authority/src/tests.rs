@@ -1666,3 +1666,23 @@ async fn pulls_open_maps_statuses_verifies_repo_ids_and_never_redirects_or_retri
         Err(wire::Refusal::GitHubRefused)
     );
 }
+
+#[tokio::test]
+async fn sync_refreshes_installations_concurrently() {
+    let (github, url) = GitHub::serve().await.expect("fake");
+    github.slow(std::time::Duration::from_millis(80));
+    let app = App::fixture(1, &url);
+    let started = std::time::Instant::now();
+    let linked = app.sync("ghu_writer").await.expect("sync");
+    let elapsed = started.elapsed();
+    assert_eq!(linked.account.login, "writer");
+    assert_eq!(linked.installations.len(), 1);
+    assert_eq!(linked.installations[0].id, 7);
+    assert_eq!(linked.reach[&7], BTreeSet::from([2, 3]));
+    // Sequential execution across /user, /user/installations, 3x /repositories and 2x /app/installations
+    // would take >= 7 * 80ms = 560ms; concurrent execution finishes in 3 parallel hops (~240ms).
+    assert!(
+        elapsed < std::time::Duration::from_millis(480),
+        "expected concurrent sync, took {elapsed:?}"
+    );
+}

@@ -1,13 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link2 } from "lucide-react";
-import { request } from "./api";
+import { VersionRepair } from "./KnowledgeMaintenance";
+import { apiSession, request } from "./api";
 import { userMessage } from "./api-errors.mjs";
 import { statusLabel } from "./knowledge.mjs";
 import { knowledgeUrl } from "./navigation.mjs";
 import { lineDiff } from "./line-diff.mjs";
 import { splitFrontmatter } from "./markdown.mjs";
 import { MarkdownView } from "./MarkdownView";
+import { useVirtualWindow } from "./hooks/useVirtualWindow";
 import { cn } from "cn";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
@@ -74,7 +76,7 @@ export function KnowledgeVersions({ view, projectId, initial }: {
                   {status.label !== "Reference" && <span className="ml-auto text-xs font-normal text-muted-foreground">{status.label}</span>}
                 </span>
                 <span className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                  <span className="wrap-anywhere">{item.actor}</span>
+                  <span className="wrap-anywhere">{item.maintenance ? "Knowledge dreaming" : item.actor}</span>
                   <time dateTime={item.at}>{new Date(item.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
                 </span>
                 {item.reason && <span className="text-xs wrap-anywhere">{item.reason}</span>}
@@ -85,6 +87,8 @@ export function KnowledgeVersions({ view, projectId, initial }: {
           })}
         </ol>
         {entry && <section className="flex min-w-0 flex-col gap-3 px-2" aria-label="Selected version">
+          {entry.maintenance && apiSession()?.projects.some(p => p.id === projectId && p.canManageAccess) &&
+            <VersionRepair key={entry.revision} project={projectId} document={view.document.id} revision={entry.revision} />}
           {comparable && <div><Button variant="ghost" size="sm" aria-pressed={showChanges} onClick={() => setShowChanges(value => !value)}>{showChanges ? "Show document" : "Compare with previous"}</Button></div>}
           {at.error ? <p role="alert">{userMessage(at.error, "This version is unavailable. Try again.")}</p>
             : !at.data ? <LoadingPulse label="Loading version…" />
@@ -94,10 +98,38 @@ export function KnowledgeVersions({ view, projectId, initial }: {
   </div>;
 }
 
+const DIFF_VIRTUAL_THRESHOLD = 300;
+const DIFF_LINE_HEIGHT = 18;
+
 export function VersionDiff({ before, after }: { before: string; after: string }) {
-  const lines = lineDiff(before, after);
-  if (!lines.some(line => line.kind !== "same")) return null;
-  return <pre className="m-0 font-mono text-xs leading-normal whitespace-pre-wrap wrap-anywhere" aria-label="Changes from the previous version">{lines.map((line, index) =>
-    <div key={index} className={cn("flex gap-2 rounded-xs px-2", line.kind === "add" && "bg-success/15", line.kind === "del" && "bg-destructive/15 line-through decoration-destructive/50")}><span aria-hidden="true">{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span>
-      {line.kind === "add" && <span className="sr-only">Added: </span>}{line.kind === "del" && <span className="sr-only">Removed: </span>}{line.text}</div>)}</pre>;
+  const lines = useMemo(() => lineDiff(before, after), [before, after]);
+  const hasChanges = useMemo(() => lines.some(line => line.kind !== "same"), [lines]);
+  const containerRef = useRef<HTMLPreElement | null>(null);
+  const resetKeyRef = useRef(0);
+  const prevLinesRef = useRef(lines);
+  if (prevLinesRef.current !== lines) {
+    prevLinesRef.current = lines;
+    resetKeyRef.current += 1;
+  }
+  const diffWindow = useVirtualWindow({
+    count: lines.length,
+    threshold: DIFF_VIRTUAL_THRESHOLD,
+    estimateRowHeight: DIFF_LINE_HEIGHT,
+    overscan: 30,
+    containerRef,
+    resetKey: resetKeyRef.current,
+  });
+
+  if (!hasChanges) return null;
+
+  const visibleLines = diffWindow.virtualized ? lines.slice(diffWindow.start, diffWindow.end) : lines;
+  return <pre ref={containerRef} className="m-0 font-mono text-xs leading-normal whitespace-pre-wrap wrap-anywhere" aria-label="Changes from the previous version">
+    {diffWindow.virtualized && diffWindow.topPad > 0 && <div aria-hidden="true" style={{ height: diffWindow.topPad }} />}
+    {visibleLines.map((line, offset) => {
+      const index = diffWindow.virtualized ? diffWindow.start + offset : offset;
+      return <div key={index} data-virtual-index={diffWindow.virtualized ? index : undefined} className={cn("flex gap-2 rounded-xs px-2", line.kind === "add" && "bg-success/15", line.kind === "del" && "bg-destructive/15 line-through decoration-destructive/50")}><span aria-hidden="true">{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span>
+        {line.kind === "add" && <span className="sr-only">Added: </span>}{line.kind === "del" && <span className="sr-only">Removed: </span>}{line.text}</div>;
+    })}
+    {diffWindow.virtualized && diffWindow.bottomPad > 0 && <div aria-hidden="true" style={{ height: diffWindow.bottomPad }} />}
+  </pre>;
 }

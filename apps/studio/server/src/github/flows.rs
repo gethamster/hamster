@@ -784,6 +784,63 @@ pub(super) async fn finish_link(
     Ok(account)
 }
 
+/// Re-sync a linked member's installations and reach from GitHub using their
+/// stored user token (for example on return from GitHub's installation settings
+/// page, where GitHub does not redirect back to Studio). Updates the member's
+/// stored `reach`, and for an organization admin records any newly reached
+/// installations into `github_installations`. Only the listings of installations
+/// whose reach changed are read again: an installation the member reaches as
+/// before keeps its cached listing, which for a large account is most of the wait.
+/// Answers whether the key holder synced.
+pub(super) async fn sync_member_installations(
+    state: &AppState,
+    app: &GitHubApp,
+    org: Uuid,
+    member: Uuid,
+    record_org_installations: bool,
+) -> AppResult<bool> {
+    let Some(linked) = app.authority.sync(member).await? else {
+        return Ok(false);
+    };
+    let before: Option<sqlx::types::Json<system_github_authority::Reach>> =
+        sqlx::query_scalar("SELECT reach FROM member_github_accounts WHERE user_id=$1")
+            .bind(member)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten();
+    record_link(&state.pool, member, &linked).await?;
+    let changed = changed_reach(before.as_deref(), &linked.reach);
+    super::cache::invalidate_member_installations(member, &changed);
+    if record_org_installations {
+        // A newly recorded installation has no cached listing yet.
+        for found in &linked.installations {
+            if let Ok(id) = i64::try_from(found.id) {
+                record_installation(state, member, org, id, &found.account).await?;
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The installations whose reach differs between `before` and `after`. With no reach
+/// recorded before, every installation in `after` counts as changed.
+pub(crate) fn changed_reach(
+    before: Option<&system_github_authority::Reach>,
+    after: &system_github_authority::Reach,
+) -> Vec<u64> {
+    let Some(before) = before else {
+        return after.keys().copied().collect();
+    };
+    before
+        .keys()
+        .chain(after.keys())
+        .copied()
+        .collect::<std::collections::BTreeSet<u64>>()
+        .into_iter()
+        .filter(|id| before.get(id) != after.get(id))
+        .collect()
+}
+
 /// The member's account and what GitHub listed them reaching; a relink
 /// replaces both. Answers the account linked before, if any: its id and login.
 async fn record_link(

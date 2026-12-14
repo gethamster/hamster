@@ -18,9 +18,39 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    sync::Arc,
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+/// Maximum `create_prototype` calls allowed in one Chief turn.
+pub(crate) const MAX_PROTOTYPES_PER_TURN: u32 = 3;
+const PROTOTYPE_SESSIONS: usize = 4096;
+static PROTOTYPE_TURNS: LazyLock<Mutex<HashMap<String, (String, u32)>>> =
+    LazyLock::new(Default::default);
+
+/// Enforce the per-turn `create_prototype` cap before invoking Studio.
+pub(crate) fn admit_prototype_call(session: &str, turn: &str) -> anyhow::Result<u32> {
+    let mut turns = PROTOTYPE_TURNS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if turns.len() >= PROTOTYPE_SESSIONS && !turns.contains_key(session) {
+        turns.clear();
+    }
+    let entry = turns
+        .entry(session.to_owned())
+        .or_insert_with(|| (turn.to_owned(), 0));
+    if entry.0 != turn {
+        *entry = (turn.to_owned(), 0);
+    }
+    if entry.1 >= MAX_PROTOTYPES_PER_TURN {
+        anyhow::bail!(
+            "create_prototype limit reached: at most {MAX_PROTOTYPES_PER_TURN} prototypes may be created in one turn. Summarize what you created or ask the member before creating more."
+        );
+    }
+    entry.1 += 1;
+    Ok(entry.1)
+}
 
 pub fn install() {
     adam::model::install_model_wrapper(Some(Arc::new(wrap)));
@@ -80,24 +110,45 @@ pub(crate) fn signals_discovery(auth: &adam_protocol::SessionAuthContext) -> boo
         Some(adam_protocol::AuthAttributeValue::One(run)) if run == "signals")
 }
 
-/// The signed job only receives one bounded analysis. Removing tools from the
-/// request and their events from the response keeps the native sandbox read-only.
-fn confine_signals_model(request: &mut ModelRequest, provider: &str) -> bool {
-    let active = adam::context::load_context().ok().is_some_and(|context| {
-        let guard = context.lock();
-        guard.get(&SESSION_KEY).is_some_and(|session| {
-            session
+#[derive(Clone, Copy, Default)]
+enum ToolPolicy {
+    #[default]
+    Ordinary,
+    Signals,
+    Knowledge,
+}
+
+// Static filesystem and skill tools bypass the dynamic Studio catalog. Limit both
+// what the model sees and what Adam receives back from the provider.
+fn confine_model(request: &mut ModelRequest, provider: &str) -> ToolPolicy {
+    let policy = adam::context::load_context()
+        .ok()
+        .and_then(|context| {
+            let guard = context.lock();
+            let session = guard.get(&SESSION_KEY)?;
+            let auth = session
                 .auth
                 .current
                 .as_ref()
-                .or(session.auth.initiator.as_ref())
-                .is_some_and(signals_discovery)
+                .or(session.auth.initiator.as_ref())?;
+            Some(match auth.attributes.get("studio_dream_run") {
+                Some(adam_protocol::AuthAttributeValue::One(kind)) if kind == "knowledge" => {
+                    ToolPolicy::Knowledge
+                }
+                _ if signals_discovery(auth) => ToolPolicy::Signals,
+                _ => ToolPolicy::Ordinary,
+            })
         })
-    });
-    if active {
-        bound_signals_request(request, provider);
+        .unwrap_or_default();
+    match policy {
+        ToolPolicy::Knowledge => request.tools.retain(|tool| {
+            matches!(tool,
+            adam::model::ToolSpec::Function { name, .. } if crate::knowledge_dream::allowed(name))
+        }),
+        ToolPolicy::Signals => bound_signals_request(request, provider),
+        ToolPolicy::Ordinary => {}
     }
-    active
+    policy
 }
 
 /// Reasoning counts as output, so the analysis reasons at most at Low and its answer still
@@ -117,8 +168,21 @@ fn bound_signals_request(request: &mut ModelRequest, provider: &str) {
     }
 }
 
-fn signals_stream(stream: ModelStream, confined: bool) -> ModelStream {
-    if !confined {
+fn confined_stream(stream: ModelStream, policy: ToolPolicy) -> ModelStream {
+    if matches!(policy, ToolPolicy::Knowledge) {
+        return stream
+            .map(|part| match &part {
+                Ok(
+                    ModelStreamPart::ToolInputStart { tool_name, .. }
+                    | ModelStreamPart::ToolCall { tool_name, .. },
+                ) if !crate::knowledge_dream::allowed(tool_name) => {
+                    Err(error("This action is unavailable during knowledge review."))
+                }
+                _ => part,
+            })
+            .boxed();
+    }
+    if matches!(policy, ToolPolicy::Ordinary) {
         return stream;
     }
     stream
@@ -592,7 +656,7 @@ impl LanguageModel for BudgetedModel {
         // Before anything validates, hashes or sends the request: the output its model
         // selection asks for is this agent's own option and not a provider's.
         crate::model_broker::apply_selected_output(&mut request);
-        let confined = confine_signals_model(&mut request, self.inner.provider());
+        let confined = confine_model(&mut request, self.inner.provider());
         Box::pin(async move {
             let mut timing = timing::Call::start(
                 self.inner.provider(),
@@ -617,7 +681,7 @@ impl LanguageModel for BudgetedModel {
                     crate::model_broker::stream(model.clone(), request, scope, bytes).await;
                 return timing
                     .open(result)
-                    .map(|stream| signals_stream(stream, confined));
+                    .map(|stream| confined_stream(stream, confined));
             }
             let mut observation = crate::telemetry::inference::Observation::new(
                 model.provider(),
@@ -634,7 +698,7 @@ impl LanguageModel for BudgetedModel {
             if original.kind == "unmetered" {
                 timing.dispatch("model_dispatch");
                 let result = model.stream(request).await;
-                return Ok(signals_stream(
+                return Ok(confined_stream(
                     observation.stream(timing.open(result)?),
                     confined,
                 ));
@@ -650,7 +714,7 @@ impl LanguageModel for BudgetedModel {
                 observation,
             )
             .await
-            .map(|stream| signals_stream(stream, confined))
+            .map(|stream| confined_stream(stream, confined))
         })
     }
 }
@@ -1428,6 +1492,18 @@ mod tests {
         ]);
         earlier_files_as_names(&mut current);
         assert!(request_bytes(&current).unwrap().len() > 700_000);
+    }
+
+    #[test]
+    fn create_prototype_is_capped_at_three_per_turn() {
+        let session = format!("proto-session-{}", uuid::Uuid::new_v4());
+        assert_eq!(admit_prototype_call(&session, "turn_1").unwrap(), 1);
+        assert_eq!(admit_prototype_call(&session, "turn_1").unwrap(), 2);
+        assert_eq!(admit_prototype_call(&session, "turn_1").unwrap(), 3);
+        let err = admit_prototype_call(&session, "turn_1").unwrap_err();
+        assert!(err.to_string().contains("at most 3 prototypes"), "{err}");
+        // A new turn resets the per-turn budget.
+        assert_eq!(admit_prototype_call(&session, "turn_2").unwrap(), 1);
     }
 }
 

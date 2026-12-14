@@ -59,6 +59,47 @@ struct Cancel {
     operation_id: String,
 }
 
+pub(crate) enum StopOutcome {
+    Requested,
+    Gone,
+}
+
+/// Asks the harness to cancel the conversation's running turn and the tasks it owns. A turn
+/// that already ended makes this a no-op on the harness side.
+pub(crate) async fn stop_turn(state: &AppState, asker: Uuid, id: Uuid) -> AppResult<StopOutcome> {
+    let conversation = load(state, asker, id, "comment").await?;
+    let Some(session) = conversation.session.clone() else {
+        // Delivered, but no session holds it: nothing runs.
+        return Ok(StopOutcome::Gone);
+    };
+    let request = Clients::configured(conversation.org)?
+        .conversation_request(
+            reqwest::Method::POST,
+            &["eve", "v1", "session", session.as_str(), "cancel"],
+            &conversation,
+            asker,
+            state.authz.external_grant_id(),
+        )?
+        .timeout(Duration::from_secs(20))
+        .json(&json!({"tasks": true}));
+    let response = request.send().await.map_err(|error| {
+        tracing::warn!(conversation_id=%id, %error, "Chief cancel did not reach the harness");
+        AppError::Unavailable("Chief's workspace did not receive the cancel. Cancel again.".into())
+    })?;
+    let status = response.status();
+    // A session the harness no longer holds runs nothing either.
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(StopOutcome::Gone);
+    }
+    if status.is_success() {
+        return Ok(StopOutcome::Requested);
+    }
+    tracing::warn!(conversation_id=%id, %status, "Chief cancel refused by the harness");
+    Err(AppError::Unavailable(
+        "Chief's workspace did not accept the cancel. Cancel again.".into(),
+    ))
+}
+
 /// Stop in the Chief view: cancels the person's running ask in their own Chief conversation,
 /// as `update discovery/<invocationId>/cancellation` does over MCP. A thread's conversation
 /// has its own stop.
@@ -333,6 +374,8 @@ pub(crate) fn dream_run(isolated: bool, operation: Option<&str>) -> Option<&'sta
         Some("memory")
     } else if operation.starts_with(crate::vocabulary::dreaming::RUN_PREFIX) {
         Some("vocabulary")
+    } else if operation.starts_with(crate::knowledge_files::maintenance::RUN_PREFIX) {
+        Some("knowledge")
     } else if operation.starts_with(crate::signal_discovery::CONVERSATION_PREFIX) {
         Some("signals")
     } else {
@@ -883,7 +926,7 @@ async fn send_scoped(
         MessageOrigin::Team => "external_agent",
     };
     let conversation = authorized(state, actor, id, "comment").await?;
-    if conversation.dream_run == Some("signals") && source_kind != "system" {
+    if matches!(conversation.dream_run, Some("signals" | "knowledge")) && source_kind != "system" {
         return Err(AppError::Forbidden);
     }
     // A follow-up carries the conversation on: its ended questions leave the person's list.
@@ -1328,25 +1371,30 @@ async fn send_upstream_once(
             thread_opening = Some((thread, opening));
         }
     }
-    let project_directory = if conversation.thread.is_none() && conversation.dream_run.is_none() {
-        crate::intelligence::projects::directory_for_conversation(
-            state,
-            conversation.org,
-            actor,
-            conversation.project,
-            conversation.id,
-            state.authz.external_grant_id(),
-        )
-        .await?
-    } else {
-        Vec::new()
-    };
+    let (project_directory, conversation_media) =
+        if conversation.thread.is_none() && conversation.dream_run.is_none() {
+            let projects = crate::intelligence::projects::directory_for_conversation(
+                state,
+                conversation.org,
+                actor,
+                conversation.project,
+                conversation.id,
+                state.authz.external_grant_id(),
+            )
+            .await?;
+            let media =
+                conversation_media_entries(&state.pool, conversation.org, conversation.id).await?;
+            (projects, media)
+        } else {
+            (Vec::new(), Vec::new())
+        };
     let stable = host_context::stable(
         actor,
         conversation.org,
         conversation.id,
         thread_opening.as_ref().map(|(t, o)| (*t, o.as_str())),
         &project_directory,
+        &conversation_media,
     );
     let stable_digest = host_context::digest(&stable);
     // The session already holds this exact context unless it changed since, or this is a retry
@@ -1450,6 +1498,41 @@ async fn send_upstream_once(
     Ok(Upstream::Sent(
         json!({"conversationId":conversation.id,"agentSessionId":returned,"delivery":receipt,"authorId":actor,"operationId":operation,"provenance":provenance}),
     ))
+}
+
+pub(crate) async fn conversation_media_entries(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    conversation: Uuid,
+) -> AppResult<Vec<host_context::ConversationMediaEntry>> {
+    let rows: Vec<(Uuid, String, String, String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+        "SELECT m.id, m.kind, a.source, m.caption, a.attached_at \
+         FROM media_attachments a \
+         JOIN media m ON m.id = a.media_id \
+         WHERE a.target_kind = 'conversation' \
+           AND a.target_id = $1 \
+           AND a.removed_at IS NULL \
+           AND m.org_id = $2 \
+           AND m.state = 'ready' \
+         ORDER BY a.attached_at ASC, a.id ASC \
+         LIMIT 20",
+    )
+    .bind(conversation.to_string())
+    .bind(org)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, kind, source, caption, attached_at)| {
+            host_context::ConversationMediaEntry {
+                id,
+                kind,
+                source,
+                caption,
+                attached_at,
+            }
+        })
+        .collect())
 }
 /// Delivers one message, waiting out a session the agent is still starting.
 ///
@@ -2050,6 +2133,8 @@ mod dream_run_tests {
             dream_run(true, Some("signals-discovery:r")),
             Some("signals")
         );
+        assert_eq!(dream_run(true, Some("knowledge-dream:r")), Some("knowledge"));
+        assert_eq!(dream_run(false, Some("knowledge-dream:r")), None);
         assert_eq!(dream_run(false, Some("signals-discovery:r")), None);
         assert_eq!(dream_run(false, Some("memory-dream:p:r")), None);
         assert_eq!(dream_run(true, Some("wl-chat")), None);

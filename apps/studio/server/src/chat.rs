@@ -68,6 +68,8 @@ pub mod project_routing;
 pub mod prompts;
 pub mod setup;
 pub mod slack;
+#[cfg(test)]
+mod slack_qa_tier1;
 pub mod surface;
 pub mod thread_card;
 pub mod thread_list;
@@ -762,6 +764,33 @@ impl Provider {
                     }
                 }
                 slack::api::post(&install.token, conversation, thread, text).await
+            }
+        }
+    }
+
+    /// Live sharing and closed-audience flags for `conversation` from one `conversations.info`
+    /// call. Never cached across turns.
+    async fn channel_info(
+        self,
+        install: &Install,
+        conversation: &str,
+    ) -> AppResult<slack::ChannelInfo> {
+        match self {
+            Provider::Slack => slack::channel_info(&install.token, conversation).await,
+        }
+    }
+
+    /// The members of a conversation already verified in this turn to have a closed private
+    /// audience, at most `max` of them, or `None` when it has more than `max` members.
+    async fn closed_private_members(
+        self,
+        install: &Install,
+        conversation: &str,
+        max: usize,
+    ) -> AppResult<Option<Vec<String>>> {
+        match self {
+            Provider::Slack => {
+                slack::conversation_members_only(&install.token, conversation, max).await
             }
         }
     }

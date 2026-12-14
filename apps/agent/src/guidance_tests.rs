@@ -181,8 +181,22 @@ fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
         "(in Studio, on a proposal's card",
         "In Slack or another chat where no card renders",
     ] {
-        assert!(!chief.contains(removed), "stale rule still present: {removed}");
+        assert!(
+            !chief.contains(removed),
+            "stale rule still present: {removed}"
+        );
     }
+}
+
+#[test]
+fn chief_instructions_embed_settings_links_inline() {
+    let chief = flat("agent/instructions.md");
+    assert!(
+        chief.contains(
+            "embedding each link inline as `[Settings → …](url)` instead of repeating the Settings path in plain text before the link"
+        ),
+        "Chief instructions must require inline Settings links without repeating the plain-text path"
+    );
 }
 
 #[test]
@@ -306,7 +320,8 @@ fn the_minion_delivers_through_delivery_run_and_the_session_gets_the_rules_of_th
     }
     let guide = flat("delivery/session.md");
     for needle in [
-        "gh pr create --base",
+        "Do not run `gh pr create` yourself",
+        "System opens (or updates) the pull request targeting the thread's base branch",
         "threads/<thread-id>",
         "merge, never force-push",
         "$AGENT_BROWSER_ARGS",
@@ -346,11 +361,11 @@ fn the_minion_delivers_through_delivery_run_and_the_session_gets_the_rules_of_th
 
 #[test]
 fn delivery_works_from_and_targets_the_base_branch_the_thread_cloned() {
-    // The thread clones Studio's base branch and points origin/HEAD at it. The remote's
-    // default branch is a different branch when the project sets one, and `gh pr create`
-    // without --base targets that default.
-    let guide = source("delivery/session.md");
-    assert!(guide.contains("gh pr create --base"));
+    // The thread clones Studio's base branch and points origin/HEAD at it. System opens the
+    // pull request targeting the thread's base branch after checks and evidence pass.
+    let guide = flat("delivery/session.md");
+    assert!(guide.contains("origin/HEAD"));
+    assert!(guide.contains("targeting the thread's base branch"));
     assert!(!guide.contains("from the default branch"));
 }
 
@@ -523,4 +538,25 @@ fn chief_instructions_cover_wave2_workspace_tools_without_auto_merge() {
         assert!(chief.contains(tool), "missing {tool} in Chief instructions");
     }
     assert!(chief.contains("Chief never approves or merges changes"));
+}
+
+#[test]
+fn chief_never_asks_which_coding_agent_to_use() {
+    let chief = flat("agent/instructions.md");
+    assert!(
+        chief.contains("Strictly omit `codingAgent` unless the member's message explicitly names Claude Code, Codex, or Cursor"),
+        "{chief}"
+    );
+    assert!(
+        chief.contains("Never ask the member which coding agent to use"),
+        "{chief}"
+    );
+    assert!(
+        chief.contains("never claim any or multiple coding agents are connected"),
+        "{chief}"
+    );
+    assert!(
+        chief.contains("pass it as `codingAgent` (`claude`, `codex` or `cursor`)"),
+        "{chief}"
+    );
 }

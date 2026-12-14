@@ -88,16 +88,32 @@ pub async fn execute(
                     Err(error) => return Err(reach(error)),
                 }
             }
-            return Ok(new_repository(&source, member.project_id, name, input.owner.as_deref()));
+            return Ok(new_repository(
+                &source,
+                member.project_id,
+                name,
+                input.owner.as_deref(),
+            ));
         }
         _ => return Err(AppError::Invalid("Unknown source capability.".into())),
     };
     let mut result = for_chief(&source);
-    // The web app's inline card slot draws the GitHub card for this project.
+    // The web app's inline card slot draws the Source card for this project.
     result["projectId"] = json!(member.project_id);
-    let mut card = json!({"kind": "github", "projectId": member.project_id});
+    let card_kind = if source["provider"] == "our_git" {
+        "source"
+    } else {
+        "github"
+    };
+    let mut card = json!({"kind": card_kind, "projectId": member.project_id});
     if capability == "source.repositories.list" {
         card["openPicker"] = json!(true);
+    }
+    if source["provider"] != "our_git"
+        && source["sourceReady"] != true
+        && source["ourGitCreationAvailable"] == true
+    {
+        card["ourGitCreationAvailable"] = json!(true);
     }
     result["card"] = card;
     Ok(result)
@@ -110,7 +126,9 @@ fn new_name(name: Option<&str>) -> AppResult<Option<&str>> {
     };
     let valid = name.len() <= 100
         && !matches!(name, "." | "..")
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
     if !valid {
         return Err(AppError::Invalid(
             "A GitHub repository name has up to 100 letters, digits, '.', '-' or '_'.".into(),
@@ -119,14 +137,53 @@ fn new_name(name: Option<&str>) -> AppResult<Option<&str>> {
     Ok(Some(name))
 }
 
+/// GitHub's generic new-repository page when no GitHub account is connected yet (or on Built-in
+/// Git), prefilled with the requested repository name (and owner, when given as a valid login).
+fn fallback_new_repository_url(name: Option<&str>, owner: Option<&str>) -> String {
+    let mut url = format!("{}/new?visibility=private", crate::github::app::DEFAULT_WEB);
+    if let Some(owner) = owner.map(str::trim).filter(|o| {
+        !o.is_empty() && o.len() <= 39 && o.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        url.push_str("&owner=");
+        url.push_str(owner);
+    }
+    if let Some(name) = name {
+        url.push_str("&name=");
+        url.push_str(name);
+    }
+    url
+}
+
 /// GitHub's new-repository page for each connected account, with the name the person gave
 /// filled in. No GitHub App permission lets this installation create a repository for the
 /// person: they create it on GitHub, and the card shows it ready to choose.
 fn new_repository(source: &Value, project: Uuid, name: Option<&str>, owner: Option<&str>) -> Value {
     let mut result = for_chief(source);
+    let our_git_creation = source["ourGitCreationAvailable"] == true;
+    let filled = name.map_or(String::new(), |name| format!(" with {name} filled in"));
+    if source["provider"] == "our_git" {
+        let create_url = fallback_new_repository_url(name, owner);
+        result["createUrl"] = json!(create_url);
+        result["nextStep"] = if source["sourceReady"] == false {
+            json!(format!(
+                "This project keeps its code in {PRODUCT_NAME} Built-in Git, and its repository is currently unavailable. Ask an organization admin to check its status. The card shown with your reply only shows Built-in Git status (no GitHub card or actions). {PRODUCT_NAME} does not create GitHub repositories itself; share createUrl so the person can open GitHub's new-repository page{filled} directly, then switch the project's source to GitHub in Source settings (connecting GitHub first if needed)."
+            ))
+        } else {
+            json!(format!(
+                "This project keeps its code in {PRODUCT_NAME} Built-in Git, not GitHub. The card shown with your reply only shows Built-in Git status — do not refer to a GitHub card or claim the card opens GitHub. {PRODUCT_NAME} does not create GitHub repositories itself; share createUrl so the person can open GitHub's new-repository page{filled} directly. Explain their options briefly: they can keep using Built-in Git (and export a copy to that GitHub repository from the project's Source settings), or switch the project's source to GitHub in Source settings (connecting GitHub first if needed) and choose the repository there."
+            ))
+        };
+        result["projectId"] = json!(project);
+        result["card"] = json!({"kind": "source", "projectId": project});
+        return result;
+    }
     if let Some(items) = result["newRepository"].as_array_mut() {
         let named = |item: &Value| {
-            owner.is_some_and(|owner| item["account"].as_str().is_some_and(|a| a.eq_ignore_ascii_case(owner)))
+            owner.is_some_and(|owner| {
+                item["account"]
+                    .as_str()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(owner))
+            })
         };
         if items.iter().any(named) {
             items.retain(named);
@@ -137,21 +194,36 @@ fn new_repository(source: &Value, project: Uuid, name: Option<&str>, owner: Opti
             }
         }
     }
-    let offered = result["newRepository"].as_array().is_some_and(|items| !items.is_empty());
-    if offered && result["provider"] != "our_git" && result["canConfigure"] == true {
-        let filled = name.map_or(String::new(), |name| format!(" with {name} filled in"));
-        let built_in_git = if result["ourGitCreationAvailable"] == true && result["sourceReady"] != true {
-            format!(" The card can also create a {PRODUCT_NAME} Built-in Git repository at once, with no GitHub account; say so in the same sentence.")
+    let offered = result["newRepository"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty());
+    if offered && result["canConfigure"] == true {
+        let built_in_git = if our_git_creation && result["sourceReady"] != true {
+            format!(
+                " The card can also create a {PRODUCT_NAME} Built-in Git repository at once, with no GitHub account; say so in the same sentence."
+            )
         } else {
             String::new()
         };
         result["nextStep"] = json!(format!(
             "{PRODUCT_NAME} does not create GitHub repositories itself. The Source step shown with your reply opens GitHub's new-repository page{filled}; once the person creates it there and comes back, it is ready to save ({PRODUCT_NAME} adds a first commit to an empty repository).{built_in_git} Point to it in one short sentence; do not list its buttons. When replying in chat without an inline repository picker, also give the createUrl for their account and list the repositories again once they say it exists."
         ));
+    } else if !offered && result["canConfigure"] == true {
+        result["createUrl"] = json!(fallback_new_repository_url(name, owner));
+        if source["githubConnected"] == false && source["appConfigured"] == true {
+            let base = result["nextStep"].as_str().unwrap_or_default();
+            result["nextStep"] = json!(format!(
+                "{base} {PRODUCT_NAME} does not create GitHub repositories itself; once GitHub is connected, they can open GitHub's new-repository page{filled} from createUrl and choose the repository."
+            ));
+        }
     }
     result["projectId"] = json!(project);
     // The card offers a new repository even unnamed, on a project that already has repositories.
-    result["card"] = json!({"kind": "github", "projectId": project, "newRepository": {"name": name, "owner": owner}});
+    let mut card = json!({"kind": "github", "projectId": project, "newRepository": {"name": name, "owner": owner}});
+    if source["sourceReady"] != true && our_git_creation {
+        card["ourGitCreationAvailable"] = json!(true);
+    }
+    result["card"] = card;
     result
 }
 
@@ -222,14 +294,20 @@ const FACTS: &[&str] = &[
     "githubLogin",
     "canConfigure",
     "repositoriesComplete",
-    "ourGitCreationAvailable",
 ];
 const LISTS: &[(&str, &[&str])] = &[
     ("repositories", &["fullName", "baseBranch"]),
     ("waiting", &["fullName", "reason"]),
     (
         "available",
-        &["fullName", "account", "defaultBranch", "private", "selected", "baseBranch"],
+        &[
+            "fullName",
+            "account",
+            "defaultBranch",
+            "private",
+            "selected",
+            "baseBranch",
+        ],
     ),
     ("unreachableAccounts", &["account", "reason", "retryable"]),
     ("newRepository", &["account", "createUrl"]),
@@ -252,7 +330,7 @@ fn for_chief(source: &Value) -> Value {
         }
     }
     let mut result = Value::Object(result);
-    result["nextStep"] = json!(next_step(&result));
+    result["nextStep"] = json!(next_step(source));
     result
 }
 
@@ -262,11 +340,11 @@ fn next_step(source: &Value) -> String {
     if source["provider"] == "our_git" {
         if source["sourceReady"] == false {
             return format!(
-                "This project keeps its code in {PRODUCT_NAME} Built-in Git, but its repository is currently unavailable. Ask an organization admin to check its status."
+                "This project keeps its code in {PRODUCT_NAME} Built-in Git, but its repository is currently unavailable. Ask an organization admin to check its status. The card shown with your reply only shows Built-in Git status, not GitHub actions."
             );
         }
         return format!(
-            "This project keeps its code in {PRODUCT_NAME} Built-in Git, not GitHub. Nothing needs connecting. To keep a copy on GitHub, export it from the project's Source settings; to make GitHub the project's source instead, switch it there."
+            "This project keeps its code in {PRODUCT_NAME} Built-in Git, not GitHub. Nothing needs connecting. The card shown with your reply only shows Built-in Git status, not GitHub actions. To keep a copy on GitHub, export it from the project's Source settings; to make GitHub the project's source instead, switch it there."
         );
     }
     let our_git_creation = source["ourGitCreationAvailable"] == true;
@@ -374,7 +452,11 @@ async fn audience_git_read(
     Ok(())
 }
 
-fn truncate_chars(text: &str, max_chars: usize, prefer_line_boundary: bool) -> (String, bool, usize) {
+fn truncate_chars(
+    text: &str,
+    max_chars: usize,
+    prefer_line_boundary: bool,
+) -> (String, bool, usize) {
     let total = text.chars().count();
     if total <= max_chars {
         return (text.to_owned(), false, total);
@@ -431,7 +513,10 @@ fn bound_change_detail(
         map.insert("filesTruncated".into(), json!(truncated));
     }
     if !include_diff {
-        if let Some(diff) = map.remove("diff").and_then(|v| v.as_str().map(str::to_owned)) {
+        if let Some(diff) = map
+            .remove("diff")
+            .and_then(|v| v.as_str().map(str::to_owned))
+        {
             map.insert("diffTotalChars".into(), json!(diff.chars().count()));
         }
         map.insert("diffOmitted".into(), json!(true));
@@ -452,11 +537,7 @@ fn bound_change_detail(
     map.insert("reviewAction".into(), json!(REVIEW_ACTION_NOTE));
 }
 
-async fn list_changes(
-    state: &AppState,
-    ctx: &ExecutionContext,
-    args: Value,
-) -> AppResult<Value> {
+async fn list_changes(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResult<Value> {
     let input: ListChangesInput = serde_json::from_value(args).map_err(|_| {
         AppError::Invalid(
             "Provide optional projectId, states (array of state names), and limit (1-50).".into(),
@@ -579,18 +660,23 @@ async fn get_change(state: &AppState, ctx: &ExecutionContext, args: Value) -> Ap
                 .await?;
         (discussion, reviewers)
     };
-    let studio_url =
-        crate::system_mcp::links::change(scoped_state.config.origin(), member.project_id, change_id);
-    bound_change_detail(&mut change, studio_url, input.include_diff, discussion, reviewers);
+    let studio_url = crate::system_mcp::links::change(
+        scoped_state.config.origin(),
+        member.project_id,
+        change_id,
+    );
+    bound_change_detail(
+        &mut change,
+        studio_url,
+        input.include_diff,
+        discussion,
+        reviewers,
+    );
     change["projectId"] = json!(member.project_id);
     Ok(change)
 }
 
-async fn comment_change(
-    state: &AppState,
-    ctx: &ExecutionContext,
-    args: Value,
-) -> AppResult<Value> {
+async fn comment_change(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResult<Value> {
     let input: CommentChangeInput = serde_json::from_value(args).map_err(|_| {
         AppError::Invalid("Provide changeId, operationId, body and optional projectId.".into())
     })?;
@@ -625,7 +711,7 @@ mod tests {
             "sourceMissing": ["Choose the repositories available to this project."],
             "studioUrl": "https://h.test/#settings/projects/p/source",
             "nextStep": "Call update github/installations, or send the Settings link.",
-            "refreshStep": {"tool": "read", "path": "source/repositories", "page": "#settings/github"},
+            "refreshStep": {"tool": "read", "path": "source/repositories", "page": "#settings/personal-source"},
             "githubConnectLink": "unopened", "githubDeviceCode": "waiting",
             "subscription": {"connected": false}, "exports": [{"remote": "x"}],
             "repositories": [{"fullName": "a/b", "baseBranch": "main", "cloneUrl": "https://h.test/git/a/b.git"}],
@@ -638,14 +724,37 @@ mod tests {
         });
         let chief = for_chief(&source);
         let text = chief.to_string();
-        for leak in ["#settings", "studioUrl", "source/", "github/installations", "Studio", "Supabuild", "installationId", "cloneUrl", "shareWithAppUrl", "subscription", "exports", "ConnectLink", "DeviceCode"] {
+        for leak in [
+            "#settings",
+            "studioUrl",
+            "source/",
+            "github/installations",
+            "Studio",
+            "Supabuild",
+            "installationId",
+            "cloneUrl",
+            "shareWithAppUrl",
+            "subscription",
+            "exports",
+            "ConnectLink",
+            "DeviceCode",
+        ] {
             assert!(!text.contains(leak), "{leak} in {text}");
         }
         assert_eq!(chief["githubLogin"], "octo");
-        assert_eq!(chief["ourGitCreationAvailable"], true);
+        assert!(
+            chief.get("ourGitCreationAvailable").is_none(),
+            "internal ourGitCreationAvailable must not leak into Chief's top-level facts"
+        );
         assert_eq!(chief["available"][0]["fullName"], "a/c");
-        assert_eq!(chief["waiting"][0], json!({"fullName": "a/b", "reason": "binder_gone"}));
-        assert_eq!(chief["newRepository"][0]["createUrl"], "https://github.com/new?owner=a");
+        assert_eq!(
+            chief["waiting"][0],
+            json!({"fullName": "a/b", "reason": "binder_gone"})
+        );
+        assert_eq!(
+            chief["newRepository"][0]["createUrl"],
+            "https://github.com/new?owner=a"
+        );
     }
 
     /// A named new repository fills GitHub's page for the named account, and the card gets the name.
@@ -660,17 +769,35 @@ mod tests {
         });
         let project = Uuid::new_v4();
         let named = new_repository(&source, project, Some("web"), Some("ACME"));
-        assert_eq!(named["newRepository"], json!([{"account": "acme", "createUrl": "https://github.com/new?owner=acme&visibility=private&name=web"}]));
-        assert_eq!(named["card"], json!({"kind": "github", "projectId": project, "newRepository": {"name": "web", "owner": "ACME"}}));
+        assert_eq!(
+            named["newRepository"],
+            json!([{"account": "acme", "createUrl": "https://github.com/new?owner=acme&visibility=private&name=web"}])
+        );
+        assert_eq!(
+            named["card"],
+            json!({"kind": "github", "projectId": project, "newRepository": {"name": "web", "owner": "ACME"}, "ourGitCreationAvailable": true})
+        );
         let step = named["nextStep"].as_str().unwrap();
-        assert!(step.contains("does not create GitHub repositories") && step.contains("Built-in Git"), "{step}");
+        assert!(
+            step.contains("does not create GitHub repositories") && step.contains("Built-in Git"),
+            "{step}"
+        );
         // An account that is not connected keeps every connected one; no name leaves the pages as they are.
         let unnamed = new_repository(&source, project, None, Some("stranger"));
         assert_eq!(unnamed["newRepository"].as_array().map(Vec::len), Some(2));
-        assert_eq!(unnamed["newRepository"][0]["createUrl"], "https://github.com/new?owner=acme&visibility=private");
-        assert_eq!(unnamed["card"]["newRepository"], json!({"name": null, "owner": "stranger"}));
+        assert_eq!(
+            unnamed["newRepository"][0]["createUrl"],
+            "https://github.com/new?owner=acme&visibility=private"
+        );
+        assert_eq!(
+            unnamed["card"]["newRepository"],
+            json!({"name": null, "owner": "stranger"})
+        );
         for bad in ["..", "has space", "a/b", "x&y=1"] {
-            assert!(matches!(new_name(Some(bad)), Err(AppError::Invalid(_))), "{bad}");
+            assert!(
+                matches!(new_name(Some(bad)), Err(AppError::Invalid(_))),
+                "{bad}"
+            );
         }
         assert_eq!(new_name(Some("  ")).unwrap(), None);
     }
@@ -693,8 +820,14 @@ mod tests {
             json!({"provider": "github", "githubConnected": true, "canConfigure": false}),
         ] {
             let step = next_step(&source);
-            assert!(!step.contains("#settings") && !step.contains("Studio"), "{step}");
-            assert!(!step.contains("go to Settings") && !step.contains("in Settings"), "{step}");
+            assert!(
+                !step.contains("#settings") && !step.contains("Studio"),
+                "{step}"
+            );
+            assert!(
+                !step.contains("go to Settings") && !step.contains("in Settings"),
+                "{step}"
+            );
         }
     }
 
@@ -706,8 +839,15 @@ mod tests {
             "githubMemberAuthorized": true, "mustConnectGitHub": false, "canConfigure": true,
             "sourceMissing": ["Choose the repositories available to this project."],
         }));
-        assert!(step.starts_with("GitHub is connected") && step.contains("source_repositories_new"), "{step}");
-        assert!(!step.contains("connects their own") && !step.contains("connects GitHub on the account"), "{step}");
+        assert!(
+            step.starts_with("GitHub is connected") && step.contains("source_repositories_new"),
+            "{step}"
+        );
+        assert!(
+            !step.contains("connects their own")
+                && !step.contains("connects GitHub on the account"),
+            "{step}"
+        );
     }
 
     #[test]
@@ -733,6 +873,31 @@ mod tests {
     }
 
     #[test]
+    fn built_in_git_new_repository_prefills_github_url_and_hides_internal_fields() {
+        let source = json!({
+            "provider": "our_git",
+            "sourceReady": true,
+            "canConfigure": true,
+            "ourGitCreationAvailable": true,
+        });
+        let project = Uuid::new_v4();
+        let res = new_repository(&source, project, Some("demo-web"), None);
+        assert_eq!(
+            res["createUrl"],
+            "https://github.com/new?visibility=private&name=demo-web"
+        );
+        assert_eq!(res["card"], json!({"kind": "source", "projectId": project}));
+        assert!(
+            !res.to_string().contains("ourGitCreationAvailable"),
+            "internal field leaked: {res}"
+        );
+        let step = res["nextStep"].as_str().unwrap();
+        assert!(step.contains("Built-in Git"), "{step}");
+        assert!(step.contains("createUrl"), "{step}");
+        assert!(step.contains("do not refer to a GitHub card"), "{step}");
+    }
+
+    #[test]
     fn built_in_git_next_step_names_where_github_happens() {
         let step = next_step(&json!({"provider": "our_git", "sourceReady": true}));
         assert!(step.contains("Nothing needs connecting"), "{step}");
@@ -744,15 +909,24 @@ mod tests {
     #[test]
     fn built_in_git_next_step_handles_unavailable_and_creation_available() {
         let unavailable = next_step(&json!({"provider": "our_git", "sourceReady": false}));
-        assert!(!unavailable.contains("Nothing needs connecting"), "{unavailable}");
+        assert!(
+            !unavailable.contains("Nothing needs connecting"),
+            "{unavailable}"
+        );
         assert!(unavailable.contains("unavailable"), "{unavailable}");
 
         let empty_with_our_git = next_step(&json!({
             "provider": "github", "sourceReady": false, "appConfigured": true,
             "githubConnected": false, "ourGitCreationAvailable": true
         }));
-        assert!(empty_with_our_git.contains("Built-in Git"), "{empty_with_our_git}");
-        assert!(empty_with_our_git.contains("GitLab"), "{empty_with_our_git}");
+        assert!(
+            empty_with_our_git.contains("Built-in Git"),
+            "{empty_with_our_git}"
+        );
+        assert!(
+            empty_with_our_git.contains("GitLab"),
+            "{empty_with_our_git}"
+        );
 
         let no_github_app = next_step(&json!({
             "provider": "github", "sourceReady": false, "appConfigured": false,

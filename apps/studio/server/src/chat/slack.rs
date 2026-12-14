@@ -588,23 +588,40 @@ pub(crate) fn private_conversation(conversation: &str) -> bool {
     conversation.starts_with('D')
 }
 
-/// The members of a private channel or group DM, app included, or `None` when anyone in the
-/// workspace can read it (a public channel) or it has more than `max` members. A private
-/// channel shared with another organization lists that organization's members too. Needs `channels:read`, `groups:read` and `mpim:read`.
-pub(crate) async fn private_members(
-    token: &str,
-    conversation: &str,
-    max: usize,
-) -> AppResult<Option<Vec<String>>> {
+/// Channel sharing and privacy classification from a single live `conversations.info` call.
+/// Never cached across turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChannelInfo {
+    /// Whether the channel is shared outside this workspace (Slack Connect or org-shared).
+    pub(crate) external: bool,
+    /// Whether only the channel's explicit members can read it (private channel or group DM,
+    /// without a pending external-sharing invitation).
+    pub(crate) closed_audience: bool,
+}
+
+/// Fetches live sharing and closed-audience flags for `conversation` in one `conversations.info`
+/// call.
+pub(crate) async fn channel_info(token: &str, conversation: &str) -> AppResult<ChannelInfo> {
     let info = api::call(
         token,
         "conversations.info",
         json!({ "channel": conversation }),
     )
     .await?;
-    if !closed_audience(&info["channel"]) {
-        return Ok(None);
-    }
+    let channel = &info["channel"];
+    Ok(ChannelInfo {
+        external: is_shared_channel(channel),
+        closed_audience: closed_audience(channel),
+    })
+}
+
+/// Lists the member user IDs of a channel already verified to be a closed private audience in
+/// the current turn, returning `None` if it has more than `max` members.
+pub(crate) async fn conversation_members_only(
+    token: &str,
+    conversation: &str,
+    max: usize,
+) -> AppResult<Option<Vec<String>>> {
     let mut members = Vec::new();
     let mut cursor = String::new();
     loop {
@@ -631,6 +648,21 @@ pub(crate) async fn private_members(
             return Ok(Some(members));
         }
     }
+}
+
+/// The members of a private channel or group DM, app included, or `None` when anyone in the
+/// workspace can read it (a public channel) or it has more than `max` members. A private
+/// channel shared with another organization lists that organization's members too. Needs `channels:read`, `groups:read` and `mpim:read`.
+pub(crate) async fn private_members(
+    token: &str,
+    conversation: &str,
+    max: usize,
+) -> AppResult<Option<Vec<String>>> {
+    let info = channel_info(token, conversation).await?;
+    if !info.closed_audience {
+        return Ok(None);
+    }
+    conversation_members_only(token, conversation, max).await
 }
 
 /// Private channels the app is already in, served from a 5-minute TTL single-flight cache keyed
@@ -710,19 +742,20 @@ fn closed_audience(channel: &Value) -> bool {
     (flag("is_private") || flag("is_mpim")) && !flag("is_pending_ext_shared")
 }
 
+/// Whether a Slack channel object is shared outside this workspace (Slack Connect or org-shared).
+fn is_shared_channel(channel: &Value) -> bool {
+    let flag = |name: &str| channel[name] == json!(true);
+    flag("is_shared")
+        || flag("is_ext_shared")
+        || flag("is_org_shared")
+        || flag("is_pending_ext_shared")
+}
+
 /// Whether `conversation` is shared with another workspace or organization (Slack Connect), by
 /// one `conversations.info` call. `None` when Slack could not say.
 pub(crate) async fn shared_with_others(token: &str, conversation: &str) -> Option<bool> {
-    match api::call(token, "conversations.info", json!({ "channel": conversation })).await {
-        Ok(info) => {
-            let flag = |name: &str| info["channel"][name] == json!(true);
-            Some(
-                flag("is_shared")
-                    || flag("is_ext_shared")
-                    || flag("is_org_shared")
-                    || flag("is_pending_ext_shared"),
-            )
-        }
+    match channel_info(token, conversation).await {
+        Ok(info) => Some(info.external),
         Err(error) => {
             tracing::info!(%error, "conversation sharing unknown");
             None
@@ -756,32 +789,32 @@ pub(crate) async fn classify_unfurl_channel(
         json!({ "channel": conversation }),
     )
     .await?;
-    let channel = &info["channel"];
+    Ok(unfurl_channel_kind(&info["channel"], slack_user))
+}
+
+/// Which preview channel a `conversations.info` channel is, for a link `slack_user` shared.
+pub(crate) fn unfurl_channel_kind(channel: &Value, slack_user: &str) -> UnfurlChannel {
     let flag = |name: &str| channel[name] == json!(true);
-    let shared = flag("is_shared")
-        || flag("is_ext_shared")
-        || flag("is_org_shared")
-        || flag("is_pending_ext_shared");
-    if shared {
-        return Ok(UnfurlChannel::Ineligible);
+    if is_shared_channel(channel) {
+        return UnfurlChannel::Ineligible;
     }
     if flag("is_im") {
-        return Ok(if channel["user"].as_str() == Some(slack_user) {
+        return if channel["user"].as_str() == Some(slack_user) {
             UnfurlChannel::DirectIm
         } else {
             UnfurlChannel::Ineligible
-        });
+        };
     }
     if closed_audience(channel) {
-        return Ok(UnfurlChannel::ClosedPrivate);
+        return UnfurlChannel::ClosedPrivate;
     }
     if !flag("is_private") && !flag("is_mpim") {
         if flag("is_channel") && channel["is_private"] == json!(false) && !flag("is_group") {
-            return Ok(UnfurlChannel::OrgPublic);
+            return UnfurlChannel::OrgPublic;
         }
-        return Ok(UnfurlChannel::Ineligible);
+        return UnfurlChannel::Ineligible;
     }
-    Ok(UnfurlChannel::Ineligible)
+    UnfurlChannel::Ineligible
 }
 
 const IMAGE_LABEL_MAX: usize = 2000;
@@ -968,6 +1001,32 @@ pub(crate) async fn is_bot(token: &str, user: &str) -> AppResult<bool> {
     }
     let response = api::call(token, "users.info", json!({ "user": user })).await?;
     Ok(response["user"]["is_bot"] == json!(true))
+}
+
+/// Whether Slack itself says `user` is a full member of the install's own workspace `team`
+/// (`users:read`): not a guest (single- or multi-channel), not a person from another
+/// organization (Slack Connect), not deactivated and not a bot. Only such a person's reply can
+/// count as their own instruction to their agent; anything else, or an error, says no.
+pub(crate) async fn proven_member(token: &str, user: &str, team: &str) -> bool {
+    match api::call(token, "users.info", json!({ "user": user })).await {
+        Ok(response) => is_proven_member(&response["user"], team),
+        Err(error) => {
+            tracing::warn!(%error, "slack member check failed; the reply stays information");
+            false
+        }
+    }
+}
+
+pub(crate) fn is_proven_member(user: &Value, team: &str) -> bool {
+    let yes = |field: &str| user[field] == json!(true);
+    !team.is_empty()
+        && user["team_id"].as_str() == Some(team)
+        && !yes("is_restricted")
+        && !yes("is_ultra_restricted")
+        && !yes("is_stranger")
+        && !yes("deleted")
+        && !yes("is_bot")
+        && !yes("is_app_user")
 }
 
 /// Link: the person's display name (`users:read`), or `None` when Slack does not say.
@@ -1564,6 +1623,26 @@ fn card_context(card: &Value) -> Option<Value> {
     (!line.is_empty()).then(|| context(line))
 }
 
+/// Formats a card's lead statement as a single-line Slack bold span (`*...*`), bounded to at most
+/// `cap` characters (including the wrapping `*` delimiters). Collapses newlines/whitespace so
+/// Slack bold never breaks across lines, strips redundant Markdown `**` markers, replaces any
+/// remaining literal `*` with `∗` (U+2217) so outer `*...*` never leaves an unmatched trailing `*`,
+/// and truncates span-aware so inline code spans are never cut mid-span.
+fn format_bold_statement(statement: &str, cap: usize) -> Option<String> {
+    let collapsed = statement.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let esc = escaped(&collapsed);
+    // Strip Markdown `**` bold wrappers (the entire statement is already bold) and neutralize any
+    // remaining literal `*` so outer `*...*` always pairs cleanly in Slack mrkdwn.
+    let no_stars = esc.replace("**", "").replace('*', "∗");
+    let inner_cap = cap.saturating_sub(2);
+    let bounded = markdown::truncate_mrkdwn(&no_stars, inner_cap);
+    let bounded = bounded.trim();
+    (!bounded.is_empty()).then(|| format!("*{bounded}*"))
+}
+
 /// Shared top blocks for any prompt card (pending, in-progress, and resolved): divider, context
 /// header (with clickable thread link and timestamp when present), full bold statement (preferring
 /// `body` over truncated `title` so it is shown once without truncation), optional quoted message
@@ -1585,13 +1664,13 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
             (false, true) => 2400,
             (false, false) => 2900,
         };
-        let esc = escaped(&cut(statement, cap));
-        // Keep closing `*` intact even if `&`/`<`/`>` escaping expanded the string.
-        let bounded = cut(&esc, cap);
-        lines.push(format!("*{bounded}*"));
+        if let Some(bold) = format_bold_statement(statement, cap) {
+            lines.push(bold);
+        }
     }
     if let Some(quote) = quote {
-        let quote_lines: Vec<String> = escaped(quote)
+        let converted = markdown::gfm_to_slack_mrkdwn_untrusted(quote);
+        let quote_lines: Vec<String> = converted
             .lines()
             .map(|line| format!(">{line}"))
             .collect();
@@ -1599,13 +1678,14 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
         let reserve = if why.is_some() { 470 } else { 0 };
         let remaining = 3000usize.saturating_sub(used).saturating_sub(reserve);
         if remaining > 0 {
-            lines.push(cut(&quote_lines.join("\n"), remaining));
+            lines.push(markdown::truncate_mrkdwn(&quote_lines.join("\n"), remaining));
         }
     }
     if let Some(why) = why {
-        let why_text = why.replace('\n', " ");
-        let esc = escaped(&cut(&why_text, 450));
-        lines.push(format!(">Why: {}", cut(&esc, 450)));
+        let why_text = why.split_whitespace().collect::<Vec<_>>().join(" ");
+        let converted = markdown::gfm_to_slack_mrkdwn_untrusted(&why_text);
+        let why_cap = if card["kind"] == "decision" { 200 } else { 450 };
+        lines.push(format!(">Why: {}", markdown::truncate_mrkdwn(&converted, why_cap)));
     }
     if !lines.is_empty() {
         blocks
@@ -1712,7 +1792,7 @@ fn radio_option(prompt: uuid::Uuid, option: &Value) -> Option<Value> {
 /// Plain-text notification fallback for a question-set card.
 pub(crate) fn prompt_set_fallback_text(questions: &[SetQuestion<'_>]) -> String {
     let mut lines = vec![format!(
-        "Chief needs your input ({} questions)",
+        "{PRODUCT_NAME} needs your input ({} questions)",
         questions.len()
     )];
     for (idx, q) in questions.iter().enumerate() {
@@ -1737,7 +1817,7 @@ pub(crate) fn prompt_set_blocks(questions: &[SetQuestion<'_>], link: &str) -> Ve
     let mut blocks = vec![
         json!({"type": "divider"}),
         context(format!(
-            "Chief needs your input · {} question{}",
+            "{PRODUCT_NAME} needs your input · {} question{}",
             questions.len(),
             if questions.len() == 1 { "" } else { "s" }
         )),
@@ -1825,7 +1905,7 @@ pub(crate) fn prompt_set_progress_blocks(
     let mut blocks = vec![
         json!({"type": "divider"}),
         context(format!(
-            "Chief needs your input · {} question{}",
+            "{PRODUCT_NAME} needs your input · {} question{}",
             questions.len(),
             if questions.len() == 1 { "" } else { "s" }
         )),
@@ -1877,7 +1957,7 @@ pub(crate) fn prompt_set_outcome_blocks(
     let mut blocks = vec![
         json!({"type": "divider"}),
         context(format!(
-            "Chief needs your input · {} question{}",
+            "{PRODUCT_NAME} needs your input · {} question{}",
             questions.len(),
             if questions.len() == 1 { "" } else { "s" }
         )),
@@ -1968,7 +2048,7 @@ pub(crate) fn progress_blocks(
         }
         PromptProgress::WakingChief { choice } => {
             let label = escaped(&cut(choice.trim(), 120));
-            format!(":hourglass_flowing_sand: Waking Chief to deliver *{label}*…{open}")
+            format!(":hourglass_flowing_sand: Waking {PRODUCT_NAME} to deliver *{label}*…{open}")
         }
         PromptProgress::LoadingItems => {
             format!(":hourglass_flowing_sand: Loading waiting items…{open}")
@@ -2298,14 +2378,26 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
     } else {
         format!(" · <{link}|Open in {PRODUCT_NAME}>")
     };
-    // `by` is the chat user who answered here; `name` is who decided in Supabuild.
-    let who = match (outcome["by"].as_str(), outcome["name"].as_str()) {
-        (Some(user), _) => format!(" by <@{user}>"),
-        (None, Some(name)) => format!(" by {}", escaped(name)),
-        (None, None) => String::new(),
-    };
     let said = outcome["answer"].as_str().map(str::trim);
     let line = if detail["decide"] == true {
+        // Normalize Decision footer actor display consistently across Slack and Studio outcomes:
+        // prefer the member's display name (`name`, matching Studio-settled decisions and the
+        // card header's `proposed by <name>`), falling back to `<@user>` only for legacy rows
+        // recorded without `name`.
+        let who = match (
+            outcome["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty()),
+            outcome["by"]
+                .as_str()
+                .map(str::trim)
+                .filter(|user| !user.is_empty()),
+        ) {
+            (Some(name), _) => format!(" by {}", escaped(name)),
+            (None, Some(user)) => format!(" by <@{user}>"),
+            (None, None) => String::new(),
+        };
         // "Reject: two queues are clearer" reads as "Rejected by … — two queues are clearer".
         let (action, reason) = said
             .unwrap_or_default()
@@ -2629,6 +2721,21 @@ pub(crate) fn unescape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_full_member_of_the_install_workspace_is_proven() {
+        use serde_json::json;
+        let member = json!({"team_id": "T1", "is_restricted": false, "is_ultra_restricted": false, "deleted": false, "is_bot": false});
+        assert!(super::is_proven_member(&member, "T1"));
+        assert!(!super::is_proven_member(&member, "T2"), "another workspace");
+        assert!(!super::is_proven_member(&member, ""), "no install workspace known");
+        for flag in ["is_restricted", "is_ultra_restricted", "is_stranger", "deleted", "is_bot", "is_app_user"] {
+            let mut user = member.clone();
+            user[flag] = json!(true);
+            assert!(!super::is_proven_member(&user, "T1"), "{flag}");
+        }
+        assert!(!super::is_proven_member(&json!({}), "T1"), "no answer");
+    }
+
     #[test]
     fn an_image_without_a_caption_still_has_alt_text() {
         let images = [super::super::media::Image {
@@ -4010,5 +4117,108 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(calls.load(Ordering::SeqCst), 6);
+    }
+
+    #[test]
+    fn prompt_set_and_waking_copy_uses_product_name_and_omits_empty_link_button() {
+        let q1_opts = vec![
+            json!({"id": "a", "label": "Option A", "style": "primary"}),
+            json!({"id": "b", "label": "Option B"}),
+        ];
+        let q2_opts = vec![
+            json!({"id": "x", "label": "Option X"}),
+            json!({"id": "y", "label": "Option Y"}),
+        ];
+        let set_questions = vec![
+            SetQuestion {
+                prompt: Uuid::nil(),
+                question: "Which queue?",
+                options: &q1_opts,
+                selected: None,
+            },
+            SetQuestion {
+                prompt: Uuid::nil(),
+                question: "Which region?",
+                options: &q2_opts,
+                selected: None,
+            },
+        ];
+
+        let fallback = prompt_set_fallback_text(&set_questions);
+        assert!(
+            fallback.contains(&format!("{PRODUCT_NAME} needs your input (2 questions)")),
+            "{fallback}"
+        );
+        assert!(!fallback.contains("Chief"), "{fallback}");
+
+        let blocks = prompt_set_blocks(&set_questions, "");
+        let rendered = serde_json::to_string(&blocks).unwrap();
+        assert!(
+            rendered.contains(&format!("{PRODUCT_NAME} needs your input · 2 questions")),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("Chief"), "{rendered}");
+        assert!(
+            !rendered.contains(&format!("Open in {PRODUCT_NAME}"))
+                && !rendered.contains("\"open_link\""),
+            "in-thread set card with empty link must omit Open in {PRODUCT_NAME}: {rendered}"
+        );
+        assert!(rendered.contains("Submit answers"), "{rendered}");
+
+        let (_, prog_blocks) = prompt_set_progress_blocks(
+            &["Which queue?", "Which region?"],
+            "",
+            &format!("Waking {PRODUCT_NAME} to deliver your answers…"),
+        );
+        let prog_rendered = serde_json::to_string(&prog_blocks).unwrap();
+        assert!(
+            prog_rendered.contains(&format!("{PRODUCT_NAME} needs your input · 2 questions"))
+                && !prog_rendered.contains("Chief")
+                && !prog_rendered.contains(&format!("Open in {PRODUCT_NAME}")),
+            "{prog_rendered}"
+        );
+
+        let (_, out_blocks) = prompt_set_outcome_blocks(
+            &[
+                SetQuestionOutcome {
+                    question: "Which queue?",
+                    answer: Some("Option A"),
+                },
+                SetQuestionOutcome {
+                    question: "Which region?",
+                    answer: Some("Option X"),
+                },
+            ],
+            Some("U123"),
+            Some(1_795_653_908),
+            "",
+        );
+        let out_rendered = serde_json::to_string(&out_blocks).unwrap();
+        assert!(
+            out_rendered.contains(&format!("{PRODUCT_NAME} needs your input · 2 questions"))
+                && !out_rendered.contains("Chief")
+                && !out_rendered.contains(&format!("Open in {PRODUCT_NAME}")),
+            "{out_rendered}"
+        );
+
+        let detail = json!({
+            "link": "",
+            "card": {
+                "context": format!("{PRODUCT_NAME} needs your input"),
+                "title": "Which queue?",
+            }
+        });
+        let (_, wake_blocks) = progress_blocks(
+            "Which queue?",
+            &detail,
+            PromptProgress::WakingChief { choice: "Option A" },
+        );
+        let wake_rendered = serde_json::to_string(&wake_blocks).unwrap();
+        assert!(
+            wake_rendered.contains(&format!("Waking {PRODUCT_NAME} to deliver *Option A*…"))
+                && !wake_rendered.contains("Chief")
+                && !wake_rendered.contains(&format!("Open in {PRODUCT_NAME}")),
+            "{wake_rendered}"
+        );
     }
 }

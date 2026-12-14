@@ -9,14 +9,17 @@ pub(crate) mod join_smoke;
 pub(crate) mod lifecycle;
 #[cfg(test)]
 mod lifecycle_smoke;
+mod open_changes;
 pub(crate) mod overlap;
 #[cfg(test)]
 mod overlap_smoke;
+pub(crate) use open_changes::open_changes;
 pub(crate) mod scope;
 #[cfg(test)]
 mod scope_smoke;
 pub(crate) use commands::comment_operation;
 pub use commands::{Command, execute as execute_command};
+pub(crate) use commands::{by_person, from_connection};
 mod list;
 #[cfg(test)]
 mod list_smoke;

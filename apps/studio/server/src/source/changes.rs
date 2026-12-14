@@ -781,7 +781,7 @@ async fn detail_as(
     let id = ChangeId::parse(id)?;
     require_change(state, actor, org, project, &id).await?;
     let mut value = load(state, org, project, id, true).await?;
-    attach_verdict(state, &mut value).await?;
+    attach_verdict(state, project, &mut value).await?;
     let permissions = authorize(state, actor, org, project).await?;
     let access = visible_change(state, actor, org, project, &value, permissions).await?;
     let mut value = access.apply(value);
@@ -795,10 +795,24 @@ async fn evidence_of(state: &AppState, change: &Change) -> Option<Value> {
     super::evidence_check::of_change(state, &change.id, files, change.description.as_deref()).await
 }
 
-/// The dependency's project setting is not available yet. Keep this in one place so
-/// its eventual setting can replace the report default without changing presentation.
-fn effective_verdict_mode() -> &'static str {
-    "report"
+/// Effective verdict mode for a project from `project_variables` (`VERDICT_MODE`).
+/// Absence means `"off"`, matching `team_work::validation::VerdictMode::default()`.
+fn parse_verdict_mode(value: Option<&str>) -> &'static str {
+    match value {
+        Some("report") => "report",
+        Some("enforce") => "enforce",
+        _ => "off",
+    }
+}
+
+async fn project_verdict_mode(state: &AppState, project: Uuid) -> AppResult<&'static str> {
+    let value: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM project_variables WHERE project_id=$1 AND name='VERDICT_MODE' AND environment='' AND kind='variable'",
+    )
+    .bind(project)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(parse_verdict_mode(value.as_deref()))
 }
 
 /// Project a recorded verdict only when it ran in this checkout at this exact clean head.
@@ -833,8 +847,8 @@ fn verdict_check(runs: &[Value], checkout: &str, head: &str) -> Value {
     check
 }
 
-async fn attach_verdict(state: &AppState, change: &mut Change) -> AppResult<()> {
-    if change.provider != "our_git" || effective_verdict_mode() != "report" {
+async fn attach_verdict(state: &AppState, project: Uuid, change: &mut Change) -> AppResult<()> {
+    if change.provider != "our_git" || project_verdict_mode(state, project).await? == "off" {
         return Ok(());
     }
     let Some(thread) = change.thread_id else {
@@ -1716,7 +1730,12 @@ pub(crate) async fn changes_as_member(
     grant: &Grant,
     states: &[String],
     limit: Option<usize>,
+    open_files: Option<&str>,
 ) -> AppResult<Value> {
+    if let Some(repository) = open_files {
+        let member = crate::member_state(state).await?;
+        return github::open_files(&member, grant, repository, states, limit).await;
+    }
     changes_for_actor(state, grant.actor_id, grant.org_id, grant.project_id, states, limit).await
 }
 
@@ -1745,13 +1764,13 @@ pub(crate) async fn change_as_member(
 
 /// The submission a thread's head names: the same thread, repository and head always give
 /// the same operation, and a head pushed since gives another.
-fn head_operation(thread: Uuid, repository: Option<Uuid>, head_sha: &str) -> Uuid {
+fn head_operation(thread: Uuid, repository: Option<&str>, head_sha: &str) -> Uuid {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     for part in [
         "thread-head-submission",
         &thread.to_string(),
-        &repository.map(|id| id.to_string()).unwrap_or_default(),
+        repository.unwrap_or_default(),
         &head_sha.to_ascii_lowercase(),
     ] {
         hash.update(part.as_bytes());
@@ -1766,7 +1785,7 @@ fn head_operation(thread: Uuid, repository: Option<Uuid>, head_sha: &str) -> Uui
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ThreadSubmission {
     head_sha: String,
-    repository_id: Option<Uuid>,
+    repository_id: Option<String>,
     operation_id: Option<Uuid>,
     /// The change's own title and short description, from the delivery's report
     /// (studio-agent-api level 17). Left out, the change keeps what it has.
@@ -1777,6 +1796,16 @@ struct ThreadSubmission {
     /// The delivery's screenshots and media on the thread, shown on the change as its evidence.
     #[serde(default)]
     media_ids: Vec<Uuid>,
+    /// GitHub delivery branch (`system/<8-char thread id>-<slug>`), base branch, existing PR URL,
+    /// and pre-open evidence deferral flag.
+    #[serde(default)]
+    branch: Option<String>,
+    #[serde(default)]
+    base_branch: Option<String>,
+    #[serde(default)]
+    pull_request: Option<String>,
+    #[serde(default)]
+    defer_if_short_of_evidence: bool,
     // The intelligence relay inserts this field; team_work verifies it before dispatch.
     #[serde(rename = "_minionBinding")]
     _minion_binding: Option<Uuid>,
@@ -1800,10 +1829,72 @@ pub(crate) async fn submit_thread_head(
     let mut tx = state.pool.begin().await?;
     super::bindings::require_live_generation(&mut tx, thread, generation, project).await?;
     tx.commit().await?;
+    let provider = match input.repository_id.as_deref() {
+        Some(repo_id) => super::project_sources(&state.pool, project)
+            .await?
+            .into_iter()
+            .find(|source| source.binding.repository_id == repo_id)
+            .map(|source| source.binding.provider),
+        None => None,
+    };
+    if provider == Some(super::Provider::Github) {
+        let repo_id = input
+            .repository_id
+            .as_deref()
+            .ok_or_else(|| AppError::Invalid("Provide the repository id.".into()))?;
+        let branch = input
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .ok_or_else(|| AppError::Invalid("Provide the delivery branch name.".into()))?;
+        if !crate::team_work::delivery_branch(branch, thread) {
+            return Err(AppError::Invalid(
+                "The branch name must be this thread's delivery branch.".into(),
+            ));
+        }
+        let number = input
+            .pull_request
+            .as_deref()
+            .and_then(crate::github::pull_request_number)
+            .filter(|(_, n)| *n > 0)
+            .map(|(_, n)| n.to_string());
+        let operation = input
+            .operation_id
+            .unwrap_or_else(|| head_operation(thread, Some(repo_id), &input.head_sha));
+        return external::adopt_as_delivery(
+            state,
+            context.actor_id,
+            context.organization_id,
+            project,
+            external::Adopt {
+                operation_id: operation,
+                thread_id: thread,
+                repository_id: repo_id.to_owned(),
+                number,
+                branch: branch.to_owned(),
+                base_branch: input.base_branch,
+                head_sha: input.head_sha,
+                title: input.title,
+                description: input.description,
+                media: input.media_ids,
+            },
+            input.defer_if_short_of_evidence,
+        )
+        .await;
+    }
+    let repository_uuid = match input.repository_id.as_deref() {
+        Some(repo_id) => Some(
+            repo_id
+                .parse::<Uuid>()
+                .map_err(|_| AppError::Invalid("Provide the exact thread commit.".into()))?,
+        ),
+        None => None,
+    };
     let operation = input
         .operation_id
-        .unwrap_or_else(|| head_operation(thread, input.repository_id, &input.head_sha));
-    let id = match input.repository_id {
+        .unwrap_or_else(|| head_operation(thread, input.repository_id.as_deref(), &input.head_sha));
+    let id = match repository_uuid {
         Some(repository) => format!("thread:{thread}:{repository}"),
         None => format!("thread:{thread}"),
     };
@@ -2151,7 +2242,7 @@ mod tests {
         assert_ne!(id(thread, &merged), id(other, &merged));
         assert_ne!(
             id(thread, &merged),
-            head_operation(thread, Some(Uuid::new_v4()), &merged)
+            head_operation(thread, Some(&Uuid::new_v4().to_string()), &merged)
         );
     }
     /// Grok Run, 13 November 2026: a bot approved and merged a thread's pull request, got
@@ -2351,5 +2442,14 @@ mod verdict_tests {
         let mut passed = run;
         passed["exitCode"] = json!(0);
         assert_eq!(verdict_check(&[passed], "repo", "abc")["state"], "passed");
+    }
+
+    #[test]
+    fn source_verdict_mode_defaults_off_and_opts_in_per_project() {
+        assert_eq!(parse_verdict_mode(None), "off");
+        assert_eq!(parse_verdict_mode(Some("off")), "off");
+        assert_eq!(parse_verdict_mode(Some("invalid")), "off");
+        assert_eq!(parse_verdict_mode(Some("report")), "report");
+        assert_eq!(parse_verdict_mode(Some("enforce")), "enforce");
     }
 }

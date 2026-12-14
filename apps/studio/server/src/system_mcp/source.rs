@@ -164,8 +164,16 @@ async fn execute_with(
         if args["wait"] == "export" && admin {
             super::source_export::wait(state, grant, args).await?;
         }
-        let mut result =
-            readiness_as(state, Member::from(grant), admin, manages, &app, None).await?;
+        let mut result = readiness_as(
+            state,
+            Member::from(grant),
+            admin,
+            manages,
+            &app,
+            None,
+            args[crate::source::readiness::SIGN_IN_BY_CARD] == true,
+        )
+        .await?;
         if let Some((previous_id, previous)) = before {
             let now = crate::github::linked_account(&state.pool, grant.actor_id).await?;
             if now.is_some_and(|(id, _)| id != previous_id) {
@@ -198,10 +206,10 @@ pub(crate) async fn for_member(
     let manages = manages_member_source(state, member).await?;
     match GitHubApp::current().await {
         Ok(app) if operation == READINESS_OPERATION => {
-            readiness_as(state, member, admin, manages, &Ok(&app), None).await
+            readiness_as(state, member, admin, manages, &Ok(&app), None, false).await
         }
         Err(error) if operation == READINESS_OPERATION => {
-            readiness_as(state, member, admin, manages, &Err(error), None).await
+            readiness_as(state, member, admin, manages, &Err(error), None, false).await
         }
         Ok(app) => repositories_as(state, Ok(&app), member, admin, manages, operation, args).await,
         Err(error) => {
@@ -231,7 +239,8 @@ async fn repositories_as(
     if operation == SELECT_OPERATION {
         // GitHub only: choosing GitHub repositories here would silently switch a project off
         // its Our Git source, so that switch stays a deliberate step in Studio.
-        let current = readiness_as(state, member, admin, manages, &app, Some(&reached)).await?;
+        let current =
+            readiness_as(state, member, admin, manages, &app, Some(&reached), false).await?;
         if current["provider"] == "our_git" {
             return Err(AppError::Conflict(format!(
                 "This project uses Our Git. Switching it to GitHub is done in {PRODUCT_NAME} at {}, not here.",
@@ -295,7 +304,8 @@ async fn repositories_as(
             })
         })
         .collect();
-    let mut result = readiness_as(state, member, admin, manages, &app, Some(&reached)).await?;
+    let mut result =
+        readiness_as(state, member, admin, manages, &app, Some(&reached), false).await?;
     result["available"] = json!(repositories);
     // Reach is what GitHub listed for the member when they last connected.
     let recovery = crate::source::readiness::github_pending_step(
@@ -455,6 +465,7 @@ async fn readiness_as(
     manages: bool,
     app: &AppResult<&GitHubApp>,
     reached: Option<&Reachable>,
+    card: bool,
 ) -> AppResult<Value> {
     let mut result = crate::source::readiness::delivery(
         &state.pool,
@@ -599,7 +610,7 @@ async fn readiness_as(
             }
         }
     }
-    crate::source::readiness::for_manager(&mut result, admin, manages);
+    crate::source::readiness::for_manager(&mut result, admin, manages, card);
     append_recovery(&mut result, &advices);
     Ok(result)
 }
@@ -1243,7 +1254,7 @@ mod tests {
             "provider": "github", "appConfigured": true, "githubConnected": true,
             "githubMemberAuthorized": false, "githubDeviceCode": "none",
         });
-        crate::source::readiness::for_manager(&mut read, false, true);
+        crate::source::readiness::for_manager(&mut read, false, true, false);
         let own = read["githubNextStep"].clone();
         assert_eq!(own["actor"], "member", "{own}");
         assert_eq!(own["path"], "github/account", "{own}");
@@ -1299,7 +1310,7 @@ mod tests {
         let mut read = waiting.clone();
         read["appConfigured"] = json!(true);
         read["githubMemberAuthorized"] = json!(false);
-        crate::source::readiness::for_manager(&mut read, false, true);
+        crate::source::readiness::for_manager(&mut read, false, true, false);
         let held = selection_refusal_with_progress(
             Err(AppError::SourceGitHubReach(
                 "This member has not authorized GitHub.".into(),
@@ -1457,6 +1468,8 @@ mod tests {
             sqlx::query("UPDATE member_github_accounts SET reach='{\"1\":[3]}',login='reader',github_user_id=$2 WHERE user_id=$1")
                 .bind(member).bind(system_github_authority::fake::user_id("reader") as i64)
                 .execute(&pool).await?;
+            // Studio drops a member's cached listings whenever it records their reach.
+            crate::github::cache::invalidate_member(member);
             let two = || vec![Selected { installation_id: 1, repository_id: 2, base_branch: None }];
             let stale = save_with(&state, &app, member, org, project, two()).await;
             let result = selection_refusal(stale);
@@ -1468,6 +1481,7 @@ mod tests {
             sqlx::query("UPDATE member_github_accounts SET login='writer',github_user_id=$2 WHERE user_id=$1")
                 .bind(member).bind(system_github_authority::fake::USER_ID as i64)
                 .execute(&pool).await?;
+            crate::github::cache::invalidate_member(member);
             save_with(&state, &app, member, org, project, two()).await?;
             let bound = crate::github::repositories::selected(&pool, Some(&app), org, Some(project)).await?;
             assert_eq!(bound.repositories.len(), 1);
@@ -1861,7 +1875,7 @@ mod tests {
                         if status == "linking" && !admin {
                             continue;
                         }
-                        let read = readiness_as(&state, Member::from(&grant), admin, true, &Ok(&app), None).await;
+                        let read = readiness_as(&state, Member::from(&grant), admin, true, &Ok(&app), None, false).await;
                         surfaces.push((admin, "readiness", read));
                     }
                     let listed = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await;

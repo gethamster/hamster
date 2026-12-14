@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { markdownDocument, safeMarkdownImageSrc, splitFrontmatter } from "./markdown.mjs";
+import { linkifySettingsPaths, markdownDocument, safeMarkdownImageSrc, sameOriginSettingsHash, splitFrontmatter } from "./markdown.mjs";
 
 // Same pipeline MarkdownView uses (the .tsx itself needs a JSX build to import).
 const safeImg = ({ src, alt }) => {
@@ -141,4 +141,137 @@ test("MarkdownView image override blocks external and protocol-relative images w
     safe.includes('<img src="/api/v1/media/11111111-1111-4111-8111-111111111111/preview" alt="Before screenshot"/>'),
     `same-origin Studio media should render <img>: ${safe}`,
   );
+});
+
+test("sameOriginSettingsHash detects same-origin Studio Settings links and excludes other links", () => {
+  const rootLoc = {
+    origin: "https://noodler.tryhamster.dev",
+    pathname: "/",
+    href: "https://noodler.tryhamster.dev/#system&conversation=conv-1",
+  };
+  const threadLoc = {
+    origin: "https://noodler.tryhamster.dev",
+    pathname: "/threads/11111111-1111-4111-8111-111111111111",
+    href: "https://noodler.tryhamster.dev/threads/11111111-1111-4111-8111-111111111111",
+  };
+
+  // Same-origin Settings links match on `/` or current pathname.
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings", rootLoc), "#settings");
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings?tab=1", rootLoc), "#settings?tab=1");
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/agents", rootLoc), "#settings/agents");
+  assert.equal(
+    sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/agents?section=updates", rootLoc),
+    "#settings/agents?section=updates",
+  );
+  assert.equal(
+    sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/projects/p1/source?export=github", rootLoc),
+    "#settings/projects/p1/source?export=github",
+  );
+  assert.equal(sameOriginSettingsHash("/#settings/agents", rootLoc), "#settings/agents");
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/agents", threadLoc), "#settings/agents");
+  assert.equal(
+    sameOriginSettingsHash("https://noodler.tryhamster.dev/threads/11111111-1111-4111-8111-111111111111#settings/agents", threadLoc),
+    "#settings/agents",
+  );
+
+  // Non-settings same-origin links, legacy Releases routes, and invalid `#settings/...` shapes return null.
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/threads/123", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#thread=123", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings-other", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/", rootLoc), null);
+  assert.equal(sameOriginSettingsHash(`https://noodler.tryhamster.dev/#settings/${"a/b"}`, rootLoc), null);
+  assert.equal(sameOriginSettingsHash(`https://noodler.tryhamster.dev/#settings/${"releases"}`, rootLoc), null);
+  assert.equal(sameOriginSettingsHash(`https://noodler.tryhamster.dev/#settings/projects/p1/${"releases"}`, rootLoc), null);
+  assert.equal(sameOriginSettingsHash(`https://noodler.tryhamster.dev/#settings/projects/p1/${"unknown"}`, rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/projects/%E0%A4%A/source", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/?foo=1#settings/agents", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/other#settings/agents", rootLoc), null);
+
+  // Cross-origin `#settings/...` links return null.
+  assert.equal(sameOriginSettingsHash("https://foundry.tryhamster.dev/#settings/agents", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("http://noodler.tryhamster.dev/#settings/agents", rootLoc), null);
+
+  // Bare `#fragment` footnote/anchor links return null so MarkdownView scrolls them in place.
+  assert.equal(sameOriginSettingsHash("#user-content-fn-1", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("#settings/agents", rootLoc), null);
+
+  // Missing location (SSR) or invalid inputs return null.
+  assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/agents", null), null);
+  assert.equal(sameOriginSettingsHash("", rootLoc), null);
+  assert.equal(sameOriginSettingsHash(null, rootLoc), null);
+
+  // Canonical `?tab=models` and `?tab=connections` sub-tab deep links are recognized.
+  assert.equal(
+    sameOriginSettingsHash("/#settings/instance-inference?tab=models", rootLoc),
+    "#settings/instance-inference?tab=models",
+  );
+  assert.equal(
+    sameOriginSettingsHash("https://noodler.tryhamster.dev/#settings/personal-inference?tab=connections", threadLoc),
+    "#settings/personal-inference?tab=connections",
+  );
+});
+
+test("linkifySettingsPaths hyperlinks canonical Settings breadcrumbs and respects Markdown safety", () => {
+  assert.equal(
+    linkifySettingsPaths("Settings → Instance Inference → Models"),
+    "[Settings → Instance Inference → Models](/#settings/instance-inference?tab=models)",
+  );
+  assert.equal(
+    linkifySettingsPaths("Settings → Instance → Inference → Models"),
+    "[Settings → Instance → Inference → Models](/#settings/instance-inference?tab=models)",
+  );
+  assert.equal(
+    linkifySettingsPaths("Settings > Personal > Agents"),
+    "[Settings > Personal > Agents](/#settings/agents)",
+  );
+  assert.equal(
+    linkifySettingsPaths("Open **Settings → Instance → Web search** now."),
+    "Open **[Settings → Instance → Web search](/#settings/web-search)** now.",
+  );
+  assert.equal(
+    linkifySettingsPaths("(see Settings → Personal → Source)."),
+    "(see [Settings → Personal → Source](/#settings/personal-source)).",
+  );
+  assert.equal(
+    linkifySettingsPaths("Settings → Personal Inference → Connections"),
+    "[Settings → Personal Inference → Connections](/#settings/personal-inference?tab=connections)",
+  );
+  assert.equal(
+    linkifySettingsPaths("Settings → Organization → Business units"),
+    "[Settings → Organization → Business units](/#settings/units)",
+  );
+
+  // Agents → Webhook routes (longest-match-first, no dangling `→ Webhook`)
+  assert.equal(
+    linkifySettingsPaths("Settings → Agents → Webhook"),
+    "[Settings → Agents → Webhook](/#settings/agents)",
+  );
+  assert.equal(
+    linkifySettingsPaths("Settings → Personal → Agents → Webhook"),
+    "[Settings → Personal → Agents → Webhook](/#settings/agents)",
+  );
+  assert.equal(
+    linkifySettingsPaths(
+      "Save it under Settings > Agents > Webhook or Settings -> Personal -> Agents -> Webhook.",
+    ),
+    "Save it under [Settings > Agents > Webhook](/#settings/agents) or [Settings -> Personal -> Agents -> Webhook](/#settings/agents).",
+  );
+
+  // Untouched: already-linked, inline code, fenced code blocks, autolinks, project-scoped paths.
+  for (const untouched of [
+    "[Settings → Personal → Agents](https://example.com/#settings/agents)",
+    "[Settings → Personal → Agents][ref]",
+    "`Settings → Personal → Agents`",
+    "```\nSettings → Personal → Agents\n```",
+    "~~~\nSettings → Instance Inference → Models\n~~~",
+    "<https://example.com/#settings/agents>",
+    "Settings → Project → Source",
+  ]) {
+    assert.equal(linkifySettingsPaths(untouched), untouched);
+  }
+
+  // Idempotent
+  const once = linkifySettingsPaths("In Settings → Instance Inference → Models a local endpoint is configured.");
+  assert.equal(linkifySettingsPaths(once), once);
 });

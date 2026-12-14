@@ -1,4 +1,4 @@
-//! The OpenRouter key a team saved in Settings > Providers, for Jev decisions. Studio sends it
+//! The OpenRouter key a team saved in Settings → Instance → Inference, for Jev decisions. Studio sends it
 //! to the model broker as the team's own key (`x-openrouter-key`), so the broker calls
 //! OpenRouter with it and does not check or charge credits. The key stays in the OpenShell
 //! provider registry; Studio exports it through the credential relay for each decision and

@@ -16,17 +16,26 @@ function remember(storage: Storage, key: string) {
   try { storage.setItem(key, 'yes'); } catch { /* Guidance still works without storage. */ }
 }
 
-export function FirstRunGuide({ userId, orgId, projectId, status, connectGuideUrl, onSourceSaved, onBrowserOnly, onHide, busy }: {
+export function FirstRunGuide({ userId, orgId, projectId, status, connectGuideUrl, defaultExpanded = false, onSourceSaved, onBrowserOnly, onHide, busy }: {
   userId: string; orgId: string; projectId: string; status: FirstRunStatus;
-  connectGuideUrl?: string | null; onSourceSaved: () => void;
+  connectGuideUrl?: string | null; defaultExpanded?: boolean; onSourceSaved: () => void;
   onBrowserOnly: () => void; onHide: () => void; busy: boolean;
 }) {
   const scope = `studio:first-run:${userId}:${orgId}`;
-  const [expanded, setExpanded] = useState(() => !stored(localStorage, `${scope}:seen`));
+  const [expanded, setExpanded] = useState(() => defaultExpanded || !stored(localStorage, `${scope}:seen`));
   const [step, setStep] = useState<'source' | null>(() => status.sourceConnected ? null : 'source');
+  // A Save keeps its confirmation and Continue with Chief on screen until the person moves on,
+  // though the setup read that follows already says the code is connected.
+  const [confirming, setConfirming] = useState(false);
   useEffect(() => { remember(localStorage, `${scope}:seen`); }, [scope]);
-  const activeStep = status.sourceConnected && step === 'source' ? null : step;
-  return <Card className="mb-6 gap-0 py-0" data-testid="first-run-guide">
+  const activeStep = status.sourceConnected && step === 'source' && !confirming ? null : step;
+  const continueWithChief = () => {
+    setConfirming(false);
+    setStep(null);
+    onSourceSaved();
+    document.getElementById('system-message')?.focus();
+  };
+  return <Card className="mt-1 mb-6 gap-0 py-0" data-testid="first-run-guide">
     <Collapsible open={expanded} onOpenChange={setExpanded}>
       <CardHeader className="flex flex-wrap items-center justify-between gap-2 py-4">
         <div className="flex items-center gap-2">
@@ -39,10 +48,10 @@ export function FirstRunGuide({ userId, orgId, projectId, status, connectGuideUr
       </CardHeader>
       <CollapsibleContent>
         <CardContent className="grid gap-4 pb-5">
-          {!status.sourceConnected && <Collapsible open={activeStep === 'source'} onOpenChange={open => { if (open) setStep('source'); }}>
+          {(!status.sourceConnected || confirming) && <Collapsible open={activeStep === 'source'} onOpenChange={open => { setStep(open ? 'source' : null); if (!open) setConfirming(false); }}>
             <CollapsibleTrigger render={<SetupDisclosure />}><FolderGit2 aria-hidden="true" />Connect your code</CollapsibleTrigger>
             <CollapsibleContent className="pt-2">
-              <ChiefGitHubCard orgId={orgId} projectId={projectId} openPicker ourGitCreationAvailable={status.ourGitCreationAvailable} onSaved={() => { onSourceSaved(); setStep(null); }} />
+              <ChiefGitHubCard orgId={orgId} projectId={projectId} openPicker ourGitCreationAvailable={status.ourGitCreationAvailable} onSelectionSaved={() => setConfirming(true)} onSaved={continueWithChief} />
             </CollapsibleContent>
           </Collapsible>}
           <p className="m-0 text-sm text-muted-foreground">{START_THREAD_DESCRIPTION}</p>

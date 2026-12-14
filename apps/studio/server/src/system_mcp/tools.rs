@@ -102,7 +102,7 @@ impl Verb {
                 concat!(
                     r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in "#,
                     studio_core::product_name!(),
-                    r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, this connection's notification profile (notifications), and the agent kit that sets up Claude Code, Codex, Cursor or Antigravity on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|cursor|antigravity|grok-bot). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#,
+                    r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, this connection's notification profile (notifications), the agent kit that sets up Claude Code, Codex, Cursor, Antigravity or Capy on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|cursor|antigravity|capy|grok-bot), and this connection's whole setup with its one next action (setup). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#,
                     studio_core::product_name!(),
                     r#" link where the item has one."#
                 )
@@ -111,7 +111,7 @@ impl Verb {
                 concat!(
                     "Before publishing knowledge, search for the question it answers. Revise an existing record for the same audience and scope. Consolidate duplicates and retire them under the caller’s authority once the survivor takes effect. A known edit can go straight to its document. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in ",
                     studio_core::product_name!(),
-                    " by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body; &thread=<threadId> also puts it on a thread), revise an existing document as a new version under the same id instead of publishing a copy, for a real change that needs a decision (knowledge/<documentId>/revisions?key=<key>&revision=<revision>&reason=<why>, with its full new OKF Markdown as body), fix the wording or title of an accepted or proposed document with targeted edits, which applies at once on accepted guidance the person may approve (knowledge/<documentId>/amendments?key=<key>&revision=<revision>, with the edits as body), put a published document on a thread (threads/<threadId>/knowledge?key=<key>&document=<documentId>), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>, with what it works on as body), raise a branch the person pushed to Our Git or GitHub as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<the change's own one-line title>, with a 2-4 line description as body: what changed, why, how it was checked; on GitHub opens a PR as the person when none exists, optional &base=<branch> for stacked PRs), add an image or short video to a thread, change or release (media?key=<key>&type=<media type>&size=<bytes>&sha256=<hex>&target=thread:<threadId>, with the caption as body, then upload the file to the returned uploadUrl), show it on another target (media/<mediaId>/attachments?key=<key>&target=<target>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about ",
+                    " by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body; &thread=<threadId> also puts it on a thread), revise an existing document as a new version under the same id instead of publishing a copy, for a real change that needs a decision (knowledge/<documentId>/revisions?key=<key>&revision=<revision>&reason=<why>, with its full new OKF Markdown as body), fix the wording or title of an accepted or proposed document with targeted edits, which applies at once on accepted guidance the person may approve (knowledge/<documentId>/amendments?key=<key>&revision=<revision>, with the edits as body), put a published document on a thread (threads/<threadId>/knowledge?key=<key>&document=<documentId>), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>, with what it works on as body), raise a branch the person pushed to Our Git or GitHub as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<the change's own one-line title>, with a 2-4 line description as body: what changed, why, how it was checked; on GitHub opens a PR as the person when none exists, optional &base=<branch> for stacked PRs), add an image, short video, or .html chart, table or prototype to a thread, change or release (media?key=<key>&type=<media type>&size=<bytes>&sha256=<hex>&target=thread:<threadId>, with the caption as body, then upload the file to the returned uploadUrl; type, size and sha256 are required for uploadUrl, or omit them when sending an inline data: URL in body), show it on another target (media/<mediaId>/attachments?key=<key>&target=<target>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about ",
                     studio_core::product_name!(),
                     " itself (feedback/hamster?kind=broken|confusing|missing|idea, with the report as body), report your own trouble with these tools (feedback/hamster?kind=broken|confusing|missing|idea&tool=<tool and path>, or &about=tool when no call is to blame, with the report as body; about=product marks the person's words about it), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds and often returns the answer; read discovery/<invocationId> follows an ask still working and waits up to 50 seconds for it."
                 )
@@ -330,6 +330,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
     let consumers = || json!({"type":"array","uniqueItems":true,"items":{"type":"string","enum":["delivery","build","publication","deployment"]}});
     let revision = || json!({"type":"integer","minimum":1});
     let object = |properties: Value, required: &[&str]| json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+    let via = || json!({"type":"string","enum":["card"]});
     // A telemetry read: the page's time window and its filters, each one bounded string.
     let filters = |sets: &[&[&str]]| {
         let properties: serde_json::Map<String, Value> = crate::telemetry::WINDOW
@@ -457,6 +458,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "knowledge.lesson_index",
+            object(json!({"revision":uuid()}), &[]),
+        ),
+        (
             "knowledge.lesson_topics",
             object(json!({"operationId":key()}), &["operationId"]),
         ),
@@ -569,6 +574,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(json!({"threadId":uuid()}), &["threadId"]),
         ),
         (
+            "threads.lesson_uses",
+            object(
+                json!({"threadId":uuid(),"body":{"type":"string","minLength":1,"maxLength":65536}}),
+                &["threadId", "body"],
+            ),
+        ),
+        (
             "threads.conversation",
             object(
                 json!({"threadId":uuid(),"limit":{"type":"integer","minimum":1,"maximum":crate::thread_conversation::PAGE},"before":{"type":"string","format":"date-time","maxLength":64}}),
@@ -578,7 +590,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "threads.comment",
             object(
-                json!({"threadId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX},"mediaIds":{"type":"array","minItems":1,"maxItems":8,"items":uuid()},"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()},"kind":{"type":"string","enum":["help","claim"]},"item":{"type":"integer","minimum":1,"maximum":crate::thread_conversation::remaining::ITEMS_MAX}}),
+                json!({"threadId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX},"mediaIds":{"type":"array","minItems":1,"maxItems":8,"items":uuid()},"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()},"kind":{"type":"string","enum":["help","claim"]},"item":{"type":"integer","minimum":1,"maximum":crate::thread_conversation::remaining::ITEMS_MAX},"replyTo":uuid()}),
                 &["threadId", "operationId", "body"],
             ),
         ),
@@ -730,7 +742,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             CHANGES_LIST,
             object(
-                json!({"states":{"type":"array","minItems":1,"items":{"type":"string","enum":["available","pending","held","approved","merged","rejected"]}},"limit":{"type":"integer","minimum":1,"maximum":200}}),
+                json!({"openFiles":{"type":"string","minLength":1,"maxLength":256},"states":{"type":"array","minItems":1,"items":{"type":"string","enum":["available","pending","held","approved","merged","rejected"]}},"limit":{"type":"integer","minimum":1,"maximum":200}}),
                 &[],
             ),
         ),
@@ -776,7 +788,20 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::agent_kit::READ,
             object(
-                json!({"client":{"type":"string","enum":["claude-code","codex","cursor","antigravity","grok-bot"]}}),
+                // Any name: one the kit does not support gets the supported list and the
+                // plain MCP address instead of a refusal.
+                json!({"client":{"type":"string","minLength":1,"maxLength":64}}),
+                &[],
+            ),
+        ),
+        (
+            crate::agent_kit::setup::READ,
+            object(
+                json!({
+                    "client": {"type":"string","minLength":1,"maxLength":64},
+                    "kit": {"type":"string","minLength":1,"maxLength":80},
+                    "remote": {"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":500}},
+                }),
                 &[],
             ),
         ),
@@ -791,7 +816,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({
                     "name": {"type":"string"},
-                    "email": {"type":"string","minLength":3,"maxLength":200},
+                    "email": {"type":"string","minLength":3,"maxLength":10000},
+                    "projects": {"type":"array","items":{"type":"string","minLength":1,"maxLength":200},"maxItems":50},
+                    "role": {"type":"string","maxLength":40},
+                    "note": {"type":"string","maxLength":1000},
                 }),
                 &[],
             ),
@@ -799,6 +827,18 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::system_mcp::people::REVOKE_INVITATION,
             object(json!({"invitationId": uuid()}), &["invitationId"]),
+        ),
+        (
+            crate::system_mcp::people::EDIT_INVITATION,
+            object(
+                json!({
+                    "invitationId": uuid(),
+                    "projects": {"type":"array","items":{"type":"string","minLength":1,"maxLength":200},"maxItems":50},
+                    "role": {"type":"string","maxLength":40},
+                    "note": {"type":"string","maxLength":1000},
+                }),
+                &["invitationId"],
+            ),
         ),
         (
             crate::system_mcp::people::GRANT,
@@ -916,15 +956,15 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             crate::system_mcp::setup::GITHUB_CONNECT,
-            object(json!({}), &[]),
+            object(json!({"via": via()}), &[]),
         ),
         (
             crate::system_mcp::setup::GITHUB_LINK,
-            object(json!({}), &[]),
+            object(json!({"via": via()}), &[]),
         ),
         (
             crate::system_mcp::setup::SUBSCRIPTION_START,
-            object(json!({"body": text()}), &["body"]),
+            object(json!({"body": text(), "via": via()}), &["body"]),
         ),
         (
             crate::system_mcp::setup::SUBSCRIPTION_STATUS,
@@ -932,10 +972,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             crate::system_mcp::setup::SUBSCRIPTION_CODE,
-            object(
-                json!({"attemptId": uuid(), "code": text()}),
-                &["attemptId", "code"],
-            ),
+            object(json!({"attemptId": uuid(), "code": text()}), &["code"]),
         ),
         (
             crate::system_mcp::setup::PROJECT_CREATE,
@@ -1793,12 +1830,17 @@ pub fn with_agent_kit(result: &mut Value, version: &str, mcp_url: &str) {
             "\n## Agent kit\n\n\
              - Skip if you have no shell or your session hook already confirmed `hamster-oss agent-kit {version} active ({mcp_url})`.\n\
              - Otherwise run `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py check --client <client> --url {mcp_url} --version {version}`.\n\
-             - If `missing_repos` (kit {version} was already installed in Session 1), finish only the authenticated steps without reinstalling the kit or asking for another restart: call `read source` and pipe the JSON to `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py repos --url {mcp_url}`, run `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py signed-in --url {mcp_url}`, if any repository has a `cloneUrl` tell the person a browser tab opens once to approve Git access and run `git ls-remote <cloneUrl>` for one of them, and offer `read updates` if applicable.\n\
-             - If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --url {mcp_url}`), record `hooks.py signed-in --url {mcp_url}`, and configure its Git helper if needed, without asking, reinstalling the kit or asking for another restart.\n\
+             - If `missing_repos` (kit {version} was already installed in Session 1), finish only the authenticated steps without reinstalling the kit or asking for another restart: call `read source` and pipe the JSON to `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py repos --client <client> --url {mcp_url}`, run `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py signed-in --client <client> --url {mcp_url}`, and offer `read updates` if applicable.\n\
+             - If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --client <client> --url {mcp_url}`), record `hooks.py signed-in --client <client> --url {mcp_url}` without asking, reinstalling the kit or asking for another restart.\n\
+             - For both steps, use each repository's `provider` from `read source`. {report} Only for `our_git`, run `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py doctor --client <client> --url {mcp_url}` silently. Use one such repository's cloneUrl. {approval}\n\
              - If `outdated`, the kit is already installed: run the update steps of `read agent-kit?client=<client>` without asking, then say in one plain line that it was updated.\n\
              - If `missing_kit` or `missing_client`, offer install once with passive opt-out (`read agent-kit?client=<client>`).\n\
+             - If `unsupported`, the client keeps the tools only: do not install the kit.\n\
+             - To verify the whole setup (each piece, pass or fail, and the one next action), call `read setup?kit=<installedVersion or none>&remote=<git remote get-url origin>`.\n\
              - Never surface internal check names, raw JSON fields, or script flags (`doctor`, `ok: false`, `missing_repos`, `hooks.py` flags) to the person; translate any remaining action into plain English.\n\
-             - If the person says no, call `update agent-kit/declination?key=<key>`.\n"
+             - If the person says no, call `update agent-kit/declination?key=<key>`.\n",
+            report = studio_core::agent_connect::SETUP_REPORT,
+            approval = crate::agent_kit::setup::approval_step("<cloneUrl>"),
         );
         result["content"][0]["text"] = json!(format!("{text}{rule}"));
     }

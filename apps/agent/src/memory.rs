@@ -372,9 +372,9 @@ impl MemoryProvider for StudioMemory {
         &self,
         context: MemoryCompactionCompletedContext,
     ) -> BoxFuture<'_, Result<MemoryRecallResult, BoxError>> {
-        Box::pin(async move {
-            recall(&context.operation, "", RecallPhase::CompactionCompleted).await
-        })
+        Box::pin(
+            async move { recall(&context.operation, "", RecallPhase::CompactionCompleted).await },
+        )
     }
     fn has_compaction_recall(&self) -> bool {
         true

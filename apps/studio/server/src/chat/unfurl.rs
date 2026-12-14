@@ -421,26 +421,23 @@ pub(crate) async fn handle(
     };
 
     // Classify the channel first so external Slack Connect / ineligible channels fail closed
-    // before we even consider nudging an unlinked user.
-    let channel_kind = match super::slack::classify_unfurl_channel(
-        &install.token,
-        &event.channel,
-        &event.user,
-    )
-    .await
-    {
-        Ok(kind) => kind,
-        Err(error) => {
-            tracing::info!(
-                %error,
-                install = %install.id,
-                channel = %event.channel,
-                reason = "channel_verify_failed",
-                "skipping unfurl: could not verify channel type"
-            );
-            return Ok(false);
-        }
-    };
+    // before we even consider nudging an unlinked user. A busy or unreachable Slack retries the
+    // event rather than losing the preview.
+    let channel =
+        match super::slack::api::conversation_info_once(&install.token, &event.channel).await? {
+            Ok(channel) => channel,
+            Err(slack_error) => {
+                tracing::info!(
+                    install = %install.id,
+                    channel = %event.channel,
+                    slack_error,
+                    reason = "channel_verify_failed",
+                    "skipping unfurl: Slack refused the channel lookup"
+                );
+                return Ok(false);
+            }
+        };
+    let channel_kind = super::slack::unfurl_channel_kind(&channel, &event.user);
     if channel_kind == UnfurlChannel::Ineligible {
         tracing::info!(
             install = %install.id,
@@ -470,7 +467,13 @@ pub(crate) async fn handle(
     let audience = match channel_kind {
         UnfurlChannel::DirectIm => UnfurlAudience::DirectIm,
         UnfurlChannel::ClosedPrivate => {
-            match super::audience::private_linked_actors(state, install, &event.channel).await {
+            match super::audience::private_linked_actors_verified_closed(
+                state,
+                install,
+                &event.channel,
+            )
+            .await
+            {
                 Ok(Some(actors)) => UnfurlAudience::ClosedPrivate(actors),
                 Ok(None) => {
                     tracing::info!(
@@ -648,36 +651,26 @@ async fn record_unfurl(
     let mut tx = pool.begin().await?;
     // Slack may fire multiple `link_shared` events for the same `(channel_id, message_ts)`
     // (e.g. one per link in a multi-link message). Merge newly unfurled links with any already
-    // recorded on this message so earlier links stay tracked for live updates.
-    let existing: Option<Value> = sqlx::query_scalar(
-        "SELECT links FROM chat_unfurls \
-         WHERE install_id = $1 AND channel_id = $2 AND message_ts = $3 \
-         FOR UPDATE",
-    )
-    .bind(install_id)
-    .bind(channel_id)
-    .bind(message_ts)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    let mut merged: Vec<TrackedLink> = existing
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default();
-    for link in links {
-        if let Some(slot) = merged.iter_mut().find(|prev| prev.url == link.url) {
-            *slot = link.clone();
-        } else {
-            merged.push(link.clone());
-        }
-    }
-    let links_json = serde_json::to_value(&merged).unwrap_or_else(|_| json!([]));
+    // recorded on this message so earlier links stay tracked for live updates. The merge runs in
+    // the conflict update, under the row lock, so two events recording the message's first
+    // preview at once both keep their links; a repeated URL keeps its slot and takes the latest.
+    let links_json = serde_json::to_value(links).unwrap_or_else(|_| json!([]));
 
     let unfurl_id: Uuid = sqlx::query_scalar(
         "INSERT INTO chat_unfurls \
             (install_id, org_id, channel_id, message_ts, sharer_actor_id, channel_kind, links, card_hash) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
          ON CONFLICT (install_id, channel_id, message_ts) DO UPDATE SET \
-            links = EXCLUDED.links, \
+            links = ( \
+                SELECT COALESCE(jsonb_agg(link ORDER BY first_pos), '[]'::jsonb) \
+                FROM ( \
+                    SELECT DISTINCT ON (link->>'url') link, \
+                        min(pos) OVER (PARTITION BY link->>'url') AS first_pos \
+                    FROM jsonb_array_elements(chat_unfurls.links || EXCLUDED.links) \
+                        WITH ORDINALITY AS entry(link, pos) \
+                    ORDER BY link->>'url', pos DESC \
+                ) AS latest \
+            ), \
             card_hash = EXCLUDED.card_hash, \
             channel_kind = EXCLUDED.channel_kind, \
             dirty_at = NULL, \
@@ -696,7 +689,7 @@ async fn record_unfurl(
     .fetch_one(&mut *tx)
     .await?;
 
-    for link in &merged {
+    for link in links {
         sqlx::query(
             "INSERT INTO chat_unfurl_targets (unfurl_id, kind, entity_id) \
              VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
@@ -729,7 +722,7 @@ pub(crate) async fn mark_dirty(pool: &sqlx::PgPool, kind: &str, entity_id: Uuid)
     .execute(pool)
     .await;
     match updated {
-        Ok(res) if res.rows_affected() > 0 => super::worker::wake(),
+        Ok(res) if res.rows_affected() > 0 => super::worker::wake_unfurls(),
         Ok(_) => {}
         Err(error) => {
             tracing::debug!(%error, kind, %entity_id, "could not mark unfurls dirty");
@@ -807,12 +800,25 @@ async fn refresh_next_inner(state: &AppState, test_install: Option<&Install>) ->
 
     let audience = match channel_kind.as_str() {
         "direct_im" => UnfurlAudience::DirectIm,
-        "org_public" => UnfurlAudience::OrgPublic,
-        "closed_private" => {
-            match super::audience::private_linked_actors(state, install, &channel_id).await {
-                Ok(Some(actors)) => UnfurlAudience::ClosedPrivate(actors),
-                Ok(None) => return Ok(true),
-                Err(_) => return Ok(true),
+        "org_public" | "closed_private" => {
+            let token = &install.token;
+            let kind = match super::slack::classify_unfurl_channel(token, &channel_id, "").await {
+                Ok(kind) if channel_kind_label(kind) == channel_kind => kind,
+                _ => return Ok(true),
+            };
+            if kind == UnfurlChannel::OrgPublic {
+                UnfurlAudience::OrgPublic
+            } else {
+                match super::audience::private_linked_actors_verified_closed(
+                    state,
+                    install,
+                    &channel_id,
+                )
+                .await
+                {
+                    Ok(Some(actors)) => UnfurlAudience::ClosedPrivate(actors),
+                    Ok(None) | Err(_) => return Ok(true),
+                }
             }
         }
         _ => return Ok(true),
@@ -877,9 +883,10 @@ async fn refresh_next_inner(state: &AppState, test_install: Option<&Install>) ->
         Err(error) => {
             tracing::debug!(%error, unfurl_id = %id, "live unfurl refresh deferred");
             let _ = sqlx::query(
-                "UPDATE chat_unfurls SET dirty_at = now() + interval '30 seconds' WHERE id = $1 AND dirty_at IS NULL",
+                "UPDATE chat_unfurls SET dirty_at = now() + make_interval(secs => $2) WHERE id = $1 AND dirty_at IS NULL",
             )
             .bind(id)
+            .bind(super::slack::api::retry_secs(&error, 30))
             .execute(&state.pool)
             .await;
         }
@@ -3102,6 +3109,30 @@ mod tests {
                                         "is_ext_shared": true
                                     }
                                 })
+                            } else if body.contains("C_EXT_SHARED") {
+                                json!({
+                                    "ok": true,
+                                    "channel": {
+                                        "id": "C_EXT_SHARED",
+                                        "is_channel": true,
+                                        "is_private": false,
+                                        "is_im": false,
+                                        "is_shared": false,
+                                        "is_ext_shared": true
+                                    }
+                                })
+                            } else if body.contains("G_PENDING_SHARED") {
+                                json!({
+                                    "ok": true,
+                                    "channel": {
+                                        "id": "G_PENDING_SHARED",
+                                        "is_private": true,
+                                        "is_im": false,
+                                        "is_shared": false,
+                                        "is_ext_shared": false,
+                                        "is_pending_ext_shared": true
+                                    }
+                                })
                             } else if body.contains("D_OTHER_USER") {
                                 json!({
                                     "ok": true,
@@ -3826,6 +3857,70 @@ mod tests {
                     "updated unfurl card should reflect new Done phase"
                 );
 
+                // 11. A channel shared after its preview was recorded gets no refresh write, like a
+                //     fresh paste there; unshared public, private and DM previews still refresh.
+                sqlx::query("UPDATE memberships SET active = false WHERE org_id=$1 AND user_id=$2")
+                    .bind(org)
+                    .bind(no_access)
+                    .execute(&pool)
+                    .await?;
+                let tracked = [TrackedLink::from_target(
+                    path_url.clone(),
+                    &UnfurlTarget::Thread(thread_id),
+                )];
+                for (channel, ts, kind) in [
+                    ("C_PUBLIC", "110.1", "org_public"),
+                    ("G_PRIV_OK", "110.2", "closed_private"),
+                    ("G_EXT_SHARED", "110.3", "closed_private"),
+                    ("C_EXT_SHARED", "110.4", "org_public"),
+                    ("G_PENDING_SHARED", "110.5", "closed_private"),
+                ] {
+                    record_unfurl(
+                        &pool, install_id, org, channel, ts, owner, kind, &tracked, "recorded",
+                    )
+                    .await?;
+                }
+                sqlx::query("UPDATE workspace_threads SET title='Updated replay thread' WHERE id=$1")
+                    .bind(thread_id)
+                    .execute(&pool)
+                    .await?;
+                mark_dirty(&pool, "thread", thread_id).await;
+                calls.lock().unwrap().clear();
+                while refresh_next_inner(&state, Some(&install)).await? {}
+                let calls_to = |method: &str, channel: &str| -> Vec<Value> {
+                    calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(m, body)| m == method && body.to_string().contains(channel))
+                        .map(|(_, body)| body.clone())
+                        .collect()
+                };
+                for channel in ["G_EXT_SHARED", "C_EXT_SHARED", "G_PENDING_SHARED"] {
+                    assert_eq!(
+                        calls_to("conversations.info", channel).len(),
+                        1,
+                        "refresh must check current sharing for {channel}"
+                    );
+                    assert!(
+                        calls_to("chat.unfurl", channel).is_empty(),
+                        "refresh must not write to shared or pending-share {channel}"
+                    );
+                }
+                for channel in ["C_PUBLIC", "G_PRIV_OK", "D_OWNER"] {
+                    let writes = calls_to("chat.unfurl", channel);
+                    assert!(!writes.is_empty(), "unshared {channel} must still refresh");
+                    assert!(
+                        writes
+                            .iter()
+                            .all(|body| body.to_string().contains("Updated replay thread")),
+                        "{channel} refresh must carry the edited title"
+                    );
+                }
+                assert_eq!(calls_to("conversations.info", "C_PUBLIC").len(), 1);
+                assert_eq!(calls_to("conversations.info", "G_PRIV_OK").len(), 1);
+                assert!(calls_to("conversations.info", "D_OWNER").is_empty());
+
                 Ok::<_, anyhow::Error>(())
             }
         })
@@ -3836,6 +3931,87 @@ mod tests {
             std::env::remove_var("STUDIO_CHAT_PUBLIC_ORIGIN");
         }
         result
+    }
+
+    /// Two events for one message that record its first preview at the same moment both keep
+    /// their link, so a later refresh updates each one.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_overlapping_first_records_keep_every_link() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("slack_unfurl_overlap", |pool| async move {
+            let (org, install) = (Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Org',$2)")
+                .bind(org)
+                .bind(format!("org-{org}"))
+                .execute(&pool)
+                .await?;
+            sqlx::query(
+                "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference) \
+                 VALUES($1,$2,'slack','T1','UBOT','unused')",
+            )
+            .bind(install)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+            let links: Vec<TrackedLink> = ["first", "second"]
+                .map(|name| {
+                    TrackedLink::from_target(
+                        format!("https://foundry.tryhamster.dev/threads/{name}"),
+                        &UnfurlTarget::Thread(Uuid::new_v4()),
+                    )
+                })
+                .into();
+
+            let mut held = pool.begin().await?;
+            sqlx::query("LOCK chat_unfurls IN SHARE MODE")
+                .execute(&mut *held)
+                .await?;
+            let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *held)
+                .await?;
+            let records: Vec<_> = links
+                .iter()
+                .map(|link| {
+                    let (pool, link) = (pool.clone(), link.clone());
+                    tokio::spawn(async move {
+                        record_unfurl(
+                            &pool, install, org, "C1", "100.1", Uuid::new_v4(), "closed_private",
+                            &[link], "hash",
+                        )
+                        .await
+                    })
+                })
+                .collect();
+            let blocked = "SELECT count(*) FROM pg_stat_activity \
+                           WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE 'INSERT INTO chat_unfurls%'";
+            while sqlx::query_scalar::<_, i64>(blocked)
+                .bind(holder)
+                .fetch_one(&pool)
+                .await?
+                < 2
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            held.commit().await?;
+            for record in records {
+                record.await??;
+            }
+
+            let mut urls: Vec<String> = sqlx::query_scalar(
+                "SELECT link->>'url' FROM chat_unfurls, jsonb_array_elements(links) AS link",
+            )
+            .fetch_all(&pool)
+            .await?;
+            urls.sort();
+            let expected: Vec<String> = links.iter().map(|link| link.url.clone()).collect();
+            assert_eq!(urls, expected, "both links stay tracked on the one message");
+            let targets: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_unfurl_targets")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(targets, 2);
+            Ok(())
+        })
+        .await
     }
 
     #[tokio::test]

@@ -1,5 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { isTransientError, request } from '@/api';
+import { useAuth } from '@/auth/AuthBoundary';
+import { settingsQueryKey } from '@/workspace-query-keys.mjs';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -8,9 +11,10 @@ import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PillPicker } from '@/components/PillPicker';
 import { SettingsSection, SettingsStatus } from '@/components/SettingsSection';
 import { LoadingPulse } from '@/components/LoadingPulse';
-import { userMessage } from '../api-errors.mjs';
+import { isAccessRefusal, userMessage } from '../api-errors.mjs';
 import { hours, tokens } from '../work-summary-text.mjs';
 import { previousMonth, projected, usd } from './usage-format.mjs';
+import { threadUrl } from '../navigation.mjs';
 
 type Amounts = { billedUsd: number; modelUsd: number; sandboxUsd: number; tokens: number; sandboxSeconds: number };
 type Named = Amounts & { id: string; name: string };
@@ -70,7 +74,7 @@ function Breakdown({ usage, group }: { usage: Extract<Usage, { billed: true }>; 
     <TableBody>{usage.threads.map(thread => <TableRow key={thread.id}>
       <TableCell className="max-w-72">
         <div className="flex items-center gap-2">
-          <a className="truncate underline-offset-4 hover:underline" href={`#thread=${encodeURIComponent(thread.id)}`} title={thread.title}>{thread.title}</a>
+          <a className="truncate underline-offset-4 hover:underline" href={threadUrl({ thread: thread.id })} title={thread.title}>{thread.title}</a>
           {thread.running && <Badge>Running</Badge>}
         </div>
       </TableCell>
@@ -109,32 +113,46 @@ function DecisionsSection({ decisions }: { decisions?: Decisions }) {
 
 /** What the organization's threads added to the Hamster bill in one month, for administrators. */
 export function UsagePage({ orgId }: { orgId: string }) {
+  const { session } = useAuth();
+  const userId = session.user.id;
   const [month, setMonth] = useState(thisMonth);
-  const [usage, setUsage] = useState<Usage | null>(null);
-  const [before, setBefore] = useState<number | null>(null);
   const [group, setGroup] = useState<Group>('threads');
-  const [error, setError] = useState('');
-  const [retryable, setRetryable] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    setUsage(null);
-    setBefore(null);
-    setError('');
-    request<Usage>(usageUrl(orgId, month), { signal: controller.signal })
-      .then(setUsage)
-      .catch(cause => { if (!controller.signal.aborted) { setError(userMessage(cause)); setRetryable(isTransientError(cause)); } });
-    // The month before, for comparison; the page works without it.
-    request<Usage>(usageUrl(orgId, previousMonth(month)), { signal: controller.signal })
-      .then(earlier => setBefore(earlier.billed ? earlier.total.billedUsd : null))
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [orgId, month, attempt]);
+  const monthKey = useMemo(() => settingsQueryKey(orgId, '', userId, 'usage', month), [orgId, userId, month]);
+
+  const monthQuery = useQuery<Usage>({
+    queryKey: monthKey,
+    queryFn: ({ signal }) => request<Usage>(usageUrl(orgId, month), { signal }),
+    staleTime: 60_000,
+    retry: false,
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey[1] === orgId && previousQuery?.queryKey[3] === userId
+        ? previousData
+        : undefined,
+  });
+
+  // The month before the one on screen, for comparison; the page works without it. A picked month's
+  // own comparison is read while it loads, so it is ready when the month arrives.
+  const shown = monthQuery.data?.billed ? monthQuery.data.month : month;
+  const comparison = (of: string) => ({
+    queryKey: settingsQueryKey(orgId, '', userId, 'usage', previousMonth(of)),
+    queryFn: ({ signal }: { signal: AbortSignal }) => request<Usage>(usageUrl(orgId, previousMonth(of)), { signal }),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const prevMonthQuery = useQuery<Usage>(comparison(shown));
+  useQuery<Usage>(comparison(month));
+
+  const refused = !!monthQuery.error && isAccessRefusal(monthQuery.error);
+  const error = !monthQuery.isFetching && monthQuery.error ? userMessage(monthQuery.error) : '';
+  const retryable = !monthQuery.isFetching && monthQuery.error && !refused ? isTransientError(monthQuery.error) : false;
+  const usage = refused || error ? null : (monthQuery.data ?? null);
+  const before = prevMonthQuery.data?.billed ? prevMonthQuery.data.total.billedUsd : null;
+
   const picker = <Input id="usage-month" type="month" aria-label="Month" value={month} max={thisMonth()}
     onChange={event => event.target.value && setMonth(event.target.value)} className="w-44" />;
   return <section className="grid min-w-0 gap-5">
     <PanelContentHeader title="Usage" actions={picker} />
-    {error && <div role="alert"><SettingsStatus label={error} action={retryable && <Button size="sm" variant="secondary" onClick={() => setAttempt(value => value + 1)}>Try again</Button>} /></div>}
+    {error && <div role="alert"><SettingsStatus label={error} action={retryable && <Button size="sm" variant="secondary" onClick={() => void monthQuery.refetch()}>Try again</Button>} /></div>}
     {!usage && !error && <LoadingPulse label="Loading usage…" />}
     {usage && !usage.billed && <SettingsStatus label="This instance is not billed by Hamster, so it shows no costs." />}
     {usage?.billed && <Billed usage={usage} before={before} group={group} setGroup={setGroup} />}

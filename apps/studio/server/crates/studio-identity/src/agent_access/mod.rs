@@ -8,7 +8,10 @@ mod git_oauth;
 mod guard;
 mod oauth;
 mod registration;
-pub use connections::{cover_created, create_internal, end_internal, renew_internal};
+pub use connections::{
+    WEB_CLIENT, WEB_CLIENT_LABEL, WEBHOOK_CLIENT, cover, cover_created, create_internal,
+    end_internal, renew_internal,
+};
 #[cfg(test)]
 pub(crate) use git_connections::new_token as new_git_token;
 pub use git_connections::{
@@ -17,7 +20,7 @@ pub use git_connections::{
 use guard::drain_revoked;
 pub use guard::{OperationGuard, operation_guard};
 pub use registration::{
-    CHATGPT_REDIRECT_URI, CLAUDE_REDIRECT_URI, CURSOR_WEB_REDIRECT_URI, Host, host,
+    CHATGPT_REDIRECT_URI, CLAUDE_REDIRECT_URI, CURSOR_WEB_REDIRECT_URI, Host, client_name, host,
 };
 
 use crate::{

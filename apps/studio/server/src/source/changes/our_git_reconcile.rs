@@ -839,7 +839,6 @@ async fn bring_up_to_date_in(
         state,
         (project, thread, repository),
         checkout,
-        binding,
         (&base, &head),
         (commit, tree),
     )
@@ -938,8 +937,7 @@ async fn conflict(
     Ok(asked)
 }
 
-/// Move the thread branch from `from` to `to` (an empty `to` deletes it), only while it is
-/// still at `from`. Returns
+/// Move the thread branch from `from` to `to`, only while it is still at `from`. Returns
 /// false when another writer moved it first: then nothing was pushed.
 async fn push_thread(
     checkout: &Checkout,
@@ -992,7 +990,6 @@ pub(super) async fn record_pushed(
     state: &AppState,
     (project, thread, repository): (Uuid, Uuid, Uuid),
     checkout: &Checkout,
-    binding: &RepositoryBinding,
     (base, head): (&str, &str),
     (commit, tree): (&str, &str),
 ) -> AppResult<Pushed> {
@@ -1002,22 +999,14 @@ pub(super) async fn record_pushed(
         Some(now) if now.stays(head) => {
             // Our Git refuses to move a branch back, so the thread keeps its merge commit.
             // An approval of `head` still lands `head`: the merge worker takes a branch whose
-            // one new commit is this merge. A rejection deletes the branch, as it would have
-            // at `head`, unless the thread moved on again since. A host that refuses the
-            // delete keeps the branch at the merge, which only adds the base: the rejection
-            // follows it there, so that head stays rejected.
+            // one new commit is this merge. A rejection keeps the branch in Our Git at the
+            // merge, which only adds the base: the rejection follows it there, so that head
+            // stays rejected.
             tx.commit().await?;
             if now.state == "rejected" {
-                let deleted = push_thread(checkout, thread, (commit, ""))
-                    .await
-                    .unwrap_or(false);
-                if deleted {
-                    studio_identity::auth::bump_our_git_refs(&state.pool, &binding.full_name).await;
-                } else {
-                    sqlx::query("UPDATE source_submissions SET head_pushed_at=CASE WHEN head_sha<>$3 THEN now() ELSE head_pushed_at END,base_sha=$2,head_sha=$3,tree_sha=$4,updated_at=now() WHERE id=$1 AND state='rejected' AND head_sha=$5")
-                        .bind(now.id).bind(base).bind(commit).bind(tree).bind(head)
-                        .execute(&state.pool).await?;
-                }
+                sqlx::query("UPDATE source_submissions SET head_pushed_at=CASE WHEN head_sha<>$3 THEN now() ELSE head_pushed_at END,base_sha=$2,head_sha=$3,tree_sha=$4,updated_at=now() WHERE id=$1 AND state='rejected' AND head_sha=$5")
+                    .bind(now.id).bind(base).bind(commit).bind(tree).bind(head)
+                    .execute(&state.pool).await?;
             }
             tracing::info!(%thread, state = %now.state, "A thread change was decided while it was brought up to date");
             Ok(Pushed::Decided)
