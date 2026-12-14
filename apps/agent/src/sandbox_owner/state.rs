@@ -76,6 +76,9 @@ pub struct Record {
     /// image update. Recovery can resume after an owner restart without a live route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_transcripts_generation: Option<i64>,
+    /// A short wait for Studio to finish starting before retrying the same copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_transcript_retry: Option<TranscriptRetry>,
     /// An image update of this workspace whose copy kept failing was given up: the
     /// workspace keeps serving on its current image while this hold lasts
     /// (`Owner::give_up_image_update`).
@@ -227,6 +230,16 @@ impl Promotion {
             ..source.clone()
         }
     }
+}
+
+/// One workspace generation's copy request and its retry times in Unix seconds.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptRetry {
+    pub generation: i64,
+    pub operation_id: String,
+    pub retry_at: u64,
+    pub deadline: u64,
 }
 
 /// The installed workspace image revision an update failed to reach, and when the

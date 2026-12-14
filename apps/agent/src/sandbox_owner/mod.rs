@@ -2035,6 +2035,18 @@ impl Owner {
             };
             recheck_pause(idle.1)
         };
+        let wait = if self
+            .store
+            .records
+            .get(key)
+            .and_then(|record| record.image_transcript_retry.as_ref())
+            .is_some_and(|retry| {
+                retry.generation == generation && retry.deadline > workspace::image::now()
+            }) {
+            wait.min(RECHECK_INTERVAL)
+        } else {
+            wait
+        };
         self.next_check
             .insert(key.to_owned(), Instant::now() + wait);
         serving

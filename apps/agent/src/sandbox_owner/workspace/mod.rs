@@ -222,9 +222,11 @@ impl Owner {
             && running
             && let Some(revision) = self.config.workspace_image_revision.clone()
             && let Some(record) = prior.as_ref()
-            && self.image_copy_fits(&key, record).await
-            && (record.image_transcripts_generation == Some(previous)
-                || self.copy_image_transcripts(&key, record).await)
+            && match self.prepare_image_copy(&key, record, previous).await {
+                image::ImageCopy::Ready => true,
+                image::ImageCopy::Waiting => return Ok(()),
+                image::ImageCopy::Held => false,
+            }
         {
             // The move's own request identity lets its names wrap within the bound.
             let identity = uuid::Uuid::new_v4().to_string();
@@ -243,6 +245,7 @@ impl Owner {
             )?;
             self.store.update(&key, |r| Record {
                 image_transcripts_generation: None,
+                image_transcript_retry: None,
                 promotion: Some(state::Promotion {
                     target_name,
                     target_id: None,
@@ -696,6 +699,7 @@ impl Owner {
             sandbox_id: Some(sandbox.to_owned()),
             generation: Some(generation),
             image_transcripts_generation: None,
+            image_transcript_retry: None,
             binding_id: Some(binding.binding_id.clone()),
             execution_sha256: Some(grant.sha256.clone()),
             execution_scope_sha256: Some(grant.scope_sha256),
