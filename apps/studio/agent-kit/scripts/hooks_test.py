@@ -2556,6 +2556,11 @@ class CapyWorkspaceTest(Base):
         self.join(self.app).write_bytes(b"\xff")
         self.assertIn("could not be read", self.edit("app/a.txt")["block"])
         self.assertIsNone(self.edit("app/.hamster-oss/work.md"))
+        work = self.app / ".hamster-oss" / "work.md"
+        work.unlink()
+        work.mkdir()
+        self.assertIn("could not be read", self.edit("app/a.txt")["block"])
+        work.rmdir()
         self.assertIsNone(self.edit("other/a.txt"))
         self.assertIsNone(self.edit("out/a.txt"))
         self.assertIn("In app2:", self.edit("app2/a.txt")["block"])
