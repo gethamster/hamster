@@ -40,8 +40,17 @@ async fn verdict_mode(
     }
 }
 
+fn bounded_depth(value: &Value, depth: usize) -> bool {
+    depth <= 32
+        && match value {
+            Value::Array(items) => items.iter().all(|item| bounded_depth(item, depth + 1)),
+            Value::Object(items) => items.values().all(|item| bounded_depth(item, depth + 1)),
+            _ => true,
+        }
+}
+
 fn bounded_json(value: &Value, key: &str) -> AppResult<()> {
-    if value.to_string().len() > MAX_JSON {
+    if value.to_string().len() > MAX_JSON || !bounded_depth(value, 0) {
         return Err(AppError::Invalid(format!("{key} is too large.")));
     }
     Ok(())
@@ -152,7 +161,7 @@ pub(super) async fn record(
         if !args["verdictPayload"].is_null() {
             environment["verdictPayload"] = args["verdictPayload"].clone();
         }
-        if environment.to_string().len() > 1024 * 1024 {
+        if environment.to_string().len() > 1024 * 1024 || !bounded_depth(&environment, 0) {
             return Err(AppError::Invalid("Verdict report is too large.".into()));
         }
     } else {
