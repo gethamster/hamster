@@ -59,8 +59,17 @@ sends the operative passages from each shared document once, in bounded pages.
 Chief can request full text when a passage needs context. Chief can quote a rule
 verbatim or cite the numbered sentences in that document. At publication Studio
 resolves the references against the pinned revision and checks the full text for
-unique, complete rules and a newer accepted authority. An explicit replacement
-still applies all its instructions for the target together.
+unique, complete rules and a newer accepted authority.
+
+A reference alone does not authorize removing a range of sentences or a
+semicolon-separated list. Studio skips inferred pairs with no eligible older
+sentence. Chief can propose the entire older sentence with one clause rewritten.
+Studio derives the clause boundaries from the original and requires every byte
+before and after the changed clause to match. The result must either quote the
+newer rule in full or insert a complete clause from that rule. Only the initial
+letter of an inserted clause can change case. Studio rejects a paraphrase, an
+omitted neighboring clause or a second changed clause. An explicit replacement
+in an accepted decision still applies all its instructions for the target together.
 
 After the backlog, Studio checks explicit replacements first, then newer accepted
 decisions that reference an older rule. A successful submission records the

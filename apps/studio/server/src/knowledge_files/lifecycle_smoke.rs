@@ -719,13 +719,21 @@ async fn review_fixture(
         // comparison. The same run can still submit a corrected proposal.
         // The new lesson cap does not replace the binding or acceptance rules
         // on either side of the old cap. Even exact raw quotes must fail.
-        assert!(docs[0]["passages"].as_str().unwrap().contains("!@4 "));
+        assert!(docs[0]["passages"].as_str().unwrap().contains("~@4 "));
         for (before, after) in [
             ("@1", "@96"),
             ("@1", "Not operative here."),
             ("@4", "@1"),
             ("@3-4", "@1"),
             (MIXED_LESSON_RULE, NEW_LESSON_CAP),
+            (
+                "@4",
+                "**Nothing else changes.** Decisions and methods are still bound as before, cap session-start lessons at ≤2 full lessons (≤2,400 chars) and ≤5 one-liners.",
+            ),
+            (
+                "@4",
+                "**Nothing else changes.** Decisions and methods are still bound as before, cap session-start lessons at 99, and lessons still apply without an accept.",
+            ),
             ("the cap stays at 8 with the rest counted", "@1"),
         ] {
             assert!(matches!(
