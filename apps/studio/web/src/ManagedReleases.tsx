@@ -343,11 +343,11 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           </div>
         </div>}
         {detail.checks.filter(check => check.reportOnly).map((check, i) => <div key={i} className="grid gap-2 text-sm">
-          {check.output && <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">{check.output}</pre>}
+          {check.output && !check.evidence?.length && <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">{check.output}</pre>}
           {check.explanation && <p><strong>{check.name}:</strong> {check.explanation}{check.state === 'failed' && check.falsifier && <> · Falsifier: {check.falsifier}</>}</p>}
           {check.contractHash && <p className="break-all text-xs text-muted-foreground">Contract: {check.contractHash}</p>}
-          {check.evidence?.map((item, evidenceIndex) => <div key={item.id} id={`verdict-evidence-${check.verdictId}-${item.id}`} className="grid gap-2">
-            <p className="text-muted-foreground">{check.evidenceLinks?.[evidenceIndex] ? <a href={check.evidenceLinks[evidenceIndex]} target="_blank" rel="noreferrer">Evidence #{item.id}</a> : <>Evidence #{item.id}</>}{item.procedure_id && ` · ${item.procedure_id}`}{item.observation.result && ` · ${item.observation.result}`}{item.observation.exit_code != null && ` · exit ${item.observation.exit_code}`}{item.collection_status && ` · ${item.collection_status}`}</p>
+          {check.evidence?.map((item) => <div key={item.id} id={`verdict-evidence-${check.verdictId}-${item.id}`} className="grid gap-2">
+            <p className="text-muted-foreground"><a href={`#verdict-evidence-${check.verdictId}-${item.id}`} onClick={event => { event.preventDefault(); document.getElementById(`verdict-evidence-${check.verdictId}-${item.id}`)?.scrollIntoView(); }}>Evidence #{item.id}</a>{item.procedure_id && ` · ${item.procedure_id}`}{item.observation.result && ` · ${item.observation.result}`}{item.observation.exit_code != null && ` · exit ${item.observation.exit_code}`}{item.collection_status && ` · ${item.collection_status}`}</p>
             {item.observation.output_tail && <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">{item.observation.output_tail}</pre>}
             {item.limitations?.map((limitation, index) => <p key={index} className="text-muted-foreground">{limitation}</p>)}
           </div>)}
