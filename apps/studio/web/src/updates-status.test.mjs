@@ -79,3 +79,13 @@ test('last delivery describes an enabled destination when per-destination times 
   ], lastDeliveredAt: '2026-11-26T10:00:00Z' };
   assert.equal(updatesLast(state, at => at), 'Last delivered 2026-11-26T09:24:00Z.');
 });
+
+test('distinct webhooks sharing the same host are never collapsed when connectionId differs', () => {
+  const state = {
+    destinations: [
+      { kind: 'webhook', connectionId: 'conn-1', label: 'Claude Code', host: 'api.anthropic.com', profile: 'all' },
+      { kind: 'webhook', connectionId: 'conn-2', label: 'Orca', host: 'api.anthropic.com', profile: 'all' },
+    ],
+  };
+  assert.equal(updatesSummary(state), 'Notifications go to Claude Code (api.anthropic.com), Orca (api.anthropic.com)');
+});

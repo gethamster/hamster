@@ -1,5 +1,5 @@
 // Studio holds these for the member. They are not MCP clients, so Settings > Agents does not list them.
-const STUDIO_HELD_CLIENTS = ['slack', 'incident-handoff', 'studio-web'];
+const STUDIO_HELD_CLIENTS = ['slack', 'incident-handoff', 'studio-web', 'webhook'];
 
 /** @param {string} clientId @returns {boolean} */
 export function isStudioHeldConnection(clientId) {

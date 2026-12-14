@@ -243,18 +243,28 @@ pub(crate) async fn allows(pool: &sqlx::PgPool, connection: Uuid, body: &str) ->
 /// One live receiver of the member's teammate messages.
 struct Destination {
     grant_id: Uuid,
+    label: String,
+    client_id: String,
     origin: String,
     url: String,
     last_delivery_at: Option<DateTime<Utc>>,
     last_delivery_error: Option<String>,
 }
 
-/// A receiver row: connection, origin, URL, last delivery and its error.
-type DestinationRow = (Uuid, String, String, Option<DateTime<Utc>>, Option<String>);
+/// A receiver row: connection, label, client, origin, URL, last delivery and its error.
+type DestinationRow = (
+    Uuid,
+    String,
+    String,
+    String,
+    String,
+    Option<DateTime<Utc>>,
+    Option<String>,
+);
 
 async fn destinations(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppResult<Vec<Destination>> {
     let rows: Vec<DestinationRow> = sqlx::query_as(
-        "SELECT s.grant_id,s.origin,s.url,s.last_delivery_at,s.last_delivery_error FROM mcp_event_subscriptions s \
+        "SELECT s.grant_id,c.label,c.client_id,s.origin,s.url,s.last_delivery_at,s.last_delivery_error FROM mcp_event_subscriptions s \
          JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL \
          AND c.client_id NOT IN ($4,$5) AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now()) \
@@ -270,12 +280,16 @@ async fn destinations(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppResult
     Ok(rows
         .into_iter()
         .map(
-            |(grant_id, origin, url, last_delivery_at, last_delivery_error)| Destination {
-                grant_id,
-                origin,
-                url,
-                last_delivery_at,
-                last_delivery_error,
+            |(grant_id, label, client_id, origin, url, last_delivery_at, last_delivery_error)| {
+                Destination {
+                    grant_id,
+                    label,
+                    client_id,
+                    origin,
+                    url,
+                    last_delivery_at,
+                    last_delivery_error,
+                }
             },
         )
         .collect())
@@ -314,16 +328,27 @@ fn host(url: &str) -> String {
 }
 
 /// What a destination is, for a person: never the receiver's address beyond its host.
-fn describe(destination: &Destination, profile: &str) -> Value {
+fn describe(destination: &Destination, profile: &str, events: &[String]) -> Value {
     let mut value = match destination.origin.as_str() {
-        "studio" => json!({"kind": "webhook", "host": host(&destination.url)}),
+        "studio" => json!({
+            "kind": "webhook",
+            "connectionId": destination.grant_id,
+            "label": destination.label,
+            "standalone": destination.client_id == crate::agent_access::WEBHOOK_CLIENT,
+            "host": host(&destination.url),
+            "events": events,
+        }),
         "chat" => json!({"kind": "slack"}),
-        _ => {
-            json!({"kind": "agent", "detail": "The agent's own events subscription, such as ChatGPT's."})
-        }
+        _ => json!({
+            "kind": "agent",
+            "connectionId": destination.grant_id,
+            "label": destination.label,
+            "detail": "The agent's own events subscription, such as ChatGPT's.",
+        }),
     };
     value["profile"] = json!(profile);
     value["lastDeliveryAt"] = json!(destination.last_delivery_at);
+    value["lastDeliveryError"] = json!(destination.last_delivery_error);
     if destination.last_delivery_error.is_some() {
         value["failing"] = json!(true);
     }
@@ -352,7 +377,27 @@ pub(crate) async fn state(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppRe
     .bind(member)
     .fetch_all(pool)
     .await?;
+    let webhook_grants: Vec<Uuid> = destinations
+        .iter()
+        .filter(|d| d.origin == "studio")
+        .map(|d| d.grant_id)
+        .collect();
+    let studio_events: Vec<(Uuid, String)> = if webhook_grants.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            "SELECT grant_id, event FROM mcp_event_subscriptions \
+             WHERE grant_id = ANY($1) AND origin = 'studio' \
+             ORDER BY grant_id, event",
+        )
+        .bind(&webhook_grants)
+        .fetch_all(pool)
+        .await?
+    };
     let mut shown: Vec<Value> = Vec::new();
+    let mut seen_connections: std::collections::HashSet<(String, Uuid)> =
+        std::collections::HashSet::new();
+    let mut seen_slack = false;
     for destination in &destinations {
         let profile = if destination.origin == "chat" {
             slack_profile.clone()
@@ -363,10 +408,28 @@ pub(crate) async fn state(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppRe
                 .map(|(_, profile)| profile.clone())
                 .unwrap_or_else(|| DEFAULT_CONNECTION_PROFILE.into())
         };
-        let value = describe(destination, &profile);
-        // One row per receiver: a webhook holds one subscription per event, but this reads one.
-        if !shown.contains(&value) {
-            shown.push(value);
+        if destination.origin == "chat" {
+            if seen_slack {
+                continue;
+            }
+            seen_slack = true;
+            shown.push(describe(destination, &profile, &[]));
+        } else {
+            // One row per connection (grant_id), never collapsing distinct webhooks on the same host.
+            let key = (destination.origin.clone(), destination.grant_id);
+            if !seen_connections.insert(key) {
+                continue;
+            }
+            let events: Vec<String> = if destination.origin == "studio" {
+                studio_events
+                    .iter()
+                    .filter(|(grant_id, _)| *grant_id == destination.grant_id)
+                    .map(|(_, event)| event.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            shown.push(describe(destination, &profile, &events));
         }
     }
     // Chosen, but the link or the first sweep is still to come.

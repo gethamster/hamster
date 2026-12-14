@@ -244,7 +244,19 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     const close = () => { webhooks.current.delete(connection.id); setOpen(null); };
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) { event.preventDefault(); close(); } };
     if (mode === 'webhook') return <section aria-label="Webhook" className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
-      <AgentWebhook connectionId={connection.id} initial={webhook} onClose={close} onChanged={updatesChanged} />
+      <AgentWebhook
+        connectionId={connection.id}
+        initial={webhook}
+        onClose={close}
+        onSaved={({ webhook: saved, tested }) => {
+          toast.success(
+            tested
+              ? `Connected · Test delivered to ${saved?.host ?? 'webhook'}.`
+              : 'Webhook settings saved.',
+          );
+        }}
+        onChanged={updatesChanged}
+      />
     </section>;
     if (mode === 'projects') {
       const chosen = alsoRow.filter(id => id !== connection.projectId && projects.some(item => item.id === id));
@@ -344,7 +356,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
         </section>}
       {!access && data.mcpUrl && !projects.length && <SettingsStatus label="No projects available" />}
       {!access && data.mcpUrl && projects.length > 0 && !visible.length && <SettingsStatus label="No agents connected" />}
-      {!access && data.mcpUrl && <AgentUpdates key={`updates:${orgId}`} orgId={orgId} hasConnectedAgent={visible.some(connection => connection.status === 'connected')} change={updatesChange?.scope === scope ? updatesChange : undefined} />}
+      {!access && data.mcpUrl && <AgentUpdates key={`updates:${orgId}`} orgId={orgId} hasConnectedAgent={visible.some(connection => connection.status === 'connected')} levels={data.levels} change={updatesChange?.scope === scope ? updatesChange : undefined} onChanged={() => void reload(false)} />}
       {!access && data.mcpUrl && <SlackDirectMessages key={`slack:${orgId}`} orgId={orgId} levels={data.levels} projectName={data.connections.find(item => item.orgId === orgId && item.clientId === 'slack' && item.status !== 'revoked')?.projectName} onChanged={updatesChanged} />}
       {!access && <DividedList card>{visible.map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={<>{[connection.status !== 'connected' && statuses[connection.status], projectNames(connection), connection.lastUsedAt && `Last used ${new Date(connection.lastUsedAt).toLocaleString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`].filter(Boolean).join(' · ')}{connection.status !== 'revoked' && levelMeaning(data.levels, connection.profile ?? 'all') && <span className="block">{levelMeaning(data.levels, connection.profile ?? 'all')}</span>}</>} actions={rowActions(connection)} panel={open?.id === connection.id ? rowPanel(connection, open.mode, open.webhook ?? null) : renaming?.id === connection.id && formFeedback} />)}</DividedList>}
     </>}

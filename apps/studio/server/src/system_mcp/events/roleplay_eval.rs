@@ -323,8 +323,10 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
             &state,
             &grant,
             settings::Webhook {
-                url,
+                url: Some(url),
                 authorization: Some(format!("Bearer {name}-routine")),
+                clear_authorization: false,
+                label: None,
                 events: vec![THREAD_UPDATED.into()],
                 batch: None,
             },
@@ -504,8 +506,10 @@ async fn alignment(pool: PgPool) -> anyhow::Result<()> {
             &state,
             &grant,
             settings::Webhook {
-                url,
+                url: Some(url),
                 authorization: Some(format!("Bearer {name}-routine")),
+                clear_authorization: false,
+                label: None,
                 events: vec![DISCOVERY_UPDATED.into()],
                 batch: None,
             },
