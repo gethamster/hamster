@@ -222,6 +222,58 @@ async fn quiet_for(pool: &PgPool, invocation: Uuid, minutes: i32) -> anyhow::Res
     Ok(())
 }
 
+/// A new webhook has no observation of the old answer. Ending the session or reaching
+/// a silence deadline revisits it, but only a new turn should send another notification.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_finished_asks_do_not_replay_on_session_end() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_finished_asks", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let (_, ask) = work(&pool, &owner).await?;
+        sqlx::query("UPDATE agent_conversations SET runtime_url='http://127.0.0.1:1/' WHERE id=$1")
+            .bind(ask).execute(&pool).await?;
+        let answer = |text: &str| [
+            json!({"type":"message.received"}),
+            json!({"type":"message.completed","data":{"message":text}}),
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+        ];
+        transcript(&pool, ask, &answer("First answer")).await?;
+        quiet_for(&pool, ask, 20 * 24 * 60).await?;
+        let (url, callback) = tests::listen(true).await;
+        let sender = Sender::loopback();
+        let subscription = || settings::Webhook {
+            url: Some(url.clone()),
+            authorization: None,
+            clear_authorization: false,
+            label: None,
+            events: vec![DISCOVERY_UPDATED.into()],
+            batch: Some(false),
+        };
+        settings::configure(&state, &owner, subscription(), &sender).await?;
+        sqlx::query("UPDATE conversation_sessions SET state='ended',ended_reason='owner_retired',ended_at=now() WHERE conversation_id=$1")
+            .bind(ask).execute(&pool).await?;
+        tests::sweep_and_settle(&state).await?;
+        assert!(callback.seen.lock().unwrap().iter().all(|(_, event, _)| event["name"] != DISCOVERY_UPDATED));
+
+        // A follow-up in this same conversation completes after subscription.
+        transcript(&pool, ask, &answer("New answer")).await?;
+        tests::sweep_and_settle(&state).await?;
+        transcript(&pool, ask, &[json!({"type":"message.received"}), json!({"type":"turn.failed","data":{"message":"fixture"}})]).await?;
+        tests::sweep_and_settle(&state).await?;
+        // Saving the webhook recreates the subscription inside the sweep's overlap.
+        settings::configure(&state, &owner, subscription(), &sender).await?;
+        tests::sweep_and_settle(&state).await?;
+        let seen = callback.seen.lock().unwrap();
+        let reports: Vec<_> = seen.iter().filter(|(_, event, _)| event["name"] == DISCOVERY_UPDATED)
+            .map(|(_, event, _)| &event["data"]).collect();
+        assert_eq!(reports.len(), 2, "{reports:?}");
+        assert_eq!(reports[0]["result"]["text"], "New answer");
+        assert_eq!(reports[1]["change"], "failed");
+        Ok(())
+    }).await
+}
+
 /// An ask silent for `SILENT_AFTER` with no call open fails and says how long it was silent;
 /// an open tool call keeps it working until the hour; a replaced workspace sandbox fails it
 /// at once and says so. Each failure is a change the events sweep reports.
