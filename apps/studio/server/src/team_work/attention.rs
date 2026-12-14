@@ -38,6 +38,9 @@ struct Signals {
     /// Ended work whose change is merged (`team_work::CHANGE_MERGED`); work that has not
     /// ended is never asked, so it is false.
     change_merged: bool,
+    /// The delivery was stopped (not by a merge) and a Reopen after the stop lifted it; its
+    /// attention reads from outside work (changes, knowledge, questions, close-out).
+    reopened_stop: bool,
     /// The thread's changes still open (pending, held, approved) and its merged changes raised
     /// from branches, the latest per repository and branch. A delivery's own merge is `change_merged`.
     changes: Vec<outside_attention::OutsideChange>,
@@ -74,12 +77,14 @@ static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
  d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at,\
  (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id,\
  CASE WHEN w.state IN {ENDED} THEN {CHANGE_MERGED} END AS change_merged,\
+ (w.state='stopped' AND COALESCE(k.state='reopened' AND k.set_at>=w.updated_at,false)) AS reopened_stop,\
  (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',c.change_id,'state',c.state,'by',c.requested_by)),'[]'::jsonb) FROM (\
      SELECT 'submission:'||l.id::text AS change_id,l.state,l.requested_by FROM (SELECT DISTINCT ON (repository_id,source_branch) id,state,requested_by,source_branch FROM source_submissions WHERE thread_id=w.thread_id ORDER BY repository_id,source_branch,created_at DESC,id DESC) l WHERE l.state IN ('pending','held','approved') OR (l.state='merged' AND l.source_branch IS NOT NULL) \
      UNION ALL \
      SELECT x.provider||':'||x.external_repository_id||':'||x.external_change_id AS change_id,CASE WHEN x.merged_at IS NULL THEN 'pending' ELSE 'merged' END AS state,x.raised_by AS requested_by FROM thread_external_changes x WHERE x.thread_id=w.thread_id AND (x.merged_at IS NOT NULL OR x.closed_at IS NULL)\
  ) c) AS changes \
  FROM team_work w \
+ LEFT JOIN thread_closures k ON k.thread_id=w.thread_id \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
  LEFT JOIN agent_conversations c ON c.id=w.conversation_id \
  LEFT JOIN LATERAL (SELECT id,question,respondent_id FROM team_questions WHERE thread_id=w.thread_id AND answer IS NULL AND wait_for_answer ORDER BY id LIMIT 1) q ON true \
@@ -158,6 +163,8 @@ async fn signals(
             r.get::<bool, _>("legacy_subscribed"),
             subscriptions.contains(&starter),
         );
+        let change_merged = r.get::<Option<bool>, _>("change_merged") == Some(true);
+        let reopened_stop = r.get::<bool, _>("reopened_stop") && !change_merged;
         signals.insert(
             r.get("thread_id"),
             Signals {
@@ -174,7 +181,8 @@ async fn signals(
                 question,
                 delivery,
                 last_delivery: r.get("last_delivery_id"),
-                change_merged: r.get::<Option<bool>, _>("change_merged") == Some(true),
+                change_merged,
+                reopened_stop,
                 changes: outside_attention::changes_from(&r.get::<Value, _>("changes")),
                 execution: json!({"conversationId":r.get::<Uuid,_>("conversation_id"),"sessionId":r.get::<Option<String>,_>("harness_session_id"),"retryId":r.get::<Option<String>,_>("retry_id"),"generation":r.get::<Option<i64>,_>("generation")}),
                 serving: r.get("serving"),
@@ -198,12 +206,12 @@ pub(crate) async fn projections_in_tx(
 )> {
     let mut facts = signals(conn, threads).await?;
     let now = chrono::Utc::now();
-    let without_work: Vec<Uuid> = threads
+    let outside_threads: Vec<Uuid> = threads
         .iter()
         .copied()
-        .filter(|thread| !facts.contains_key(thread))
+        .filter(|thread| facts.get(thread).is_none_or(|s| s.reopened_stop))
         .collect();
-    let mut outside = outside_attention::outside(conn, &without_work).await?;
+    let mut outside = outside_attention::outside(conn, &outside_threads).await?;
     let pending_changes: std::collections::HashMap<Uuid, Vec<(String, Uuid)>> = facts
         .iter()
         .filter(|(_, s)| s.state == "completed")
@@ -225,20 +233,16 @@ pub(crate) async fn projections_in_tx(
     for (thread, o) in outside.iter_mut() {
         o.asked = people.asked(*thread, &o.proposals, &o.changes);
     }
-    let (mut attention, activity): (
-        std::collections::HashMap<Uuid, Value>,
-        std::collections::HashMap<Uuid, Value>,
-    ) = facts
-        .into_iter()
-        .map(|(thread, facts)| {
-            (
-                (thread, derive(&facts, viewer)),
-                (thread, derive_activity(&facts, now)),
-            )
-        })
-        .unzip();
-    // A thread with no delegated work reads as its outside changes and knowledge; it has no
-    // activity of its own.
+    let mut attention = std::collections::HashMap::with_capacity(facts.len() + outside.len());
+    let mut activity = std::collections::HashMap::with_capacity(facts.len());
+    for (thread, facts) in facts {
+        activity.insert(thread, derive_activity(&facts, now));
+        if !facts.reopened_stop {
+            attention.insert(thread, derive(&facts, viewer));
+        }
+    }
+    // A thread with no delegated work — or a stopped delivery reopened for outside work — reads as
+    // its outside changes, knowledge, questions and close-out.
     attention.extend(outside.into_iter().filter_map(|(thread, outside)| {
         outside_attention::derive_outside(&outside, viewer).map(|value| (thread, value))
     }));
