@@ -184,7 +184,7 @@ pub struct AgentKitGuide<'a> {
     pub min_codex: &'a str,
     pub min_cursor: &'a str,
     pub min_antigravity: &'a str,
-    pub min_capy: &'a str,
+    pub min_capy: Option<&'a str>,
 }
 
 /// Standard-library Python command that downloads the agent-kit tarball, verifies its exact
@@ -252,20 +252,28 @@ fn requirements_table() -> String {
     out
 }
 
-fn version_line(ctx: &Ctx<'_>, client: &str) -> String {
+fn version_line(ctx: &Ctx<'_>, client: &str) -> Option<String> {
     let k = ctx.kit;
-    match client {
+    Some(match client {
         "codex" => format!("Codex: `codex --version`, `{}` or newer", k.min_codex),
         "cursor" => format!("Cursor: `cursor --version`, `{}` or newer", k.min_cursor),
         "antigravity" => format!(
             "Antigravity: `agy --version`, `{}` or newer",
             k.min_antigravity
         ),
-        "capy" => format!("Capy: `capy dock version`, `{}` or newer", k.min_capy),
+        "capy" => format!("Capy: `capy dock version`, `{}` or newer", k.min_capy?),
         _ => format!(
             "Claude Code: `claude --version`, `{}` or newer",
             k.min_claude_code
         ),
+    })
+}
+
+fn install_step(ctx: &Ctx<'_>, clients: &[&str]) -> usize {
+    if clients.iter().any(|c| version_line(ctx, c).is_some()) {
+        3
+    } else {
+        2
     }
 }
 
@@ -303,8 +311,8 @@ fn client_section(ctx: &Ctx<'_>, client: &str) -> String {
 fn coding_part(ctx: &Ctx<'_>, clients: &[&str]) -> String {
     let labels: Vec<&str> = clients.iter().map(|c| client_label(c)).collect();
     let mut versions = String::new();
-    for c in clients {
-        versions.push_str(&format!("   - {}\n", version_line(ctx, c)));
+    for line in clients.iter().filter_map(|c| version_line(ctx, c)) {
+        versions.push_str(&format!("   - {line}\n"));
     }
     let missing_note = match clients {
         [one @ ("claude-code" | "codex")] => format!(
@@ -315,24 +323,33 @@ fn coding_part(ctx: &Ctx<'_>, clients: &[&str]) -> String {
             "When the command is not found, go on: {} runs without its shell command.",
             client_label(one)
         ),
-        _ => "When `claude` or `codex` is not found, say the client must be installed first and stop; Cursor, Antigravity and Capy can run without their shell command, so go on when `cursor`, `agy` or `capy` is not found.".to_owned(),
+        _ => "When `claude` or `codex` is not found, say the client must be installed first and stop; Cursor and Antigravity can run without their shell command, so go on when `cursor` or `agy` is not found.".to_owned(),
     };
+    let check = if versions.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "1. **Check the client.** Run its version command. When the version is older than the minimum, say so and stop. {missing_note}\n{versions}"
+        )
+    };
+    let install = install_step(ctx, clients);
     let fetch_cmd = kit_fetch_command(ctx.kit.bundle_url, ctx.kit.sha256, &ctx.folder);
     let mut out = format!(
         "## Coding agents ({labels})\n\
          \n\
          The person asked for this setup by pasting the connect prompt, so do not ask for permission: do these steps in order and tell the person afterward what was set up. Never show the person internal check names, raw JSON fields or script flags (such as `doctor`, `ok: false` or `hooks.py` flags).\n\
          \n\
-         1. **Check the client.** Run its version command. When the version is older than the minimum, say so and stop. {missing_note}\n\
-         {versions}\
-         2. **Download and verify the kit.** The command below checks the SHA-256 `{sha256}` and stops when the download does not match. Bundle (no sign-in): `{bundle_url}`. The bundle names no instance: the install below names this one.\n\
+         {check}\
+         {download}. **Download and verify the kit.** The command below checks the SHA-256 `{sha256}` and stops when the download does not match. Bundle (no sign-in): `{bundle_url}`. The bundle names no instance: the install below names this one.\n\
          ```bash\n\
          {fetch_cmd}\n\
          ```\n\
-         3. **Add the MCP server and install the kit** with your client's commands below. When a server for `{mcp_url}` is already set up under any name, skip adding it and keep it as it is. The install prints JSON: when a step in it failed, tell the person what failed and the one thing they can do, then stop. Its `here` line says in plain words whether the hooks are active in this checkout, and which clone switches them on when they are dormant.\n\
-         4. **Report and restart once.** Tell the person in plain words what was set up: the `{server}` MCP server, the Hamster OSS agent kit `{version}` with its plugin or skill and session hooks. Do not discuss repository access during this step. Then give the restart step for their client below, and tell them to ask the new session to finish setting up Hamster. Do not ask for any other restart.\n\
+         {install}. **Add the MCP server and install the kit** with your client's commands below. When a server for `{mcp_url}` is already set up under any name, skip adding it and keep it as it is. The install prints JSON: when a step in it failed, tell the person what failed and the one thing they can do, then stop. Its `here` line says in plain words whether the hooks are active in this checkout, and which clone switches them on when they are dormant.\n\
+         {report}. **Report and restart once.** Tell the person in plain words what was set up: the `{server}` MCP server, the Hamster OSS agent kit `{version}` with its plugin or skill and session hooks. Do not discuss repository access during this step. Then give the restart step for their client below, and tell them to ask the new session to finish setting up Hamster. Do not ask for any other restart.\n\
          \n",
         labels = labels.join(", "),
+        download = install - 1,
+        report = install + 1,
         sha256 = ctx.kit.sha256,
         bundle_url = ctx.kit.bundle_url,
         mcp_url = ctx.mcp_url,
@@ -362,11 +379,11 @@ fn chat_part(ctx: &Ctx<'_>) -> String {
     )
 }
 
-fn next_session(ctx: &Ctx<'_>) -> String {
+fn next_session(ctx: &Ctx<'_>, install: usize) -> String {
     format!(
         "## Next session (Session 2)\n\
          \n\
-         In the new session, call `read /` on `{server}`, then `read setup` to check every piece in one call: it lists each one as pass or fail with the one next action. When kit `{version}` is already installed from step 3, finish only the signed-in steps: follow the repository steps in `read agent-kit?client=<client>` and record the sign-in. Use each repository's provider from `read source`. {SETUP_REPORT} Offer updates. Do not reinstall the kit or ask for another restart.\n",
+         In the new session, call `read /` on `{server}`, then `read setup` to check every piece in one call: it lists each one as pass or fail with the one next action. When kit `{version}` is already installed from step {install}, finish only the signed-in steps: follow the repository steps in `read agent-kit?client=<client>` and record the sign-in. Use each repository's provider from `read source`. {SETUP_REPORT} Offer updates. Do not reinstall the kit or ask for another restart.\n",
         server = ctx.server,
         version = ctx.kit.version,
     )
@@ -412,7 +429,7 @@ pub fn connect_guide_markdown(
              {requirements}{coding}{chat}{next}",
             coding = coding_part(&ctx, &CODING_CLIENTS),
             chat = chat_part(&ctx),
-            next = next_session(&ctx),
+            next = next_session(&ctx, install_step(&ctx, &CODING_CLIENTS)),
         ),
         GuideFor::Coding(client) => format!(
             "# Connect {label} to Hamster: {KIND_TOOLS}, then {KIND_PARTICIPANTS}\n\
@@ -428,7 +445,7 @@ pub fn connect_guide_markdown(
                 .collect::<Vec<_>>()
                 .join(", "),
             coding = coding_part(&ctx, &[client]),
-            next = next_session(&ctx),
+            next = next_session(&ctx, install_step(&ctx, &[client])),
         ),
         GuideFor::Chat(client) => format!(
             "# Connect {label} to Hamster: {KIND_TOOLS}\n\
@@ -480,7 +497,7 @@ mod tests {
             min_codex: "0.163.0",
             min_cursor: "2.0.0",
             min_antigravity: "1.0.0",
-            min_capy: "1.0.0",
+            min_capy: None,
         };
         let md = connect_guide_markdown("https://acme.tryhamster.dev/mcp/", &kit, GuideFor::All);
         assert!(
@@ -566,7 +583,7 @@ mod tests {
             "{md}"
         );
         assert!(md.contains(CAPY_PLUGIN_REPOSITORY), "{md}");
-        assert!(md.contains("capy dock version"), "{md}");
+        assert!(!md.contains("capy dock version"), "{md}");
         assert!(
             md.contains(r#"{"hamster-acme":{"url":"https://acme.tryhamster.dev/mcp"}}"#),
             "{md}"
@@ -621,7 +638,7 @@ mod tests {
             min_codex: "0.163.0",
             min_cursor: "2.0.0",
             min_antigravity: "1.0.0",
-            min_capy: "1.0.0",
+            min_capy: None,
         }
     }
 
@@ -638,10 +655,12 @@ mod tests {
             "{capy}"
         );
         assert!(!capy.contains("### Codex"), "{capy}");
+        assert!(!capy.contains("Check the client"), "{capy}");
         assert!(
-            capy.contains("go on: Capy runs without its shell command"),
+            capy.contains("\n1. **Download and verify the kit.**"),
             "{capy}"
         );
+        assert!(capy.contains("installed from step 2,"), "{capy}");
         assert_eq!(capy.matches("Restart:").count(), 1, "{capy}");
         for other in CODING_CLIENTS.iter().filter(|c| **c != "capy") {
             assert!(
