@@ -2478,6 +2478,7 @@ def workspace_hook(args, folder, payload, home, now, fetch):
             if out.get("context"):
                 contexts.append(out["context"])
         return {"context": "\n\n".join(contexts)} if contexts else None
+    payload = local_post_payload(payload)
     outputs = (checkout_hook(args, root, payload, home, now, fetch)
                for root in post_checkouts(folder, payload, args.client, home))
     context = "\n\n".join(dict.fromkeys(out["context"] for out in outputs if out))
@@ -2489,10 +2490,10 @@ def workspace_start(client, folder, home, now, fetch):
     feature branch, a refreshed lesson index and, when its instance is connected, its work."""
     lines, instances = [], set()
     for root in workspace_checkouts(folder):
-        ignore_work_dir(root)
         on, want, _ = switched_on(root, home)
         if not on:
             continue
+        ignore_work_dir(root)
         found = find_instance(client, root, home, want)
         instance = normal_url(found[1]) if found else want
         if instance not in instances:
@@ -2513,6 +2514,32 @@ def workspace_start(client, folder, home, now, fetch):
     return " ".join(line for line in lines if line) or None
 
 
+def local_post_payload(payload):
+    _, given = edit_call(payload)
+    path = given.get("path") if isinstance(given, dict) else None
+    if not isinstance(path, str):
+        return payload
+    local = re.sub(r"^/?projects/[^/?]+/", "", path)
+    return {**payload, "input": {**given, "path": local}} if local != path else payload
+
+
+def change_reference(value):
+    if value.startswith(("submission:", "github:")):
+        return value
+    fragment_query = value.partition("#")[2].partition("?")[2]
+    return next(iter(urllib.parse.parse_qs(fragment_query).get("change", [])), "")
+
+
+def receipt_repository(root, home, instance, name):
+    if instance is None:
+        return False
+    entry = load_instances(home).get(instance, {})
+    found = remotes(root)
+    return any(name in (repo.get("repositoryId"), repo.get("fullName"))
+               and repository_keys(instance, repo) & found
+               for repo in entry.get("repositories", []) if isinstance(repo, dict))
+
+
 def post_checkouts(folder, payload, client, home):
     """Route a post event by its thread, or by an unambiguous checkout."""
     event = tool_event(payload)
@@ -2524,27 +2551,31 @@ def post_checkouts(folder, payload, client, home):
         route = route.lstrip("/")
         query = urllib.parse.parse_qs(raw_query)
         targets = query.get("target", [])
-        thread_route = re.match(PROJECT_PREFIX + r"threads/([^/]+)/", route)
+        thread_route = re.match(r"threads/([^/]+)/", route)
         thread_targets = set(query.get("thread", []))
         thread_targets.update(target[7:] for target in targets if target.startswith("thread:"))
         if thread_route:
             thread_targets.add(thread_route.group(1))
         change_targets = {target[7:] for target in targets if target.startswith("change:")}
         repository = (query.get("repository") or [None])[0]
+        branch = (query.get("branch") or [None])[0]
         active, named = [], []
         for root in workspace_checkouts(folder):
-            if not (workspace_active(root) and switched_on(root, home)[0]):
+            if not workspace_active(root):
+                continue
+            on, instance, _ = switched_on(root, home)
+            if not on:
                 continue
             active.append(root)
             work = read_work(root)
             fields = work["fields"] if work else {}
             if ((thread_targets or change_targets)
                     and (not thread_targets or thread_id(fields.get("thread", "")) in thread_targets)
-                    and (not change_targets or fields.get("change") in change_targets)):
+                    and (not change_targets or change_reference(fields.get("change", "")) in change_targets)
+                    and (not repository or receipt_repository(root, home, instance, repository))
+                    and (not branch or current_branch(root) == branch)):
                 named.append(root)
         if thread_targets or change_targets:
-            if repository and route.endswith("/participants"):
-                return [root for root in named if repository_name(root, home) == repository]
             if change_targets or route.endswith("/changes"):
                 return named if len(named) == 1 else []
             return named
@@ -2552,9 +2583,17 @@ def post_checkouts(folder, payload, client, home):
     words = list(edited_paths(payload, client) or [])
     if isinstance(command, str):
         try:
-            words += shlex.split(command)
+            lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            tokens = list(lexer)
         except ValueError:
-            words += command.split()
+            tokens = []
+        for i in range(len(tokens) - 1):
+            if tokens[i] == "cd" and (i == 0 or tokens[i - 1] in (";", "&&", "||", "|")):
+                words.append(tokens[i + 1])
+            if (tokens[i:i + 2] == ["git", "-C"] and i + 2 < len(tokens)
+                    and (i == 0 or tokens[i - 1] in (";", "&&", "||", "|"))):
+                words.append(tokens[i + 2])
     roots = {workspace_checkout(folder, word) for word in words if word and word[0] not in "-$"}
     roots.discard(None)
     return list(roots) if len(roots) == 1 else []

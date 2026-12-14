@@ -2507,7 +2507,8 @@ class CapyWorkspaceTest(Base):
         self.now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=15)
         hooks.save_repositories(URL, {"provider": "our_git", "repositories": [
             {"fullName": "acme/app", "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app.git"},
-            {"fullName": "acme/app2", "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app2.git"},
+            {"fullName": "acme/app2", "repositoryId": "r2",
+             "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app2.git"},
         ]}, self.home, self.now)
         plugin = self.home / ".capy" / "plugins" / "hamster-oss"
         hooks._write_json(plugin / "mcp.json", {"mcpServers": {"hamster-foundry": {"url": URL}}})
@@ -2573,6 +2574,7 @@ class CapyWorkspaceTest(Base):
             (repo / ".hamster-oss").mkdir()
             (repo / ".hamster-oss" / "off").write_text("")
         self.assertIsNone(self.run_capy("start", {"source": "start"}))
+        self.assertFalse((self.app / ".hamster-oss" / ".gitignore").exists())
         self.assertIsNone(self.edit(self.app / "a.txt"))
 
     def test_edit_is_gated_in_the_checkout_that_holds_it(self):
@@ -2604,7 +2606,7 @@ class CapyWorkspaceTest(Base):
         self.assertIsNone(bash("git commit -m 'feat: change'"))
         self.assertIsNone(bash("git -C app commit -m x && git -C app2 commit -m x"))
         body = "word " * 80  # one argument longer than a file name may be
-        self.assertIn("Progress", bash(f"cd app && git commit -m 'feat: change' -m '{body}'")["context"])
+        self.assertIn("Progress", bash(f"cd app && git commit -m app2 -m '{body}'")["context"])
 
         work = self.join(self.app)
         sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
@@ -2623,7 +2625,7 @@ class CapyWorkspaceTest(Base):
         self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
         self.assertTrue((second.parent / ".gitignore").is_file())
         self.run_capy("post", {"tool": "foundry.create", "input": {
-            "path": f"threads/{self.THREAD}/participants?key=k"}, "summary": "{}"})
+            "path": f"projects/demo/threads/{self.THREAD}/participants?key=k"}, "summary": "{}"})
         for work in (first, second):
             self.assertIn("joined: yes", work.read_text())
         self.commit(self.app2)
@@ -2638,14 +2640,30 @@ class CapyWorkspaceTest(Base):
 
         def post(target):
             self.run_capy("post", {"tool": "foundry.create", "input": {
-                "path": f"media?key=m&target={target}&side=before"}, "summary": "{}"})
+                "path": f"projects/demo/media?key=m&target={target}&side=before"}, "summary": "{}"})
 
         post("thread:22222222-2222-2222-2222-222222222222")
         post("change:submission:abc")
         self.assertNotIn("media-before", work.read_text())
-        work.write_text(work.read_text().replace("change: none", "change: submission:abc"))
+        work.write_text(work.read_text().replace("change: none", "change: https://foundry.tryhamster.dev/#releases?change=submission%3Aabc"))
         post("change:submission:abc")
         self.assertIn("media-before: yes", work.read_text())
+
+    def test_raise_receipt_is_owned_by_the_named_repository_and_branch(self):
+        first = self.join(self.app)
+        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
+        second = self.join(self.app2)
+
+        def raise_change(repository, branch):
+            self.run_capy("post", {"tool": "foundry.create", "input": {"path":
+                f"projects/demo/threads/{self.THREAD}/changes?repository={repository}"
+                f"&branch={branch}&media=1&key=k"}, "summary": "{}"})
+
+        raise_change("acme/app2", "feature/wrong")
+        self.assertNotIn("evidence-on-change", first.read_text() + second.read_text())
+        raise_change("r2", "feature/two")
+        self.assertNotIn("evidence-on-change", first.read_text())
+        self.assertIn("evidence-on-change: yes", second.read_text())
 
     def test_start_refreshes_each_feature_checkout_and_nudges_an_unsaved_list(self):
         sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
