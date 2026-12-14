@@ -194,8 +194,8 @@ def workspace_checkout(folder, path):
 
 
 def workspace_checkouts(folder):
-    """The checkouts directly inside `folder`, by name, looking at no more than
-    WORKSPACE_CHILDREN entries."""
+    """The checkouts directly inside `folder`, by name, skipping symlinks and keeping at
+    most the first WORKSPACE_CHILDREN."""
     try:
         names = sorted(child.name for child in Path(folder).iterdir()
                        if not child.name.startswith(".") and not child.is_symlink()

@@ -2540,10 +2540,6 @@ class CapyWorkspaceTest(Base):
                         f"{thread}\njoined: {joined}\nchange: none\ndecision: none\n")
         return work
 
-    def commit(self, repo):
-        (repo / "a.txt").write_text("changed\n")
-        sh(repo, "git", "commit", "-q", "-am", "feat: change")
-
     def test_start_announces_connected_instance_once_despite_corrupt_work(self):
         self.join(self.app).write_bytes(b"\xff")
         with mock.patch.object(hooks, "update_line", side_effect=AssertionError("version check")):
