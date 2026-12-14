@@ -2545,7 +2545,7 @@ class CapyWorkspaceTest(Base):
         with mock.patch.object(hooks, "update_line", side_effect=AssertionError("version check")):
             context = self.run_capy("start", {"source": "start"})["context"]
         self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
-        self.assertIn("manual post and stop", context)
+        self.assertIn("write no work-file lines", context)
         self.assertNotIn("repos --url", context)
 
     def test_edit_uses_contained_paths_and_allows_work_file_repair(self):
@@ -2559,7 +2559,9 @@ class CapyWorkspaceTest(Base):
         work.rmdir()
         self.assertIsNone(self.edit("other/a.txt"))
         self.assertIsNone(self.edit("out/a.txt"))
-        self.assertIn("In app2:", self.edit("app2/a.txt")["block"])
+        refusal = self.edit("app2/a.txt")["block"]
+        self.assertIn("In app2:", refusal)
+        self.assertIn("after a successful join, record 'joined: yes'", refusal)
         self.join(self.app, joined="yes")
         self.assertIsNone(self.edit("app/a.txt"))
         result = self.run_capy("pre", {"tool": "apply_patch", "input": {

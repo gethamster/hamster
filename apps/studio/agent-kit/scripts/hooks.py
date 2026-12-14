@@ -2451,9 +2451,10 @@ def workspace_hook(event, folder, payload, home, now, fetch):
             except (OSError, UnicodeError):
                 continue
         if notices:
-            manual = ("For each checkout, run the kit’s manual post and stop checks and record "
-                      "only successful joins and evidence in that checkout’s work file. Use "
-                      "checkout-scoped guidance for lessons; this workspace does not cache reads.")
+            manual = ("Workspace hooks write no work-file lines and run no end-of-turn check: "
+                      "keep each checkout's work file as the skill's work file section describes, "
+                      "recording only successful joins and evidence, and finish its close-out "
+                      "steps there.")
             return {"context": " ".join([*notices.values(), manual])}
     if event != "pre":
         return None

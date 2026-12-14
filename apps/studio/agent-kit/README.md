@@ -49,10 +49,10 @@ suggests connecting it once and never blocks. Everywhere else it prints nothing.
 
 In a device workspace, the hooks automatically announce connected instances and check edits
 against the repository containing each file. Startup processes up to 64 direct checkouts.
-For each checkout, record a successful join and evidence in its work file and run the manual
-post-tool and end-of-turn checks from that checkout. Workspace-level hooks do not record
-receipts or cache lessons; use checkout-scoped guidance. Single checkouts keep their existing
-hook behavior.
+Workspace-level hooks write no work-file lines, record no receipts, cache no lessons and run
+no end-of-turn check. Keep each checkout's work file yourself as the hamster-oss skill's work
+file section describes, and finish its close-out steps there. Single checkouts keep their
+existing hook behavior.
 
 ## Join before code
 
