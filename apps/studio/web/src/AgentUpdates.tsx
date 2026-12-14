@@ -488,8 +488,8 @@ export function AgentUpdates({
                 title={dotTitle}
                 data-testid="webhook-status-dot"
                 data-status={isError ? 'error' : 'active'}
-                className={`inline-block h-2 w-2 shrink-0 rounded-full ${
-                  isError ? 'bg-destructive' : 'bg-emerald-500'
+                className={`inline-block size-1.5 shrink-0 rounded-full ${
+                  isError ? 'bg-destructive' : 'bg-success'
                 }`}
               />
             );
