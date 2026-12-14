@@ -5400,3 +5400,6 @@ async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(read["defaults"], json!([]), "{read}");
     Ok(())
 }
+
+/// Teammate messages count as delivered once they reach a client of the member.
+mod message_delivery;
