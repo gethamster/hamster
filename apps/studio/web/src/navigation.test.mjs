@@ -26,6 +26,24 @@ test("parseCanonicalPath parses threads, changes, knowledge docs, and incidents"
     thread: TARGET,
     doc: DOC,
   });
+  assert.deepEqual(parseCanonicalPath(`/projects/${PROJECT}/threads/${TARGET}`), {
+    kind: "thread",
+    project: PROJECT,
+    thread: TARGET,
+    doc: null,
+  });
+  assert.deepEqual(parseCanonicalPath(`/projects/${PROJECT}/threads/${TARGET}/`, `?doc=${DOC}`), {
+    kind: "thread",
+    project: PROJECT,
+    thread: TARGET,
+    doc: DOC,
+  });
+  assert.deepEqual(parseCanonicalPath(`/projects/${PROJECT}/threads/${TARGET}`, "?doc=not-a-uuid"), {
+    kind: "thread",
+    project: PROJECT,
+    thread: TARGET,
+    doc: null,
+  });
   assert.deepEqual(parseCanonicalPath(`/projects/${PROJECT}/changes/submission:${TARGET}`, "?file=src/lib.rs"), {
     kind: "change",
     project: PROJECT,
@@ -55,11 +73,21 @@ test("parseCanonicalPath parses threads, changes, knowledge docs, and incidents"
     context: { service: "api" },
   });
   assert.equal(parseCanonicalPath("/threads/not-a-uuid"), null);
+  assert.equal(parseCanonicalPath(`/projects/${PROJECT}/threads/not-a-uuid`), null);
+  assert.equal(parseCanonicalPath(`/projects/not-a-uuid/threads/${TARGET}`), null);
   assert.equal(parseCanonicalPath(`/projects/${PROJECT}/changes/not-a-uuid`), null);
 });
 
 test("effectiveHash maps canonical paths to route hashes while preferring explicit hashes", () => {
   assert.equal(effectiveHash({ pathname: `/threads/${TARGET}`, search: "", hash: "" }), `#thread=${TARGET}`);
+  assert.equal(
+    effectiveHash({ pathname: `/projects/${PROJECT}/threads/${TARGET}`, search: "", hash: "" }),
+    `#thread=${TARGET}`,
+  );
+  assert.equal(
+    effectiveHash({ pathname: `/projects/${PROJECT}/threads/${TARGET}`, search: `?doc=${DOC}`, hash: "" }),
+    `#thread=${TARGET}&doc=${DOC}`,
+  );
   assert.equal(
     effectiveHash({ pathname: `/projects/${PROJECT}/changes/submission:${TARGET}`, search: "", hash: "" }),
     `#releases?project=${PROJECT}&change=submission%3A${TARGET}`,
@@ -74,6 +102,10 @@ test("effectiveHash maps canonical paths to route hashes while preferring explic
   );
   assert.equal(
     effectiveHash({ pathname: `/threads/${TARGET}`, search: "", hash: "#settings/agents" }),
+    "#settings/agents",
+  );
+  assert.equal(
+    effectiveHash({ pathname: `/projects/${PROJECT}/threads/${TARGET}`, search: "", hash: "#settings/agents" }),
     "#settings/agents",
   );
 });
