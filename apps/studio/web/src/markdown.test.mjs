@@ -242,6 +242,22 @@ test("linkifySettingsPaths hyperlinks canonical Settings breadcrumbs and respect
     "[Settings → Organization → Business units](/#settings/units)",
   );
 
+  // Agents → Webhook routes (longest-match-first, no dangling `→ Webhook`)
+  assert.equal(
+    linkifySettingsPaths("Settings → Agents → Webhook"),
+    "[Settings → Agents → Webhook](/#settings/agents)",
+  );
+  assert.equal(
+    linkifySettingsPaths("Settings → Personal → Agents → Webhook"),
+    "[Settings → Personal → Agents → Webhook](/#settings/agents)",
+  );
+  assert.equal(
+    linkifySettingsPaths(
+      "Save it under Settings > Agents > Webhook or Settings -> Personal -> Agents -> Webhook.",
+    ),
+    "Save it under [Settings > Agents > Webhook](/#settings/agents) or [Settings -> Personal -> Agents -> Webhook](/#settings/agents).",
+  );
+
   // Untouched: already-linked, inline code, fenced code blocks, autolinks, project-scoped paths.
   for (const untouched of [
     "[Settings → Personal → Agents](https://example.com/#settings/agents)",
