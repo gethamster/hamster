@@ -113,6 +113,8 @@ REPOS_STALE_DAYS = 1
 UPDATE_CHECK_DAYS = 1
 UNTRACKED_FEATURE_FILES = 3
 MAIN_BRANCHES = {"main", "master"}
+# A Capy device workspace holds one checkout per repository; the hooks look at no more entries.
+WORKSPACE_CHILDREN = 64
 MEDIA_DIR = "media"
 # Files whose change shows on screen: a raised change touching one should carry evidence.
 UI_SUFFIXES = (".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".sass", ".less", ".html")
@@ -177,6 +179,33 @@ def workspace_of(payload):
         if isinstance(roots, list) and roots and isinstance(roots[0], str):
             return roots[0]
     return None
+
+
+def workspace_checkout(folder, path):
+    """The checkout directly inside `folder` that holds `path`, or None. A Capy device
+    workspace is a folder of checkouts, one per repository, and is not one itself. A path
+    that leaves the folder, through `..` or a symlink, is in none of them."""
+    folder = Path(folder).resolve()
+    try:
+        relative = (folder / path).resolve().relative_to(folder)
+    except (ValueError, OSError, RuntimeError):
+        return None
+    if not relative.parts:
+        return None
+    child = folder / relative.parts[0]
+    return child if child.is_dir() and repo_root(child) == child else None
+
+
+def workspace_checkouts(folder):
+    """The checkouts directly inside `folder`, by name, looking at no more than
+    WORKSPACE_CHILDREN entries."""
+    try:
+        names = sorted(child.name for child in Path(folder).iterdir()
+                       if not child.name.startswith("."))
+    except OSError:
+        return []
+    found = (workspace_checkout(folder, name) for name in names[:WORKSPACE_CHILDREN])
+    return list(dict.fromkeys(child for child in found if child))
 
 
 def in_delivery(environ, exists):
@@ -1175,8 +1204,9 @@ def refresh_lessons(root, url, home, now, token_for=stored_git_token, opener=Non
 
 
 def start_context(client, root, home, now, project_hook=False, fetch=fetch_manifest,
-                  refresh=refresh_lessons):
-    """The session-start context, or None where the hooks stay silent."""
+                  refresh=refresh_lessons, work=True):
+    """The session-start context, or None where the hooks stay silent. `work` adds the
+    line about this checkout's branch and work file."""
     ignore_work_dir(root)
     on, want, why = switched_on(root, home, project_hook)
     if not on:
@@ -1235,7 +1265,8 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
     update = update_line(norm, home, now, fetch, client)
     if update:
         lines.append(update)
-    lines.append(work_context(root, home))
+    if work:
+        lines.append(work_context(root, home))
     return " ".join(lines)
 
 
@@ -2332,9 +2363,17 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
             and not idle_due(
                 payload.get("cwd") or workspace_of(payload) or os.getcwd(), now)):
         return None  # most tool calls: decided without git or files
-    root = repo_root(payload.get("cwd") or workspace_of(payload) or os.getcwd())
+    cwd = payload.get("cwd") or workspace_of(payload) or os.getcwd()
+    root = repo_root(cwd)
+    if root is None and args.client == "capy":
+        return workspace_hook(args, cwd, payload, home, now, fetch)
     if root is None:
         return None
+    return checkout_hook(args, root, payload, home, now, fetch)
+
+
+def checkout_hook(args, root, payload, home, now, fetch):
+    """A start, pre, post or stop event in the checkout at `root`."""
     if args.event == "pre":
         reason = edit_gate(args.client, root, home, payload, args.project_hook)
         if reason:
@@ -2379,13 +2418,10 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
                  else "PostToolUse")
         return {"hookSpecificOutput": {"hookEventName": event,
                                        "additionalContext": context}}
-    if (payload.get("stop_hook_active") or payload.get("continuationActive")
-            or payload.get("loop_count")
-            or (isinstance(payload.get("attempt"), int) and payload["attempt"] > 1)):
+    session = stop_session(payload)
+    if session is None:
         return None
     reasons = stop_reasons(args.client, root, home, now, args.project_hook)
-    session = str(payload.get("session_id") or payload.get("conversationId")
-                  or payload.get("threadCode") or "unknown")
     fresh = unseen(root, session, reasons) if reasons else []
     if not fresh:
         return None
@@ -2397,6 +2433,95 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
     if args.client == "capy":
         return {"block": blocked["reason"]}
     return blocked
+
+
+def stop_session(payload):
+    """The session a stop belongs to, or None when the client is already continuing one."""
+    if (payload.get("stop_hook_active") or payload.get("continuationActive")
+            or payload.get("loop_count")
+            or (isinstance(payload.get("attempt"), int) and payload["attempt"] > 1)):
+        return None
+    return str(payload.get("session_id") or payload.get("conversationId")
+               or payload.get("threadCode") or "unknown")
+
+
+def on_feature_branch(root):
+    branch = current_branch(root)
+    return bool(branch) and branch not in MAIN_BRANCHES
+
+
+def workspace_hook(args, folder, payload, home, now, fetch):
+    """A Capy event whose folder is a device workspace, not a checkout. Session start speaks
+    once per instance and for each checkout on a feature branch, an edit is gated in the
+    checkout that holds each file, stop checks the checkouts on a feature branch, and any
+    other event acts in the one checkout it names."""
+    if args.event == "start":
+        context = workspace_start(args.client, folder, home, now, fetch)
+        return {"context": context} if context else None
+    if args.event == "stop":
+        session = stop_session(payload)
+        fresh = []
+        for root in workspace_checkouts(folder) if session else []:
+            reasons = stop_reasons(args.client, root, home, now) if on_feature_branch(root) else []
+            fresh += [(key, f"In {root.name}: {sentence}")
+                      for key, sentence in (unseen(root, session, reasons) if reasons else [])]
+        return {"block": stop_output(fresh)["reason"]} if fresh else None
+    if args.event == "pre":
+        roots = dict.fromkeys(filter(None, (workspace_checkout(folder, path)
+                                            for path in edited_paths(payload, args.client) or [])))
+        outputs = [out for out in (checkout_hook(args, root, payload, home, now, fetch)
+                                   for root in roots) if out]
+        blocked = next((out for out in outputs if out.get("block")), None)
+        context = "\n\n".join(out["context"] for out in outputs if out.get("context"))
+        return blocked or ({"context": context} if context else None)
+    root = named_checkout(folder, payload, args.client)
+    return checkout_hook(args, root, payload, home, now, fetch) if root else None
+
+
+def workspace_start(client, folder, home, now, fetch):
+    """The session-start context for a workspace folder: each instance's lines once, then the
+    work of each checkout on a feature branch. Lessons refresh only on a feature branch."""
+    switched = []
+    for root in workspace_checkouts(folder):
+        on, want, _ = switched_on(root, home)
+        if on:
+            switched.append((on_feature_branch(root), root, want))
+    switched.sort(key=lambda item: not item[0])
+    lines, instances = [], set()
+    for feature, root, want in switched:
+        if want not in instances:
+            instances.add(want)
+            lines.append(start_context(client, root, home, now, fetch=fetch,
+                                       refresh=refresh_lessons if feature else None, work=False))
+        if feature:
+            lines.append(f"In {root.name}: {work_context(root, home)}")
+    return " ".join(line for line in lines if line) or None
+
+
+def named_checkout(folder, payload, client):
+    """The one checkout a tool call names, or None. An instance call names the checkout whose
+    thread it is on; any other call names checkouts by the paths in its file argument or
+    command."""
+    event = tool_event(payload)
+    if event and event[0] == "posted":
+        roots = []
+        for root in workspace_checkouts(folder):
+            work = read_work(root)
+            thread = thread_id(work["fields"].get("thread") or "") if work else ""
+            if thread and about_thread(event[1], thread):
+                roots.append(root)
+        return roots[0] if len(roots) == 1 else None
+    _, given = edit_call(payload)
+    words = list(edited_paths(payload, client) or [])
+    command = given.get("command") if isinstance(given, dict) else None
+    if isinstance(command, str):
+        try:
+            words += shlex.split(command)
+        except ValueError:
+            words += command.split()
+    roots = {workspace_checkout(folder, word) for word in words if word and word[0] not in "-$"}
+    roots.discard(None)
+    return roots.pop() if len(roots) == 1 else None
 
 
 HOOK_CLIENTS = ("claude", "codex", "cursor", "antigravity", "capy")

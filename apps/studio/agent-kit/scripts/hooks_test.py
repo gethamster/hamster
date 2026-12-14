@@ -2480,6 +2480,161 @@ class CapyHooksTest(unittest.TestCase):
         ))
 
 
+class CapyWorkspaceTest(unittest.TestCase):
+    """Capy device workspaces: a folder of checkouts that is not one itself."""
+
+    THREAD = "11111111-1111-1111-1111-111111111111"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name).resolve()
+        self.home = base / "home"
+        self.home.mkdir()
+        self.ws = base / "ws"
+        self.ws.mkdir()
+        # The kit's Git token store and state stay in the test's home.
+        self.saved_home = os.environ.get("HAMSTER_OSS_HOME")
+        os.environ["HAMSTER_OSS_HOME"] = str(self.home / ".hamster-oss")
+        self.app = self.checkout("app", "https://foundry.tryhamster.dev/git/acme/app.git")
+        self.app2 = self.checkout("app2", "https://foundry.tryhamster.dev/git/acme/app2.git")
+        self.other = self.checkout("other", "https://github.com/acme/other.git")
+        (self.ws / "plain").mkdir()
+        (self.ws / "link").symlink_to(self.app)
+        self.outside = self.checkout("outside", "https://foundry.tryhamster.dev/git/acme/app.git",
+                                     folder=base)
+        (self.ws / "out").symlink_to(self.outside)
+        sh(self.app, "git", "checkout", "-q", "-b", "feature/capy")
+        self.marker = base / "fsmonitor-ran"
+        monitor = base / "fsmonitor.sh"
+        monitor.write_text(f"#!/bin/sh\ntouch '{self.marker}'\n")
+        monitor.chmod(0o755)
+        sh(self.app2, "git", "config", "core.fsmonitor", str(monitor))
+        self.now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=15)
+        hooks.save_repositories(URL, {"provider": "our_git", "repositories": [
+            {"fullName": "acme/app", "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app.git"},
+            {"fullName": "acme/app2", "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app2.git"},
+        ]}, self.home, self.now)
+        plugin = self.home / ".capy" / "plugins" / "hamster-oss"
+        hooks._write_json(plugin / "mcp.json", {"mcpServers": {"hamster-foundry": {"url": URL}}})
+
+    def tearDown(self):
+        if self.saved_home is None:
+            os.environ.pop("HAMSTER_OSS_HOME", None)
+        else:
+            os.environ["HAMSTER_OSS_HOME"] = self.saved_home
+        self.tmp.cleanup()
+
+    def checkout(self, name, remote, folder=None):
+        repo = (folder or self.ws) / name
+        repo.mkdir()
+        sh(repo, "git", "init", "-q", "-b", "main")
+        sh(repo, "git", "remote", "add", "origin", remote)
+        sh(repo, "git", "config", "user.email", "test@example.com")
+        sh(repo, "git", "config", "user.name", "Test")
+        (repo / "a.txt").write_text("base\n")
+        sh(repo, "git", "add", "a.txt")
+        sh(repo, "git", "commit", "-q", "-m", "init")
+        return repo
+
+    def run_capy(self, event, payload, client="capy"):
+        return hooks.main(
+            [event, "--client", client],
+            stdin=io.StringIO(json.dumps({"cwd": str(self.ws), **payload})),
+            home=self.home,
+            now=self.now,
+            fetch=lambda _url: None,
+        )
+
+    def edit(self, path):
+        return self.run_capy("pre", {"tool": "edit", "input": {"filePath": str(path)}})
+
+    def join(self, repo, thread=THREAD, joined="no"):
+        work = repo / ".hamster-oss" / "work.md"
+        work.parent.mkdir(exist_ok=True)
+        work.write_text(f"# Work\nscale: feature\nthread: https://foundry.tryhamster.dev/threads/"
+                        f"{thread}\njoined: {joined}\nchange: none\ndecision: none\n")
+        return work
+
+    def commit(self, repo):
+        (repo / "a.txt").write_text("changed\n")
+        sh(repo, "git", "commit", "-q", "-am", "feat: change")
+
+    def test_start_speaks_once_per_instance_and_for_feature_branches(self):
+        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
+        context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
+        self.assertIn("In app: Branch 'feature/capy' has no thread", context)
+        self.assertIn("In app2: Branch 'feature/two' has no thread", context)
+        self.assertNotIn("other", context)
+        sh(self.app2, "git", "checkout", "-q", "main")
+        self.assertNotIn("In app2", self.run_capy("start", {"source": "start"})["context"])
+
+    def test_silent_without_a_matching_checkout_or_for_other_clients(self):
+        self.assertIsNone(self.run_capy("start", {"source": "start"}, client="claude"))
+        for repo in (self.app, self.app2):
+            (repo / ".hamster-oss").mkdir()
+            (repo / ".hamster-oss" / "off").write_text("")
+        self.assertIsNone(self.run_capy("start", {"source": "start"}))
+        self.assertIsNone(self.edit(self.app / "a.txt"))
+
+    def test_edit_is_gated_in_the_checkout_that_holds_it(self):
+        for path in (self.app / "a.txt", self.ws / "link" / "a.txt", self.app2 / "a.txt"):
+            self.assertIn("joined", self.edit(path)["block"], path)
+        for path in (self.other / "a.txt", self.ws / "plain" / "a.txt", self.ws / "notes.md",
+                     self.ws / "out" / "a.txt", self.app / ".." / ".." / "a.txt",
+                     self.app / ".hamster-oss" / "work.md"):
+            self.assertIsNone(self.edit(path), path)
+        spanning = self.run_capy("pre", {"tool": "apply_patch", "input": {
+            "patch": "", "filePaths": [str(self.other / "a.txt"), str(self.app / "a.txt")]}})
+        self.assertIn("joined", spanning["block"])
+        self.join(self.app, joined="yes")
+        self.assertIsNone(self.edit(self.app / "a.txt"))
+        self.assertIn("block", self.edit(self.app2 / "a.txt"))
+
+    def test_after_tool_acts_in_the_one_checkout_it_names(self):
+        self.join(self.app, joined="yes")
+        self.commit(self.app)
+
+        def bash(command):
+            return self.run_capy("post", {"tool": "bash", "input": {"command": command},
+                                          "isError": False, "exitCode": 0, "summary": ""})
+
+        self.assertIn("Progress", bash("cd app && git commit -m 'feat: change'")["context"])
+        self.assertIsNone(bash("git commit -m 'feat: change'"))
+        self.assertIsNone(bash("git -C app commit -m x && git -C app2 commit -m x"))
+
+        work = self.join(self.app)
+        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
+        other_work = self.join(self.app2, thread="22222222-2222-2222-2222-222222222222")
+        self.run_capy("post", {"tool": "foundry.create",
+                               "input": {"path": f"threads/{self.THREAD}/participants?key=k"},
+                               "isError": False, "summary": "{}"})
+        self.assertIn("joined: yes", work.read_text())
+        self.assertIn("joined: no", other_work.read_text())
+
+    def test_stop_checks_checkouts_on_a_feature_branch_once_per_session(self):
+        self.join(self.app, joined="yes")
+        self.commit(self.app)
+        stop = {"session_id": "APP-1", "reason": "end_turn", "attempt": 1, "maxAttempts": 3}
+        blocked = self.run_capy("stop", stop)["block"]
+        self.assertIn("In app: ", blocked)
+        self.assertNotIn("app2", blocked)
+        self.assertNotIn("other", blocked)
+        self.assertIsNone(self.run_capy("stop", stop))
+        self.assertIsNone(self.run_capy("stop", {**stop, "session_id": "APP-2", "attempt": 2}))
+
+    def test_untouched_checkouts_run_no_repository_program(self):
+        sh(self.app2, "git", "status", "--short")
+        self.assertTrue(self.marker.exists(), "the fixture's fsmonitor runs on git status")
+        self.marker.unlink()
+        self.join(self.app, joined="yes")
+        self.commit(self.app)
+        self.run_capy("start", {"source": "start"})
+        self.edit(self.app / "a.txt")
+        self.run_capy("stop", {"session_id": "APP-1", "reason": "end_turn", "attempt": 1})
+        self.assertFalse(self.marker.exists())
+
+
 class OfflineCheckAndMarkerTest(unittest.TestCase):
     """Offline `hooks.py check` states and session-start active kit marker."""
 

@@ -47,6 +47,14 @@ Only in a switched-on repository, outside delivery sandboxes and Chief's workspa
 Where it is on but the client has no MCP server for the matched instance, the start hook
 suggests connecting it once and never blocks. Everywhere else it prints nothing.
 
+Capy runs a device thread's hooks in its workspace folder, which holds one checkout per
+repository and is not one itself. There the hooks look only at the folders directly inside
+it that are their own repository root (at most 64): session start speaks once per instance and
+adds the work line for each switched-on checkout on a feature branch, an edit is gated in the
+checkout that holds the file, stop checks the checkouts on a feature branch, and any other
+call acts only when its paths or command name exactly one checkout. A path that leaves the
+folder through `..` or a symlink is in none of them.
+
 ## Join before code
 
 `hooks.py pre` runs before each file edit (decision 144ffc24, rule 6): Claude Code's `Edit`,
