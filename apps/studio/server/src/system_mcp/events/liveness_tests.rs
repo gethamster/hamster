@@ -264,12 +264,28 @@ async fn postgres_finished_asks_do_not_replay_on_session_end() -> anyhow::Result
         // Saving the webhook recreates the subscription inside the sweep's overlap.
         settings::configure(&state, &owner, subscription(), &sender).await?;
         tests::sweep_and_settle(&state).await?;
+
+        // A new cancel after registration is news even if the last transcript event
+        // predates the webhook. Its later stop confirmation must not replay it.
+        sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,'follow-up','agent_message','fixture','{}','complete')")
+            .bind(owner.org_id).bind(ask).bind(owner.actor_id).execute(&pool).await?;
+        transcript(&pool, ask, &[json!({"type":"message.received"})]).await?;
+        settings::configure(&state, &owner, subscription(), &sender).await?;
+        sqlx::query("INSERT INTO conversation_ask_cancellations(conversation_id,ask_operation,cancelled_by,stop) VALUES($1,'follow-up',$2,'sent')")
+            .bind(ask).bind(owner.actor_id).execute(&pool).await?;
+        tests::sweep_and_settle(&state).await?;
+        settings::configure(&state, &owner, subscription(), &sender).await?;
+        transcript(&pool, ask, &[json!({"type":"turn.cancelled"})]).await?;
+        tests::sweep_and_settle(&state).await?;
+
         let seen = callback.seen.lock().unwrap();
         let reports: Vec<_> = seen.iter().filter(|(_, event, _)| event["name"] == DISCOVERY_UPDATED)
             .map(|(_, event, _)| &event["data"]).collect();
-        assert_eq!(reports.len(), 2, "{reports:?}");
+        assert_eq!(reports.len(), 3, "{reports:?}");
         assert_eq!(reports[0]["result"]["text"], "New answer");
         assert_eq!(reports[1]["change"], "failed");
+        assert_eq!(reports[2]["change"], "cancelled");
+        assert_eq!(reports[2]["cancellation"]["stopped"], false);
         Ok(())
     }).await
 }
