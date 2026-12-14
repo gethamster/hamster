@@ -197,10 +197,6 @@ pub(crate) async fn projections_in_tx(
     std::collections::HashMap<Uuid, Value>,
 )> {
     let mut facts = signals(conn, threads).await?;
-    let people = asked::load(conn, threads).await?;
-    for (thread, s) in facts.iter_mut() {
-        s.asked = people.asked(*thread, &s.proposals, &s.changes);
-    }
     let now = chrono::Utc::now();
     let without_work: Vec<Uuid> = threads
         .iter()
@@ -208,6 +204,24 @@ pub(crate) async fn projections_in_tx(
         .filter(|thread| !facts.contains_key(thread))
         .collect();
     let mut outside = outside_attention::outside(conn, &without_work).await?;
+    let pending_changes: std::collections::HashMap<Uuid, Vec<(String, Uuid)>> = facts
+        .iter()
+        .filter(|(_, s)| s.state == "completed")
+        .map(|(thread, s)| (*thread, &s.changes))
+        .chain(outside.iter().map(|(thread, o)| (*thread, &o.changes)))
+        .filter_map(|(thread, changes)| {
+            let pending: Vec<(String, Uuid)> = changes
+                .iter()
+                .filter(|c| c.state == "pending")
+                .map(|c| (c.id.clone(), c.requested_by))
+                .collect();
+            (!pending.is_empty()).then_some((thread, pending))
+        })
+        .collect();
+    let people = asked::load(conn, threads, &pending_changes).await?;
+    for (thread, s) in facts.iter_mut() {
+        s.asked = people.asked(*thread, &s.proposals, &s.changes);
+    }
     for (thread, o) in outside.iter_mut() {
         o.asked = people.asked(*thread, &o.proposals, &o.changes);
     }

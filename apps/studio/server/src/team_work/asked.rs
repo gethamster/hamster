@@ -37,7 +37,11 @@ pub(super) struct People {
     mergers: HashMap<Uuid, Vec<Uuid>>,
 }
 
-pub(super) async fn load(conn: &mut sqlx::PgConnection, threads: &[Uuid]) -> AppResult<People> {
+pub(super) async fn load(
+    conn: &mut sqlx::PgConnection,
+    threads: &[Uuid],
+    pending_changes: &HashMap<Uuid, Vec<(String, Uuid)>>,
+) -> AppResult<People> {
     if threads.is_empty() {
         return Ok(People::default());
     }
@@ -68,58 +72,149 @@ pub(super) async fn load(conn: &mut sqlx::PgConnection, threads: &[Uuid]) -> App
             named.entry((id, file)).or_default().extend(addressed);
         }
     }
-    // Active named reviewers for each change on these threads; newest request or withdrawal wins.
-    let rows: Vec<(Uuid, String, String, Vec<Uuid>)> = sqlx::query_as(
-        "SELECT thread_id,subject_id,kind,addressed FROM thread_activity \
-         WHERE thread_id=ANY($1) AND subject_kind='change' \
-           AND kind IN ('review_requested','review_withdrawn') AND subject_id IS NOT NULL \
-         ORDER BY created_at DESC, id DESC",
-    )
-    .bind(threads)
-    .fetch_all(&mut *conn)
-    .await?;
     let mut change_reviewers = HashMap::<(Uuid, String), Vec<Uuid>>::new();
-    let mut seen = HashSet::<(Uuid, String, Uuid)>::new();
-    for (id, change_id, kind, addressed) in rows {
-        for member in addressed {
-            if !seen.insert((id, change_id.clone(), member)) {
-                continue;
-            }
-            if kind == "review_requested" {
-                change_reviewers
-                    .entry((id, change_id.clone()))
-                    .or_default()
-                    .push(member);
+    let mut mergers = HashMap::<Uuid, Vec<Uuid>>::new();
+    if !pending_changes.is_empty() {
+        let pending_threads: Vec<Uuid> = pending_changes.keys().copied().collect();
+        // Active named reviewers for each change on threads with pending changes; newest request or withdrawal wins.
+        let rows: Vec<(Uuid, String, String, Vec<Uuid>)> = sqlx::query_as(
+            "SELECT thread_id,subject_id,kind,addressed FROM thread_activity \
+             WHERE thread_id=ANY($1) AND subject_kind='change' \
+               AND kind IN ('review_requested','review_withdrawn') AND subject_id IS NOT NULL \
+             ORDER BY created_at DESC, id DESC",
+        )
+        .bind(&pending_threads)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut seen = HashSet::<(Uuid, String, Uuid)>::new();
+        for (id, change_id, kind, addressed) in rows {
+            for member in addressed {
+                if !seen.insert((id, change_id.clone(), member)) {
+                    continue;
+                }
+                if kind == "review_requested" {
+                    change_reviewers
+                        .entry((id, change_id.clone()))
+                        .or_default()
+                        .push(member);
+                }
             }
         }
-    }
-    // Active project members who hold Merge Git on each thread's project (evaluated once per project).
-    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "WITH thread_projects AS (\
-             SELECT r.id AS thread_id, r.org_id, r.project_id \
-             FROM resources r \
-             WHERE r.id=ANY($1) AND r.project_id IS NOT NULL\
-         ), \
-         projects AS (\
-             SELECT DISTINCT org_id, project_id FROM thread_projects\
-         ), \
-         mergers AS (\
-             SELECT p.project_id, m.user_id \
-             FROM projects p \
-             JOIN memberships m ON m.org_id=p.org_id AND m.active \
-             JOIN users u ON u.id=m.user_id AND u.active \
-             WHERE authz_permission_valid(p.org_id, m.user_id, p.project_id, 'git_merge', false, ARRAY[]::uuid[])\
-         ) \
-         SELECT tp.thread_id, mg.user_id \
-         FROM thread_projects tp \
-         JOIN mergers mg ON mg.project_id=tp.project_id",
-    )
-    .bind(threads)
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut mergers = HashMap::<Uuid, Vec<Uuid>>::new();
-    for (id, member) in rows {
-        mergers.entry(id).or_default().push(member);
+        // Only query project Merge Git holders for threads that have a pending change with no named reviewers.
+        let fallback_threads: Vec<Uuid> = pending_changes
+            .iter()
+            .filter(|(thread_id, changes)| {
+                changes.iter().any(|(change_id, requested_by)| {
+                    !change_reviewers
+                        .get(&(**thread_id, change_id.clone()))
+                        .is_some_and(|ids| ids.iter().any(|id| *id != *requested_by))
+                })
+            })
+            .map(|(thread_id, _)| *thread_id)
+            .collect();
+        if !fallback_threads.is_empty() {
+            // Active members who hold Merge Git on the thread's project AND can read the thread.
+            // Private threads narrow directly to thread members/creator/thread-level grants;
+            // non-private threads narrow via allow grants on project/ancestor scopes before authz_permission_valid.
+            let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+                "WITH RECURSIVE target_threads AS (\
+                     SELECT r.id AS thread_id, r.org_id, r.project_id, r.private, r.creator_id \
+                     FROM resources r \
+                     WHERE r.id=ANY($1) AND r.project_id IS NOT NULL\
+                 ), \
+                 private_candidates AS (\
+                     SELECT DISTINCT tt.thread_id, tt.org_id, tt.project_id, c.user_id \
+                     FROM target_threads tt \
+                     CROSS JOIN LATERAL (\
+                         SELECT wtm.user_id FROM workspace_thread_members wtm WHERE wtm.thread_id=tt.thread_id \
+                         UNION \
+                         SELECT tt.creator_id WHERE tt.creator_id IS NOT NULL \
+                         UNION \
+                         SELECT g.subject_id AS user_id \
+                         FROM authz_grants g \
+                         WHERE g.org_id=tt.org_id AND g.resource_id=tt.thread_id \
+                           AND g.effect='allow' AND g.subject_type='user' \
+                           AND (g.expires_at IS NULL OR g.expires_at>now()) \
+                         UNION \
+                         SELECT gm.user_id \
+                         FROM authz_grants g \
+                         JOIN authz_group_members gm ON gm.org_id=g.org_id AND gm.group_id=g.subject_id \
+                         WHERE g.org_id=tt.org_id AND g.resource_id=tt.thread_id \
+                           AND g.effect='allow' AND g.subject_type='group' \
+                           AND (g.expires_at IS NULL OR g.expires_at>now())\
+                     ) c \
+                     WHERE tt.private\
+                 ), \
+                 private_mergers AS (\
+                     SELECT pc.thread_id, pc.user_id \
+                     FROM private_candidates pc \
+                     JOIN memberships m ON m.org_id=pc.org_id AND m.user_id=pc.user_id AND m.active \
+                     JOIN users u ON u.id=pc.user_id AND u.active \
+                     WHERE authz_permission_valid(pc.org_id, pc.user_id, pc.project_id, 'git_merge', false, ARRAY[]::uuid[]) \
+                       AND authz_permission_valid(pc.org_id, pc.user_id, pc.thread_id, 'read', false, ARRAY[]::uuid[])\
+                 ), \
+                 public_projects AS (\
+                     SELECT DISTINCT org_id, project_id \
+                     FROM target_threads \
+                     WHERE NOT private\
+                 ), \
+                 project_ancestors_walk AS (\
+                     SELECT pp.org_id, pp.project_id, r.id AS scope_id, r.parent_id, ARRAY[r.id] AS seen \
+                     FROM public_projects pp \
+                     JOIN resources r ON r.org_id=pp.org_id AND r.id=pp.project_id \
+                     UNION ALL \
+                     SELECT a.org_id, a.project_id, p.id, p.parent_id, a.seen||p.id \
+                     FROM project_ancestors_walk a \
+                     JOIN resources p ON p.org_id=a.org_id AND p.id=a.parent_id \
+                     WHERE NOT p.id=ANY(a.seen) AND cardinality(a.seen)<128\
+                 ), \
+                 project_ancestors AS (\
+                     SELECT org_id, project_id, scope_id FROM project_ancestors_walk \
+                     UNION \
+                     SELECT org_id, project_id, org_id AS scope_id FROM public_projects\
+                 ), \
+                 public_candidates AS (\
+                     SELECT DISTINCT pa.org_id, pa.project_id, c.user_id \
+                     FROM project_ancestors pa \
+                     JOIN authz_grants g \
+                       ON g.org_id=pa.org_id AND g.resource_id=pa.scope_id \
+                      AND g.effect='allow' AND (g.expires_at IS NULL OR g.expires_at>now()) \
+                     JOIN authz_roles role ON role.org_id=g.org_id AND role.id=g.role_id \
+                     CROSS JOIN LATERAL (\
+                         SELECT g.subject_id AS user_id WHERE g.subject_type='user' \
+                         UNION ALL \
+                         SELECT gm.user_id \
+                         FROM authz_group_members gm \
+                         WHERE g.subject_type='group' AND gm.org_id=g.org_id AND gm.group_id=g.subject_id\
+                     ) c \
+                     WHERE 'git_merge'=ANY(role.actions) \
+                        OR (g.resource_id=pa.org_id AND 'manage_org'=ANY(role.actions))\
+                 ), \
+                 public_project_mergers AS (\
+                     SELECT pc.org_id, pc.project_id, pc.user_id \
+                     FROM public_candidates pc \
+                     JOIN memberships m ON m.org_id=pc.org_id AND m.user_id=pc.user_id AND m.active \
+                     JOIN users u ON u.id=pc.user_id AND u.active \
+                     WHERE authz_permission_valid(pc.org_id, pc.user_id, pc.project_id, 'git_merge', false, ARRAY[]::uuid[])\
+                 ), \
+                 public_mergers AS (\
+                     SELECT tt.thread_id, pm.user_id \
+                     FROM target_threads tt \
+                     JOIN public_project_mergers pm ON pm.org_id=tt.org_id AND pm.project_id=tt.project_id \
+                     WHERE NOT tt.private \
+                       AND authz_permission_valid(tt.org_id, pm.user_id, tt.thread_id, 'read', false, ARRAY[]::uuid[])\
+                 ) \
+                 SELECT thread_id, user_id FROM private_mergers \
+                 UNION \
+                 SELECT thread_id, user_id FROM public_mergers",
+            )
+            .bind(&fallback_threads)
+            .fetch_all(&mut *conn)
+            .await?;
+            for (id, member) in rows {
+                mergers.entry(id).or_default().push(member);
+            }
+        }
     }
     for people in thread
         .values_mut()
@@ -143,7 +238,7 @@ pub(crate) async fn owner_and_participants(
     conn: &mut sqlx::PgConnection,
     thread: Uuid,
 ) -> AppResult<Vec<Uuid>> {
-    let people = load(conn, &[thread]).await?;
+    let people = load(conn, &[thread], &HashMap::new()).await?;
     Ok(people.thread.get(&thread).cloned().unwrap_or_default())
 }
 

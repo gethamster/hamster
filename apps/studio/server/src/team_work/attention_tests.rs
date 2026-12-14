@@ -1699,6 +1699,73 @@ async fn postgres_change_review_asks_reviewers_or_teammates_not_author() -> anyh
             "{after_withdraw}"
         );
         assert_eq!(status_for(team_thread, third).await?["status"]["key"], "needs_you");
+
+        // 5. Private thread in team_project: non-member project mergers (edwin, third) lack
+        //    read access and must NOT be assigned to change_review; once edwin is granted read
+        //    on the private thread, only edwin is assigned (still excluding third).
+        let private_thread = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',true,$4)")
+            .bind(private_thread)
+            .bind(org)
+            .bind(team_project)
+            .bind(author)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Private PR','Secret')")
+            .bind(private_thread)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner')")
+            .bind(private_thread)
+            .bind(author)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(private_thread)
+            .bind(author)
+            .bind(read_role)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO thread_external_changes(id,project_id,thread_id,provider,external_repository_id,external_change_id,raised_by,operation_id) VALUES($1,$2,$3,'github','1268946705','175',$4,$5)")
+            .bind(Uuid::new_v4())
+            .bind(team_project)
+            .bind(private_thread)
+            .bind(author)
+            .bind(Uuid::new_v4())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        let private_solo = status_for(private_thread, author).await?;
+        assert_eq!(private_solo["waitingFor"]["kind"], "change_review");
+        assert_eq!(
+            private_solo["waitingFor"]["actorIds"],
+            json!([author]),
+            "non-member project mergers must not be assigned to a private thread: {private_solo}"
+        );
+        assert_eq!(private_solo["status"]["key"], "needs_you", "{private_solo}");
+
+        // Grant edwin read on the private thread; third still cannot read it.
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(private_thread)
+            .bind(edwin)
+            .bind(read_role)
+            .execute(&pool)
+            .await?;
+
+        let private_with_edwin = status_for(private_thread, author).await?;
+        assert_eq!(
+            private_with_edwin["waitingFor"]["actorIds"],
+            json!([edwin]),
+            "only the private-thread-readable project merger should be assigned: {private_with_edwin}"
+        );
+        assert_eq!(private_with_edwin["status"]["key"], "waiting");
+        assert_eq!(status_for(private_thread, edwin).await?["status"]["key"], "needs_you");
         Ok(())
     })
     .await
