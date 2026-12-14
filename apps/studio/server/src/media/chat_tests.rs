@@ -65,26 +65,31 @@ async fn postgres_chat_posts_carry_captions_and_sign_in_links_and_member_links_o
         assert!(shared.contains(&format!("• [Fifth after the fix](http://localhost/api/v1/media/{})", items[4])), "{shared}");
         assert!(!shared.contains(&items[0].to_string()), "only the newest four: {shared}");
         assert!(shared.contains(&format!("• 1 more on the thread: http://localhost/threads/{thread_id}")), "{shared}");
-        assert!(!shared.contains("/m/") && !shared.contains("your link"), "no member link where others read: {shared}");
+        assert!(!shared.contains("/m/") && !shared.contains("private link, 24h"), "no member link where others read: {shared}");
         assert!(!shared.contains("The plan picker"), "an unfinished upload is not listed: {shared}");
 
-        // A private conversation with the linked member: each item also gets their own link.
+        // A private conversation with the linked member: each item gets a single private link (no raw /api/v1/media/).
         let private = crate::chat::media::section(&state, &as_reader, &[thread_id], Member).await?.unwrap();
         // Inline images: the newest four, each from the member's own preview link, captioned.
         assert_eq!(private.images.len(), 4, "{private:?}");
         assert_eq!(private.images[0].caption, "Fifth after the fix");
         assert!(private.images[0].url.contains(&format!("/m/{}/preview/", items[4])), "{private:?}");
         let private = private.text;
-        assert!(private.contains(&format!("· [your link](http://localhost/m/{}/original/", items[4])), "{private}");
+        assert!(!private.contains("(sign in to Hamster to open)"), "{private}");
+        assert!(private.contains(&format!("• [Fifth after the fix](http://localhost/m/{}/original/", items[4])), "{private}");
+        assert!(private.contains(" · private link, 24h"), "{private}");
+        assert!(!private.contains("/api/v1/media/"), "private DM must not emit raw /api/v1/media/ link: {private}");
+        assert!(!private.contains("your link"), "legacy copy removed: {private}");
+        assert!(!private.contains("All of it on the thread"), "{private}");
         let links: i64 = sqlx::query_scalar("SELECT count(*) FROM media_links WHERE member_id=$1 AND grant_id=$2").bind(reader).bind(as_reader.id).fetch_one(&pool).await?;
         assert!(links >= 4, "links are issued to the member's connection: {links}");
 
         // A member who cannot read the thread gets nothing, not even captions.
         assert_eq!(crate::chat::media::section(&state, &as_outsider, &[thread_id], Member).await?, None);
-        // A shared conversation where everyone reads the thread: images, but no "your link".
+        // A shared conversation where everyone reads the thread: images, but no private link.
         let readers = crate::chat::media::section(&state, &as_reader, &[thread_id], Readers).await?.unwrap();
         assert_eq!(readers.images.len(), 4, "{readers:?}");
-        assert!(!readers.text.contains("your link") && !readers.text.contains("/m/"), "{}", readers.text);
+        assert!(!readers.text.contains("private link, 24h") && !readers.text.contains("/m/"), "{}", readers.text);
         assert_eq!(crate::chat::media::section(&state, &as_outsider, &[thread_id], Readers).await?, None);
         // A thread with no media adds nothing.
         let empty = thread(&pool, org, project, owner).await;
@@ -347,6 +352,260 @@ async fn postgres_chief_reads_in_a_shared_conversation_stay_within_what_everyone
             let read = crate::intelligence::workspace::audience_read(&state, &context, thread_id).await;
             assert_eq!(read.is_ok(), reads, "{conversation}: {read:?}");
         }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL and S3 endpoint"]
+async fn postgres_handoff_excludes_prior_conversation_media_same_and_cross_project()
+-> anyhow::Result<()> {
+    if std::env::var_os("STUDIO_HARNESS_SERVICE_SECRET").is_none() {
+        // SAFETY: this ignored test runs alone in its process, before any other thread reads the environment.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "isolated-media-chat-test-secret-0123456789",
+            )
+        };
+    }
+    studio_db::test_util::isolated("media_chat_handoff", |pool| async move {
+        let owner = Uuid::new_v4();
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let state = state(&pool, authz);
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner')")
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        tx.commit().await?;
+
+        let project_a = Uuid::new_v4();
+        let project_b = Uuid::new_v4();
+        for (project, name, slug) in [
+            (project_a, "Alpha", "alpha"),
+            (project_b, "Beta", "beta"),
+        ] {
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+                .bind(project)
+                .bind(org)
+                .bind(name)
+                .bind(slug)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+        }
+
+        let connect = |project: Uuid| {
+            let pool = pool.clone();
+            async move {
+                let id = Uuid::new_v4();
+                sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',md5($1::text),now()+interval '1 day')")
+                    .bind(id)
+                    .bind(owner)
+                    .bind(org)
+                    .bind(project)
+                    .execute(&pool)
+                    .await?;
+                anyhow::Ok(crate::agent_access::Grant {
+                    id,
+                    actor_id: owner,
+                    org_id: org,
+                    project_id: project,
+                    client_id: "slack".into(),
+                })
+            }
+        };
+        let grant_a = connect(project_a).await?;
+        let grant_b = connect(project_b).await?;
+
+        let invocation = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$2,'conversation',true,$4)")
+            .bind(invocation)
+            .bind(org)
+            .bind(project_a)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,'handoff-test','system-agent')")
+            .bind(invocation)
+            .bind(org)
+            .bind(project_a)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        grant(&pool, org, invocation, owner, &["read", "comment"]).await;
+
+        // Turn 1: create an HTML prototype + poster attached to conversation:<invocation>.
+        let poster_bytes = png(320, 200);
+        let mut poster_new = new(org, project_a, owner, &poster_bytes, "image/png", vec![]);
+        poster_new.caption = "Prototype poster".into();
+        let poster_item = create(&state, poster_new).await?;
+        let poster = finish(&state, poster_item.id, owner, poster_bytes).await?;
+
+        let html_bytes = b"<!doctype html><html><body><h1>Demo Prototype</h1></body></html>".to_vec();
+        let mut proto_new = new(
+            org,
+            project_a,
+            owner,
+            &html_bytes,
+            "text/html",
+            vec![Target::new(
+                TargetRef::Conversation(invocation),
+                Source::Upload,
+            )],
+        );
+        proto_new.caption = "Turn 1 interactive prototype".into();
+        proto_new.poster = Some(poster.id);
+        let proto_item = create(&state, proto_new).await?;
+        let proto = finish(&state, proto_item.id, owner, html_bytes).await?;
+
+        // Backdate Turn 1 attachment so Turn 2 starts strictly after it.
+        let turn2_started_at = chrono::Utc::now();
+        sqlx::query(
+            "UPDATE media_attachments
+             SET attached_at = $1
+             WHERE target_kind = 'conversation' AND target_id = $2 AND media_id = $3",
+        )
+        .bind(turn2_started_at - chrono::Duration::seconds(30))
+        .bind(invocation.to_string())
+        .bind(proto.id)
+        .execute(&pool)
+        .await?;
+
+        // Turn 2a: same-project record-only thread handoff.
+        let same_thread = thread(&pool, org, project_a, owner).await;
+        attach(&state, owner, proto.id, on(same_thread)).await?;
+        let excluded_same = crate::chat::worker::prior_conversation_media_ids(
+            &state,
+            invocation,
+            turn2_started_at,
+            &[same_thread],
+        )
+        .await;
+        assert!(excluded_same.contains(&proto.id));
+        assert_eq!(
+            crate::chat::media::section_excluding(
+                &state,
+                &grant_a,
+                &[same_thread],
+                Member,
+                &excluded_same
+            )
+            .await?,
+            None,
+            "same-project handoff must suppress already-shown prototype and duplicate poster"
+        );
+
+        // Turn 2b: cross-project record-only thread handoff via copy_for_thread.
+        let cross_thread = thread(&pool, org, project_b, owner).await;
+        let copied_id = copy_for_thread(
+            &state,
+            owner,
+            project_b,
+            cross_thread,
+            &proto,
+            Source::Upload,
+        )
+        .await?;
+        assert_eq!(copied_id, store::thread_copy_id(cross_thread, proto.id));
+        let excluded_cross = crate::chat::worker::prior_conversation_media_ids(
+            &state,
+            invocation,
+            turn2_started_at,
+            &[cross_thread],
+        )
+        .await;
+        assert!(excluded_cross.contains(&copied_id));
+        assert_eq!(
+            crate::chat::media::section_excluding(
+                &state,
+                &grant_b,
+                &[cross_thread],
+                Member,
+                &excluded_cross
+            )
+            .await?,
+            None,
+            "cross-project handoff must suppress deterministically copied prototype and duplicate poster"
+        );
+
+        // Explicit media request (exclude = &[]) still renders cleanly with 1-link private format
+        // and no raw /api/v1/media/ or "All of it on the thread".
+        let explicit = crate::chat::media::section_excluding(
+            &state,
+            &grant_a,
+            &[same_thread],
+            Member,
+            &[],
+        )
+        .await?
+        .expect("explicit media request shows the handed-off prototype");
+        assert_eq!(explicit.images.len(), 1);
+        assert!(explicit.text.contains("· private link, 24h"), "{}", explicit.text);
+        assert!(!explicit.text.contains("/api/v1/media/"), "{}", explicit.text);
+        assert!(!explicit.text.contains("All of it on the thread"), "{}", explicit.text);
+        assert!(!explicit.text.contains("(sign in to Hamster to open)"), "{}", explicit.text);
+
+        // Same-turn prototype (attached_at >= turn2_started_at) is NOT excluded.
+        let same_turn_html = b"<!doctype html><html><body><h1>Turn 2 Prototype</h1></body></html>".to_vec();
+        let mut turn2_new = new(
+            org,
+            project_a,
+            owner,
+            &same_turn_html,
+            "text/html",
+            vec![
+                Target::new(TargetRef::Conversation(invocation), Source::Upload),
+                on(same_thread),
+            ],
+        );
+        turn2_new.caption = "Turn 2 fresh prototype".into();
+        turn2_new.poster = Some(poster.id);
+        let turn2_item = create(&state, turn2_new).await?;
+        let turn2_proto = finish(&state, turn2_item.id, owner, same_turn_html).await?;
+        sqlx::query(
+            "UPDATE media_attachments
+             SET attached_at = $1
+             WHERE target_kind = 'conversation' AND target_id = $2 AND media_id = $3",
+        )
+        .bind(turn2_started_at + chrono::Duration::seconds(5))
+        .bind(invocation.to_string())
+        .bind(turn2_proto.id)
+        .execute(&pool)
+        .await?;
+
+        let excluded_turn2 = crate::chat::worker::prior_conversation_media_ids(
+            &state,
+            invocation,
+            turn2_started_at,
+            &[same_thread],
+        )
+        .await;
+        assert!(excluded_turn2.contains(&proto.id));
+        assert!(!excluded_turn2.contains(&turn2_proto.id));
+        let fresh_section = crate::chat::media::section_excluding(
+            &state,
+            &grant_a,
+            &[same_thread],
+            Member,
+            &excluded_turn2,
+        )
+        .await?
+        .expect("same-turn prototype must still render");
+        assert_eq!(fresh_section.images.len(), 1);
+        assert!(fresh_section.text.contains("Turn 2 fresh prototype"), "{}", fresh_section.text);
+        assert!(!fresh_section.text.contains("Turn 1 interactive prototype"), "{}", fresh_section.text);
+        assert!(fresh_section.text.contains("· private link, 24h"), "{}", fresh_section.text);
+        assert!(!fresh_section.text.contains("/api/v1/media/"), "{}", fresh_section.text);
+        assert!(!fresh_section.text.contains("All of it on the thread"), "{}", fresh_section.text);
         Ok(())
     })
     .await

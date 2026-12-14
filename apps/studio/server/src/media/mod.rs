@@ -100,7 +100,7 @@ mod listing;
 mod member_link;
 mod read;
 mod session;
-mod store;
+pub(crate) mod store;
 mod sweep;
 mod text_preview;
 #[cfg(test)]
@@ -125,7 +125,7 @@ pub(crate) use read::{
     Rendition, Served, Streamed, read, readable, stream_original, stream_slack_image,
 };
 pub(crate) use store::{
-    Imported, NewMedia, copy_for_thread, create, create_with_id, finish, import,
+    Imported, NewMedia, copy_for_thread, create, create_with_id, finish, import, thread_copy_id,
 };
 pub use sweep::run;
 pub(crate) use sweep::sweep;
