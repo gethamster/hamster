@@ -1236,9 +1236,11 @@ or declined, no client offers it again. When the person later asks to connect Sl
 webhook or a decline already saved, `read updates`. With `slack` present, Slack direct messages from
 the {productName} app are their own opt-in: on their yes, call `update updates?to=slack` (it adds
 Slack beside any webhook; when `linked` is false, they send `/hamster updates` to the app in Slack and
-confirm its link), then run the test round trip. With `slack` null, this instance has no Slack app yet:
-an admin connects it in {productName} Settings → Organization → Agents → Slack → Connect, which also
-sets up channel sync; send that page as `slackSetupUrl`, never `settingsUrl`. Once it is connected, the person links their account with `/hamster updates`.
+confirm its link), then run the test round trip. With `slack` null, Slack direct messages are not
+available on this instance yet. Send `slackSetupUrl` (not `settingsUrl`) to an admin: in {productName}
+Settings → Organization → Agents → Slack, click Connect if no app is connected, or choose a project
+under Manage if an app is already connected. After that, the person links their account with
+`/hamster updates`. Channel sync is a separate setting.
 Your host's own Slack access is not the {productName} app; offer it only when the person asks for
 it. During initial onboarding, handle only this updates setup step in
 that turn and wait for the person's answer before introducing code setup or local coding agents.

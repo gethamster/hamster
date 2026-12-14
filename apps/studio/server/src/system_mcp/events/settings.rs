@@ -1801,9 +1801,10 @@ mod receiver_tests {
             "When the person later asks to connect Slack, even with a webhook or a decline already saved, `read updates`.",
             "on their yes, call `update updates?to=slack`",
             "send `/hamster updates` to the app in Slack",
-            "With `slack` null, this instance has no Slack app",
-            "Settings → Organization → Agents → Slack → Connect",
-            "send that page as `slackSetupUrl`",
+            "With `slack` null, Slack direct messages are not available on this instance yet",
+            "Send `slackSetupUrl` (not `settingsUrl`) to an admin",
+            "Settings → Organization → Agents → Slack, click Connect if no app is connected, or choose a project under Manage",
+            "Channel sync is a separate setting.",
         ] {
             assert!(updates.contains(expected), "{expected}");
         }
