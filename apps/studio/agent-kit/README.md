@@ -47,7 +47,7 @@ Only in a switched-on repository, outside delivery sandboxes and Chief's workspa
 Where it is on but the client has no MCP server for the matched instance, the start hook
 suggests connecting it once and never blocks. Everywhere else it prints nothing.
 
-In a device workspace, the hooks automatically announce connected instances and check edits
+In a Capy device workspace, the hooks automatically announce connected instances and check edits
 against the repository containing each file. Startup processes up to 64 direct checkouts.
 Workspace-level hooks write no work-file lines, record no receipts, cache no lessons and run
 no end-of-turn check. Keep each checkout's work file yourself as the hamster-oss skill's work

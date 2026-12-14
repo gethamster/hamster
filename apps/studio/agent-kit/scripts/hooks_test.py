@@ -2612,15 +2612,23 @@ class CapyWorkspaceTest(Base):
         self.assertIn("write no work-file lines", context)
         self.assertNotIn("repos --url", context)
 
+    def test_start_names_every_github_checkout_of_one_instance(self):
+        for name in ("web", "api"):
+            self.checkout(name, f"https://github.com/acme/{name}.git")
+        hooks.save_repositories(URL, {"provider": "github", "repositories": [
+            {"provider": "github", "fullName": "acme/web"},
+            {"provider": "github", "fullName": "acme/api"}]}, self.home, self.now)
+        context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
+        self.assertIn("openFiles=acme%2Fapi", context)
+        self.assertIn("openFiles=acme%2Fweb", context)
+
     def test_edit_uses_contained_paths_and_allows_work_file_repair(self):
         self.join(self.app).write_bytes(b"\xff")
-        self.assertIn("could not be read", self.edit("app/a.txt")["block"])
+        with self.assertRaises(UnicodeDecodeError):
+            self.edit("app/a.txt")
         self.assertIsNone(self.edit("app/.hamster-oss/work.md"))
-        work = self.app / ".hamster-oss" / "work.md"
-        work.unlink()
-        work.mkdir()
-        self.assertIn("could not be read", self.edit("app/a.txt")["block"])
-        work.rmdir()
+        (self.app / ".hamster-oss" / "work.md").unlink()
         self.assertIsNone(self.edit("other/a.txt"))
         self.assertIsNone(self.edit("out/a.txt"))
         refusal = self.edit("app2/a.txt")["block"]
