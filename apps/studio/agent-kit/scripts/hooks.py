@@ -2466,8 +2466,9 @@ def workspace_hook(event, folder, payload, home, now, fetch):
     for root, paths in by_root.items():
         scoped = {"tool": "apply_patch", "input": {"filePaths": paths}}
         try:
-            read_work(root, strict=True)
             reason = edit_gate("capy", root, home, scoped)
+            if reason:
+                read_work(root, strict=True)
         except (OSError, UnicodeError):
             reason = "The work file could not be read. Repair it before editing other files."
         if reason:
