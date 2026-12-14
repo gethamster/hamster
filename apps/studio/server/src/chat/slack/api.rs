@@ -98,6 +98,43 @@ pub(crate) async fn call(token: &str, method: &str, body: Value) -> AppResult<Va
     Ok(response)
 }
 
+/// One `conversations.info` request for a new link preview, with no in-process retry: the event
+/// queue tries again, no sooner than a 429's `Retry-After`. `None` when Slack refused the lookup,
+/// which fails closed.
+pub(crate) async fn unfurl_conversation(token: &str, channel: &str) -> AppResult<Option<Value>> {
+    const METHOD: &str = "conversations.info";
+    let sent = HTTP
+        .post(format!("{}/{METHOD}", base()))
+        .bearer_auth(token)
+        .form(&[("channel", channel)])
+        .send()
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, channel, "conversations.info network error");
+            AppError::Unavailable("Hamster could not reach Slack. Try again in a moment.".into())
+        })?;
+    let status = sent.status();
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        tracing::warn!(%status, channel, "conversations.info deferred");
+        return Err(slack_rate_limited(METHOD, &sent)
+            .unwrap_or_else(|| slack_refused(METHOD, status)));
+    }
+    if !status.is_success() {
+        tracing::info!(%status, channel, "conversations.info refused");
+        return Ok(None);
+    }
+    let answer: Value = sent.json().await.map_err(|error| {
+        tracing::warn!(%error, channel, "conversations.info unreadable JSON response");
+        AppError::Unavailable("Slack sent an answer Hamster could not read. Try again.".into())
+    })?;
+    if answer["ok"] != json!(true) {
+        let code = answer["error"].as_str().unwrap_or("unknown");
+        tracing::info!(slack_error = code, channel, "conversations.info refused");
+        return Ok(None);
+    }
+    Ok(answer.get("channel").filter(|value| value.is_object()).cloned())
+}
+
 fn adam_api(token: &str) -> adam_channel_slack::chat_adapter_slack::api::SlackApiOptions {
     use adam_channel_slack::chat_adapter_slack::api::{SlackApiOptions, SlackRetryPolicy};
     use adam_channel_slack::clock::tokio_sleeper;

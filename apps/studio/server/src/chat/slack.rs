@@ -789,32 +789,45 @@ pub(crate) async fn classify_unfurl_channel(
         json!({ "channel": conversation }),
     )
     .await?;
-    let channel = &info["channel"];
+    Ok(unfurl_channel_kind(&info["channel"], slack_user))
+}
+
+/// Classifies `conversation` for a new preview in one `conversations.info` request. A busy or
+/// unreachable Slack is an error the event queue retries; a lookup Slack refused is ineligible.
+pub(crate) async fn classify_new_unfurl_channel(
+    token: &str,
+    conversation: &str,
+    slack_user: &str,
+) -> AppResult<UnfurlChannel> {
+    Ok(api::unfurl_conversation(token, conversation)
+        .await?
+        .map_or(UnfurlChannel::Ineligible, |channel| {
+            unfurl_channel_kind(&channel, slack_user)
+        }))
+}
+
+fn unfurl_channel_kind(channel: &Value, slack_user: &str) -> UnfurlChannel {
     let flag = |name: &str| channel[name] == json!(true);
-    let shared = flag("is_shared")
-        || flag("is_ext_shared")
-        || flag("is_org_shared")
-        || flag("is_pending_ext_shared");
-    if shared {
-        return Ok(UnfurlChannel::Ineligible);
+    if is_shared_channel(channel) {
+        return UnfurlChannel::Ineligible;
     }
     if flag("is_im") {
-        return Ok(if channel["user"].as_str() == Some(slack_user) {
+        return if channel["user"].as_str() == Some(slack_user) {
             UnfurlChannel::DirectIm
         } else {
             UnfurlChannel::Ineligible
-        });
+        };
     }
     if closed_audience(channel) {
-        return Ok(UnfurlChannel::ClosedPrivate);
+        return UnfurlChannel::ClosedPrivate;
     }
     if !flag("is_private") && !flag("is_mpim") {
         if flag("is_channel") && channel["is_private"] == json!(false) && !flag("is_group") {
-            return Ok(UnfurlChannel::OrgPublic);
+            return UnfurlChannel::OrgPublic;
         }
-        return Ok(UnfurlChannel::Ineligible);
+        return UnfurlChannel::Ineligible;
     }
-    Ok(UnfurlChannel::Ineligible)
+    UnfurlChannel::Ineligible
 }
 
 const IMAGE_LABEL_MAX: usize = 2000;
