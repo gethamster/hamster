@@ -595,6 +595,7 @@ fn ended_work_does_not_ask_for_an_answer_it_would_refuse() {
         delivery: None,
         last_delivery: None,
         change_merged: false,
+        reopened_stop: false,
         changes: vec![],
         execution: Value::Null,
         serving: false,
@@ -627,6 +628,7 @@ fn failed(change_merged: bool, can_code: bool) -> Signals {
         delivery: None,
         last_delivery: Some(Uuid::new_v4()),
         change_merged,
+        reopened_stop: false,
         changes: vec![],
         execution: json!({"conversationId":Uuid::new_v4(),"sessionId":"supervisor","retryId":null,"generation":1}),
         serving: false,
@@ -740,6 +742,7 @@ fn completed_work_whose_change_is_merged_reads_as_merged() {
 
 fn change(state: &str, by: Uuid) -> outside_attention::OutsideChange {
     outside_attention::OutsideChange {
+        id: String::new(),
         state: state.into(),
         requested_by: by,
     }
@@ -1468,6 +1471,519 @@ async fn postgres_external_changes_drive_outside_attention_and_retire_joins() ->
         assert!(
             crate::team_work::status::is_thread_done(&pool, thread, "discovery", None).await?,
             "thread must read done after external PR is merged"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_change_review_asks_reviewers_or_teammates_not_author() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("change_review_waiting_on", |pool| async move {
+        let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+        let author: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let solo_project = Uuid::new_v4();
+        let team_project = Uuid::new_v4();
+        let solo_thread = Uuid::new_v4();
+        let team_thread = Uuid::new_v4();
+        let our_git_thread = Uuid::new_v4();
+        let edwin = Uuid::new_v4();
+        let third = Uuid::new_v4();
+        let viewer = Uuid::new_v4();
+        let merge_role = Uuid::new_v4();
+        let read_role = Uuid::new_v4();
+        let repository = Uuid::new_v4();
+
+        let mut tx = pool.begin().await?;
+        // Create two projects: solo_project (only author has Merge Git) and team_project (author, edwin, third have Merge Git; viewer has read only).
+        for (project, name, slug) in [
+            (solo_project, "Solo", "solo"),
+            (team_project, "Team", "team"),
+        ] {
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+                .bind(project)
+                .bind(org)
+                .bind(name)
+                .bind(slug)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(author)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Merge fixture',ARRAY['read','git_read','git_write','git_merge'])")
+            .bind(merge_role)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Read fixture',ARRAY['read'])")
+            .bind(read_role)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+        for (id, name, email, role) in [
+            (edwin, "Edwin Chow", "edwin@example.com", merge_role),
+            (third, "Third Member", "third@example.com", merge_role),
+            (viewer, "Viewer Only", "viewer@example.com", read_role),
+        ] {
+            sqlx::query("INSERT INTO users(id,email,name,active) VALUES($1,$2,$3,true)")
+                .bind(id)
+                .bind(email)
+                .bind(name)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true)")
+                .bind(org)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+                .bind(Uuid::new_v4())
+                .bind(org)
+                .bind(team_project)
+                .bind(id)
+                .bind(role)
+                .execute(&mut *tx)
+                .await?;
+        }
+        for (thread, project, title) in [
+            (solo_thread, solo_project, "Solo PR"),
+            (team_thread, team_project, "Team GitHub PR"),
+            (our_git_thread, team_project, "Team Our Git PR"),
+        ] {
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+                .bind(thread)
+                .bind(org)
+                .bind(project)
+                .bind(author)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,'Test')")
+                .bind(thread)
+                .bind(title)
+                .execute(&mut *tx)
+                .await?;
+        }
+        // Solo project: author raises external PR.
+        sqlx::query("INSERT INTO thread_external_changes(id,project_id,thread_id,provider,external_repository_id,external_change_id,raised_by,operation_id) VALUES($1,$2,$3,'github','1','10',$4,$5)")
+            .bind(Uuid::new_v4())
+            .bind(solo_project)
+            .bind(solo_thread)
+            .bind(author)
+            .bind(Uuid::new_v4())
+            .execute(&mut *tx)
+            .await?;
+        // Team project: author raises external PR #174 (no explicit reviewer yet).
+        sqlx::query("INSERT INTO thread_external_changes(id,project_id,thread_id,provider,external_repository_id,external_change_id,raised_by,operation_id) VALUES($1,$2,$3,'github','1268946705','174',$4,$5)")
+            .bind(Uuid::new_v4())
+            .bind(team_project)
+            .bind(team_thread)
+            .bind(author)
+            .bind(Uuid::new_v4())
+            .execute(&mut *tx)
+            .await?;
+        // Team project: author raises Our Git branch submission (no explicit reviewer yet).
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'team-og','our-git','token','team-og','organization',$2,'team-og','team-og','team-og','active')")
+            .bind(repository)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'acme/team','main',true)")
+            .bind(repository)
+            .bind(team_project)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,source_branch) VALUES($1,$2,$3,$4,'a','b','c',$5,'pending','feat/team')")
+            .bind(Uuid::new_v4())
+            .bind(team_project)
+            .bind(our_git_thread)
+            .bind(repository)
+            .bind(author)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        let status_for = |thread: Uuid, who: Uuid| {
+            let state = state.clone();
+            async move {
+                let mut conn = state.pool.acquire().await?;
+                let mut att = projections_in_tx(&mut conn, &[thread], who)
+                    .await?
+                    .0
+                    .remove(&thread);
+                drop(conn);
+                let mut attention =
+                    crate::workspace::thread_attention(att.take(), "discovery", None, true, false);
+                crate::team_work::status::add_one(&state, who, org, thread, &mut attention).await;
+                anyhow::Ok(attention)
+            }
+        };
+
+        // 1. Solo project: author is the only Merge Git holder -> still sees Needs you.
+        let solo_author = status_for(solo_thread, author).await?;
+        assert_eq!(solo_author["waitingFor"]["kind"], "change_review");
+        assert_eq!(solo_author["waitingFor"]["actorIds"], json!([author]));
+        assert_eq!(solo_author["status"]["key"], "needs_you", "{solo_author}");
+
+        // 2. Team project (GitHub PR and Our Git submission), no explicit reviewers:
+        //    actorIds = [edwin, third] (sorted), NOT author and NOT viewer.
+        let mut expected_teammates = vec![edwin, third];
+        expected_teammates.sort_unstable();
+        for thread in [team_thread, our_git_thread] {
+            let as_author = status_for(thread, author).await?;
+            assert_eq!(as_author["waitingFor"]["kind"], "change_review");
+            assert_eq!(
+                as_author["waitingFor"]["actorIds"],
+                json!(expected_teammates),
+                "{as_author}"
+            );
+            assert_eq!(as_author["status"]["key"], "waiting", "{as_author}");
+            assert_eq!(
+                as_author["status"]["action"]["kind"], "nudge",
+                "{as_author}"
+            );
+            assert_ne!(
+                as_author["status"]["action"]["recipientId"],
+                json!(author),
+                "{as_author}"
+            );
+
+            let as_edwin = status_for(thread, edwin).await?;
+            assert_eq!(as_edwin["status"]["key"], "needs_you", "{as_edwin}");
+
+            let as_viewer = status_for(thread, viewer).await?;
+            assert_eq!(as_viewer["status"]["key"], "waiting", "{as_viewer}");
+        }
+
+        // 3. Explicit reviewer requested on team_thread: only Edwin sees Needs you;
+        //    author and third see Waiting on Edwin Chow.
+        sqlx::query("INSERT INTO thread_activity(id,org_id,project_id,thread_id,actor_id,kind,subject_kind,subject_id,addressed,data,operation_id,created_at) VALUES($1,$2,$3,$4,$5,'review_requested','change','github:1268946705:174',$6,'{}'::jsonb,'req:1',now())")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(team_project)
+            .bind(team_thread)
+            .bind(author)
+            .bind(vec![edwin])
+            .execute(&pool)
+            .await?;
+
+        let as_author_named = status_for(team_thread, author).await?;
+        assert_eq!(
+            as_author_named["waitingFor"]["actorIds"],
+            json!([edwin]),
+            "{as_author_named}"
+        );
+        assert_eq!(as_author_named["status"]["key"], "waiting");
+        assert_eq!(as_author_named["status"]["label"], "Waiting on Edwin Chow");
+        assert_eq!(status_for(team_thread, edwin).await?["status"]["key"], "needs_you");
+        assert_eq!(status_for(team_thread, third).await?["status"]["key"], "waiting");
+
+        // 4. Withdrawing the review request reverts to all teammate Merge Git holders.
+        sqlx::query("INSERT INTO thread_activity(id,org_id,project_id,thread_id,actor_id,kind,subject_kind,subject_id,addressed,data,operation_id,created_at) VALUES($1,$2,$3,$4,$5,'review_withdrawn','change','github:1268946705:174',$6,'{}'::jsonb,'wd:1',now()+interval '1 second')")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(team_project)
+            .bind(team_thread)
+            .bind(author)
+            .bind(vec![edwin])
+            .execute(&pool)
+            .await?;
+
+        let after_withdraw = status_for(team_thread, author).await?;
+        assert_eq!(
+            after_withdraw["waitingFor"]["actorIds"],
+            json!(expected_teammates),
+            "{after_withdraw}"
+        );
+        assert_eq!(status_for(team_thread, third).await?["status"]["key"], "needs_you");
+
+        // 5. Private thread in team_project: non-member project mergers (edwin, third) lack
+        //    read access and must NOT be assigned to change_review; once edwin is granted read
+        //    on the private thread, only edwin is assigned (still excluding third).
+        let private_thread = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',true,$4)")
+            .bind(private_thread)
+            .bind(org)
+            .bind(team_project)
+            .bind(author)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Private PR','Secret')")
+            .bind(private_thread)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner')")
+            .bind(private_thread)
+            .bind(author)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(private_thread)
+            .bind(author)
+            .bind(read_role)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO thread_external_changes(id,project_id,thread_id,provider,external_repository_id,external_change_id,raised_by,operation_id) VALUES($1,$2,$3,'github','1268946705','175',$4,$5)")
+            .bind(Uuid::new_v4())
+            .bind(team_project)
+            .bind(private_thread)
+            .bind(author)
+            .bind(Uuid::new_v4())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        let private_solo = status_for(private_thread, author).await?;
+        assert_eq!(private_solo["waitingFor"]["kind"], "change_review");
+        assert_eq!(
+            private_solo["waitingFor"]["actorIds"],
+            json!([author]),
+            "non-member project mergers must not be assigned to a private thread: {private_solo}"
+        );
+        assert_eq!(private_solo["status"]["key"], "needs_you", "{private_solo}");
+
+        // Grant edwin read on the private thread; third still cannot read it.
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(private_thread)
+            .bind(edwin)
+            .bind(read_role)
+            .execute(&pool)
+            .await?;
+
+        let private_with_edwin = status_for(private_thread, author).await?;
+        assert_eq!(
+            private_with_edwin["waitingFor"]["actorIds"],
+            json!([edwin]),
+            "only the private-thread-readable project merger should be assigned: {private_with_edwin}"
+        );
+        assert_eq!(private_with_edwin["status"]["key"], "waiting");
+        assert_eq!(status_for(private_thread, edwin).await?["status"]["key"], "needs_you");
+        Ok(())
+    })
+    .await
+}
+
+/// Noodler, 14 December 2026: threads whose delivery was stopped and then reopened for local work
+/// stayed In progress even after their external PRs merged or the thread was marked finished,
+/// because attention kept reporting "Execution stopped" (`key: "stopped"`), which `status::derive`
+/// rewrote to `"open"`.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_reopened_stopped_delivery_reads_done_after_external_merge_or_finish()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("reopened_stopped_delivery_done", |pool| async move {
+        let (_state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+        let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let project = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let conversation = Uuid::new_v4();
+        let grant = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Noodler','noodler')")
+            .bind(project)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Test',$5,now()+interval '1 hour')")
+            .bind(grant)
+            .bind(actor)
+            .bind(org)
+            .bind(project)
+            .bind(Uuid::new_v4().to_string())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+            .bind(thread)
+            .bind(org)
+            .bind(project)
+            .bind(actor)
+            .bind(conversation)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Stopped then reopened','Fix locally')")
+            .bind(thread)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,'reopen:conv:1')")
+            .bind(conversation)
+            .bind(org)
+            .bind(thread)
+            .bind(project)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,progress,updated_at) VALUES($1,$2,$3,$4,$5,$6,'start:1','fixture','stopped','Stopped by person',now()-interval '10 minutes')")
+            .bind(thread)
+            .bind(org)
+            .bind(project)
+            .bind(conversation)
+            .bind(actor)
+            .bind(grant)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        // Before reopen: stopped delivery still reads Execution stopped (and not Done).
+        let mut conn = pool.acquire().await?;
+        let stopped = projections_in_tx(&mut conn, &[thread], actor).await?.0;
+        assert_eq!(stopped[&thread]["stage"], "Execution stopped", "{stopped:?}");
+        drop(conn);
+        assert!(
+            !crate::team_work::status::is_thread_done(&pool, thread, "discovery", None).await?,
+            "un-reopened stopped delivery must read closed, not done"
+        );
+
+        // Reopen after the stop + join from a local session + raise an external PR (pending).
+        sqlx::query("INSERT INTO thread_closures(thread_id,state,note,set_by,set_at) VALUES($1,'reopened','Local session',$2,now()-interval '5 minutes')")
+            .bind(thread)
+            .bind(actor)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO thread_activity(id,org_id,project_id,thread_id,actor_id,kind,data,operation_id,created_at) VALUES($1,$2,$3,$4,$5,'outcome',$6,'reopen:1',now()-interval '5 minutes')")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(project)
+            .bind(thread)
+            .bind(actor)
+            .bind(json!({"state":"reopened"}))
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO thread_activity(id,org_id,project_id,thread_id,actor_id,kind,data,operation_id,created_at) VALUES($1,$2,$3,$4,$5,'joined',$6,'join:1',now()-interval '4 minutes')")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(project)
+            .bind(thread)
+            .bind(actor)
+            .bind(json!({"repository":"chowed/noodler","branch":"fix/loop-song"}))
+            .execute(&pool)
+            .await?;
+        let link_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO thread_external_changes(id,project_id,thread_id,provider,external_repository_id,external_change_id,raised_by,operation_id) VALUES($1,$2,$3,'github','9','166',$4,$5)")
+            .bind(link_id)
+            .bind(project)
+            .bind(thread)
+            .bind(actor)
+            .bind(Uuid::new_v4())
+            .execute(&pool)
+            .await?;
+
+        // Pending external PR waits for review rather than staying Execution stopped.
+        let mut conn = pool.acquire().await?;
+        let pending = projections_in_tx(&mut conn, &[thread], actor).await?.0;
+        assert_eq!(
+            pending[&thread]["waitingFor"]["kind"], "change_review",
+            "{pending:?}"
+        );
+        drop(conn);
+        assert!(
+            !crate::team_work::status::is_thread_done(&pool, thread, "discovery", None).await?,
+            "pending external PR must keep reopened stopped thread out of done"
+        );
+
+        // Once the external PR merges, the reopened stopped thread transitions to Done.
+        sqlx::query("UPDATE thread_external_changes SET merged_at=now(),updated_at=now() WHERE id=$1")
+            .bind(link_id)
+            .execute(&pool)
+            .await?;
+        let mut conn = pool.acquire().await?;
+        let merged = projections_in_tx(&mut conn, &[thread], actor).await?.0;
+        assert_eq!(merged[&thread]["stage"], "Merged", "{merged:?}");
+        assert_eq!(merged[&thread]["state"], "Done", "{merged:?}");
+        drop(conn);
+        assert!(
+            crate::team_work::status::is_thread_done(&pool, thread, "discovery", None).await?,
+            "reopened stopped thread must read done after external PR merges"
+        );
+
+        // A "more_coming" close-out keeps the merged thread out of Done.
+        sqlx::query("INSERT INTO thread_closeouts(thread_id,kind,reason,set_at) VALUES($1,'more_coming','Watch error volume',now())")
+            .bind(thread)
+            .execute(&pool)
+            .await?;
+        assert!(
+            !crate::team_work::status::is_thread_done(&pool, thread, "discovery", None).await?,
+            "more_coming must keep reopened stopped thread out of done"
+        );
+
+        // Marking the thread finished with zero changes also transitions a reopened stopped thread to Done.
+        let zero = Uuid::new_v4();
+        let zero_conv = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+            .bind(zero)
+            .bind(org)
+            .bind(project)
+            .bind(actor)
+            .bind(zero_conv)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Zero change reopened','No code needed')")
+            .bind(zero)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,'reopen:conv:2')")
+            .bind(zero_conv)
+            .bind(org)
+            .bind(zero)
+            .bind(project)
+            .bind(actor)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,progress,updated_at) VALUES($1,$2,$3,$4,$5,$6,'start:2','fixture','stopped','Stopped',now()-interval '10 minutes')")
+            .bind(zero)
+            .bind(org)
+            .bind(project)
+            .bind(zero_conv)
+            .bind(actor)
+            .bind(grant)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO thread_closures(thread_id,state,note,set_by,set_at) VALUES($1,'reopened','Checking',$2,now()-interval '5 minutes')")
+            .bind(zero)
+            .bind(actor)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO thread_activity(id,org_id,project_id,thread_id,actor_id,kind,data,operation_id,created_at) VALUES($1,$2,$3,$4,$5,'outcome',$6,'reopen:2',now()-interval '5 minutes')")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(project)
+            .bind(zero)
+            .bind(actor)
+            .bind(json!({"state":"reopened"}))
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO thread_activity(id,org_id,project_id,thread_id,actor_id,kind,data,operation_id,created_at) VALUES($1,$2,$3,$4,$5,'outcome',$6,'finish:2',now()-interval '1 minute')")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(project)
+            .bind(zero)
+            .bind(actor)
+            .bind(json!({"state":"finished"}))
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO thread_closeouts(thread_id,kind,set_at) VALUES($1,'done',now()-interval '1 minute')")
+            .bind(zero)
+            .execute(&pool)
+            .await?;
+        assert!(
+            crate::team_work::status::is_thread_done(&pool, zero, "discovery", None).await?,
+            "reopened stopped thread marked finished with zero changes must read done"
         );
         Ok(())
     })

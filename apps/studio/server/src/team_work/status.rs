@@ -94,7 +94,7 @@ fn detail(wf: &Value) -> Option<String> {
         "coding_subscription" => text("A coding subscription must be connected"),
         "message" => text("Waiting for a message"),
         "failed" => text("The agent session failed; retry it"),
-        "blocked" | "retry" => text("Delivery needs attention"),
+        "blocked" | "retry" | "environment_stopped" => text("Delivery needs attention"),
         "environment" => text("Preparing the delivery environment"),
         _ => None,
     }

@@ -912,9 +912,9 @@ async fn fail_message(
 fn failed_message(failure: &AppError) -> String {
     match failure {
         AppError::Invalid(reason) => {
-            format!("Chief could not take this message. {reason}")
+            format!("{PRODUCT_NAME} could not take this message. {reason}")
         }
-        _ => "Chief could not take this message. Send it again in a few minutes.".to_owned(),
+        _ => format!("{PRODUCT_NAME} could not take this message. Send it again in a few minutes."),
     }
 }
 
@@ -2802,7 +2802,7 @@ fn failed_ask(error: &Value) -> String {
     let Some(reason) = sentence("reason") else {
         let reason = error["message"].as_str().unwrap_or("It stopped.");
         return format!(
-            "Chief could not finish this ask. {reason} Reply in this thread to continue it."
+            "{PRODUCT_NAME} could not finish this ask. {reason} Reply in this thread to continue it."
         );
     };
     // A reply in the thread is the next message, so it is the step when one can help.
@@ -2814,7 +2814,7 @@ fn failed_ask(error: &Value) -> String {
         Some(next) => next,
         None => "Replying again will not help until that is fixed.",
     };
-    let mut text = format!("Chief could not finish this ask. {reason} {next}");
+    let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason} {next}");
     if let Some(id) = failure["errorId"].as_str() {
         text.push_str(&format!(" Error `{id}`."));
     }
@@ -3092,7 +3092,11 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                 &install,
                 ask.state,
                 "failed",
-                "This ask was cancelled. What Chief already saved and any threads it started stay. Reply in this thread to continue it.",
+                concat!(
+                    "This ask was cancelled. What ",
+                    studio_core::product_name!(),
+                    " already saved and any threads it started stay. Reply in this thread to continue it.",
+                ),
             )
             .await?;
         }
@@ -3105,7 +3109,6 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                     .bind(link)
                     .fetch_optional(&state.pool)
                     .await?;
-            let origin = state.config.origin().trim_end_matches('/');
             let mut posted_set = false;
             if let Some(ref starter) = starter
                 && install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS
@@ -3122,7 +3125,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                     starter,
                     invocation,
                     &result,
-                    origin,
+                    "",
                 )
                 .await
                 {
@@ -3153,7 +3156,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                             &starter,
                             invocation,
                             &result,
-                            origin,
+                            "",
                         )
                         .await
                         {
@@ -4246,7 +4249,7 @@ pub(in crate::chat) mod tests {
         println!("Slack unconfirmed effect replay: {text}");
         assert_eq!(
             text,
-            "Chief could not finish this ask. Chief stopped before it could confirm the result of an operation. Ask the people who run this Hamster installation to check the interrupted operation before continuing. Error `interrupted-operation`."
+            "Hamster could not finish this ask. Chief stopped before it could confirm the result of an operation. Ask the people who run this Hamster installation to check the interrupted operation before continuing. Error `interrupted-operation`."
         );
         assert!(!text.contains("Reply in this thread"));
     }
@@ -4265,7 +4268,7 @@ pub(in crate::chat) mod tests {
         println!("Slack restart failure replay: {text}");
         assert_eq!(
             text,
-            "Chief could not finish this ask. Chief's conversation stopped unexpectedly. Reply in this thread to continue from the saved conversation. Error `9de8bf72-f777-4167-803b-000aaf8cf7ff`."
+            "Hamster could not finish this ask. Chief's conversation stopped unexpectedly. Reply in this thread to continue from the saved conversation. Error `9de8bf72-f777-4167-803b-000aaf8cf7ff`."
         );
     }
 
@@ -4280,19 +4283,19 @@ pub(in crate::chat) mod tests {
             "retryable":false,"errorId":"01JDXV"}});
         assert_eq!(
             super::failed_ask(&not_started),
-            "Chief could not finish this ask. Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. Error `01JDXV`."
+            "Hamster could not finish this ask. Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. Error `01JDXV`."
         );
         let empty = serde_json::json!({"failure":{"code":"model_reply_empty",
             "reason":"The model gave an empty reply.","next":"Send a message to continue.",
             "retryable":true,"errorId":null}});
         assert_eq!(
             super::failed_ask(&empty),
-            "Chief could not finish this ask. The model gave an empty reply. Reply in this thread to continue it."
+            "Hamster could not finish this ask. The model gave an empty reply. Reply in this thread to continue it."
         );
         let liveness = serde_json::json!({"message":"Chief stopped responding."});
         assert_eq!(
             super::failed_ask(&liveness),
-            "Chief could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
+            "Hamster could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
         );
     }
 
@@ -6612,6 +6615,64 @@ pub(in crate::chat) mod tests {
         );
     }
 
+    /// Serves `stub` as the Slack API and sets what a Slack event reads, returning the public
+    /// origin. The caller holds `SLACK_API_URL_LOCK` until `clear_slack_stub`.
+    async fn serve_slack_stub(stub: axum::Router) -> anyhow::Result<&'static str> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+        let origin = "https://foundry.tryhamster.dev";
+        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", &url);
+            std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", origin);
+            std::env::set_var(
+                "STUDIO_SECRETS_KEYS",
+                "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            );
+        }
+        Ok(origin)
+    }
+
+    fn clear_slack_stub() {
+        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
+        unsafe {
+            std::env::remove_var("STUDIO_SLACK_API_URL");
+            std::env::remove_var("STUDIO_CHAT_PUBLIC_ORIGIN");
+        }
+    }
+
+    /// Seeds an org whose owner is linked to Slack as `U_OWNER` on one install, with one thread
+    /// in building, and returns the state, the thread and the install.
+    async fn seed_slack_owner(pool: &sqlx::PgPool) -> anyhow::Result<(crate::AppState, Uuid, Uuid)> {
+        crate::variables::sealed::register(pool);
+        let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+        let owner = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Owner')")
+            .bind(owner).bind(format!("{owner}@example.test")).execute(pool).await?;
+        let org = state.authz.bootstrap_org(owner).await?;
+        let (project, thread, install, connection) =
+            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'P',$3)")
+            .bind(project).bind(org).bind(format!("p-{project}")).execute(pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+            .bind(project).bind(org).bind(owner).execute(pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
+            .bind(thread).bind(org).bind(project).bind(owner).execute(pool).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Retry timing','Brief','building')")
+            .bind(thread).execute(pool).await?;
+        let token = crate::variables::secret_store::store(install, Uuid::new_v4(), "xoxb-test").await?;
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','UBOT',$3,$4,$5)")
+            .bind(install).bind(org).bind(&token).bind(crate::chat::slack::MANIFEST_VERSION).bind(project).execute(pool).await?;
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',now()+interval '1 day')")
+            .bind(connection).bind(owner).bind(org).bind(project).execute(pool).await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_OWNER',$3,$4)")
+            .bind(Uuid::new_v4()).bind(install).bind(owner).bind(connection).execute(pool).await?;
+        Ok((state, thread, install))
+    }
+
     /// A Slack 429 on a preview, a details panel or a live refresh queues the same work again no
     /// sooner than its `Retry-After`; a short, malformed or missing header keeps today's delay,
     /// and the last allowed attempt still fails.
@@ -6657,45 +6718,9 @@ pub(in crate::chat) mod tests {
                 axum::Json(json!({"ok": true})).into_response()
             }
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let url = format!("http://{}", listener.local_addr()?);
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, stub).await;
-        });
-        let origin = "https://foundry.tryhamster.dev";
-        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
-        unsafe {
-            std::env::set_var("STUDIO_SLACK_API_URL", &url);
-            std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", origin);
-            std::env::set_var(
-                "STUDIO_SECRETS_KEYS",
-                "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-            );
-        }
+        let origin = serve_slack_stub(stub).await?;
         let result = studio_db::test_util::isolated("slack_retry_after", |pool| async move {
-            crate::variables::sealed::register(&pool);
-            let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
-            let owner = Uuid::new_v4();
-            sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Owner')")
-                .bind(owner).bind(format!("{owner}@example.test")).execute(&pool).await?;
-            let org = state.authz.bootstrap_org(owner).await?;
-            let (project, thread, install, connection) =
-                (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'P',$3)")
-                .bind(project).bind(org).bind(format!("p-{project}")).execute(&pool).await?;
-            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
-                .bind(project).bind(org).bind(owner).execute(&pool).await?;
-            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
-                .bind(thread).bind(org).bind(project).bind(owner).execute(&pool).await?;
-            sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Retry timing','Brief','building')")
-                .bind(thread).execute(&pool).await?;
-            let token = crate::variables::secret_store::store(install, Uuid::new_v4(), "xoxb-test").await?;
-            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','UBOT',$3,$4,$5)")
-                .bind(install).bind(org).bind(&token).bind(crate::chat::slack::MANIFEST_VERSION).bind(project).execute(&pool).await?;
-            sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',now()+interval '1 day')")
-                .bind(connection).bind(owner).bind(org).bind(project).execute(&pool).await?;
-            sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_OWNER',$3,$4)")
-                .bind(Uuid::new_v4()).bind(install).bind(owner).bind(connection).execute(&pool).await?;
+            let (state, thread, install) = seed_slack_owner(&pool).await?;
 
             let link = format!("{origin}/threads/{thread}");
             let mut seen = Vec::new();
@@ -6771,11 +6796,123 @@ pub(in crate::chat) mod tests {
             Ok(())
         })
         .await;
-        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
-        unsafe {
-            std::env::remove_var("STUDIO_SLACK_API_URL");
-            std::env::remove_var("STUDIO_CHAT_PUBLIC_ORIGIN");
+        clear_slack_stub();
+        result
+    }
+
+    /// A new preview's channel lookup that Slack rate-limits, fails or answers busy is retried by
+    /// the event queue no sooner than `Retry-After`, one lookup per attempt, and the preview then
+    /// goes to the original message once. A lookup Slack refuses stays silent.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_slack_preview_lookup_waits_for_retry_after() -> anyhow::Result<()> {
+        use axum::http::{HeaderValue, StatusCode, Uri};
+        use axum::response::IntoResponse;
+        use std::sync::{Arc, Mutex};
+
+        const CHILD: &str = "STUDIO_PREVIEW_LOOKUP_TEST_CHILD";
+        let test_name = "chat::worker::tests::postgres_slack_preview_lookup_waits_for_retry_after";
+        if std::env::var(CHILD).as_deref() != Ok(test_name) {
+            let output = tokio::process::Command::new(std::env::current_exe()?)
+                .args([test_name, "--exact", "--ignored", "--nocapture"])
+                .env(CHILD, test_name)
+                .output()
+                .await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
         }
+
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
+        let fault = Arc::new(Mutex::new(None::<&'static str>));
+        let calls = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let (stub_fault, stub_calls) = (Arc::clone(&fault), Arc::clone(&calls));
+        let stub = axum::Router::new().fallback(move |uri: Uri, body: String| {
+            let (fault, calls) = (Arc::clone(&stub_fault), Arc::clone(&stub_calls));
+            async move {
+                let method = uri.path().trim_start_matches('/').to_owned();
+                calls.lock().unwrap().push((method.clone(), body));
+                if method != "conversations.info" {
+                    return axum::Json(json!({"ok": true})).into_response();
+                }
+                match fault.lock().unwrap().take() {
+                    Some("429") => {
+                        let mut refused = (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            axum::Json(json!({"ok": false, "error": "ratelimited"})),
+                        )
+                            .into_response();
+                        refused
+                            .headers_mut()
+                            .insert("retry-after", HeaderValue::from_static("35"));
+                        refused
+                    }
+                    Some("503") => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    Some(code) => axum::Json(json!({"ok": false, "error": code})).into_response(),
+                    None => axum::Json(json!({"ok": true, "channel": {
+                        "id": "D_OWNER", "is_im": true, "user": "U_OWNER",
+                        "is_shared": false, "is_ext_shared": false
+                    }}))
+                    .into_response(),
+                }
+            }
+        });
+        let origin = serve_slack_stub(stub).await?;
+        let result = studio_db::test_util::isolated("slack_lookup_retry", |pool| async move {
+            let (state, thread, install) = seed_slack_owner(&pool).await?;
+
+            let link = format!("{origin}/threads/{thread}");
+            for (event_id, ts) in [("busy", "200.1"), ("refused", "200.2")] {
+                let event = json!({"type": "link_shared", "user": "U_OWNER", "channel": "D_OWNER",
+                                   "message_ts": ts, "links": [{"url": link}]});
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,next_attempt_at) VALUES($1,$2,$3,now()+interval '1 hour')")
+                    .bind(install).bind(event_id).bind(json!({"event": event})).execute(&pool).await?;
+            }
+            let mut seen = Vec::new();
+            for (event_id, lookup) in [
+                ("busy", Some("429")),
+                ("busy", Some("503")),
+                ("busy", Some("internal_error")),
+                ("busy", None),
+                ("refused", Some("missing_scope")),
+            ] {
+                sqlx::query("UPDATE chat_events SET next_attempt_at=now() WHERE install_id=$1 AND event_id=$2")
+                    .bind(install).bind(event_id).execute(&pool).await?;
+                *fault.lock().unwrap() = lookup;
+                calls.lock().unwrap().clear();
+                let row = super::claim_action(&pool).await?.expect("the event is due");
+                super::process_event(&state, row).await?;
+                let (next, wait): (String, i64) = sqlx::query_as(
+                    "SELECT state, round(extract(epoch FROM next_attempt_at-now()))::bigint FROM chat_events WHERE install_id=$1 AND event_id=$2",
+                )
+                .bind(install).bind(event_id).fetch_one(&pool).await?;
+                let wait = if next == "queued" { wait } else { 0 };
+                let calls = calls.lock().unwrap().clone();
+                let lookups = calls.iter().filter(|(method, _)| method == "conversations.info").count();
+                let previews: Vec<String> = calls.iter()
+                    .filter(|(method, _)| method == "chat.unfurl")
+                    .map(|(_, body)| serde_json::from_str::<serde_json::Value>(body).unwrap_or_default()["ts"].as_str().unwrap_or_default().to_owned())
+                    .collect();
+                seen.push((format!("{event_id} {}", lookup.unwrap_or("ok")), next, wait, lookups, previews));
+            }
+
+            let expected = [
+                ("busy 429", "queued", 35, 1, vec![]),
+                ("busy 503", "queued", 30, 1, vec![]),
+                ("busy internal_error", "queued", 45, 1, vec![]),
+                ("busy ok", "done", 0, 1, vec!["200.1".to_owned()]),
+                ("refused missing_scope", "ignored", 0, 1, vec![]),
+            ]
+            .map(|(case, next, wait, lookups, previews)| (case.to_owned(), next.to_owned(), wait, lookups, previews));
+            assert_eq!(seen, expected);
+            Ok(())
+        })
+        .await;
+        clear_slack_stub();
         result
     }
 

@@ -3,7 +3,10 @@ import { PRODUCT_NAME } from './product-name.mjs';
 
 /** One destination in plain words. */
 function place(destination) {
-  if (destination.kind === 'webhook') return `a webhook at ${destination.host}`;
+  if (destination.kind === 'webhook') {
+    if (destination.label) return `${destination.label} (${destination.host})`;
+    return `a webhook at ${destination.host}`;
+  }
   if (destination.kind === 'slack') {
     if (destination.pending === 'link') return 'Slack direct messages, once you link your Slack account';
     return 'Slack direct messages';
@@ -11,13 +14,32 @@ function place(destination) {
   return 'your connected agent';
 }
 
+/** Deduplicates destinations by connectionId for webhooks/agents (never collapsing distinct
+ * webhooks that share a host) and by kind for Slack. Legacy entries without connectionId fall
+ * back to their label/host text. */
+export function dedupeDestinations(destinations) {
+  const seen = new Set();
+  const out = [];
+  for (const destination of destinations ?? []) {
+    const key = destination.kind === 'slack'
+      ? 'slack'
+      : destination.connectionId
+        ? `${destination.kind}:${destination.connectionId}`
+        : `${destination.kind}:${place(destination)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(destination);
+  }
+  return out;
+}
+
 /** Where notifications go. A destination whose profile is none is skipped. */
 export function updatesWhere(state) {
-  const destinations = state?.destinations ?? [];
+  const destinations = dedupeDestinations(state?.destinations);
   if (!destinations.length) return state?.declined ? 'Notifications are off' : 'Notifications aren’t set up';
   const live = destinations.filter(destination => destination.profile !== 'none');
   if (!live.length) return 'Notifications are off';
-  const names = [...new Set(live.map(place))];
+  const names = live.map(place);
   return `Notifications go to ${names.join(', ')}`;
 }
 

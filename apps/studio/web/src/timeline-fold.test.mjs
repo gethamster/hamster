@@ -103,6 +103,19 @@ test('an overlap entry is a full line that names the other thread', () => {
   assert.equal(linked.find(event => event.entry === 'overlap').href, '#thread=87f57d51-3097-40ec-b2ed-4a32aaa4006a');
 });
 
+test('a fold counts closed changes separately from awaiting review', () => {
+  const at = '2026-12-10T10:00:00Z';
+  const now = new Date('2026-12-10T12:00:00Z');
+  const closedOnly = [{ kind: 'change', state: 'closed', actor: 'Sam Chen', at }];
+  assert.match(foldSummary(closedOnly, now), /^Sam Chen: 1 change closed · /);
+  const mixed = [
+    { kind: 'change', state: 'merged', actor: 'Alex Rivera', at },
+    { kind: 'change', state: 'closed', actor: 'Sam Chen', at },
+    { kind: 'change', state: 'pending', actor: 'Sam Chen', at },
+  ];
+  assert.match(foldSummary(mixed, now), /^Alex Rivera and Sam Chen: 1 change merged, 1 closed, 1 awaiting review · /);
+});
+
 test('consecutive overlaps share one line with the same links on the page and the MCP card', () => {
   const threadId = '87f57d51-3097-40ec-b2ed-4a32aaa4006a';
   const first = { kind: 'overlap', entryId: 'a', at: '2026-11-30T01:00:00Z', data: { threadId, title: 'Preview changes', matchedBy: 'scope' } };

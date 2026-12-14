@@ -116,40 +116,172 @@ function ending(thread) {
   }];
 }
 
+/** Every conversation entry in order, flattening folded groups. */
+function conversationEntries(thread) {
+  return (thread?.conversation ?? []).flatMap(entry => entry?.kind === 'folded' ? entry.entries ?? [] : [entry]);
+}
+
+const RELEASE_ONLY_CHANGE_STATES = new Set(['published', 'deployed', 'checked']);
+const RECORDED_CHANGE_STATES = new Set(['merged', 'rejected', 'closed', 'held', 'draft']);
+const RAISED_ACTOR_STATES = new Set(['raised', 'pending', 'held', 'draft']);
+
+/**
+ * Latest standing state for each change recorded in `thread.conversation`, keyed by `about.id`.
+ * Enriches timestamp-less `sourceChanges` (e.g. GitHub PRs) and synthesizes change lines when
+ * `sourceChanges` omits them (e.g. viewers without GitHub OAuth read reach).
+ */
+function conversationChanges(entries) {
+  const grouped = new Map();
+  for (const entry of entries) {
+    if (entry?.kind !== 'change' || typeof entry.about?.id !== 'string' || !entry.about.id) continue;
+    const id = entry.about.id;
+    let group = grouped.get(id);
+    if (!group) {
+      group = [];
+      grouped.set(id, group);
+    }
+    group.push(entry);
+  }
+  const byId = new Map();
+  for (const [id, group] of grouped) {
+    const nonRelease = group.filter(entry => !RELEASE_ONLY_CHANGE_STATES.has(entry.data?.state));
+    const standing = nonRelease.at(-1) ?? group.at(-1);
+    const standingState = standing.data?.state;
+    const raisedEntry = group.find(entry => entry.data?.state === 'raised') ?? null;
+    const raisedAt = (valid(standing.data?.raisedAt) ? standing.data.raisedAt : null)
+      ?? group.find(entry => valid(entry.data?.raisedAt))?.data.raisedAt
+      ?? (raisedEntry && valid(raisedEntry.at) ? raisedEntry.at : null);
+    const raisedBy = raisedEntry?.by?.name
+      || (RAISED_ACTOR_STATES.has(standingState) ? standing.by?.name : null)
+      || null;
+    const state = RECORDED_CHANGE_STATES.has(standingState) ? standingState : 'pending';
+    const title = standing.data?.title || standing.about?.title
+      || group.findLast(entry => entry.data?.title)?.data.title
+      || group.findLast(entry => entry.about?.title)?.about.title
+      || null;
+    const description = standing.data?.description
+      ?? group.findLast(entry => entry.data?.description != null)?.data.description
+      ?? null;
+    const heads = [...new Set([
+      standing.data?.headSha,
+      standing.data?.mergeSha,
+      ...group.flatMap(entry => [entry.data?.headSha, entry.data?.mergeSha]),
+    ].filter(Boolean))];
+    byId.set(id, {
+      id,
+      state,
+      at: standing.at,
+      actor: standing.by?.name ?? null,
+      raisedAt,
+      raisedBy,
+      title,
+      description,
+      heads,
+      repository: standing.data?.repository ?? null,
+    });
+  }
+  return byId;
+}
+
 /**
  * Each change as one line that updates in place, at its latest event: "Max merged · <title> ·
- * 7:09 → 7:12 AM", "Max dropped · <title>" when rejected, or "Max · <title> · Awaiting review"
- * while it waits. Result notes about the change attach to it (`attachResults`).
+ * 7:09 → 7:12 AM", "Max dropped · <title>" when rejected, "Max closed · <title>" when closed,
+ * or "Max · <title> · Awaiting review" while it waits. Result notes about the change attach to it (`attachResults`).
  */
 function changes(thread) {
   const work = thread.teamWork;
-  const shipped = id => released(thread, id);
-  return (work?.sourceChanges ?? []).flatMap(change => {
-    const raisedBy = changeOrigin(change).raisedBy ?? change.requestedBy ?? null;
-    const [actor, verb, at, status] = change.state === 'merged' ? [change.approvedBy, 'merged', change.approvedAt ?? change.updatedAt, shipped(change.id)]
-      : change.state === 'rejected' ? [change.rejectedBy, 'dropped', change.rejectedAt ?? change.updatedAt, null]
-        : change.state === 'held' ? [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review · conflicts with its base']
-          : [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review'];
-    if (!valid(at)) return [];
+  const entries = conversationEntries(thread);
+  const recordedById = conversationChanges(entries);
+  const rendered = new Set();
+  const shipped = id => released(thread, id, entries);
+
+  const buildLine = ({ id, state, actor, verb, at, status, raisedAt, raisedBy, changeObj, heads }) => {
+    if (!valid(at)) return null;
     const text = verb ? (actor ? `${actor} ${verb}` : kindLabel(verb)) : (actor ?? 'A change');
     // The item of the thread's remaining work the change was raised for rides beside its status.
-    const item = raisedFor(thread, change.id);
+    const item = raisedFor(thread, id, entries);
     const told = [status, item ? `For “${item}”` : null].filter(Boolean).join(' · ') || null;
-    return [{
-      key: `change:${change.id}`, id: change.id, kind: 'change', system: true, actor: actor ?? null, state: change.state ?? null, at,
-      since: valid(change.raisedAt) && change.raisedAt !== at ? change.raisedAt : null,
-      text, status: told, change: changeTitle(change, work, thread.title), description: changeDescription(change), href: changeHref(thread.projectId, change.id),
-      raisedBy, branch: change.branch ?? null, heads: [change.headSha, change.mergeSha].filter(Boolean), results: [],
-    }];
-  });
+    return {
+      key: `change:${id}`, id, kind: 'change', system: true, actor: actor ?? null, state: state ?? null, at,
+      since: valid(raisedAt) && raisedAt !== at ? raisedAt : null,
+      text, status: told, change: changeTitle(changeObj, work, thread.title), description: changeDescription(changeObj),
+      href: changeHref(thread.projectId, id), raisedBy: raisedBy ?? null, branch: changeObj.branch ?? null, heads, results: [],
+    };
+  };
+
+  const stateDetails = (state, id, { approvedBy, approvedAt, rejectedBy, rejectedAt, closedBy, updatedAt, raisedAt, raisedBy, recorded }) => {
+    const recordedActor = recorded?.state === state ? recorded.actor : null;
+    if (state === 'merged') {
+      return [approvedBy ?? recordedActor, 'merged', approvedAt ?? updatedAt ?? recorded?.at, shipped(id)];
+    }
+    if (state === 'rejected') {
+      return [rejectedBy ?? recordedActor, 'dropped', rejectedAt ?? updatedAt ?? recorded?.at, null];
+    }
+    if (state === 'closed') {
+      return [closedBy ?? rejectedBy ?? recordedActor, 'closed', rejectedAt ?? updatedAt ?? recorded?.at, null];
+    }
+    if (state === 'held') {
+      return [raisedBy, null, updatedAt ?? raisedAt ?? recorded?.at, 'Awaiting review · conflicts with its base'];
+    }
+    if (state === 'draft') {
+      return [raisedBy, null, updatedAt ?? raisedAt ?? recorded?.at, 'Draft'];
+    }
+    return [raisedBy, null, updatedAt ?? raisedAt ?? recorded?.at, 'Awaiting review'];
+  };
+
+  const lines = [];
+  for (const change of work?.sourceChanges ?? []) {
+    const recorded = recordedById.get(change.id) ?? null;
+    const state = change.state === 'unavailable' && recorded ? recorded.state : change.state;
+    const raisedBy = changeOrigin(change).raisedBy ?? change.requestedBy ?? recorded?.raisedBy ?? null;
+    const raisedAt = change.raisedAt ?? recorded?.raisedAt ?? null;
+    const changeObj = recorded ? {
+      ...change,
+      state,
+      title: (change.state === 'unavailable' ? recorded.title : null) || change.title || recorded.title || undefined,
+      description: change.description ?? recorded.description ?? undefined,
+    } : change;
+    const [actor, verb, at, status] = stateDetails(state, change.id, {
+      approvedBy: change.approvedBy, approvedAt: change.approvedAt,
+      rejectedBy: change.rejectedBy, rejectedAt: change.rejectedAt,
+      closedBy: change.closedBy, updatedAt: change.updatedAt,
+      raisedAt, raisedBy, recorded,
+    });
+    const heads = [...new Set([change.headSha, change.mergeSha, ...(recorded?.heads ?? [])].filter(Boolean))];
+    const line = buildLine({ id: change.id, state, actor, verb, at, status, raisedAt, raisedBy, changeObj, heads });
+    if (!line) continue;
+    rendered.add(change.id);
+    lines.push(line);
+  }
+
+  for (const [id, recorded] of recordedById) {
+    if (rendered.has(id) || !valid(recorded.at)) continue;
+    const changeObj = {
+      id,
+      provider: id.startsWith('github:') ? 'github' : undefined,
+      title: recorded.title,
+      description: recorded.description,
+      repository: recorded.repository,
+      branch: null,
+    };
+    const [actor, verb, at, status] = stateDetails(recorded.state, id, {
+      raisedAt: recorded.raisedAt, raisedBy: recorded.raisedBy, recorded,
+    });
+    const line = buildLine({
+      id, state: recorded.state, actor, verb, at, status,
+      raisedAt: recorded.raisedAt, raisedBy: recorded.raisedBy, changeObj, heads: recorded.heads,
+    });
+    if (line) lines.push(line);
+  }
+
+  return lines;
 }
 
 /**
  * The item of the thread's remaining work a change was raised for (`remaining.rs`), from its
  * thread entries, one by one or folded into the change's line. Null for a change raised for none.
  */
-function raisedFor(thread, id) {
-  const entries = (thread.conversation ?? []).flatMap(entry => entry?.kind === 'folded' ? entry.entries ?? [] : [entry]);
+function raisedFor(thread, id, entries = conversationEntries(thread)) {
   const named = entries.filter(entry => entry?.kind === 'change' && entry.about?.id === id && typeof entry.data?.item?.text === 'string' && entry.data.item.text);
   return named.length ? named[named.length - 1].data.item.text : null;
 }
@@ -159,8 +291,7 @@ function raisedFor(thread, id) {
  * deploy build carries it, "Published" once a publish build does, else null. The entries come
  * one by one, or folded into the change's merged line as `data.release`.
  */
-export function released(thread, id) {
-  const entries = (thread.conversation ?? []).flatMap(entry => entry?.kind === 'folded' ? entry.entries ?? [] : [entry]);
+export function released(thread, id, entries = conversationEntries(thread)) {
   const stages = entries.filter(entry => entry?.kind === 'change' && entry.about?.id === id)
     .map(entry => entry.data?.release ?? (['published', 'deployed'].includes(entry.data?.state) ? { state: entry.data.state, environment: entry.data.environment } : null))
     .filter(Boolean);

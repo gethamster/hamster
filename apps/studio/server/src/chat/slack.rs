@@ -789,32 +789,32 @@ pub(crate) async fn classify_unfurl_channel(
         json!({ "channel": conversation }),
     )
     .await?;
-    let channel = &info["channel"];
+    Ok(unfurl_channel_kind(&info["channel"], slack_user))
+}
+
+/// Which preview channel a `conversations.info` channel is, for a link `slack_user` shared.
+pub(crate) fn unfurl_channel_kind(channel: &Value, slack_user: &str) -> UnfurlChannel {
     let flag = |name: &str| channel[name] == json!(true);
-    let shared = flag("is_shared")
-        || flag("is_ext_shared")
-        || flag("is_org_shared")
-        || flag("is_pending_ext_shared");
-    if shared {
-        return Ok(UnfurlChannel::Ineligible);
+    if is_shared_channel(channel) {
+        return UnfurlChannel::Ineligible;
     }
     if flag("is_im") {
-        return Ok(if channel["user"].as_str() == Some(slack_user) {
+        return if channel["user"].as_str() == Some(slack_user) {
             UnfurlChannel::DirectIm
         } else {
             UnfurlChannel::Ineligible
-        });
+        };
     }
     if closed_audience(channel) {
-        return Ok(UnfurlChannel::ClosedPrivate);
+        return UnfurlChannel::ClosedPrivate;
     }
     if !flag("is_private") && !flag("is_mpim") {
         if flag("is_channel") && channel["is_private"] == json!(false) && !flag("is_group") {
-            return Ok(UnfurlChannel::OrgPublic);
+            return UnfurlChannel::OrgPublic;
         }
-        return Ok(UnfurlChannel::Ineligible);
+        return UnfurlChannel::Ineligible;
     }
-    Ok(UnfurlChannel::Ineligible)
+    UnfurlChannel::Ineligible
 }
 
 const IMAGE_LABEL_MAX: usize = 2000;
@@ -1792,7 +1792,7 @@ fn radio_option(prompt: uuid::Uuid, option: &Value) -> Option<Value> {
 /// Plain-text notification fallback for a question-set card.
 pub(crate) fn prompt_set_fallback_text(questions: &[SetQuestion<'_>]) -> String {
     let mut lines = vec![format!(
-        "Chief needs your input ({} questions)",
+        "{PRODUCT_NAME} needs your input ({} questions)",
         questions.len()
     )];
     for (idx, q) in questions.iter().enumerate() {
@@ -1817,7 +1817,7 @@ pub(crate) fn prompt_set_blocks(questions: &[SetQuestion<'_>], link: &str) -> Ve
     let mut blocks = vec![
         json!({"type": "divider"}),
         context(format!(
-            "Chief needs your input · {} question{}",
+            "{PRODUCT_NAME} needs your input · {} question{}",
             questions.len(),
             if questions.len() == 1 { "" } else { "s" }
         )),
@@ -1905,7 +1905,7 @@ pub(crate) fn prompt_set_progress_blocks(
     let mut blocks = vec![
         json!({"type": "divider"}),
         context(format!(
-            "Chief needs your input · {} question{}",
+            "{PRODUCT_NAME} needs your input · {} question{}",
             questions.len(),
             if questions.len() == 1 { "" } else { "s" }
         )),
@@ -1957,7 +1957,7 @@ pub(crate) fn prompt_set_outcome_blocks(
     let mut blocks = vec![
         json!({"type": "divider"}),
         context(format!(
-            "Chief needs your input · {} question{}",
+            "{PRODUCT_NAME} needs your input · {} question{}",
             questions.len(),
             if questions.len() == 1 { "" } else { "s" }
         )),
@@ -2048,7 +2048,7 @@ pub(crate) fn progress_blocks(
         }
         PromptProgress::WakingChief { choice } => {
             let label = escaped(&cut(choice.trim(), 120));
-            format!(":hourglass_flowing_sand: Waking Chief to deliver *{label}*…{open}")
+            format!(":hourglass_flowing_sand: Waking {PRODUCT_NAME} to deliver *{label}*…{open}")
         }
         PromptProgress::LoadingItems => {
             format!(":hourglass_flowing_sand: Loading waiting items…{open}")
@@ -4117,5 +4117,108 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(calls.load(Ordering::SeqCst), 6);
+    }
+
+    #[test]
+    fn prompt_set_and_waking_copy_uses_product_name_and_omits_empty_link_button() {
+        let q1_opts = vec![
+            json!({"id": "a", "label": "Option A", "style": "primary"}),
+            json!({"id": "b", "label": "Option B"}),
+        ];
+        let q2_opts = vec![
+            json!({"id": "x", "label": "Option X"}),
+            json!({"id": "y", "label": "Option Y"}),
+        ];
+        let set_questions = vec![
+            SetQuestion {
+                prompt: Uuid::nil(),
+                question: "Which queue?",
+                options: &q1_opts,
+                selected: None,
+            },
+            SetQuestion {
+                prompt: Uuid::nil(),
+                question: "Which region?",
+                options: &q2_opts,
+                selected: None,
+            },
+        ];
+
+        let fallback = prompt_set_fallback_text(&set_questions);
+        assert!(
+            fallback.contains(&format!("{PRODUCT_NAME} needs your input (2 questions)")),
+            "{fallback}"
+        );
+        assert!(!fallback.contains("Chief"), "{fallback}");
+
+        let blocks = prompt_set_blocks(&set_questions, "");
+        let rendered = serde_json::to_string(&blocks).unwrap();
+        assert!(
+            rendered.contains(&format!("{PRODUCT_NAME} needs your input · 2 questions")),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("Chief"), "{rendered}");
+        assert!(
+            !rendered.contains(&format!("Open in {PRODUCT_NAME}"))
+                && !rendered.contains("\"open_link\""),
+            "in-thread set card with empty link must omit Open in {PRODUCT_NAME}: {rendered}"
+        );
+        assert!(rendered.contains("Submit answers"), "{rendered}");
+
+        let (_, prog_blocks) = prompt_set_progress_blocks(
+            &["Which queue?", "Which region?"],
+            "",
+            &format!("Waking {PRODUCT_NAME} to deliver your answers…"),
+        );
+        let prog_rendered = serde_json::to_string(&prog_blocks).unwrap();
+        assert!(
+            prog_rendered.contains(&format!("{PRODUCT_NAME} needs your input · 2 questions"))
+                && !prog_rendered.contains("Chief")
+                && !prog_rendered.contains(&format!("Open in {PRODUCT_NAME}")),
+            "{prog_rendered}"
+        );
+
+        let (_, out_blocks) = prompt_set_outcome_blocks(
+            &[
+                SetQuestionOutcome {
+                    question: "Which queue?",
+                    answer: Some("Option A"),
+                },
+                SetQuestionOutcome {
+                    question: "Which region?",
+                    answer: Some("Option X"),
+                },
+            ],
+            Some("U123"),
+            Some(1_795_653_908),
+            "",
+        );
+        let out_rendered = serde_json::to_string(&out_blocks).unwrap();
+        assert!(
+            out_rendered.contains(&format!("{PRODUCT_NAME} needs your input · 2 questions"))
+                && !out_rendered.contains("Chief")
+                && !out_rendered.contains(&format!("Open in {PRODUCT_NAME}")),
+            "{out_rendered}"
+        );
+
+        let detail = json!({
+            "link": "",
+            "card": {
+                "context": format!("{PRODUCT_NAME} needs your input"),
+                "title": "Which queue?",
+            }
+        });
+        let (_, wake_blocks) = progress_blocks(
+            "Which queue?",
+            &detail,
+            PromptProgress::WakingChief { choice: "Option A" },
+        );
+        let wake_rendered = serde_json::to_string(&wake_blocks).unwrap();
+        assert!(
+            wake_rendered.contains(&format!("Waking {PRODUCT_NAME} to deliver *Option A*…"))
+                && !wake_rendered.contains("Chief")
+                && !wake_rendered.contains(&format!("Open in {PRODUCT_NAME}")),
+            "{wake_rendered}"
+        );
     }
 }

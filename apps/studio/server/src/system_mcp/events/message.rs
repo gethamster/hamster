@@ -1030,8 +1030,10 @@ mod tests {
             &state,
             &bob,
             settings::Webhook {
-                url,
+                url: Some(url),
                 authorization: None,
+                clear_authorization: false,
+                label: None,
                 events: vec![MESSAGE_UPDATED.to_owned()],
                 batch: None,
             },
@@ -1142,8 +1144,10 @@ mod tests {
         // one catch-up event, and the acknowledged one is not news.
         let (url, callback) = tests::listen(true).await;
         let webhook = settings::Webhook {
-            url,
+            url: Some(url),
             authorization: None,
+            clear_authorization: false,
+            label: None,
             events: vec![super::super::THREAD_UPDATED.to_owned()],
             batch: None,
         };
@@ -1206,8 +1210,10 @@ mod tests {
         tx.commit().await?;
         let (url, callback) = tests::listen(true).await;
         let webhook = settings::Webhook {
-            url,
+            url: Some(url),
             authorization: None,
+            clear_authorization: false,
+            label: None,
             events: vec![MESSAGE_UPDATED.to_owned()],
             batch: None,
         };

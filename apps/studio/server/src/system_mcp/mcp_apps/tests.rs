@@ -431,6 +431,11 @@ fn a_capture_is_one_keyed_ask_for_its_wording() {
             "{field} changes the key"
         );
     }
+    let mut retry = fixture.clone();
+    retry["key"] = json!(key);
+    let retried = routed(&translated(Card::Capture, retry));
+    assert_eq!(retried.arguments["idempotencyKey"], key);
+    assert_eq!(retried.arguments["message"], capture.arguments["message"]);
     let message = capture.arguments["message"].as_str().unwrap();
     for part in [
         "Title: Ship CSV export before Parquet\n",

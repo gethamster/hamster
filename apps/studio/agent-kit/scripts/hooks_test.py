@@ -2243,6 +2243,7 @@ class AntigravityTest(Base):
         media_nudge = hooks.post_context("antigravity", self.repo, self.home,
                                          media_at, media_payload)
         self.assertIn("shot.png", media_nudge or "")
+        self.assertIn("scripts/media.py describe <file>", media_nudge or "")
         # Idle marker older than IDLE_MINUTES triggers idle nudge
         idle_at = later + dt.timedelta(minutes=60)
         idle_nudge = hooks.post_context("antigravity", self.repo, self.home, idle_at,

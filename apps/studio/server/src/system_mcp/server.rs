@@ -1363,7 +1363,24 @@ impl SystemMcp {
                     can_decide,
                 )
             }
-            Err(refusal) => tools::result(refusal, true),
+            Err(mut refusal) => {
+                if card == mcp_apps::Card::Capture && refusal["error"]["status"] == 503 {
+                    if let Some(key) = call.arguments["idempotencyKey"].as_str() {
+                        refusal["error"]["key"] = serde_json::json!(key);
+                        let message = refusal["error"]["message"].as_str().unwrap_or_default();
+                        refusal["error"]["message"] =
+                            serde_json::json!(if message.contains("still being reconciled") {
+                                "This capture is still being reconciled."
+                            } else {
+                                "Chief's receipt of this capture is not confirmed."
+                            });
+                        refusal["error"]["recovery"] = serde_json::json!(
+                            "Call capture again with the same arguments and the returned key. The capture applies at most once."
+                        );
+                    }
+                }
+                tools::result(refusal, true)
+            }
         };
         let mut result = self.with_walkthrough(&call, access, result).await;
         // Only a host whose cards carry the person's own actions gets their approvals.

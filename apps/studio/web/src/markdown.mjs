@@ -149,8 +149,10 @@ const SETTINGS_LINK_ROUTES = [
   [String.raw`Personal[ \t]*(?:→|->|>)[ \t]*Profile`, "#settings/profile"],
   [String.raw`Personal[ \t]*(?:→|->|>)[ \t]*Appearance`, "#settings/appearance"],
   [String.raw`Personal[ \t]*(?:→|->|>)[ \t]*Security`, "#settings/security"],
+  [String.raw`Personal[ \t]*(?:→|->|>)[ \t]*Agents[ \t]*(?:→|->|>)[ \t]*Webhook`, "#settings/agents"],
   [String.raw`Personal[ \t]*(?:→|->|>)[ \t]*Agents`, "#settings/agents"],
   [String.raw`Personal[ \t]*(?:→|->|>)[ \t]*Source`, "#settings/personal-source"],
+  [String.raw`Agents[ \t]*(?:→|->|>)[ \t]*Webhook`, "#settings/agents"],
   [String.raw`Agents`, "#settings/agents"],
   // Organization
   [String.raw`Organization[ \t]*(?:→|->|>)[ \t]*Agents`, "#settings/organization-agents"],
