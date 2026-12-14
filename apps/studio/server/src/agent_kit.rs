@@ -167,9 +167,10 @@ fn settings() -> Value {
     serde_json::from_str(SETTINGS).unwrap_or_else(|_| json!({}))
 }
 
-/// `<release>+<first 8 hex of the sha256 over (name, NUL, sha256(file)) in name order>`.
+/// `<release>+<first 8 hex of the sha256 over the source files and kit settings in name order>`.
 pub fn version(release: &str) -> String {
-    let mut sorted: Vec<_> = SOURCE.iter().collect();
+    let inputs = ("kit.json", SETTINGS.as_bytes());
+    let mut sorted: Vec<_> = SOURCE.iter().chain(std::iter::once(&inputs)).collect();
     sorted.sort_by_key(|(name, _)| *name);
     let mut digest = Sha256::new();
     for (name, data) in sorted {
@@ -295,6 +296,7 @@ pub fn router() -> Router<AppState> {
         .route(MANIFEST_PATH, get(manifest))
         .route("/agent-kit/{version}/agent-kit.tar.gz", get(bundle))
         .route(lessons::PATH, get(lessons::lesson_index))
+        .route("/agent-kit/open-changes", get(lessons::open_changes))
 }
 
 fn connect_guide_response(kit: &Kit, client: Option<&str>) -> Response {
@@ -309,7 +311,7 @@ fn connect_guide_response(kit: &Kit, client: Option<&str>) -> Response {
         min_codex: min["codex"].as_str().unwrap_or("0.163.0"),
         min_cursor: min["cursor"].as_str().unwrap_or("2.0.0"),
         min_antigravity: min["antigravity"].as_str().unwrap_or("1.0.0"),
-        min_capy: min["capy"].as_str().unwrap_or("1.0.0"),
+        min_capy: min["capy"].as_str(),
     };
     let body = studio_core::agent_connect::connect_guide_markdown(
         &kit.instance.mcp_url,

@@ -1754,7 +1754,12 @@ pub(crate) async fn changes_as_member(
     grant: &Grant,
     states: &[String],
     limit: Option<usize>,
+    open_files: Option<&str>,
 ) -> AppResult<Value> {
+    if let Some(repository) = open_files {
+        let member = crate::member_state(state).await?;
+        return github::open_files(&member, grant, repository, states, limit).await;
+    }
     changes_for_actor(
         state,
         grant.actor_id,

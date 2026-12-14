@@ -14,6 +14,7 @@ use uuid::Uuid;
 #[derive(sqlx::FromRow)]
 struct Open {
     thread: Uuid,
+    requested_by: Uuid,
     repository: Uuid,
     branch: String,
     head: String,
@@ -30,7 +31,7 @@ pub(crate) async fn follow(
     project: Uuid,
     id: Uuid,
 ) -> AppResult<bool> {
-    let open: Option<Open> = sqlx::query_as("SELECT s.thread_id AS thread,s.repository_id AS repository,s.source_branch AS branch,s.head_sha AS head,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3 AND p.archived_at IS NULL AND s.state IN ('pending','held') AND s.source_branch IS NOT NULL")
+    let open: Option<Open> = sqlx::query_as("SELECT s.thread_id AS thread,s.requested_by,s.repository_id AS repository,s.source_branch AS branch,s.head_sha AS head,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3 AND p.archived_at IS NULL AND s.state IN ('pending','held') AND s.source_branch IS NOT NULL")
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?;
     let Some(open) = open else {
         return Ok(false);
@@ -91,7 +92,14 @@ pub(crate) async fn follow(
             return Ok(false);
         }
     };
-    record(state, id, &open.head, rewritten, frozen).await
+    // Trial merges take the same mirror lease.
+    drop(checkout);
+    let moved = record(state, id, &open.head, rewritten, frozen).await?;
+    if moved {
+        crate::workspace::scope::on_raise(state, open.requested_by, org, project, open.thread, id)
+            .await;
+    }
+    Ok(moved)
 }
 
 /// Write the change at its new head, once: only when it is still open at `previous`, so two

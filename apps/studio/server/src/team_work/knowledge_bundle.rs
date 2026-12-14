@@ -95,15 +95,37 @@ fn safe(path: &str) -> bool {
 
 /// What a thread's delivery sandbox starts with, at its bound revision.
 pub(crate) async fn bundle(state: &AppState, thread: Uuid) -> AppResult<Value> {
-    let row = sqlx::query("SELECT project_id,scope_binding FROM team_work WHERE thread_id=$1")
-        .bind(thread)
-        .fetch_optional(&state.pool)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    let row = sqlx::query(
+        "SELECT project_id,org_id,actor_id,scope_binding FROM team_work WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
     let Some(binding) = row.get::<Option<Value>, _>("scope_binding") else {
         return Ok(json!({"files": []}));
     };
-    guidance_and_index(state, row.get("project_id"), &binding).await
+    let project = row.get("project_id");
+    let mut bundle = guidance_and_index(state, project, &binding).await?;
+    match crate::workspace::open_changes(
+        state,
+        row.get("actor_id"),
+        row.get("org_id"),
+        project,
+        None,
+        Some(thread),
+    )
+    .await
+    {
+        Ok(changes) => {
+            if let Some(files) = bundle["files"].as_array_mut() {
+                files
+                    .push(json!({"path":"open-changes.json","content":json!(changes).to_string()}));
+            }
+        }
+        Err(error) => tracing::warn!(%thread,%error,"Could not load open changes for delivery"),
+    }
+    Ok(bundle)
 }
 
 /// Every document a binding names: scope, decisions, method, lessons, vocabulary, references.
@@ -222,7 +244,7 @@ pub(crate) async fn guidance_and_index(
         if !wanted.contains(id) {
             continue;
         }
-        if !safe(path) || path == INDEX_FILE {
+        if !safe(path) || path == INDEX_FILE || path == "open-changes.json" {
             return Err(AppError::Conflict(format!(
                 "Published file {id} has an unsafe path."
             )));

@@ -102,3 +102,31 @@ test('an overlap entry is a full line that names the other thread', () => {
   const linked = timelineEvents({ ...thread, conversation: [{ ...thread.conversation[0], data: { threadId: '87f57d51-3097-40ec-b2ed-4a32aaa4006a' } }] });
   assert.equal(linked.find(event => event.entry === 'overlap').href, '#thread=87f57d51-3097-40ec-b2ed-4a32aaa4006a');
 });
+
+test('a fold counts closed changes separately from awaiting review', () => {
+  const at = '2026-12-10T10:00:00Z';
+  const now = new Date('2026-12-10T12:00:00Z');
+  const closedOnly = [{ kind: 'change', state: 'closed', actor: 'Sam Chen', at }];
+  assert.match(foldSummary(closedOnly, now), /^Sam Chen: 1 change closed · /);
+  const mixed = [
+    { kind: 'change', state: 'merged', actor: 'Alex Rivera', at },
+    { kind: 'change', state: 'closed', actor: 'Sam Chen', at },
+    { kind: 'change', state: 'pending', actor: 'Sam Chen', at },
+  ];
+  assert.match(foldSummary(mixed, now), /^Alex Rivera and Sam Chen: 1 change merged, 1 closed, 1 awaiting review · /);
+});
+
+test('consecutive overlaps share one line with the same links on the page and the MCP card', () => {
+  const threadId = '87f57d51-3097-40ec-b2ed-4a32aaa4006a';
+  const first = { kind: 'overlap', entryId: 'a', at: '2026-11-30T01:00:00Z', data: { threadId, title: 'Preview changes', matchedBy: 'scope' } };
+  const last = { kind: 'overlap', entryId: 'b', at: '2026-11-30T04:00:00Z', data: { private: true, matchedBy: 'scope' } };
+  const comment = { kind: 'comment', entryId: 'c', at: '2026-11-30T04:01:00Z' };
+  const lone = { ...first, entryId: 'd', at: '2026-11-30T04:02:00Z', summary: 'One more notice' };
+  const lines = timelineEvents({ conversation: [first, last, comment, lone] });
+  assert.deepEqual(lines.map(line => line.text), ['Overlaps with 2 threads in the same code', lone.summary]);
+  assert.equal(lines[0].key, 'entry:b');
+  assert.deepEqual(lines[0].overlaps, [{ title: first.data.title, href: `#thread=${threadId}` }, { title: 'Private thread', href: null }]);
+  const grouped = { ...last, summary: lines[0].text, data: {}, overlaps: [first.data, last.data] };
+  assert.deepEqual(timelineEvents({ conversation: [grouped, lone] }), lines);
+  assert.equal(timelineEvents({ conversation: [first, { ...last, data: { matchedBy: 'meaning' } }] })[0].text, 'Overlaps with 2 threads');
+});

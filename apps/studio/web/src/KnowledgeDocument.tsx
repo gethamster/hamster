@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { FileCheck2, History, X } from "lucide-react";
+import { FileCheck2, History, MessageSquareText, X } from "lucide-react";
 import { KnowledgeVersions, VersionDiff } from "./KnowledgeVersions";
 import { KnowledgeStanding } from "./KnowledgeList";
 import { MarkdownView } from "./MarkdownView";
 import { documentBody, splitFrontmatter } from "./markdown.mjs";
 import { pendingChangeLines, reasonItems, receiptSentence } from "./knowledge.mjs";
+import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { PageTabs } from "./components/PageTabs";
 import { DocumentByline } from "./components/DocumentByline";
 import { DocumentShareAction } from "./components/DocumentShareAction";
@@ -67,7 +68,13 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
   const settledHere = decidedElsewhere(opened.current, view, currentUserId);
   const unsaved = draft.title !== (view.document.title || "") || draft.content !== splitFrontmatter(view.document.content).body;
   const contributors = view.contributors ?? [...new Map(view.history.filter(entry => entry.actorId).map(entry => [entry.actorId!, { id: entry.actorId!, name: entry.actor }])).values()];
+  // The excerpts can include links or images. Keep them inert in both views.
+  const reviewNotes = (view.discussion ?? []).flatMap(entry =>
+    entry.kind === "comment" && entry.body && entry.data?.evidence
+      ? [{ id: entry.entryId, at: entry.at, actor: entry.by?.name || "Knowledge dreaming",
+        body: entry.body.replace(/`([^`]+)`/g, "“$1”"), evidence: entry.data.evidence }] : []);
   const activity = [
+    ...reviewNotes.map(note => ({ ...note, detail: "Suggested a review", rationale: note.body, icon: <MessageSquareText aria-hidden="true" /> })),
     ...view.history.map(entry => ({ id: `version:${entry.revision}`, at: entry.at, actor: entry.actor, detail: "Updated document", rationale: entry.reason ?? "", icon: <History aria-hidden="true" /> })),
     ...view.receipts.map(receipt => ({ id: `receipt:${receipt.id}`, at: receipt.at, actor: receipt.actor, detail: receiptSentence(receipt), rationale: receipt.rationale, icon: <FileCheck2 aria-hidden="true" /> })),
   ].sort((left, right) => Date.parse(right.at) - Date.parse(left.at));
@@ -96,6 +103,14 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
       <div className="px-2"><PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
         label="Document title" placeholder="Untitled" readOnly={draft.locked} />} /></div>
       <DocumentByline type={view.document.type} standing={view.document.standing} proposedBy={view.proposedBy} waitingOn={view.waitingOn} viewerId={currentUserId} threads={documentThreadList(view).filter(thread => thread.threadId !== currentThreadId)} />
+      {view.document.standing === "accepted" && reviewNotes.map(note =>
+        !view.history.some(version => Date.parse(version.at) > Date.parse(note.at)) &&
+        <aside key={note.id} className="mx-2 my-3 rounded-lg bg-muted p-2">
+          <EvidenceDisclosure label={`A rule may be out of date · ${formatHistoryDate(note.at)}`}>
+            <p className="whitespace-pre-line">{note.body}</p>
+            <Button className="justify-self-start" variant="link" onClick={() => open(note.evidence)}>Open later decision</Button>
+          </EvidenceDisclosure>
+        </aside>)}
       {successor && <div className="px-2">
         <Button variant="link" onClick={() => open(successor.id)}>Open current guidance · {successor.title}</Button>
         {successor.content && <MarkdownView content={documentBody(splitFrontmatter(successor.content).body).body} frontmatter={false} />}
@@ -110,7 +125,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
     {draft.error && <div className="my-4 flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert"><p className="basis-full">{draft.error}</p><Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button><Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}
     {section === "people" && (contributors.length ? <PeopleList people={contributors} /> : <Empty className="min-h-full"><EmptyDescription className="text-base">No contributors yet.</EmptyDescription></Empty>)}
     {section === "activity" && <>
-      {!view.history.length && !view.receipts.length && <Empty className="min-h-full"><EmptyDescription className="text-base">No activity yet.</EmptyDescription></Empty>}
+      {!activity.length && <Empty className="min-h-full"><EmptyDescription className="text-base">No activity yet.</EmptyDescription></Empty>}
       <TimelineRun dates role="list" aria-label="Document activity" className="document-activity px-2">
         {activity.map(event => <TimelineRow key={event.id} role="listitem" icon={event.icon}
           date={<time dateTime={event.at}>{formatHistoryDate(event.at)}</time>}>
