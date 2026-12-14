@@ -1,5 +1,7 @@
 //! Knowledge dreaming reviews published guidance with project permission. A quiet project still gets
 //! a rotating review. Writes and searches never call a model on the request path.
+#[cfg(test)]
+mod agent_smoke;
 mod chief;
 mod clauses;
 mod quiet;
@@ -24,12 +26,15 @@ const IDLE_MINUTES: i32 = 45;
 
 pub use quiet::run;
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RunRecord {
     pub id: Uuid,
     pub state: String,
     pub trigger: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[sqlx(rename = "error")]
+    pub deferred_reason: Option<String>,
     pub started_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -46,7 +51,7 @@ async fn expire_stale_runs(pool: &sqlx::PgPool, project: Option<Uuid>) -> AppRes
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM knowledge_maintenance_runs
          WHERE ($2::uuid IS NULL OR project_id=$2)
-           AND ((state IN ('queued','running') AND started_at < now()-make_interval(mins=>$1))
+           AND (((state='running' OR (state='queued' AND error IS NULL)) AND started_at < now()-make_interval(mins=>$1))
                 OR (state='failed' AND error IN ('expired','The knowledge review expired.')))",
     )
     .bind(IDLE_MINUTES)
@@ -66,8 +71,8 @@ pub(super) async fn active_and_cooldown(
     project: Uuid,
 ) -> AppResult<(Option<RunRecord>, Option<chrono::DateTime<chrono::Utc>>)> {
     expire_stale_runs(pool, Some(project)).await?;
-    let active = sqlx::query(
-        "SELECT id, state, trigger, started_at
+    let active = sqlx::query_as::<_, RunRecord>(
+        "SELECT id, state, trigger, started_at, error
          FROM knowledge_maintenance_runs
          WHERE project_id = $1 AND state IN ('queued', 'running')
          ORDER BY started_at DESC
@@ -75,13 +80,7 @@ pub(super) async fn active_and_cooldown(
     )
     .bind(project)
     .fetch_optional(pool)
-    .await?
-    .map(|row| RunRecord {
-        id: row.get("id"),
-        state: row.get("state"),
-        trigger: row.get("trigger"),
-        started_at: row.get("started_at"),
-    });
+    .await?;
     let cooldown_until: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
         "SELECT finished_at + make_interval(secs => $2)
          FROM knowledge_maintenance_runs
@@ -118,8 +117,8 @@ pub(super) async fn request_run_now(
             "Turn on Knowledge dreaming for this project before running a review.",
         ));
     }
-    if let Some(active) = sqlx::query(
-        "SELECT id, state, trigger, started_at
+    if let Some(active) = sqlx::query_as::<_, RunRecord>(
+        "SELECT id, state, trigger, started_at, error
          FROM knowledge_maintenance_runs
          WHERE project_id = $1 AND state IN ('queued', 'running')
          ORDER BY started_at DESC
@@ -130,12 +129,7 @@ pub(super) async fn request_run_now(
     .await?
     {
         return Ok(RunNowResult {
-            run: RunRecord {
-                id: active.get("id"),
-                state: active.get("state"),
-                trigger: active.get("trigger"),
-                started_at: active.get("started_at"),
-            },
+            run: active,
             already_active: true,
         });
     }
@@ -157,11 +151,11 @@ pub(super) async fn request_run_now(
             "A review finished recently. Wait a few minutes before starting another.".into(),
         ));
     }
-    let inserted = sqlx::query(
+    let inserted = sqlx::query_as::<_, RunRecord>(
         "INSERT INTO knowledge_maintenance_runs (id, project_id, state, trigger, requested_by)
          VALUES ($1, $2, 'queued', 'manual', $3)
          ON CONFLICT (project_id) WHERE state IN ('queued', 'running') DO NOTHING
-         RETURNING id, state, trigger, started_at",
+         RETURNING id, state, trigger, started_at, error",
     )
     .bind(Uuid::new_v4())
     .bind(project)
@@ -171,18 +165,13 @@ pub(super) async fn request_run_now(
     if let Some(row) = inserted {
         quiet::wake();
         return Ok(RunNowResult {
-            run: RunRecord {
-                id: row.get("id"),
-                state: row.get("state"),
-                trigger: row.get("trigger"),
-                started_at: row.get("started_at"),
-            },
+            run: row,
             already_active: false,
         });
     }
     // A concurrent run-now won the partial unique index race; return that active run.
-    let active = sqlx::query(
-        "SELECT id, state, trigger, started_at
+    let active = sqlx::query_as::<_, RunRecord>(
+        "SELECT id, state, trigger, started_at, error
          FROM knowledge_maintenance_runs
          WHERE project_id = $1 AND state IN ('queued', 'running')
          ORDER BY started_at DESC
@@ -192,12 +181,7 @@ pub(super) async fn request_run_now(
     .fetch_one(&state.pool)
     .await?;
     Ok(RunNowResult {
-        run: RunRecord {
-            id: active.get("id"),
-            state: active.get("state"),
-            trigger: active.get("trigger"),
-            started_at: active.get("started_at"),
-        },
+        run: active,
         already_active: true,
     })
 }
@@ -379,7 +363,7 @@ async fn has_pending_work(pool: &sqlx::PgPool) -> AppResult<bool> {
         "SELECT EXISTS (
              SELECT FROM knowledge_maintenance_runs r
              JOIN knowledge_maintenance_projects g ON g.project_id = r.project_id
-             WHERE r.state = 'queued' AND g.enabled
+             WHERE r.state = 'queued' AND g.enabled AND (r.error IS NULL OR g.next_review <= now())
          ) OR EXISTS (
              SELECT FROM knowledge_maintenance_projects g
              WHERE g.enabled AND g.next_review <= now()
@@ -426,26 +410,26 @@ where
         return Ok(TickOutcome::NoDueProject);
     }
     expire_stale_runs(&state.pool, None).await?;
-    // Priority 1: claim an admin-queued manual run. Priority 2: claim a scheduled due project.
-    let claimed = if let Some(manual) = sqlx::query(
+    // Prefer queued runs, including a deferred review once its retry is due.
+    let claimed = if let Some(queued) = sqlx::query(
         r#"UPDATE knowledge_maintenance_runs
-           SET state = 'running', started_at = now()
+           SET state = 'running', started_at = now(), error = NULL
            WHERE id = (
                SELECT r.id
                FROM knowledge_maintenance_runs r
                JOIN knowledge_maintenance_projects g ON g.project_id = r.project_id
-               WHERE r.state = 'queued' AND g.enabled
+               WHERE r.state = 'queued' AND g.enabled AND (r.error IS NULL OR g.next_review <= now())
                ORDER BY r.started_at ASC, r.id ASC
                LIMIT 1
                FOR UPDATE OF r SKIP LOCKED
            )
-           RETURNING id, project_id"#,
+           RETURNING id, project_id, trigger"#,
     )
     .fetch_optional(&state.pool)
     .await?
     {
-        let run_id: Uuid = manual.get("id");
-        let project: Uuid = manual.get("project_id");
+        let run_id: Uuid = queued.get("id");
+        let project: Uuid = queued.get("project_id");
         let window: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
             "UPDATE knowledge_maintenance_projects
              SET next_review = now() + interval '12 hours'
@@ -459,7 +443,11 @@ where
             fail_run(&state.pool, run_id, "project_disabled").await;
             return Ok(TickOutcome::NoDueProject);
         };
-        Some((run_id, project, window, "manual"))
+        let trigger = match queued.get::<&str, _>("trigger") {
+            "manual" => "manual",
+            _ => "scheduled",
+        };
+        Some((run_id, project, window, trigger))
     } else {
         // Reserve the window before doing I/O. A crash costs one window, never an
         // unbounded retry loop or two replicas spending the same project's budget.
@@ -505,6 +493,27 @@ where
     };
     match review(state, run_id, project, window, trigger).await {
         Ok(outcome) => Ok(outcome),
+        Err(error @ AppError::KnowledgeReviewUnsupported) => {
+            // Keep the same run, conversation and operation. No session started,
+            // so release the 12-hour reservation and retry after a short pause.
+            sqlx::query(
+                "WITH deferred AS (
+                UPDATE knowledge_maintenance_runs SET state='queued', error=$2
+                WHERE id=$1 AND state='running' AND submitted_at IS NULL RETURNING project_id
+            ) UPDATE knowledge_maintenance_projects SET next_review=now()+interval '5 minutes'
+              WHERE project_id IN (SELECT project_id FROM deferred) AND next_review=$3",
+            )
+            .bind(run_id)
+            .bind(error.to_string())
+            .bind(window)
+            .execute(&state.pool)
+            .await?;
+            tracing::info!(%project, %run_id, %error, "Knowledge review queued until the workspace agent updates");
+            Ok(TickOutcome::BackedOff {
+                project: Some(project),
+                reason: "workspace_agent_outdated",
+            })
+        }
         Err(error) => {
             fail_run(&state.pool, run_id, &error.to_string()).await;
             Err(error)
