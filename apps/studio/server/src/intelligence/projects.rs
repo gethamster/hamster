@@ -7,7 +7,7 @@
 //! `within_project` [`AppState`]) so raw `across_projects()` authorization is never
 //! passed into per-project code.
 
-use super::{ExecutionContext, workspace};
+use super::{ExecutionContext, projects_records, workspace};
 use crate::{
     AppState, agent_access,
     error::{AppError, AppResult},
@@ -16,10 +16,9 @@ use crate::{
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
 use std::{
-    cmp::{Ordering, Reverse},
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    cmp::Ordering,
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
     time::Duration,
 };
@@ -599,7 +598,11 @@ pub(crate) async fn directory_for_conversation(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SearchInput {
+    #[serde(default)]
     query: String,
+    /// Only threads and changes changed at or after this time (`YYYY-MM-DD` or RFC 3339).
+    #[serde(default)]
+    since: Option<String>,
     #[serde(default)]
     kinds: Option<Vec<String>>,
     #[serde(default)]
@@ -645,14 +648,15 @@ pub(crate) async fn search_with_storage(
 ) -> AppResult<Value> {
     let input: SearchInput = serde_json::from_value(args).map_err(|_| {
         AppError::Invalid(
-            "Provide query (1-200 characters) and optional kinds, types, standing, projectIds, limit (1-25)."
+            "Provide query (1-200 characters) and optional since, kinds, types, standing, projectIds, limit (1-25)."
                 .into(),
         )
     })?;
     let query = input.query.trim();
-    if query.is_empty() || query.len() > MAX_QUERY_LEN {
+    let since = input.since.as_deref().map(parse_since).transpose()?;
+    if (query.is_empty() && since.is_none()) || query.len() > MAX_QUERY_LEN {
         return Err(AppError::Invalid(format!(
-            "Provide a search query between 1 and {MAX_QUERY_LEN} characters."
+            "Provide a search query between 1 and {MAX_QUERY_LEN} characters, or since to list recent threads and changes."
         )));
     }
     if input
@@ -717,8 +721,11 @@ pub(crate) async fn search_with_storage(
     let mut truncated = false;
     let mut results: Vec<Value> = Vec::new();
 
+    let records = projects_records::RecordQuery::new(query, since)?;
+
     // 1. Knowledge fan-out (bounded concurrency 4, per-project timeout, partial-failure tolerant).
-    if kinds.contains("knowledge") {
+    // Knowledge is found by words only, so a search by time alone skips it.
+    if kinds.contains("knowledge") && !query.is_empty() {
         let (knowledge_hits, knowledge_truncated) = search_knowledge_projects(
             state,
             ctx,
@@ -764,8 +771,15 @@ pub(crate) async fn search_with_storage(
 
     // 2. Threads (single SQL query with `r.project_id = ANY($5)` + per-project & audience checks).
     if kinds.contains("thread") {
-        let (thread_hits, thread_truncated) =
-            search_threads(state, ctx, &allowed, &target_projects, query, limit).await?;
+        let (thread_hits, thread_truncated) = projects_records::search_threads(
+            state,
+            ctx,
+            &allowed,
+            &target_projects,
+            &records,
+            limit,
+        )
+        .await?;
         if thread_truncated {
             truncated = true;
         }
@@ -789,8 +803,15 @@ pub(crate) async fn search_with_storage(
 
     // 3. Changes (single SQL query with `s.project_id = ANY($5)` + thread & git_read checks).
     if kinds.contains("change") {
-        let (change_hits, change_truncated) =
-            search_changes(state, ctx, &allowed, &target_projects, query, limit).await?;
+        let (change_hits, change_truncated) = projects_records::search_changes(
+            state,
+            ctx,
+            &allowed,
+            &target_projects,
+            &records,
+            limit,
+        )
+        .await?;
         if change_truncated {
             truncated = true;
         }
@@ -811,7 +832,9 @@ pub(crate) async fn search_with_storage(
                 "threadId": hit.thread_id,
                 "state": hit.state,
                 "sourceBranch": hit.source_branch,
+                "createdAt": hit.created_at,
                 "updatedAt": hit.updated_at,
+                "mergedAt": hit.merged_at,
             }));
         }
     }
@@ -932,262 +955,6 @@ fn merge_knowledge_hits(
     }
 }
 
-struct ThreadHit {
-    id: Uuid,
-    project_id: Uuid,
-    title: String,
-    snippet: String,
-    updated_at: chrono::DateTime<chrono::Utc>,
-}
-
-async fn search_threads(
-    state: &AppState,
-    ctx: &ExecutionContext,
-    allowed: &AllowedProjects,
-    target_projects: &[AllowedProject],
-    query: &str,
-    limit: usize,
-) -> AppResult<(Vec<ThreadHit>, bool)> {
-    let patterns = workspace::search_patterns(query)?;
-    if patterns.is_empty() {
-        return Ok((Vec::new(), false));
-    }
-    let lowered_patterns: Vec<String> = patterns.iter().map(|p| p.to_lowercase()).collect();
-    let project_ids: Vec<Uuid> = target_projects.iter().map(|p| p.id).collect();
-    let overfetch = ((limit * 4).clamp(limit, 100)) as i64;
-
-    let rows = sqlx::query(
-        "SELECT r.id, r.project_id, t.title, coalesce(t.brief, '') AS brief, r.updated_at \
-         FROM resources r \
-         JOIN workspace_threads t ON t.id = r.id \
-         WHERE r.org_id = $1 \
-           AND r.kind = 'thread' \
-           AND r.project_id = ANY($5::uuid[]) \
-           AND lower(t.title || ' ' || coalesce(t.brief, '')) LIKE ALL ($3::text[]) \
-           AND authz_permission_valid($1, $2, r.id, 'read', false, ARRAY[]::uuid[]) \
-         ORDER BY r.updated_at DESC, r.id \
-         LIMIT $4",
-    )
-    .bind(ctx.organization_id)
-    .bind(ctx.actor_id)
-    .bind(&lowered_patterns)
-    .bind(overfetch)
-    .bind(&project_ids)
-    .fetch_all(&state.pool)
-    .await?;
-
-    if rows.is_empty() {
-        return Ok((Vec::new(), false));
-    }
-
-    // Enforce per-project `state_for` visibility on each project's candidate threads.
-    let mut by_project: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
-    for row in &rows {
-        let Some(pid) = row.get::<Option<Uuid>, _>("project_id") else {
-            continue;
-        };
-        by_project.entry(pid).or_default().push(row.get("id"));
-    }
-    let mut actor_visible = Vec::new();
-    for (pid, ids) in by_project {
-        let proj_state = allowed.state_for(state, pid)?;
-        let proj_ctx = allowed.context_for(ctx, pid)?;
-        actor_visible.extend(workspace::readable(&proj_state, &proj_ctx, ids).await?);
-    }
-
-    let audience_ok: HashSet<Uuid> = workspace::audience_visible(state, ctx, actor_visible)
-        .await?
-        .into_iter()
-        .collect();
-
-    let words: Vec<String> = query
-        .split_whitespace()
-        .map(|w| w.to_lowercase())
-        .collect();
-    let home = allowed.home();
-
-    let mut hits: Vec<(bool, bool, Reverse<chrono::DateTime<chrono::Utc>>, ThreadHit)> = rows
-        .into_iter()
-        .filter_map(|row| {
-            let id: Uuid = row.get("id");
-            if !audience_ok.contains(&id) {
-                return None;
-            }
-            let project_id: Uuid = row.get::<Option<Uuid>, _>("project_id")?;
-            let title: String = row.get("title");
-            let brief: String = row.get("brief");
-            let updated_at: chrono::DateTime<chrono::Utc> = row.get("updated_at");
-            let title_lower = title.to_lowercase();
-            let all_in_title = words.iter().all(|w| title_lower.contains(w));
-            let snippet = truncate_snippet(&brief, 240);
-            Some((
-                !all_in_title,
-                Some(project_id) != home,
-                Reverse(updated_at),
-                ThreadHit {
-                    id,
-                    project_id,
-                    title,
-                    snippet,
-                    updated_at,
-                },
-            ))
-        })
-        .collect();
-
-    hits.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
-            .then_with(|| a.3.id.cmp(&b.3.id))
-    });
-    let truncated = hits.len() > limit;
-    hits.truncate(limit);
-    Ok((hits.into_iter().map(|(_, _, _, h)| h).collect(), truncated))
-}
-
-struct ChangeHit {
-    id: Uuid,
-    project_id: Uuid,
-    thread_id: Uuid,
-    title: String,
-    snippet: String,
-    state: String,
-    source_branch: String,
-    updated_at: chrono::DateTime<chrono::Utc>,
-}
-
-async fn search_changes(
-    state: &AppState,
-    ctx: &ExecutionContext,
-    allowed: &AllowedProjects,
-    target_projects: &[AllowedProject],
-    query: &str,
-    limit: usize,
-) -> AppResult<(Vec<ChangeHit>, bool)> {
-    let patterns = workspace::search_patterns(query)?;
-    if patterns.is_empty() {
-        return Ok((Vec::new(), false));
-    }
-    let lowered_patterns: Vec<String> = patterns.iter().map(|p| p.to_lowercase()).collect();
-    let project_ids: Vec<Uuid> = target_projects.iter().map(|p| p.id).collect();
-    let recipients: Vec<Uuid> = std::iter::once(ctx.actor_id)
-        .chain(ctx.audience.iter().copied())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-
-    // Only search changes in projects where the asker and every audience member hold `git_read`
-    // (and every active org member holds `git_read` on non-home projects in fallback channels).
-    let git_readable_projects: Vec<Uuid> = allowed
-        .filter_permitted(&state.pool, &recipients, &project_ids, "git_read")
-        .await?
-        .into_iter()
-        .collect();
-    if git_readable_projects.is_empty() {
-        return Ok((Vec::new(), false));
-    }
-
-    let overfetch = ((limit * 4).clamp(limit, 100)) as i64;
-    let rows = sqlx::query(
-        "SELECT s.id, s.project_id, s.thread_id, s.state, \
-                coalesce(s.source_branch, '') AS source_branch, \
-                coalesce(s.description, '') AS description, \
-                t.title AS thread_title, s.updated_at \
-         FROM source_submissions s \
-         JOIN workspace_threads t ON t.id = s.thread_id \
-         JOIN resources r ON r.id = s.thread_id \
-         WHERE r.org_id = $1 \
-           AND s.project_id = ANY($5::uuid[]) \
-           AND lower(t.title || ' ' || coalesce(s.description, '') || ' ' || coalesce(s.source_branch, '')) LIKE ALL ($3::text[]) \
-           AND authz_permission_valid($1, $2, r.id, 'read', false, ARRAY[]::uuid[]) \
-         ORDER BY s.updated_at DESC, s.id \
-         LIMIT $4",
-    )
-    .bind(ctx.organization_id)
-    .bind(ctx.actor_id)
-    .bind(&lowered_patterns)
-    .bind(overfetch)
-    .bind(&git_readable_projects)
-    .fetch_all(&state.pool)
-    .await?;
-
-    if rows.is_empty() {
-        return Ok((Vec::new(), false));
-    }
-
-    let mut threads_by_project: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
-    for row in &rows {
-        let pid: Uuid = row.get("project_id");
-        let tid: Uuid = row.get("thread_id");
-        threads_by_project.entry(pid).or_default().push(tid);
-    }
-    let mut actor_visible_threads = Vec::new();
-    for (pid, mut tids) in threads_by_project {
-        tids.sort_unstable();
-        tids.dedup();
-        let proj_state = allowed.state_for(state, pid)?;
-        let proj_ctx = allowed.context_for(ctx, pid)?;
-        actor_visible_threads.extend(workspace::readable(&proj_state, &proj_ctx, tids).await?);
-    }
-    let audience_ok_threads: HashSet<Uuid> =
-        workspace::audience_visible(state, ctx, actor_visible_threads)
-            .await?
-            .into_iter()
-            .collect();
-
-    let words: Vec<String> = query
-        .split_whitespace()
-        .map(|w| w.to_lowercase())
-        .collect();
-    let home = allowed.home();
-
-    let mut hits: Vec<(bool, bool, Reverse<chrono::DateTime<chrono::Utc>>, ChangeHit)> = rows
-        .into_iter()
-        .filter_map(|row| {
-            let thread_id: Uuid = row.get("thread_id");
-            if !audience_ok_threads.contains(&thread_id) {
-                return None;
-            }
-            let id: Uuid = row.get("id");
-            let project_id: Uuid = row.get("project_id");
-            let title: String = row.get("thread_title");
-            let description: String = row.get("description");
-            let state_str: String = row.get("state");
-            let source_branch: String = row.get("source_branch");
-            let updated_at: chrono::DateTime<chrono::Utc> = row.get("updated_at");
-            let title_lower = title.to_lowercase();
-            let all_in_title = words.iter().all(|w| title_lower.contains(w));
-            let snippet = truncate_snippet(&description, 240);
-            Some((
-                !all_in_title,
-                Some(project_id) != home,
-                Reverse(updated_at),
-                ChangeHit {
-                    id,
-                    project_id,
-                    thread_id,
-                    title,
-                    snippet,
-                    state: state_str,
-                    source_branch,
-                    updated_at,
-                },
-            ))
-        })
-        .collect();
-
-    hits.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
-            .then_with(|| a.3.id.cmp(&b.3.id))
-    });
-    let truncated = hits.len() > limit;
-    hits.truncate(limit);
-    Ok((hits.into_iter().map(|(_, _, _, h)| h).collect(), truncated))
-}
-
 async fn read(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResult<Value> {
     let storage = Storage::configured()?;
     read_with_storage(state, ctx, args, &storage).await
@@ -1258,7 +1025,20 @@ pub(crate) async fn read_with_storage(
     }
 }
 
-fn truncate_snippet(text: &str, max_chars: usize) -> String {
+/// A `since` bound: a calendar day (`YYYY-MM-DD`, from its start in UTC) or an RFC 3339 time.
+fn parse_since(value: &str) -> AppResult<chrono::DateTime<chrono::Utc>> {
+    let value = value.trim();
+    if let Ok(day) = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        return Ok(day.and_time(chrono::NaiveTime::MIN).and_utc());
+    }
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map(|time| time.with_timezone(&chrono::Utc))
+        .map_err(|_| {
+            AppError::Invalid("Give since as a date (2026-12-09) or an RFC 3339 time.".into())
+        })
+}
+
+pub(super) fn truncate_snippet(text: &str, max_chars: usize) -> String {
     let compact: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if compact.chars().count() <= max_chars {
         compact

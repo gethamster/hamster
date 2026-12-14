@@ -1,0 +1,378 @@
+//! Thread and change hits for `projects.search`: ranked by how many of the query's topic
+//! words they hold, and optionally limited to records changed since a time.
+//!
+//! A record needs one topic word, not all of them. A question such as "onboarding first run
+//! guide agent kit" names several topics at once; requiring every word returned nothing, and
+//! Chief then retried word after word (about 40 searches on one Slack ask, 2026-12-14). Hits
+//! holding more of the words rank first, then hits with them in the title, then the home
+//! project, then the newest. Candidates are cut before the per-thread permission check, so a
+//! broad word never makes the check run over the whole organization.
+
+use super::{
+    ExecutionContext,
+    projects::{AllowedProject, AllowedProjects},
+    workspace,
+};
+use crate::{AppState, error::AppResult};
+use chrono::{DateTime, Utc};
+use sqlx::Row;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, HashSet},
+};
+use uuid::Uuid;
+
+/// Words too common to tell records apart; dropped unless they are all the query has.
+const COMMON_WORDS: [&str; 22] = [
+    "the", "and", "for", "with", "from", "that", "this", "what", "which", "about", "into", "our",
+    "your", "all", "any", "are", "was", "were", "has", "have", "its", "how",
+];
+
+/// What a thread or change search looks for: topic words as escaped `LIKE` patterns, and an
+/// optional lower bound on the record's last change.
+pub(super) struct RecordQuery {
+    patterns: Vec<String>,
+    since: Option<DateTime<Utc>>,
+}
+
+impl RecordQuery {
+    /// Topic words of `query`, lowercased and without duplicates. Short and common words are
+    /// dropped when the query has other words, because they match almost every record.
+    pub(super) fn new(query: &str, since: Option<DateTime<Utc>>) -> AppResult<Self> {
+        let words: Vec<String> = query
+            .split(|c: char| c.is_whitespace() || matches!(c, '/' | ',' | ';' | '(' | ')' | '"'))
+            .map(|word| {
+                word.trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_lowercase()
+            })
+            .filter(|word| !word.is_empty())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let telling: Vec<&String> = words
+            .iter()
+            .filter(|word| word.chars().count() >= 3 && !COMMON_WORDS.contains(&word.as_str()))
+            .collect();
+        let kept = if telling.is_empty() {
+            words.join(" ")
+        } else {
+            telling
+                .iter()
+                .map(|word| word.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        Ok(Self {
+            patterns: workspace::search_patterns(&kept)?,
+            since,
+        })
+    }
+
+    /// Whether the search can return anything: it needs topic words or a time bound.
+    pub(super) fn is_empty(&self) -> bool {
+        self.patterns.is_empty() && self.since.is_none()
+    }
+}
+
+/// A thread hit for `projects.search`.
+pub(super) struct ThreadHit {
+    pub(super) id: Uuid,
+    pub(super) project_id: Uuid,
+    pub(super) title: String,
+    pub(super) snippet: String,
+    pub(super) updated_at: DateTime<Utc>,
+}
+
+/// A Built-in Git change hit for `projects.search`. `merged_at` is set for a merged change.
+pub(super) struct ChangeHit {
+    pub(super) id: Uuid,
+    pub(super) project_id: Uuid,
+    pub(super) thread_id: Uuid,
+    pub(super) title: String,
+    pub(super) snippet: String,
+    pub(super) state: String,
+    pub(super) source_branch: String,
+    pub(super) created_at: DateTime<Utc>,
+    pub(super) updated_at: DateTime<Utc>,
+    pub(super) merged_at: Option<DateTime<Utc>>,
+}
+
+/// Rank key: more topic words first, then more of them in the title, then the home project,
+/// then the newest, then the id so ties are stable.
+type Rank = (
+    Reverse<i64>,
+    Reverse<i64>,
+    bool,
+    Reverse<DateTime<Utc>>,
+    Uuid,
+);
+
+fn overfetch(limit: usize) -> i64 {
+    (limit * 4).clamp(limit, 100) as i64
+}
+
+/// Threads in `target_projects` matching `query`, visible to the asker and every audience
+/// member, best match first. The flag is true when more matched than `limit`.
+pub(super) async fn search_threads(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    allowed: &AllowedProjects,
+    target_projects: &[AllowedProject],
+    query: &RecordQuery,
+    limit: usize,
+) -> AppResult<(Vec<ThreadHit>, bool)> {
+    if query.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let project_ids: Vec<Uuid> = target_projects.iter().map(|p| p.id).collect();
+    let rows = sqlx::query(
+        "WITH candidates AS ( \
+           SELECT r.id, r.project_id, t.title, coalesce(t.brief, '') AS brief, r.updated_at, \
+                  (SELECT count(*) FROM unnest($3::text[]) AS p(w) \
+                    WHERE lower(t.title || ' ' || coalesce(t.brief, '')) LIKE p.w) AS matched, \
+                  (SELECT count(*) FROM unnest($3::text[]) AS p(w) \
+                    WHERE lower(t.title) LIKE p.w) AS in_title \
+           FROM resources r \
+           JOIN workspace_threads t ON t.id = r.id \
+           WHERE r.org_id = $1 \
+             AND r.kind = 'thread' \
+             AND r.project_id = ANY($5::uuid[]) \
+             AND (cardinality($3::text[]) = 0 \
+                  OR lower(t.title || ' ' || coalesce(t.brief, '')) LIKE ANY ($3::text[])) \
+             AND ($6::timestamptz IS NULL OR r.updated_at >= $6) \
+           ORDER BY matched DESC, in_title DESC, r.updated_at DESC, r.id \
+           LIMIT $4) \
+         SELECT c.id, c.project_id, c.title, c.brief, c.updated_at, c.matched, c.in_title \
+         FROM candidates c \
+         WHERE authz_permission_valid($1, $2, c.id, 'read', false, ARRAY[]::uuid[])",
+    )
+    .bind(ctx.organization_id)
+    .bind(ctx.actor_id)
+    .bind(&query.patterns)
+    .bind(overfetch(limit))
+    .bind(&project_ids)
+    .bind(query.since)
+    .fetch_all(&state.pool)
+    .await?;
+    if rows.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+
+    // Enforce per-project `state_for` visibility on each project's candidate threads.
+    let mut by_project: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
+    for row in &rows {
+        if let Some(pid) = row.get::<Option<Uuid>, _>("project_id") {
+            by_project.entry(pid).or_default().push(row.get("id"));
+        }
+    }
+    let mut actor_visible = Vec::new();
+    for (pid, ids) in by_project {
+        let proj_state = allowed.state_for(state, pid)?;
+        let proj_ctx = allowed.context_for(ctx, pid)?;
+        actor_visible.extend(workspace::readable(&proj_state, &proj_ctx, ids).await?);
+    }
+    let audience_ok: HashSet<Uuid> = workspace::audience_visible(state, ctx, actor_visible)
+        .await?
+        .into_iter()
+        .collect();
+
+    let home = allowed.home();
+    let mut hits: Vec<(Rank, ThreadHit)> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let id: Uuid = row.get("id");
+            if !audience_ok.contains(&id) {
+                return None;
+            }
+            let project_id: Uuid = row.get::<Option<Uuid>, _>("project_id")?;
+            let updated_at: DateTime<Utc> = row.get("updated_at");
+            let rank = (
+                Reverse(row.get::<i64, _>("matched")),
+                Reverse(row.get::<i64, _>("in_title")),
+                Some(project_id) != home,
+                Reverse(updated_at),
+                id,
+            );
+            Some((
+                rank,
+                ThreadHit {
+                    id,
+                    project_id,
+                    title: row.get("title"),
+                    snippet: super::projects::truncate_snippet(&row.get::<String, _>("brief"), 240),
+                    updated_at,
+                },
+            ))
+        })
+        .collect();
+    hits.sort_by(|a, b| a.0.cmp(&b.0));
+    let truncated = hits.len() > limit;
+    hits.truncate(limit);
+    Ok((hits.into_iter().map(|(_, hit)| hit).collect(), truncated))
+}
+
+/// Built-in Git changes in `target_projects` matching `query`, in projects where the asker and
+/// every audience member hold `git_read` and on threads they may all read, best match first.
+pub(super) async fn search_changes(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    allowed: &AllowedProjects,
+    target_projects: &[AllowedProject],
+    query: &RecordQuery,
+    limit: usize,
+) -> AppResult<(Vec<ChangeHit>, bool)> {
+    if query.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let project_ids: Vec<Uuid> = target_projects.iter().map(|p| p.id).collect();
+    let recipients: Vec<Uuid> = std::iter::once(ctx.actor_id)
+        .chain(ctx.audience.iter().copied())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    // Only search changes in projects where the asker and every audience member hold `git_read`
+    // (and every active org member holds `git_read` on non-home projects in fallback channels).
+    let git_readable_projects: Vec<Uuid> = allowed
+        .filter_permitted(&state.pool, &recipients, &project_ids, "git_read")
+        .await?
+        .into_iter()
+        .collect();
+    if git_readable_projects.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+
+    let rows = sqlx::query(
+        "WITH candidates AS ( \
+           SELECT s.id, s.project_id, s.thread_id, s.state, \
+                  coalesce(s.source_branch, '') AS source_branch, \
+                  coalesce(s.description, '') AS description, \
+                  t.title AS thread_title, s.created_at, s.updated_at, \
+                  CASE WHEN s.state = 'merged' THEN coalesce(s.approved_at, s.updated_at) END AS merged_at, \
+                  (SELECT count(*) FROM unnest($3::text[]) AS p(w) \
+                    WHERE lower(t.title || ' ' || coalesce(s.description, '') || ' ' \
+                                || coalesce(s.source_branch, '')) LIKE p.w) AS matched, \
+                  (SELECT count(*) FROM unnest($3::text[]) AS p(w) \
+                    WHERE lower(t.title) LIKE p.w) AS in_title \
+           FROM source_submissions s \
+           JOIN workspace_threads t ON t.id = s.thread_id \
+           JOIN resources r ON r.id = s.thread_id \
+           WHERE r.org_id = $1 \
+             AND s.project_id = ANY($5::uuid[]) \
+             AND (cardinality($3::text[]) = 0 \
+                  OR lower(t.title || ' ' || coalesce(s.description, '') || ' ' \
+                           || coalesce(s.source_branch, '')) LIKE ANY ($3::text[])) \
+             AND ($6::timestamptz IS NULL OR s.updated_at >= $6) \
+           ORDER BY matched DESC, in_title DESC, s.updated_at DESC, s.id \
+           LIMIT $4) \
+         SELECT c.* FROM candidates c \
+         WHERE authz_permission_valid($1, $2, c.thread_id, 'read', false, ARRAY[]::uuid[])",
+    )
+    .bind(ctx.organization_id)
+    .bind(ctx.actor_id)
+    .bind(&query.patterns)
+    .bind(overfetch(limit))
+    .bind(&git_readable_projects)
+    .bind(query.since)
+    .fetch_all(&state.pool)
+    .await?;
+    if rows.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+
+    let mut threads_by_project: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
+    for row in &rows {
+        threads_by_project
+            .entry(row.get("project_id"))
+            .or_default()
+            .push(row.get("thread_id"));
+    }
+    let mut actor_visible_threads = Vec::new();
+    for (pid, mut tids) in threads_by_project {
+        tids.sort_unstable();
+        tids.dedup();
+        let proj_state = allowed.state_for(state, pid)?;
+        let proj_ctx = allowed.context_for(ctx, pid)?;
+        actor_visible_threads.extend(workspace::readable(&proj_state, &proj_ctx, tids).await?);
+    }
+    let audience_ok_threads: HashSet<Uuid> =
+        workspace::audience_visible(state, ctx, actor_visible_threads)
+            .await?
+            .into_iter()
+            .collect();
+
+    let home = allowed.home();
+    let mut hits: Vec<(Rank, ChangeHit)> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let thread_id: Uuid = row.get("thread_id");
+            if !audience_ok_threads.contains(&thread_id) {
+                return None;
+            }
+            let id: Uuid = row.get("id");
+            let project_id: Uuid = row.get("project_id");
+            let updated_at: DateTime<Utc> = row.get("updated_at");
+            let rank = (
+                Reverse(row.get::<i64, _>("matched")),
+                Reverse(row.get::<i64, _>("in_title")),
+                Some(project_id) != home,
+                Reverse(updated_at),
+                id,
+            );
+            Some((
+                rank,
+                ChangeHit {
+                    id,
+                    project_id,
+                    thread_id,
+                    title: row.get("thread_title"),
+                    snippet: super::projects::truncate_snippet(
+                        &row.get::<String, _>("description"),
+                        240,
+                    ),
+                    state: row.get("state"),
+                    source_branch: row.get("source_branch"),
+                    created_at: row.get("created_at"),
+                    updated_at,
+                    merged_at: row.get("merged_at"),
+                },
+            ))
+        })
+        .collect();
+    hits.sort_by(|a, b| a.0.cmp(&b.0));
+    let truncated = hits.len() > limit;
+    hits.truncate(limit);
+    Ok((hits.into_iter().map(|(_, hit)| hit).collect(), truncated))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RecordQuery;
+
+    #[test]
+    fn topic_words_drop_common_and_short_words_and_split_punctuation() {
+        let query = RecordQuery::new("the onboarding/getting started, an MCP guide", None).unwrap();
+        assert_eq!(
+            query.patterns,
+            ["%getting%", "%guide%", "%mcp%", "%onboarding%", "%started%"]
+        );
+    }
+
+    #[test]
+    fn a_query_of_only_short_words_keeps_them() {
+        let query = RecordQuery::new("UI of it", None).unwrap();
+        assert_eq!(query.patterns, ["%it%", "%of%", "%ui%"]);
+    }
+
+    #[test]
+    fn a_blank_query_needs_a_time_bound() {
+        assert!(RecordQuery::new("  ", None).unwrap().is_empty());
+        let since = chrono::Utc::now();
+        assert!(!RecordQuery::new("", Some(since)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn like_wildcards_in_words_are_escaped() {
+        let query = RecordQuery::new("100%_done", None).unwrap();
+        assert_eq!(query.patterns, [r"%100\%\_done%"]);
+    }
+}
