@@ -34,6 +34,25 @@ const MAX_ATTEMPTS: i64 = 5;
 const MAX_STARTING_ATTEMPTS: i64 = 45;
 /// Short retry delay while Chief's workspace is starting, instead of the 15s * attempts backoff.
 const STARTING_RETRY_SECS: i64 = 2;
+/// `chat_events.failure_code` marker for a follow-up deferred while its thread's ask is busy.
+const DEFERRED_BUSY_CODE: &str = "deferred_busy";
+/// Fallback poll delay for a deferred busy follow-up when no immediate wakeup fires.
+const DEFERRED_BUSY_RETRY_SECS: i64 = 5;
+/// Outcome of handling one `chat_events` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EventOutcome {
+    Done,
+    Ignored,
+    /// Thread's `chat_asks` is currently `'working'` or `'posting'` (or another worker is
+    /// processing this thread).
+    DeferredBusy,
+}
+
+impl EventOutcome {
+    fn from_acted(acted: bool) -> Self {
+        if acted { Self::Done } else { Self::Ignored }
+    }
+}
 /// How long an ask may stay open (working or waiting for answers in Studio) before the thread
 /// stops following it.
 const ASK_LIMIT_HOURS: i32 = 24;
@@ -376,7 +395,7 @@ pub(super) async fn claim_event(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::p
              ORDER BY received_at ASC \
              FOR UPDATE SKIP LOCKED LIMIT 1\
          ) \
-         RETURNING install_id,event_id,envelope,attempts",
+         RETURNING install_id,event_id,envelope,attempts,received_at",
     )
     .bind(FAST_ACTION_KINDS)
     .bind(FAST_EVENT_TYPES)
@@ -398,7 +417,7 @@ pub(super) async fn claim_action(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::
              ORDER BY (coalesce(envelope->'event'->>'type','') = 'link_shared') ASC, received_at ASC \
              FOR UPDATE SKIP LOCKED LIMIT 1\
          ) \
-         RETURNING install_id,event_id,envelope,attempts",
+         RETURNING install_id,event_id,envelope,attempts,received_at",
     )
     .bind(FAST_ACTION_KINDS)
     .bind(FAST_EVENT_TYPES)
@@ -736,6 +755,7 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     let (install_id, event_id): (Uuid, String) = (row.get("install_id"), row.get("event_id"));
     let envelope: Value = row.get("envelope");
     let attempts: i64 = row.get("attempts");
+    let received_at: chrono::DateTime<chrono::Utc> = row.get("received_at");
     let is_click = matches!(
         envelope["kind"].as_str(),
         Some(super::prompts::Click::KIND | super::prompts::SetClick::KIND)
@@ -755,35 +775,57 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     let starting = outcome
         .as_ref()
         .is_err_and(crate::team_work::workspace::is_starting);
-    let (next, code, retry_secs) = match &outcome {
-        Ok(true) => ("done", None, 0),
-        Ok(false) => ("ignored", None, 0),
+    let deferred_expired = matches!(outcome, Ok(EventOutcome::DeferredBusy))
+        && received_at < chrono::Utc::now() - chrono::Duration::hours(i64::from(ASK_LIMIT_HOURS));
+    let (next, code, retry_secs, decrement_attempt) = match &outcome {
+        Ok(EventOutcome::Done) => ("done", None, 0, false),
+        Ok(EventOutcome::Ignored) => ("ignored", None, 0, false),
+        Ok(EventOutcome::DeferredBusy) if deferred_expired => {
+            ("failed", Some(DEFERRED_BUSY_CODE.to_owned()), 0, false)
+        }
+        Ok(EventOutcome::DeferredBusy) => (
+            "queued",
+            Some(DEFERRED_BUSY_CODE.to_owned()),
+            DEFERRED_BUSY_RETRY_SECS,
+            true,
+        ),
         Err(_) if starting && attempts < MAX_STARTING_ATTEMPTS => {
-            ("queued", None, STARTING_RETRY_SECS)
+            ("queued", None, STARTING_RETRY_SECS, false)
         }
         // A refused input is refused again on every try.
         Err(error) if !starting && attempts < MAX_ATTEMPTS && retryable(error) => (
             "queued",
             None,
             super::slack::api::retry_secs(error, attempts * 15),
+            false,
         ),
         Err(error) => (
             "failed",
             Some(error.to_string().chars().take(200).collect::<String>()),
             attempts * 15,
+            false,
         ),
     };
     if let Err(error) = &outcome {
         tracing::warn!(%install_id, %event_id, attempts, starting, %error, "chat event not handled");
     }
-    sqlx::query("UPDATE chat_events SET state=$3,failure_code=$4,next_attempt_at=now()+make_interval(secs=>$5),updated_at=now() WHERE install_id=$1 AND event_id=$2")
-        .bind(install_id)
-        .bind(&event_id)
-        .bind(next)
-        .bind(code)
-        .bind(retry_secs)
-        .execute(&state.pool)
-        .await?;
+    sqlx::query(
+        "UPDATE chat_events \
+         SET state=$3, \
+             failure_code=$4, \
+             next_attempt_at=now()+make_interval(secs=>$5), \
+             attempts=CASE WHEN $6 THEN GREATEST(attempts - 1, 0) ELSE attempts END, \
+             updated_at=now() \
+         WHERE install_id=$1 AND event_id=$2",
+    )
+    .bind(install_id)
+    .bind(&event_id)
+    .bind(next)
+    .bind(code)
+    .bind(retry_secs)
+    .bind(decrement_attempt)
+    .execute(&state.pool)
+    .await?;
     if next == "failed"
         && let Some(click) = super::prompts::Click::of(&envelope)
         && let Err(error) = super::prompts::fail_click(state, install_id, &click, starting).await
@@ -850,15 +892,15 @@ fn failed_message(failure: &AppError) -> String {
     }
 }
 
-/// Acts on one event. `Ok(false)` when the app ignores it.
+/// Acts on one event.
 async fn act(
     state: &AppState,
     install_id: Uuid,
     event_id: &str,
     envelope: &Value,
-) -> AppResult<bool> {
+) -> AppResult<EventOutcome> {
     let Some(install) = install(state, install_id).await? else {
-        return Ok(false);
+        return Ok(EventOutcome::Ignored);
     };
     // A click on "Ask this as my own question" or "Ask Supabuild" names the message it is for.
     if let Some(click) = AskClick::of(envelope) {
@@ -866,19 +908,27 @@ async fn act(
     }
     // A button click on an ambient brainstorm-to-thread offer card.
     if let Some(click) = super::ambient::offer::OfferClick::of(envelope) {
-        return super::ambient::offer::handle_click(state, &install, click, event_id).await;
+        return super::ambient::offer::handle_click(state, &install, click, event_id)
+            .await
+            .map(EventOutcome::from_acted);
     }
     // A button click on a prompt is not a message.
     if let Some(click) = super::prompts::Click::of(envelope) {
-        return super::prompts::click(state, &install, click, event_id).await;
+        return super::prompts::click(state, &install, click, event_id)
+            .await
+            .map(EventOutcome::from_acted);
     }
     // A Submit or Skip click on a multi-question prompt set card.
     if let Some(click) = super::prompts::SetClick::of(envelope) {
-        return super::prompts::click_set(state, &install, click, event_id).await;
+        return super::prompts::click_set(state, &install, click, event_id)
+            .await
+            .map(EventOutcome::from_acted);
     }
     // A Save click on an inline Slack `CardKind::Source` repository picker.
     if let Some(click) = SourceSelectClick::of(envelope) {
-        return source_select_click(state, &install, click).await;
+        return source_select_click(state, &install, click)
+            .await
+            .map(EventOutcome::from_acted);
     }
     // A negative Slack reaction (👎 / 🔇) on an offer card records calibration feedback.
     if let Some((conversation, message_ts, reaction)) = super::slack::reaction_added(envelope) {
@@ -889,23 +939,30 @@ async fn act(
             &message_ts,
             &reaction,
         )
-        .await;
+        .await
+        .map(EventOutcome::from_acted);
     }
     // A Slack `link_shared` event unfurls authorized Hamster links in DMs, checked private
     // channels, and org-wide readable public channels.
     if let Some(shared) = super::slack::link_shared(envelope) {
-        return super::unfurl::handle(state, &install, shared).await;
+        return super::unfurl::handle(state, &install, shared)
+            .await
+            .map(EventOutcome::from_acted);
     }
     // A Slack `entity_details_requested` event populates the Work Object side panel (Flexpane).
     if let Some(details) = super::slack::entity_details_requested(envelope) {
-        return super::unfurl::handle_entity_details(state, &install, details).await;
+        return super::unfurl::handle_entity_details(state, &install, details)
+            .await
+            .map(EventOutcome::from_acted);
     }
     // An Accept or Reject click on a proposed knowledge document in Slack's Work Object Flexpane.
     if let Some(click) = super::unfurl::FlexpaneDecisionClick::of(envelope) {
-        return super::unfurl::handle_flexpane_decision(state, &install, click, event_id).await;
+        return super::unfurl::handle_flexpane_decision(state, &install, click, event_id)
+            .await
+            .map(EventOutcome::from_acted);
     }
     let Some(message) = read_message(&install, envelope) else {
-        return Ok(false);
+        return Ok(EventOutcome::Ignored);
     };
     route(state, &install, event_id, message).await
 }
@@ -953,42 +1010,43 @@ async fn route(
     install: &Install,
     event_id: &str,
     message: Message,
-) -> AppResult<bool> {
+) -> AppResult<EventOutcome> {
     // A reply under a thread-list parent is a comment, unless it explicitly @mentions the app.
-    if is_thread_list_comment(&message) {
-        if let Some(place) = super::thread_list::resource_for_parent(
+    if is_thread_list_comment(&message)
+        && let Some(place) = super::thread_list::resource_for_parent(
             &state.pool,
             install.id,
             &message.conversation,
             &message.thread,
         )
         .await?
+    {
+        if let super::thread_list::ParentPlace::Current(resource) = place
+            && super::thread_list::is_list_channel_for_thread(
+                &state.pool,
+                install.id,
+                resource,
+                &message.conversation,
+            )
+            .await?
         {
-            if let super::thread_list::ParentPlace::Current(resource) = place
-                && super::thread_list::is_list_channel_for_thread(
-                    &state.pool,
-                    install.id,
-                    resource,
-                    &message.conversation,
-                )
-                .await?
-            {
-                return list_comment(state, install, &message, event_id, resource).await;
-            }
-            // The list moved or was turned off. Say so once, in private, and do not
-            // store the reply as a comment.
-            if super::thread_list::claim_stop_note(&state.pool, install.id, &message.user).await? {
-                tell(
-                    install,
-                    &message,
-                    "This channel is no longer the thread list. A reply here is not added to the thread. Comment on the thread in Studio.",
-                )
-                .await?;
-            }
-            return Ok(true);
+            return list_comment(state, install, &message, event_id, resource)
+                .await
+                .map(EventOutcome::from_acted);
         }
+        // The list moved or was turned off. Say so once, in private, and do not
+        // store the reply as a comment.
+        if super::thread_list::claim_stop_note(&state.pool, install.id, &message.user).await? {
+            tell(
+                install,
+                &message,
+                "This channel is no longer the thread list. A reply here is not added to the thread. Comment on the thread in Studio.",
+            )
+            .await?;
+        }
+        return Ok(EventOutcome::Done);
     }
-    let (message, unsure) = apply_named(state, message);
+    let (mut message, unsure) = apply_named(state, message);
     // Tier 0, rule 0.2: in a muted channel or thread the app drops everything but a direct
     // message. A person who mentions it gets one private note on how to unmute.
     if !message.direct
@@ -1012,7 +1070,7 @@ async fn route(
         {
             tell(install, &message, &muted_note(&mute.0)).await?;
         }
-        return Ok(false);
+        return Ok(EventOutcome::Ignored);
     }
     // Feedback in the Slack thread a thread started from is a comment on that thread
     // (`origin_reply`). An @mention still asks the app, an open delivery question still takes
@@ -1020,7 +1078,7 @@ async fn route(
     if let super::origin_reply::Outcome::Handled(acted) =
         super::origin_reply::route(state, install, &message, event_id).await?
     {
-        return Ok(acted);
+        return Ok(EventOutcome::from_acted(acted));
     }
     let ask = thread_ask(
         &state.pool,
@@ -1045,9 +1103,9 @@ async fn route(
                 },
             )
             .await?;
-            return Ok(true);
+            return Ok(EventOutcome::Done);
         }
-        return Ok(false);
+        return Ok(EventOutcome::Ignored);
     }
     // A stop word from a participant ends the app's turns there. Unmentioned replies then run no
     // turn until someone mentions the app again.
@@ -1065,10 +1123,10 @@ async fn route(
                 "Okay, I will stay quiet in this thread. Mention me to start again.",
             )
             .await?;
-            return Ok(true);
+            return Ok(EventOutcome::Done);
         }
         if !message.mention && row.get::<bool, _>("stopped") {
-            return Ok(false);
+            return Ok(EventOutcome::Ignored);
         }
     }
     // A plain reply from someone outside the ask joins it only when Tier 1 judges it addressed
@@ -1081,17 +1139,17 @@ async fn route(
                 || !super::addressee::engages_reply(state, install, &message, event_id, &starter)
                     .await?
             {
-                return Ok(false);
+                return Ok(EventOutcome::Ignored);
             }
             judged = true;
         } else {
-            return Ok(false);
+            return Ok(EventOutcome::Ignored);
         }
     }
     let first = (message.mention || message.direct)
         && first_time(&state.pool, install.id, &message.user).await?;
     let Some(active) = active_link(state, install, &message, Some(event_id), first).await? else {
-        return Ok(true);
+        return Ok(EventOutcome::Done);
     };
     if first {
         tell(install, &message, &intro(install.provider)).await?;
@@ -1112,7 +1170,7 @@ async fn route(
             "Write your question in the message, and I will ask your team's agent.",
         )
         .await?;
-        return Ok(true);
+        return Ok(EventOutcome::Done);
     }
     // Replies under a prompt card, "what's pending", and open delivery questions already have an
     // explicit target and do not need project routing.
@@ -1125,7 +1183,7 @@ async fn route(
         if !sentence.is_empty() {
             say(install, &message, &sentence).await?;
         }
-        return Ok(true);
+        return Ok(EventOutcome::Done);
     }
     // "What's pending", alone in a new direct message, gets the summary of what waits for the
     // member, built here as them. It starts no ask, so it works when the agent cannot answer.
@@ -1155,7 +1213,7 @@ async fn route(
                 None,
             )
             .await?;
-        return Ok(true);
+        return Ok(EventOutcome::Done);
     }
     // Thread continuity: once a Slack thread is bound to a project's Discovery ask, follow-up
     // replies stay pinned to that project without re-running Jev, unless the speaker names
@@ -1198,7 +1256,7 @@ async fn route(
             None => base_grant.clone(),
         };
         let Some(grant) = delivery_grant else {
-            return Ok(true);
+            return Ok(EventOutcome::Done);
         };
         let answer_text = if message.files.is_empty() {
             message.text.clone()
@@ -1209,7 +1267,7 @@ async fn route(
                     .await?;
             if let Some(note) = ingested.note_only {
                 tell(install, &message, note).await?;
-                return Ok(true);
+                return Ok(EventOutcome::Done);
             }
             if !ingested.media_ids.is_empty() {
                 let _ = attach_slack_media_to_thread(
@@ -1226,7 +1284,7 @@ async fn route(
             let combined = answer_text_with_media(&ingested.text, &ingested.media_ids);
             if combined.is_empty() {
                 tell(install, &message, super::slack::files::NOTE_EMPTY).await?;
-                return Ok(true);
+                return Ok(EventOutcome::Done);
             }
             combined
         };
@@ -1261,7 +1319,7 @@ async fn route(
                 .await?;
             }
         }
-        return Ok(true);
+        return Ok(EventOutcome::Done);
     }
     // Tier 0: in a thread that holds an ask, a reply that only acknowledges or hands off to
     // another person runs no turn. An ask waiting for answers in Studio still says so.
@@ -1270,7 +1328,7 @@ async fn route(
         .is_some_and(|row| row.get::<String, _>("state") != "waiting")
         && message.runs_no_turn()
     {
-        return Ok(false);
+        return Ok(EventOutcome::Ignored);
     }
     // Tier 1: the starter's unmentioned reply in a thread with other people is run only when the
     // decision model judges it addressed to the app. The starter alone makes no model call.
@@ -1281,30 +1339,44 @@ async fn route(
     {
         let starter: String = row.get("starter");
         if !super::addressee::engages_reply(state, install, &message, event_id, &starter).await? {
-            return Ok(false);
+            return Ok(EventOutcome::Ignored);
         }
     }
     // Fast-reject checks that never start a new Chief turn, hoisted before the early ephemeral
     // "is thinking…" indicator so retries and busy/waiting threads never flash or clobber status.
     if let Some(row) = &ask {
         if row.get::<String, _>("last_event_id") == event_id {
-            return Ok(true);
+            return Ok(EventOutcome::Done);
         }
         let state_str: String = row.get("state");
         if matches!(state_str.as_str(), "working" | "posting") {
-            say(
-                install,
-                &message,
-                "I am still working on the earlier message in this thread. Send this again after I answer.",
-            )
-            .await?;
-            return Ok(true);
+            return Ok(EventOutcome::DeferredBusy);
         }
         if state_str == "waiting" && renamed_project.is_none() {
             say(install, &message, &answer_in_studio(state)).await?;
-            return Ok(true);
+            return Ok(EventOutcome::Done);
         }
     }
+    // Multi-pod concurrency guard: if another worker is already processing an event for this
+    // same thread (e.g. inside `chief.start` before `chat_asks` transitions to 'working'), defer
+    // rather than racing two concurrent turns on the same thread.
+    if thread_has_other_processing_event(
+        &state.pool,
+        install.id,
+        event_id,
+        &message.conversation,
+        &message.thread,
+    )
+    .await?
+    {
+        return Ok(EventOutcome::DeferredBusy);
+    }
+    // Coalesce contiguous deferred follow-ups from the same speaker in this thread into one turn.
+    let absorbed_events = if ask.is_some() {
+        coalesce_deferred_followups(state, install, event_id, &mut message).await?
+    } else {
+        Vec::new()
+    };
     // Stage 1 (ephemeral only, no public fallback): show Slack's shimmer status immediately before
     // project routing and audience checks so the user gets instant feedback. Cleared on any early
     // exit or error before `chat_asks` is written.
@@ -1326,18 +1398,246 @@ async fn route(
     )
     .await
     {
-        Ok(true) => Ok(true),
+        Ok(true) => {
+            finish_coalesced_events(&state.pool, install.id, &absorbed_events).await?;
+            Ok(EventOutcome::Done)
+        }
         Ok(false) => {
             if shown_status {
                 clear_working_status(install, &message.conversation, &message.thread).await;
             }
-            Ok(true)
+            finish_coalesced_events(&state.pool, install.id, &absorbed_events).await?;
+            Ok(EventOutcome::Done)
         }
         Err(error) => {
             if shown_status {
                 clear_working_status(install, &message.conversation, &message.thread).await;
             }
+            if let Err(restore_err) =
+                restore_coalesced_events(&state.pool, install.id, &absorbed_events).await
+            {
+                tracing::warn!(%restore_err, "failed to restore coalesced chat events");
+            }
             Err(error)
+        }
+    }
+}
+
+/// Whether another `chat_events` row for the same `(install_id, conversation_id, thread_id)` is
+/// currently `'processing'` on another worker.
+async fn thread_has_other_processing_event(
+    pool: &sqlx::PgPool,
+    install_id: Uuid,
+    event_id: &str,
+    conversation_id: &str,
+    thread_id: &str,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(\
+             SELECT 1 FROM chat_events \
+             WHERE install_id = $1 \
+               AND event_id <> $2 \
+               AND state = 'processing' \
+               AND envelope->'event'->>'channel' = $3 \
+               AND COALESCE(envelope->'event'->>'thread_ts', envelope->'event'->>'ts') = $4\
+         )",
+    )
+    .bind(install_id)
+    .bind(event_id)
+    .bind(conversation_id)
+    .bind(thread_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Claims contiguous deferred same-speaker follow-ups queued behind `event_id` in the same
+/// thread while combined text stays within [`MESSAGE_MAX`] bytes, appending their text
+/// (joined with `"\n\n"`) and files onto `message`. Returns the absorbed `event_id`s.
+async fn coalesce_deferred_followups(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    message: &mut Message,
+) -> AppResult<Vec<String>> {
+    let rows = sqlx::query(
+        "SELECT event_id, envelope \
+         FROM chat_events \
+         WHERE install_id = $1 \
+           AND state = 'queued' \
+           AND failure_code = $2 \
+           AND event_id <> $3 \
+           AND envelope->'event'->>'channel' = $4 \
+           AND COALESCE(envelope->'event'->>'thread_ts', envelope->'event'->>'ts') = $5 \
+         ORDER BY received_at ASC",
+    )
+    .bind(install.id)
+    .bind(DEFERRED_BUSY_CODE)
+    .bind(event_id)
+    .bind(&message.conversation)
+    .bind(&message.thread)
+    .fetch_all(&state.pool)
+    .await?;
+
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut candidates: Vec<(String, Message)> = Vec::new();
+    let mut combined_len = message.text.len();
+    for row in rows {
+        let candidate_id: String = row.get("event_id");
+        let envelope: Value = row.get("envelope");
+        let Some(raw) = read_message(install, &envelope) else {
+            continue;
+        };
+        let (parsed, _) = apply_named(state, raw);
+        if parsed.conversation != message.conversation || parsed.thread != message.thread {
+            continue;
+        }
+        // Different-speaker follow-ups (or stop commands) are never merged across actors and
+        // preserve strict FIFO order.
+        if parsed.user != message.user || (!parsed.direct && parsed.is_stop()) {
+            break;
+        }
+        let sep = if combined_len == 0 || parsed.text.is_empty() {
+            0
+        } else {
+            2
+        };
+        if combined_len
+            .saturating_add(sep)
+            .saturating_add(parsed.text.len())
+            > MESSAGE_MAX
+        {
+            break;
+        }
+        combined_len = combined_len
+            .saturating_add(sep)
+            .saturating_add(parsed.text.len());
+        candidates.push((candidate_id, parsed));
+    }
+
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let candidate_ids: Vec<String> = candidates.iter().map(|(id, _)| id.clone()).collect();
+    let claimed_ids: Vec<String> = sqlx::query_scalar(
+        "UPDATE chat_events \
+         SET state = 'processing', updated_at = now() \
+         WHERE install_id = $1 \
+           AND event_id = ANY($2) \
+           AND state = 'queued' \
+         RETURNING event_id",
+    )
+    .bind(install.id)
+    .bind(&candidate_ids)
+    .fetch_all(&state.pool)
+    .await?;
+
+    if claimed_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let claimed_set: std::collections::HashSet<&str> =
+        claimed_ids.iter().map(String::as_str).collect();
+    let mut absorbed = Vec::with_capacity(claimed_ids.len());
+    for (candidate_id, parsed) in candidates {
+        if !claimed_set.contains(candidate_id.as_str()) {
+            continue;
+        }
+        if !parsed.text.is_empty() {
+            if !message.text.is_empty() {
+                message.text.push_str("\n\n");
+            }
+            message.text.push_str(&parsed.text);
+        }
+        for file in parsed.files {
+            if !message.files.iter().any(|existing| existing.id == file.id) {
+                message.files.push(file);
+            }
+        }
+        absorbed.push(candidate_id);
+    }
+
+    Ok(absorbed)
+}
+
+async fn finish_coalesced_events(
+    pool: &sqlx::PgPool,
+    install_id: Uuid,
+    event_ids: &[String],
+) -> AppResult<()> {
+    if event_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE chat_events \
+         SET state = 'done', failure_code = NULL, updated_at = now() \
+         WHERE install_id = $1 AND event_id = ANY($2)",
+    )
+    .bind(install_id)
+    .bind(event_ids)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn restore_coalesced_events(
+    pool: &sqlx::PgPool,
+    install_id: Uuid,
+    event_ids: &[String],
+) -> AppResult<()> {
+    if event_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE chat_events \
+         SET state = 'queued', \
+             failure_code = $3, \
+             next_attempt_at = now() + make_interval(secs => $4), \
+             updated_at = now() \
+         WHERE install_id = $1 AND event_id = ANY($2)",
+    )
+    .bind(install_id)
+    .bind(event_ids)
+    .bind(DEFERRED_BUSY_CODE)
+    .bind(DEFERRED_BUSY_RETRY_SECS)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Immediately makes deferred busy follow-ups for `(install_id, conversation_id, thread_id)` due
+/// and wakes the message lane if any were released.
+async fn release_deferred_busy(
+    pool: &sqlx::PgPool,
+    install_id: Uuid,
+    conversation_id: &str,
+    thread_id: &str,
+) {
+    match sqlx::query(
+        "UPDATE chat_events \
+         SET next_attempt_at = now(), updated_at = now() \
+         WHERE install_id = $1 \
+           AND state = 'queued' \
+           AND failure_code = $2 \
+           AND envelope->'event'->>'channel' = $3 \
+           AND COALESCE(envelope->'event'->>'thread_ts', envelope->'event'->>'ts') = $4",
+    )
+    .bind(install_id)
+    .bind(DEFERRED_BUSY_CODE)
+    .bind(conversation_id)
+    .bind(thread_id)
+    .execute(pool)
+    .await
+    {
+        Ok(result) if result.rows_affected() > 0 => {
+            wake_messages();
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(%install_id, conversation_id, thread_id, %error, "failed to release deferred busy chat events");
         }
     }
 }
@@ -1597,35 +1897,34 @@ async fn prepare_chief_message(
         } else {
             user_words.to_owned()
         };
-        if !media_ids.is_empty() {
-            if let Some(bound_thread) = bound_thread_for_slack(
+        if !media_ids.is_empty()
+            && let Some(bound_thread) = bound_thread_for_slack(
                 &state.pool,
                 install.id,
                 &message.conversation,
                 &message.thread,
             )
             .await?
-            {
-                let comment_text = if ingested.text.trim().is_empty() {
-                    "Uploaded an attachment in Slack.".to_owned()
-                } else {
-                    ingested
-                        .text
-                        .chars()
-                        .take(crate::thread_conversation::BODY_MAX)
-                        .collect()
-                };
-                let _ = attach_slack_media_to_thread(
-                    state,
-                    install,
-                    grant,
-                    bound_thread,
-                    &format!("chief-{event_id}"),
-                    &comment_text,
-                    &media_ids,
-                )
-                .await?;
-            }
+        {
+            let comment_text = if ingested.text.trim().is_empty() {
+                "Uploaded an attachment in Slack.".to_owned()
+            } else {
+                ingested
+                    .text
+                    .chars()
+                    .take(crate::thread_conversation::BODY_MAX)
+                    .collect()
+            };
+            let _ = attach_slack_media_to_thread(
+                state,
+                install,
+                grant,
+                bound_thread,
+                &format!("chief-{event_id}"),
+                &comment_text,
+                &media_ids,
+            )
+            .await?;
         }
     }
     let mut channel_context = None;
@@ -2392,7 +2691,7 @@ impl AskClick {
 
 /// Acts on "Ask Hamster": only for the person who sent the message it names, and only while
 /// that message is still kept.
-async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppResult<bool> {
+async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppResult<EventOutcome> {
     let envelope: Option<Value> =
         sqlx::query_scalar("SELECT envelope FROM chat_events WHERE install_id=$1 AND event_id=$2")
             .bind(install.id)
@@ -2400,10 +2699,10 @@ async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppR
             .fetch_optional(&state.pool)
             .await?;
     let Some(mut message) = envelope.and_then(|e| read_message(install, &e)) else {
-        return Ok(false);
+        return Ok(EventOutcome::Ignored);
     };
     if message.user != click.user {
-        return Ok(false);
+        return Ok(EventOutcome::Ignored);
     }
     if let (Some(conversation), Some(ts)) =
         (click.conversation.as_deref(), click.message_ts.as_deref())
@@ -3453,9 +3752,14 @@ struct Ask {
 
 impl Ask {
     async fn set(&self, state: &AppState, from: &str, to: &str) -> AppResult<bool> {
-        Ok(sqlx::query("UPDATE chat_asks SET state=$5,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4")
+        let updated = sqlx::query("UPDATE chat_asks SET state=$5,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4")
             .bind(self.install).bind(&self.conversation).bind(&self.thread).bind(from).bind(to)
-            .execute(&state.pool).await?.rows_affected() == 1)
+            .execute(&state.pool).await?.rows_affected() == 1;
+        if updated && matches!(to, "answered" | "failed" | "waiting") {
+            release_deferred_busy(&state.pool, self.install, &self.conversation, &self.thread)
+                .await;
+        }
+        Ok(updated)
     }
 
     /// Posts `text` in the thread and moves the ask from `from` to `to`. 'posting' is taken
@@ -3569,7 +3873,7 @@ impl Ask {
                     return Err(error);
                 }
             }
-            sqlx::query(
+            let updated = sqlx::query(
                 "UPDATE chat_asks SET state=$5, updated_at=now() \
                  WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4",
             )
@@ -3579,7 +3883,12 @@ impl Ask {
             .bind("posting")
             .bind(to)
             .execute(&state.pool)
-            .await?;
+            .await?
+            .rows_affected()
+                == 1;
+            if updated && matches!(to, "answered" | "failed" | "waiting") {
+                release_deferred_busy(&state.pool, self.install, &self.conversation, &thread).await;
+            }
         }
         Ok(())
     }
@@ -5778,7 +6087,8 @@ pub(in crate::chat) mod tests {
                 "early exit must not post public fallback reply"
             );
 
-            // Case B: Existing ask in 'working' state -> hoisted fast-reject skips Stage 1 status.
+            // Case B: Existing ask in 'working' state -> hoisted fast-reject skips Stage 1 status
+            // and defers without posting a public "still working" spam reply.
             statuses.lock().expect("lock").clear();
             sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state) VALUES($1,'C_BUSY','200.1',$2,$3,'ev_prev','working')")
                 .bind(install_id).bind(link_id).bind(Uuid::new_v4()).execute(&pool).await?;
@@ -5793,15 +6103,19 @@ pub(in crate::chat) mod tests {
                 mentions_other: false,
                 files: Vec::new(),
             };
-            super::route(&state, &install, "ev_busy", busy_msg).await?;
+            let outcome = super::route(&state, &install, "ev_busy", busy_msg).await?;
+            assert_eq!(
+                outcome,
+                super::EventOutcome::DeferredBusy,
+                "busy thread must defer instead of dropping the follow-up"
+            );
             assert!(
                 statuses.lock().expect("lock").is_empty(),
                 "hoisted fast-reject must not flash thinking status"
             );
-            assert_eq!(
-                public_posts.lock().expect("lock").len(),
-                1,
-                "busy thread still posts still-working reply"
+            assert!(
+                public_posts.lock().expect("lock").is_empty(),
+                "busy thread must not post still-working public reply"
             );
             Ok(())
         })
@@ -6369,6 +6683,338 @@ pub(in crate::chat) mod tests {
             std::env::remove_var("STUDIO_CHAT_PUBLIC_ORIGIN");
         }
         result
+    }
+
+    fn coalesce_slack_api(posts: std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> axum::Router {
+        use axum::{Json, Router, response::IntoResponse};
+        use std::collections::HashMap;
+        Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let posts = posts.clone();
+            async move {
+                let fields: HashMap<String, String> =
+                    url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+                match uri.path() {
+                    "/assistant.threads.setStatus" => Json(json!({"ok":true})),
+                    "/chat.postMessage" => {
+                        let words: String = ["text", "markdown_text", "blocks"]
+                            .iter()
+                            .filter_map(|k| fields.get(*k).map(String::as_str))
+                            .collect();
+                        posts.lock().unwrap().push(words);
+                        let thread = fields.get("thread_ts").cloned().unwrap_or_default();
+                        Json(json!({"ok":true,"channel":fields.get("channel"),"ts":"1800.1","message":{"ts":"1800.1","thread_ts":thread}}))
+                    }
+                    "/conversations.info" => Json(json!({"ok":true,"channel":{"id":fields.get("channel"),"is_private":true,"is_ext_shared":false,"is_member":true,"name":"team"}})),
+                    "/conversations.members" => Json(json!({"ok":true,"members":["U_MEMBER","U_OTHER"],"response_metadata":{"next_cursor":""}})),
+                    "/conversations.open" => Json(json!({"ok":true,"channel":{"id":"D_MEMBER"}})),
+                    "/users.info" => Json(json!({"ok":true,"user":{"id":fields.get("user"),"profile":{"display_name":"Member"}}})),
+                    _ => Json(json!({"ok":true,"messages":[],"has_more":false})),
+                }
+                .into_response()
+            }
+        })
+    }
+
+    fn dm_event(event_id: &str, user: &str, channel: &str, ts: &str, thread_ts: Option<&str>, text: &str) -> serde_json::Value {
+        let mut ev = json!({
+            "type": "message",
+            "channel_type": "im",
+            "channel": channel,
+            "user": user,
+            "text": text,
+            "ts": ts,
+        });
+        if let Some(t) = thread_ts {
+            ev["thread_ts"] = json!(t);
+        }
+        json!({
+            "type": "event_callback",
+            "team_id": "T_TEST",
+            "api_app_id": "A_TEST",
+            "event_id": event_id,
+            "event_time": 1_800_000_000,
+            "event": ev,
+        })
+    }
+
+    async fn finish_open_asks(
+        state: &crate::AppState,
+        harness: &crate::integrations::conversations::fake_harness::Harness,
+    ) -> anyhow::Result<()> {
+        for _ in 0..200 {
+            for events in harness.sessions.lock().unwrap().values_mut() {
+                if events.last().is_some_and(|e| e["type"] == "message.completed") {
+                    events.push(json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
+                }
+            }
+            let open: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE state IN ('working', 'posting'))",
+            )
+            .fetch_one(&state.pool)
+            .await?;
+            if !open {
+                return Ok(());
+            }
+            sqlx::query("UPDATE chat_asks SET next_check_at=now() WHERE state='working'")
+                .execute(&state.pool)
+                .await?;
+            super::next_answer(state).await?;
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        anyhow::bail!("open ask did not finish")
+    }
+
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_rapid_same_speaker_followups_defer_wake_and_coalesce() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let posts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let api = coalesce_slack_api(posts.clone());
+            super::slack_fixture::with_linked_member("slack_coalesce_same", api, move |member| async move {
+                let super::slack_fixture::Member { state, pool, harness, project, install, .. } = member;
+                sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
+                    .bind(install).bind(project).execute(&pool).await?;
+
+                // Turn 1 starts and stays 'working' while we enqueue 2 rapid follow-ups.
+                let ev1 = dm_event("Ev1", "U_MEMBER", "D_TEST", "1700.1", None, "First question");
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'Ev1',$2)")
+                    .bind(install).bind(&ev1).execute(&pool).await?;
+                assert!(super::next_event(&state).await?);
+
+                let ev2 = dm_event("Ev2", "U_MEMBER", "D_TEST", "1700.2", Some("1700.1"), "Second detail");
+                let ev3 = dm_event("Ev3", "U_MEMBER", "D_TEST", "1700.3", Some("1700.1"), "Third detail");
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,received_at) VALUES($1,'Ev2',$2,now()-interval '2 seconds'),($1,'Ev3',$3,now()-interval '1 second')")
+                    .bind(install).bind(&ev2).bind(&ev3).execute(&pool).await?;
+
+                // Process both follow-ups while Turn 1 is still 'working': both defer cleanly.
+                assert!(super::next_event(&state).await?);
+                assert!(super::next_event(&state).await?);
+                for eid in ["Ev2", "Ev3"] {
+                    let (st, attempts, code, due): (String, i64, Option<String>, bool) = sqlx::query_as(
+                        "SELECT state, attempts, failure_code, next_attempt_at <= now() \
+                         FROM chat_events WHERE install_id=$1 AND event_id=$2",
+                    )
+                    .bind(install).bind(eid).fetch_one(&pool).await?;
+                    assert_eq!(st, "queued", "{eid} must stay queued while thread is busy");
+                    assert_eq!(attempts, 0, "{eid} must not burn MAX_ATTEMPTS while deferred");
+                    assert_eq!(code.as_deref(), Some("deferred_busy"));
+                    assert!(!due, "{eid} must back off for 5s so other threads are not blocked");
+                }
+                assert!(
+                    posts.lock().unwrap().iter().all(|p| !p.contains("still working")),
+                    "must never post still-working spam: {:?}",
+                    *posts.lock().unwrap()
+                );
+
+                // Complete Turn 1 -> Ask::post_once_with immediately releases deferred events for this thread.
+                finish_open_asks(&state, &harness).await?;
+                for eid in ["Ev2", "Ev3"] {
+                    let due: bool = sqlx::query_scalar(
+                        "SELECT next_attempt_at <= now() FROM chat_events WHERE install_id=$1 AND event_id=$2",
+                    )
+                    .bind(install).bind(eid).fetch_one(&pool).await?;
+                    assert!(due, "{eid} must be woken immediately on Turn 1 completion");
+                }
+
+                // Single next_event claims Ev2, coalesces Ev3, and dispatches ONE Chief turn.
+                assert!(super::next_event(&state).await?);
+                for eid in ["Ev2", "Ev3"] {
+                    let (st, code): (String, Option<String>) = sqlx::query_as(
+                        "SELECT state, failure_code FROM chat_events WHERE install_id=$1 AND event_id=$2",
+                    )
+                    .bind(install).bind(eid).fetch_one(&pool).await?;
+                    assert_eq!(st, "done", "{eid} must be marked done after coalesced dispatch");
+                    assert_eq!(code, None, "{eid} must clear failure_code");
+                }
+                finish_open_asks(&state, &harness).await?;
+
+                let msgs = harness.messages.lock().unwrap().clone();
+                assert_eq!(msgs.len(), 2, "expected 1 initial turn + 1 coalesced follow-up turn: {msgs:?}");
+                assert!(
+                    msgs[1].to_string().contains("Second detail\\n\\nThird detail")
+                        || msgs[1]["message"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("Second detail\n\nThird detail")),
+                    "expected coalesced text joined with blank line, got: {}",
+                    msgs[1]
+                );
+                let posted = posts.lock().unwrap().clone();
+                let answers: Vec<&String> = posted.iter().filter(|p| p.contains("Echo:")).collect();
+                assert_eq!(answers.len(), 2, "expected exactly 2 Chief answers: {posted:?}");
+                assert!(answers[1].contains("Second detail\n\nThird detail"), "second answer must echo coalesced text: {}", answers[1]);
+                assert!(posted.iter().all(|p| !p.contains("still working")), "must never post still-working spam: {posted:?}");
+                Ok(())
+            })
+            .await
+        })
+    }
+
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_busy_thread_does_not_head_of_line_block_other_thread() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let posts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let api = coalesce_slack_api(posts.clone());
+            super::slack_fixture::with_linked_member("slack_no_hol_block", api, move |member| async move {
+                let super::slack_fixture::Member { state, pool, project, install, .. } = member;
+                sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
+                    .bind(install).bind(project).execute(&pool).await?;
+
+                // Thread A starts working.
+                let ev_a1 = dm_event("EvA1", "U_MEMBER", "D_TEST", "1700.1", None, "Thread A turn 1");
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'EvA1',$2)")
+                    .bind(install).bind(&ev_a1).execute(&pool).await?;
+                assert!(super::next_event(&state).await?);
+
+                // Enqueue busy Thread A follow-up BEFORE Thread B's new message.
+                let ev_a2 = dm_event("EvA2", "U_MEMBER", "D_TEST", "1700.2", Some("1700.1"), "Thread A busy followup");
+                let ev_b1 = dm_event("EvB1", "U_MEMBER", "D_TEST", "1800.1", None, "Thread B independent");
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,received_at) VALUES($1,'EvA2',$2,now()-interval '2 seconds'),($1,'EvB1',$3,now()-interval '1 second')")
+                    .bind(install).bind(&ev_a2).bind(&ev_b1).execute(&pool).await?;
+
+                // First claim picks EvA2 and defers it with a 5s backoff.
+                assert!(super::next_event(&state).await?);
+                // Second claim must immediately pick EvB1 without waiting for Thread A!
+                assert!(super::next_event(&state).await?);
+
+                let (state_a2, code_a2): (String, Option<String>) = sqlx::query_as(
+                    "SELECT state, failure_code FROM chat_events WHERE install_id=$1 AND event_id='EvA2'",
+                )
+                .bind(install).fetch_one(&pool).await?;
+                assert_eq!((state_a2.as_str(), code_a2.as_deref()), ("queued", Some("deferred_busy")));
+
+                let state_b1: String = sqlx::query_scalar(
+                    "SELECT state FROM chat_events WHERE install_id=$1 AND event_id='EvB1'",
+                )
+                .bind(install).fetch_one(&pool).await?;
+                assert_eq!(state_b1, "done");
+
+                let ask_b: String = sqlx::query_scalar(
+                    "SELECT state FROM chat_asks WHERE install_id=$1 AND conversation_id='D_TEST' AND thread_id='1800.1'",
+                )
+                .bind(install).fetch_one(&pool).await?;
+                assert_eq!(ask_b, "working");
+                Ok(())
+            })
+            .await
+        })
+    }
+
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_different_speaker_followups_run_fifo_without_merging() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let posts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let api = coalesce_slack_api(posts.clone());
+            super::slack_fixture::with_linked_member("slack_fifo_speakers", api, move |member| async move {
+                let super::slack_fixture::Member { state, pool, harness, org, project, install, .. } = member;
+                sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
+                    .bind(install).bind(project).execute(&pool).await?;
+                let (other, grant) = super::slack_fixture::other_member(&state, org, project).await?;
+                sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_OTHER',$3,$4)")
+                    .bind(Uuid::new_v4()).bind(install).bind(other).bind(grant.id).execute(&pool).await?;
+
+                let mention = |eid: &str, user: &str, ts: &str, thread: Option<&str>, text: &str| {
+                    let mut ev = json!({
+                        "type": "app_mention",
+                        "channel": "C_TEAM",
+                        "user": user,
+                        "text": format!("<@U_BOT> {text}"),
+                        "ts": ts,
+                    });
+                    if let Some(t) = thread {
+                        ev["thread_ts"] = json!(t);
+                    }
+                    json!({
+                        "type": "event_callback",
+                        "team_id": "T_TEST",
+                        "api_app_id": "A_TEST",
+                        "event_id": eid,
+                        "event_time": 1_800_000_000,
+                        "event": ev,
+                    })
+                };
+
+                // Turn 1 starts from U_MEMBER.
+                let ev1 = mention("Ev1", "U_MEMBER", "1900.1", None, "Initial ask");
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'Ev1',$2)")
+                    .bind(install).bind(&ev1).execute(&pool).await?;
+                assert!(super::next_event(&state).await?);
+
+                // While working, U_MEMBER, then U_OTHER, then U_MEMBER reply.
+                let ev_a1 = mention("EvA1", "U_MEMBER", "1900.2", Some("1900.1"), "Alpha first");
+                let ev_b1 = mention("EvB1", "U_OTHER", "1900.3", Some("1900.1"), "Beta question");
+                let ev_a2 = mention("EvA2", "U_MEMBER", "1900.4", Some("1900.1"), "Alpha second");
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,received_at) VALUES($1,'EvA1',$2,now()-interval '3 seconds'),($1,'EvB1',$3,now()-interval '2 seconds'),($1,'EvA2',$4,now()-interval '1 second')")
+                    .bind(install).bind(&ev_a1).bind(&ev_b1).bind(&ev_a2).execute(&pool).await?;
+
+                // Defer all 3 while Turn 1 is working.
+                assert!(super::next_event(&state).await?);
+                assert!(super::next_event(&state).await?);
+                assert!(super::next_event(&state).await?);
+                assert!(posts.lock().unwrap().iter().all(|p| !p.contains("still working")));
+
+                // Finish Turn 1 -> wakes all 3; EvA1 must run ALONE (not merging EvB1 or jumping over it to EvA2).
+                finish_open_asks(&state, &harness).await?;
+                assert!(super::next_event(&state).await?);
+                let states: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT event_id, state FROM chat_events WHERE install_id=$1 AND event_id IN ('EvA1','EvB1','EvA2') ORDER BY received_at ASC",
+                )
+                .bind(install).fetch_all(&pool).await?;
+                assert_eq!(
+                    states,
+                    vec![
+                        ("EvA1".into(), "done".into()),
+                        ("EvB1".into(), "queued".into()),
+                        ("EvA2".into(), "queued".into()),
+                    ]
+                );
+
+                // Finish Turn 2 (EvA1) -> wakes EvB1; EvB1 runs ALONE.
+                finish_open_asks(&state, &harness).await?;
+                assert!(super::next_event(&state).await?);
+                let states: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT event_id, state FROM chat_events WHERE install_id=$1 AND event_id IN ('EvB1','EvA2') ORDER BY received_at ASC",
+                )
+                .bind(install).fetch_all(&pool).await?;
+                assert_eq!(
+                    states,
+                    vec![
+                        ("EvB1".into(), "done".into()),
+                        ("EvA2".into(), "queued".into()),
+                    ]
+                );
+
+                // Finish Turn 3 (EvB1) -> wakes EvA2; EvA2 runs.
+                finish_open_asks(&state, &harness).await?;
+                assert!(super::next_event(&state).await?);
+                finish_open_asks(&state, &harness).await?;
+
+                let msgs = harness.messages.lock().unwrap().clone();
+                assert_eq!(msgs.len(), 4, "expected 4 separate turns in strict FIFO order: {msgs:?}");
+                let text_of = |v: &serde_json::Value| v.to_string();
+                assert!(
+                    text_of(&msgs[1]).contains("Alpha first")
+                        && !text_of(&msgs[1]).contains("Beta question")
+                        && !text_of(&msgs[1]).contains("Alpha second"),
+                    "Turn 2 must only contain Alpha first: {}",
+                    msgs[1]
+                );
+                assert!(
+                    text_of(&msgs[2]).contains("Beta question")
+                        && !text_of(&msgs[2]).contains("Alpha"),
+                    "Turn 3 must only contain Beta question: {}",
+                    msgs[2]
+                );
+                assert!(
+                    text_of(&msgs[3]).contains("Alpha second"),
+                    "Turn 4 must contain Alpha second: {}",
+                    msgs[3]
+                );
+                Ok(())
+            })
+            .await
+        })
     }
 }
 
