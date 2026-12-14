@@ -678,12 +678,12 @@ times within the last 30 days, and optionally one `scope` and `environment` from
 send it again as `cursor` with the same filters. A project has Signals when its repository
 connection has them or, with no connection, when this instance has Signals of its own; a
 person still adds each application, and gets its token, in {productName} Settings > Telemetry.
-A project without Signals refuses every path here and under `incidents` with
+A project without Signals answers `read signals` with setup guidance and refuses the other paths here and under `incidents` with
 `not_configured`, except `signals/suggestions` and `signals/errors/<errorId>`.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `signals` | none | The project's telemetry sources as `items`, each with `scope` and `environment`, and `scopes`: the sources a telemetry read can filter by. An empty list means nothing has sent telemetry yet. |
+| read | `signals` | none | The setup receipt: `configured`, configured `sources` and their state, `types`, and `nextStep`. The existing `items` and `scopes` still list observed telemetry sources. A source waits for its first batch until telemetry arrives. Tokens are never returned. |
 | read | `signals/traces?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&q=<words or trace id>][&service=<service>][&status=error\|ok\|unset][&min_duration_ms=<n>][&cursor=<cursor>]` | none | Traces in the window, newest first, each with `trace_id`, `operation`, `service`, `status`, `timestamp` and `duration_ms`. |
 | read | `signals/traces/<traceId>?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&cursor=<cursor>]` | none | One trace's `spans`, each with its parent, attributes and any model inference. `traceId` is 32 hex characters. |
 | read | `signals/metrics?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&q=<words>][&service=<service>][&cursor=<cursor>]` | none | Metrics reported in the window, each with `name`, `type`, `unit` and `description`. |
