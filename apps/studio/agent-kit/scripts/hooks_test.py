@@ -2678,6 +2678,14 @@ class CapyWorkspaceTest(Base):
                 "summary": '{"revision":"fixture","lessons":[]}'})
 
         index = lambda root: root / ".hamster-oss" / "lesson-index.json"
+        start = self.run_capy("start", {"source": "start"})["context"]
+        self.assertEqual(start.count("projects/demo/knowledge/lesson-index"), 1)
+        self.join(self.app)
+        guidance = self.run_capy("post", {"tool": "hamster-foundry.read", "input": {
+            "path": f"threads/{self.THREAD}/guidance"},
+            "summary": '{"lessonIndexRevision":"fixture"}'})
+        self.assertIn("projects/demo/knowledge/lesson-index", guidance["context"])
+        self.assertNotIn("Call read knowledge/lesson-index", guidance["context"])
         read_index("hamster-foundry.read", "elsewhere")
         read_index("unknown.read", "demo")
         read_index("hamster-foundry.read", None)

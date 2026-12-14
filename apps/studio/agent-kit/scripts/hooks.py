@@ -2501,16 +2501,28 @@ def workspace_hook(args, folder, payload, home, now, fetch):
                                                  want=instance, tool=name, project=project[1])):
                         triggers.cache_index_from_tool(root, normalized)
         return None
-    outputs = (checkout_hook(args, root, normalized, home, now, fetch)
+    outputs = (workspace_post(args, root, normalized, home, now, fetch)
                for root in post_checkouts(folder, normalized, args.client, home))
     context = "\n\n".join(dict.fromkeys(out["context"] for out in outputs if out))
     return {"context": context} if context else None
 
 
+def workspace_post(args, root, payload, home, now, fetch):
+    out = checkout_hook(args, root, payload, home, now, fetch)
+    if out and "Call read knowledge/lesson-index once" in out["context"]:
+        _, want, _ = switched_on(root, home)
+        found = find_instance(args.client, root, home, want)
+        hint = workspace_lesson_hint(root, home, normal_url(found[1]) if found else None)
+        return {"context": out["context"].replace(
+            "Call read knowledge/lesson-index once so hooks can match lessons just in time.", hint)}
+    return out
+
+
 def workspace_start(client, folder, home, now, fetch):
     """Each instance's session-start lines once, then, for each switched-on checkout on a
     feature branch, a refreshed lesson index and, when its instance is connected, its work."""
-    lines, instances = [], set()
+    lines, instances, lesson_hints = [], set(), set()
+    triggers = _lesson_triggers()
     for root in workspace_checkouts(folder):
         on, want, _ = switched_on(root, home)
         if not on:
@@ -2531,9 +2543,24 @@ def workspace_start(client, folder, home, now, fetch):
                 pass
         if found and current_branch(root):
             lines.append(f"In {root.name}: {work_context(root, home)}")
+        if found and triggers and not triggers.index_fresh(root, now):
+            lesson_hints.add(workspace_lesson_hint(root, home, instance))
+    lines.extend(sorted(lesson_hints))
     if not instances:
         return _unpopulated_instance_nudge(client, Path(folder), home)
     return " ".join(line for line in lines if line) or None
+
+
+def workspace_lesson_hint(root, home, instance):
+    entry = load_instances(home).get(instance, {})
+    project = entry.get("sourceProject")
+    remotes_here = remotes(root) if project else set()
+    if project and any(repository_keys(instance, repo) & remotes_here
+                       for repo in entry.get("repositories", []) if isinstance(repo, dict)):
+        return (f"For workspace lesson fallback on {instance}, read "
+                f"projects/{project}/knowledge/lesson-index instead of the unqualified path.")
+    return ("Workspace lesson fallback needs a saved repository list for its project. "
+            "Read source for that project and save the result as described in the kit setup.")
 
 
 def local_post_payload(payload):
