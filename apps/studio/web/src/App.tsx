@@ -48,7 +48,7 @@ import { applyOptimisticThreadClosure } from "./optimistic-ui.mjs";
 import { isSignalsHash, signalsHash, signalsRoute } from "./signals.mjs";
 import { isKnowledgeHash, knowledgeRoute } from "./knowledge.mjs";
 import { isSystemHash, systemHash, systemRoute } from "./system-route.mjs";
-import { currentRouteUrl, effectiveHash, hashUrl, navigate, normalizeLegacyHashInPlace, subscribeNavigation, threadUrl } from "./navigation.mjs";
+import { currentRouteUrl, effectiveHash, hashUrl, navigate, normalizeLegacyHashInPlace, parseCanonicalPath, subscribeNavigation, threadUrl } from "./navigation.mjs";
 import { projectOrganization } from "./project-selection.mjs";
 import { useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
@@ -148,7 +148,9 @@ function WorkspaceApp() {
 
   const [orgId,setOrgId] = useState(() => {
     const hash = effectiveHash();
-    return projectOrganization(session.projects, releasesRoute(hash)?.projectId || settingsProjectFromHash() || knowledgeRoute(hash).project || systemRoute(hash).project || new URLSearchParams(hash.slice(1)).get("project") || new URLSearchParams(window.location.search).get("project")) || session.organizations[0]?.id || "";
+    const parsedPath = parseCanonicalPath(window.location.pathname, window.location.search);
+    const pathProject = parsedPath && "project" in parsedPath ? parsedPath.project : null;
+    return projectOrganization(session.projects, releasesRoute(hash)?.projectId || settingsProjectFromHash() || knowledgeRoute(hash).project || systemRoute(hash).project || pathProject || new URLSearchParams(hash.slice(1)).get("project") || new URLSearchParams(window.location.search).get("project")) || session.organizations[0]?.id || "";
   });
   const organizationGeneration = useRef(0);
   const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId && !project.archived), [session.projects, orgId]);
