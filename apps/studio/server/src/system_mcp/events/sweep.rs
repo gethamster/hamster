@@ -802,7 +802,8 @@ pub(super) async fn observe<K: Observed>(
             .await?,
             now,
         ),
-        // Entries on threads the member follows, or addressed to them, never their own.
+        // Entries on threads the member follows, or addressed to them; of their own, only
+        // outcomes and the comments meant for their agent.
         THREAD_ACTIVITY => paged(
             if subscription.origin == super::thread_list_feed::ORIGIN {
                 crate::thread_conversation::changed_for_mirror(
@@ -823,6 +824,9 @@ pub(super) async fn observe<K: Observed>(
                     only,
                     since,
                     store::CHANGED_LIMIT as i64,
+                    // The member's own comments meant for their agent reach an agent
+                    // connection, never their chat direct messages.
+                    (subscription.origin != super::chat::ORIGIN).then_some(subscription.grant_id),
                 )
                 .await?
             }

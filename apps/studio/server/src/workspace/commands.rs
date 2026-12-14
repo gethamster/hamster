@@ -156,6 +156,44 @@ fn command_request(id: Uuid, input: &Command, origin: CommandOrigin) -> Value {
     request
 }
 
+/// Whether a command records where it came from: a comment, or a local session's join.
+fn sourced(action: &str) -> bool {
+    matches!(action, "comment" | "join")
+}
+
+/// Where a comment or join came from is the server's to say, never the caller's: an agent's
+/// command names the connection it came over, and loses any `via` or `forAgent` it set.
+/// Other actions are left as they are.
+pub(crate) fn from_connection(action: &str, payload: &mut Value, connection: Uuid) {
+    if !sourced(action) {
+        return;
+    }
+    if let Some(fields) = payload.as_object_mut() {
+        fields.remove("via");
+        fields.remove("forAgent");
+        fields.remove("chatProven");
+        fields.insert("connection".into(), json!(connection));
+    }
+}
+
+/// A person's own command from Studio: a comment is marked as written by hand there
+/// (`thread_conversation::VIA_STUDIO`), and nothing claims a connection.
+fn by_hand(mut input: Command) -> Command {
+    if !sourced(&input.action) {
+        return input;
+    }
+    if let Some(fields) = input.payload.as_object_mut() {
+        fields.remove("connection");
+        fields.remove("forAgent");
+        fields.remove("chatProven");
+        fields.remove("via");
+        if input.action == "comment" {
+            fields.insert("via".into(), json!(crate::thread_conversation::VIA_STUDIO));
+        }
+    }
+    input
+}
+
 /// The command's result, and whether this request committed its message.
 async fn execute_tracked(
     state: &AppState,
@@ -164,6 +202,11 @@ async fn execute_tracked(
     input: Command,
     origin: CommandOrigin,
 ) -> (AppResult<Value>, bool) {
+    let input = if origin == CommandOrigin::BrowserHuman {
+        by_hand(input)
+    } else {
+        input
+    };
     let mut message_committed = false;
     let result = async {
         if (origin == CommandOrigin::Agent || state.authz.external_grant_id().is_some())
@@ -1006,6 +1049,7 @@ async fn comment(
         )));
     }
     let explicit = comment_recipients(p)?;
+    let mut self_mentioned = false;
     let needs_members = !explicit.is_empty() || text.is_some_and(|t| t.contains('@'));
     let mut addressed = Vec::new();
     if needs_members {
@@ -1029,6 +1073,8 @@ async fn comment(
         if let Some(text) = text {
             addressed.extend(parse_mentions(text, &members));
         }
+        // Naming yourself reads as calling your own agent, as `@agent` does.
+        self_mentioned = addressed.contains(&actor);
         addressed.sort_unstable();
         addressed.dedup();
         addressed.retain(|id| *id != actor);
@@ -1044,6 +1090,16 @@ async fn comment(
         .bind(thread)
         .fetch_one(&mut **tx)
         .await?;
+    let mut data = comment_data(&media, p);
+    // Only a person's own hand (Studio, or a chat reply whose sender the chat proved) can call
+    // their agent: a comment an agent connection writes ("Ready for @Max") is never the member's
+    // instruction.
+    if by_person(&data) && (self_mentioned || text.is_some_and(mentions_agent)) {
+        data["forAgent"] = json!(true);
+    }
+    if let Some(answered) = reply_to(tx, org, thread, p).await? {
+        data["replyTo"] = answered;
+    }
     conversation::record(
         tx,
         conversation::Entry {
@@ -1055,7 +1111,7 @@ async fn comment(
             subject: None,
             addressed,
             body: text,
-            data: comment_data(&media, p),
+            data,
             operation: comment_operation(actor, operation),
         },
     )
@@ -1063,13 +1119,72 @@ async fn comment(
     conversation::take_part(tx, org, thread, actor, Reason::Commented).await
 }
 
-/// A comment's data: its media, and `via` when it came from a chat reply, so the reply is not
-/// posted back into the chat it came from (`chat::origin_mirror`).
+/// Whether a comment's data says a person wrote it by hand, as the server recorded it when it
+/// was written: Studio's composer, or a chat reply whose sender the chat proved.
+pub(crate) fn by_person(data: &Value) -> bool {
+    data["via"] == crate::thread_conversation::VIA_STUDIO
+        || (data["via"] == "slack" && data["chatProven"] == true)
+}
+
+/// Whether a comment calls the writer's own agent by name: `@agent`.
+fn mentions_agent(text: &str) -> bool {
+    !parse_mentions(text, &[(Uuid::nil(), "agent".to_owned())]).is_empty()
+}
+
+/// The comment a reply answers (`replyTo`, an entry on the same thread), as
+/// `{entryId, via}`: an answer to a Slack reply goes back to that Slack thread
+/// (`chat::origin_mirror`).
+async fn reply_to(
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    thread: Uuid,
+    p: &Value,
+) -> AppResult<Option<Value>> {
+    let Some(raw) = p.get("replyTo").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let entry = raw
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| {
+            AppError::Invalid("Give replyTo as the entryId of a comment on this thread.".into())
+        })?;
+    let via: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT data->>'via' FROM thread_activity WHERE id=$1 AND org_id=$2 AND thread_id=$3 AND kind IN ('comment','message')",
+    )
+    .bind(entry)
+    .bind(org)
+    .bind(thread)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(via) = via else {
+        return Err(AppError::Invalid(
+            "replyTo names no comment on this thread. Read threads/<threadId>/conversation for its entryId.".into(),
+        ));
+    };
+    Ok(Some(json!({"entryId": entry, "via": via})))
+}
+
+/// A comment's data: its media; `via` when a person wrote it by hand, in Studio or as a chat
+/// reply (a chat reply is not posted back into the chat it came from, `chat::origin_mirror`);
+/// and the agent connection it came over, which never hears it back.
 fn comment_data(media: &[Uuid], p: &Value) -> Value {
     let mut data = match p["via"].as_str() {
-        Some("slack") => json!({"mediaIds": media, "via": "slack"}),
+        Some(via @ ("slack" | crate::thread_conversation::VIA_STUDIO)) => {
+            json!({"mediaIds": media, "via": via})
+        }
         _ => json!({"mediaIds": media}),
     };
+    if let Some(connection) = p["connection"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        data["connection"] = json!(connection);
+    }
+    // Set only by Studio's own chat worker after the chat proved who replied (`chat::worker`).
+    if data["via"] == "slack" && p["chatProven"] == true {
+        data["chatProven"] = json!(true);
+    }
     // A help entry (`thread_conversation::help`); a plain comment's data is unchanged.
     if p["kind"] == crate::thread_conversation::help::KIND {
         data["kind"] = json!(crate::thread_conversation::help::KIND);
