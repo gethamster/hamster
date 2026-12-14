@@ -1,0 +1,296 @@
+//! A decision and its public discussion share one Slack reply. The event is a wake-up:
+//! always read current activity under the reply lock, even on retries and late deliveries.
+use super::{Origin, list};
+use crate::chat::{Install, audience, public_origin, slack};
+use crate::{AppState, error::AppResult, knowledge_files, system_mcp::links};
+use serde_json::{Value, json};
+use sqlx::Row;
+use uuid::Uuid;
+
+struct Proposal {
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    document: Uuid,
+}
+
+impl Proposal {
+    async fn readable(
+        &self,
+        state: &AppState,
+        install: &Install,
+        channel: &str,
+        kind: slack::UnfurlChannel,
+        user: &str,
+    ) -> AppResult<bool> {
+        let actors = match kind {
+            slack::UnfurlChannel::DirectIm => audience::linked_actor(state, install.id, user)
+                .await?
+                .map(|actor| vec![actor]),
+            slack::UnfurlChannel::ClosedPrivate => {
+                audience::private_linked_actors_verified_closed(state, install, channel).await?
+            }
+            _ => None,
+        };
+        let Some(actors) = actors.filter(|actors| !actors.is_empty()) else {
+            return Ok(false);
+        };
+        for actor in &actors {
+            if !audience::reads_all(state, *actor, self.org, self.project, &[self.thread]).await? {
+                return Ok(false);
+            }
+        }
+        Ok(knowledge_files::readable_by_all(
+            state,
+            self.org,
+            self.project,
+            &actors,
+            vec![self.document],
+        )
+        .await?
+        .contains(&self.document))
+    }
+
+    // A pending replacement's revision is filed against the accepted document but
+    // documentId identifies the new decision. Never mix it with the settled reply.
+    async fn history(&self, conn: &mut sqlx::PgConnection) -> AppResult<Vec<Line>> {
+        Ok(sqlx::query_as(
+            "WITH latest AS (
+                SELECT e.*, row_number() OVER (
+                    PARTITION BY CASE WHEN kind='proposal' THEN 'revision' ELSE kind END
+                    ORDER BY created_at DESC,id DESC) AS n
+                FROM thread_activity e
+                WHERE e.org_id=$1 AND e.project_id=$2 AND e.thread_id=$3 AND e.subject_kind='document'
+                  AND ((e.kind IN ('proposal','comment','decision') AND e.subject_id=$4)
+                    OR (e.kind='revision' AND coalesce(e.data->>'documentId',e.subject_id)=$4
+                        AND e.data->>'amended' IS DISTINCT FROM 'true'))
+            )
+            SELECT e.kind,e.body,e.data,u.name AS actor,c.label AS agent,
+                ARRAY(SELECT d.name FROM users d JOIN memberships m ON m.user_id=d.id
+                    WHERE m.org_id=e.org_id AND m.active AND d.active AND d.id::text IN
+                    (SELECT jsonb_array_elements_text(e.data->'deciders')) ORDER BY d.name) AS deciders
+            FROM latest e
+            LEFT JOIN users u ON u.id=e.actor_id
+            LEFT JOIN agent_connections c ON c.id::text=e.data->>'connection'
+                AND c.org_id=e.org_id AND c.actor_id=e.actor_id
+            WHERE n<=3 ORDER BY e.created_at DESC,e.id DESC")
+            .bind(self.org).bind(self.project).bind(self.thread).bind(self.document.to_string())
+            .fetch_all(conn).await?)
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct Line {
+    kind: String,
+    body: Option<String>,
+    data: Value,
+    actor: Option<String>,
+    agent: Option<String>,
+    deciders: Vec<String>,
+}
+
+fn plain(text: &str, limit: usize) -> String {
+    list::fit_slack(&list::slack_safe_link_label(text, ""), limit)
+}
+
+fn summary(history: &[Line], url: &str) -> Option<String> {
+    let mut versions = history
+        .iter()
+        .filter(|e| matches!(e.kind.as_str(), "proposal" | "revision"))
+        .take(3)
+        .peekable();
+    let current = *versions.peek()?;
+    let title = plain(current.data["title"].as_str().unwrap_or("Proposal"), 160);
+    let mut text = format!("*{title}*");
+    for e in versions {
+        let mut who = plain(e.actor.as_deref().unwrap_or("Someone"), 60);
+        if let Some(agent) = &e.agent {
+            who.push_str(&format!("'s {}", plain(agent, 60)));
+        }
+        let version = e.data["to"].as_u64().unwrap_or(1);
+        let note = e
+            .body
+            .as_deref()
+            .or_else(|| e.data["changed"].as_str())
+            .unwrap_or(if e.kind == "proposal" {
+                "Proposed the first version."
+            } else {
+                "Proposed changes."
+            });
+        text.push_str(&format!("\n• v{version} · {who} — {}", plain(note, 220)));
+    }
+    for e in history.iter().filter(|e| e.kind == "comment").take(3) {
+        let name = plain(e.actor.as_deref().unwrap_or("A reviewer"), 60);
+        let comment = plain(e.body.as_deref().unwrap_or_default(), 220);
+        text.push_str(&format!("\n> {name} wrote “{comment}”"));
+    }
+    let last = history.iter().find(|e| e.kind != "comment")?;
+    let action = if last.kind == "decision" {
+        let verb = match last.data["action"].as_str() {
+            Some("accept") => "accepted",
+            Some("reject") => "rejected",
+            _ => "retired",
+        };
+        format!(
+            "{} {verb} this proposal.",
+            plain(last.actor.as_deref().unwrap_or("The decider"), 60)
+        )
+    } else {
+        let who = if current.deciders.is_empty() {
+            "The decider".to_owned()
+        } else {
+            plain(&current.deciders.join(", "), 150)
+        };
+        format!("{who} can accept or reject.")
+    };
+    let link = list::slack_media_link(url, "View decision and history", "View decision in Hamster");
+    let footer = format!("\n{action} {link}");
+    let room = list::SLACK_FIT.saturating_sub(footer.chars().count());
+    Some(list::fit_slack(&text, room) + &footer)
+}
+
+pub(super) async fn sync(
+    state: &AppState,
+    install: &Install,
+    origin: &Origin,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    data: &Value,
+) -> AppResult<()> {
+    let id = if data["change"] == "revision" {
+        data["data"]["documentId"].as_str()
+    } else {
+        None
+    };
+    let Some(document) = id
+        .or_else(|| data["about"]["id"].as_str())
+        .and_then(|id| id.parse().ok())
+    else {
+        return Ok(());
+    };
+    let proposal = Proposal {
+        org,
+        project,
+        thread,
+        document,
+    };
+    let key = format!(
+        "origin_proposal:{}:{}:{document}",
+        origin.channel, origin.thread
+    );
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("INSERT INTO slack_thread_list_events(install_id,resource_id,event_key) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
+        .bind(install.id).bind(thread).bind(&key).execute(&mut *tx).await?;
+    let saved = sqlx::query("SELECT reply_ts,reply_body_hash FROM slack_thread_list_events WHERE install_id=$1 AND resource_id=$2 AND event_key=$3 FOR UPDATE")
+        .bind(install.id).bind(thread).bind(&key).fetch_one(&mut *tx).await?;
+    let history = proposal.history(&mut tx).await?;
+    let public = public_origin(state);
+    let url = links::document(&public, project, &document.to_string());
+    let Some(full) = summary(&history, &url) else {
+        return Ok(());
+    };
+
+    let info = slack::api::call(
+        &install.token,
+        "conversations.info",
+        json!({"channel":origin.channel}),
+    )
+    .await?;
+    let channel = &info["channel"];
+    let user = channel["user"].as_str().unwrap_or_default();
+    let kind = slack::unfurl_channel_kind(channel, user);
+    if kind == slack::UnfurlChannel::Ineligible {
+        return Ok(());
+    }
+    let text = if proposal
+        .readable(state, install, &origin.channel, kind, user)
+        .await
+        .unwrap_or(false)
+    {
+        full
+    } else {
+        let link = list::thread_url_for_origin(&public, thread);
+        format!(
+            "A proposal changed. {}",
+            list::slack_media_link(&link, "Sign in to view the thread", "Sign in to Hamster")
+        )
+    };
+    let hash = list::body_hash(&text);
+    if saved.get::<Option<String>, _>("reply_body_hash").as_ref() == Some(&hash) {
+        return Ok(());
+    }
+    let ts = match saved.get::<Option<String>, _>("reply_ts") {
+        Some(ts) => {
+            if !slack::api::update_mrkdwn(&install.token, &origin.channel, &ts, &text).await? {
+                tracing::warn!(%thread, %document, "Slack could not edit the proposal reply");
+                return Ok(());
+            }
+            ts
+        }
+        None => {
+            slack::api::post_in_thread_raw_mrkdwn_ts(
+                &install.token,
+                &origin.channel,
+                &origin.thread,
+                &text,
+            )
+            .await?
+        }
+    };
+    sqlx::query("UPDATE slack_thread_list_events SET reply_ts=$4,reply_body_hash=$5 WHERE install_id=$1 AND resource_id=$2 AND event_key=$3")
+        .bind(install.id).bind(thread).bind(key).bind(ts).bind(hash).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_edits_and_feedback_leave_room_for_the_decision() {
+        let mut history = Vec::new();
+        for version in (1..=6).rev() {
+            for kind in ["comment", "revision"] {
+                history.push(Line {
+                    kind: kind.into(),
+                    actor: Some("A very long name ".repeat(10)),
+                    agent: Some("Grok Bot".into()),
+                    body: Some(format!(
+                        "{kind} {version} <!channel> @here {}",
+                        "👋".repeat(500)
+                    )),
+                    data: json!({"to":version,"title":"Imports"}),
+                    deciders: vec!["Priya".into()],
+                });
+            }
+        }
+        let url = "https://example.test/decision";
+        let text = summary(&history, url).unwrap();
+        assert!(text.chars().count() <= list::SLACK_FIT);
+        for kind in ["comment", "revision"] {
+            assert!(text.contains(&format!("{kind} 6")));
+            assert!(text.contains(&format!("{kind} 4")));
+            assert!(!text.contains(&format!("{kind} 3")));
+        }
+        assert!(!text.contains("<!channel>") && !text.contains("@here"));
+        assert!(text.ends_with(
+            "Priya can accept or reject. <https://example.test/decision|View decision and history>"
+        ));
+        history.insert(
+            0,
+            Line {
+                kind: "decision".into(),
+                actor: Some("Priya".into()),
+                agent: None,
+                body: None,
+                data: json!({"action":"accept"}),
+                deciders: vec![],
+            },
+        );
+        let text = summary(&history, url).unwrap();
+        assert!(text.contains("Priya accepted this proposal."));
+        assert!(!text.contains("can accept"));
+    }
+}

@@ -562,7 +562,7 @@ pub(crate) async fn execution_context_allows_platform(
 }
 
 /// Whether `actor` can read every thread, in `org_id` and `project_id`.
-async fn reads_all(
+pub(super) async fn reads_all(
     state: &AppState,
     actor: Uuid,
     org_id: Uuid,
