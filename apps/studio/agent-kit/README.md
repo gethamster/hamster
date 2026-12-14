@@ -58,7 +58,11 @@ it that are their own repository root (at most 64). A path that leaves the folde
 - Stop checks feature branches and detached checkouts with a work file; it skips the main
   branch and untouched detached checkouts.
 - A create call on a named thread goes to the checkouts working on that thread. A join that
-  names a repository goes only there, and an ambiguous change submission is not recorded.
+  names a repository goes only there if its work file already names the thread. On the first
+  join, record the thread and `joined: yes` in that checkout's work file. An ambiguous change
+  submission is not recorded. For lesson-index fallback in a workspace, use the project ID
+  from the Source page in `projects/<id>/knowledge/lesson-index`; the kit needs a saved
+  repository list for that project and a recognized connection before caching the reply.
   Untargeted instance calls need one active checkout. A file or command post needs exactly one
   checkout and must pass the plugin's after-tool filter; the workspace itself has no idle marker.
 

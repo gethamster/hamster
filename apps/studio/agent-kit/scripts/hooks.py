@@ -991,6 +991,12 @@ def save_repositories(url, source, home, now, add=False):
     if add:
         seen = {r.get("fullName") for r in repositories}
         repositories += [r for r in entry.get("repositories") or [] if r.get("fullName") not in seen]
+    project = re.fullmatch(r"settings/projects/([^/]+)/source",
+                           str(source.get("studioUrl", "")).partition("#")[2]) if isinstance(source, dict) else None
+    if project and not add:
+        entry["sourceProject"] = project[1]
+    else:
+        entry.pop("sourceProject", None)
     entry.update({"name": entry.get("name") or instance_name(url),
                   "repositories": repositories, "refreshedAt": now.isoformat()})
     _write_json(path, {**cache, url: entry})
@@ -2478,9 +2484,25 @@ def workspace_hook(args, folder, payload, home, now, fetch):
             if out.get("context"):
                 contexts.append(out["context"])
         return {"context": "\n\n".join(contexts)} if contexts else None
-    payload = local_post_payload(payload)
-    outputs = (checkout_hook(args, root, payload, home, now, fetch)
-               for root in post_checkouts(folder, payload, args.client, home))
+    name, given = edit_call(payload)
+    path = given.get("path", "") if isinstance(given, dict) else ""
+    normalized = local_post_payload(payload)
+    if (isinstance(path, str) and re.search(r"(?:^|__|[./:])read$", name)
+            and edit_call(normalized)[1].get("path", "").lstrip("/").partition("?")[0]
+            == "knowledge/lesson-index"):
+        project = re.match(r"^/?projects/([^/?]+)/", path)
+        if project:
+            triggers = _lesson_triggers()
+            if triggers:
+                for root in workspace_checkouts(folder):
+                    on, instance, _ = switched_on(root, home)
+                    if (on and workspace_active(root)
+                            and receipt_instance(client=args.client, root=root, home=home,
+                                                 want=instance, tool=name, project=project[1])):
+                        triggers.cache_index_from_tool(root, normalized)
+        return None
+    outputs = (checkout_hook(args, root, normalized, home, now, fetch)
+               for root in post_checkouts(folder, normalized, args.client, home))
     context = "\n\n".join(dict.fromkeys(out["context"] for out in outputs if out))
     return {"context": context} if context else None
 
@@ -2526,8 +2548,27 @@ def local_post_payload(payload):
 def change_reference(value):
     if value.startswith(("submission:", "github:")):
         return value
+    canonical = re.search(r"/projects/[^/]+/changes/([^/?#]+)(?:[?#]|$)", value)
+    if canonical:
+        return urllib.parse.unquote(canonical[1])
     fragment_query = value.partition("#")[2].partition("?")[2]
     return next(iter(urllib.parse.parse_qs(fragment_query).get("change", [])), "")
+
+
+def receipt_instance(client, root, home, want, tool, project=None):
+    instances = load_instances(home)
+    prefix = tool.removeprefix("mcp__")
+    found = {normal_url(url) for name, url in client_servers(client, root, home)
+             if any(prefix.startswith(name + sep) for sep in ("__", ".", "/", ":"))}
+    if len(found) != 1:
+        return None
+    instance = found.pop()
+    entry = instances.get(instance, {})
+    if (want and instance != want) or (project and entry.get("sourceProject") != project):
+        return None
+    remotes_here = remotes(root)
+    return instance if any(repository_keys(instance, repo) & remotes_here
+                           for repo in entry.get("repositories", []) if isinstance(repo, dict)) else None
 
 
 def receipt_repository(root, home, instance, name):
@@ -2543,14 +2584,14 @@ def receipt_repository(root, home, instance, name):
 def post_checkouts(folder, payload, client, home):
     """Route a post event by its thread, or by an unambiguous checkout."""
     event = tool_event(payload)
-    _, given = edit_call(payload)
+    name, given = edit_call(payload)
     command = given.get("command") if isinstance(given, dict) else None
     if (event and event[0] == "posted") or (not command and _needs_lesson_post(payload)):
         path = event[1] if event and event[0] == "posted" else given.get("path", "")
         route, _, raw_query = path.partition("?")
         route = route.lstrip("/")
         query = urllib.parse.parse_qs(raw_query)
-        targets = query.get("target", [])
+        targets = [target.strip() for value in query.get("target", []) for target in value.split(",")]
         thread_route = re.match(r"threads/([^/]+)/", route)
         thread_targets = set(query.get("thread", []))
         thread_targets.update(target[7:] for target in targets if target.startswith("thread:"))
@@ -2572,7 +2613,8 @@ def post_checkouts(folder, payload, client, home):
             if ((thread_targets or change_targets)
                     and (not thread_targets or thread_id(fields.get("thread", "")) in thread_targets)
                     and (not change_targets or change_reference(fields.get("change", "")) in change_targets)
-                    and (not repository or receipt_repository(root, home, instance, repository))
+                    and (not repository or receipt_repository(
+                        root, home, instance or receipt_instance(client, root, home, None, name), repository))
                     and (not branch or current_branch(root) == branch)):
                 named.append(root)
         if thread_targets or change_targets:

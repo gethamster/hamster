@@ -2505,7 +2505,8 @@ class CapyWorkspaceTest(Base):
         monitor.chmod(0o755)
         sh(self.app2, "git", "config", "core.fsmonitor", str(monitor))
         self.now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=15)
-        hooks.save_repositories(URL, {"provider": "our_git", "repositories": [
+        hooks.save_repositories(URL, {"provider": "our_git",
+            "studioUrl": URL.removesuffix("/mcp") + "/#settings/projects/demo/source", "repositories": [
             {"fullName": "acme/app", "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app.git"},
             {"fullName": "acme/app2", "repositoryId": "r2",
              "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app2.git"},
@@ -2645,8 +2646,9 @@ class CapyWorkspaceTest(Base):
         post("thread:22222222-2222-2222-2222-222222222222")
         post("change:submission:abc")
         self.assertNotIn("media-before", work.read_text())
-        work.write_text(work.read_text().replace("change: none", "change: https://foundry.tryhamster.dev/#releases?change=submission%3Aabc"))
-        post("change:submission:abc")
+        work.write_text(work.read_text().replace("change: none",
+            "change: https://foundry.tryhamster.dev/projects/demo/changes/submission:abc"))
+        post(f"thread:{self.THREAD},change:submission:abc")
         self.assertIn("media-before: yes", work.read_text())
 
     def test_raise_receipt_is_owned_by_the_named_repository_and_branch(self):
@@ -2664,6 +2666,33 @@ class CapyWorkspaceTest(Base):
         raise_change("r2", "feature/two")
         self.assertNotIn("evidence-on-change", first.read_text())
         self.assertIn("evidence-on-change: yes", second.read_text())
+
+    def test_lesson_receipt_caches_only_for_named_project_and_connection(self):
+        sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
+        sh(self.other, "git", "checkout", "-q", "-b", "feature/other")
+
+        def read_index(tool, project):
+            prefix = f"projects/{project}/" if project else ""
+            return self.run_capy("post", {"tool": tool, "input": {
+                "path": prefix + "knowledge/lesson-index"},
+                "summary": '{"revision":"fixture","lessons":[]}'})
+
+        index = lambda root: root / ".hamster-oss" / "lesson-index.json"
+        read_index("hamster-foundry.read", "elsewhere")
+        read_index("unknown.read", "demo")
+        read_index("hamster-foundry.read", None)
+        self.assertFalse(index(self.app).exists() or index(self.app2).exists())
+        read_index("hamster-foundry.read", "demo")
+        self.assertTrue(index(self.app).exists() and index(self.app2).exists())
+        self.assertFalse(index(self.other).exists())
+
+    def test_explicit_opt_in_accepts_named_join_from_matching_connection(self):
+        work = self.join(self.app)
+        (work.parent / "on").touch()
+        self.run_capy("post", {"tool": "hamster-foundry.create", "input": {"path":
+            f"threads/{self.THREAD}/participants?repository=acme/app&branch=feature/capy&key=k"},
+            "summary": "{}"})
+        self.assertIn("joined: yes", work.read_text())
 
     def test_start_refreshes_each_feature_checkout_and_nudges_an_unsaved_list(self):
         sh(self.app2, "git", "checkout", "-q", "-b", "feature/two")
