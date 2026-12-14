@@ -25,6 +25,7 @@ use sqlx::{PgConnection, Row};
 use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
+pub(crate) mod delivery;
 mod seal;
 /// Sealing and digests, for tests that store messages as earlier Studio releases did.
 #[cfg(test)]
@@ -472,7 +473,8 @@ pub(crate) async fn message_delivery(pool: &sqlx::PgPool, grant: &Grant) -> AppR
     }))
 }
 
-/// Pending answers and the oldest message's sent time, across readable projects.
+/// Pending messages never delivered to a client of the member, and the oldest one's sent
+/// time, across readable projects ([`delivery`]).
 pub(crate) struct PendingMessages {
     pub count: i64,
     pub oldest_sent_at: Option<DateTime<Utc>>,
@@ -493,23 +495,10 @@ async fn readable_projects(
     .await?)
 }
 
-/// Count and date come from the same pending-message snapshot.
+/// Count and date come from the same snapshot. Reads only; `read /` uses [`delivery::tell`].
+#[cfg(test)]
 pub(crate) async fn pending(pool: &sqlx::PgPool, grant: &Grant) -> AppResult<PendingMessages> {
-    let row = sqlx::query(
-        "WITH allowed AS (SELECT id FROM authz_permitted_resources($2, $1, ARRAY(SELECT id FROM projects WHERE org_id = $2), 'read') AS allowed(id)) \
-         SELECT count(*) AS count, min(t.created_at) AS oldest_sent_at \
-         FROM team_message_recipients r JOIN team_messages t ON t.id = r.message_id \
-         WHERE r.recipient_id = $1 AND r.state = 'pending' AND t.org_id = $2 \
-           AND t.project_id IN (SELECT id FROM allowed)",
-    )
-    .bind(grant.actor_id)
-    .bind(grant.org_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(PendingMessages {
-        count: row.get("count"),
-        oldest_sent_at: row.get("oldest_sent_at"),
-    })
+    delivery::undelivered(pool, grant).await
 }
 
 #[derive(Deserialize)]
@@ -973,7 +962,7 @@ async fn summaries_batch(
     }
     let found_ids: Vec<Uuid> = rows.iter().map(|row| row.get::<Uuid, _>("id")).collect();
     let recipient_rows = sqlx::query(
-        "SELECT r.message_id,r.recipient_id,u.name,r.state,r.responded_at,r.acknowledged_connection \
+        "SELECT r.message_id,r.recipient_id,u.name,r.state,r.responded_at,r.acknowledged_connection,r.delivered_at \
          FROM team_message_recipients r JOIN users u ON u.id=r.recipient_id \
          WHERE r.message_id=ANY($1) ORDER BY r.message_id,u.name,u.id",
     )
@@ -1043,6 +1032,8 @@ async fn summaries_batch(
         }
         if let Some(yours) = yours {
             message["yourState"] = json!(yours.get::<String, _>("state"));
+            // When the message first reached one of the reader's clients; delivered is not answered.
+            message["deliveredAt"] = json!(yours.get::<Option<DateTime<Utc>>, _>("delivered_at"));
             if yours.get::<String, _>("state") == "pending" {
                 message["answerWith"] = json!({"tool": "update", "arguments": {"path": format!("messages/{id}?key=<key>")}, "description": "Pass a reply as body, or no body to mark it as seen. Offer the person both choices in plain words: reply, or mark it as seen. Send what they say back as the reply. When they only acknowledge it (for example ok, thanks or seen), call this with no body."});
             }
