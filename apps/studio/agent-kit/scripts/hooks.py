@@ -1866,7 +1866,8 @@ def media_nudge(root, work, thread, now, state, candidates, cwd):
         return None, state
     names = ", ".join(p.name for p in fresh[:3])
     line = (
-        f"Progress ({SKILL} skill): you saved {names}. If it shows a working state, share "
+        f"Progress ({SKILL} skill): you saved {names}. If it shows a working state, run "
+        "python3 scripts/media.py describe <file> for its type, size and sha256, then share "
         "it on the thread as media now: create media?key=media-<slug>&type=<type>&size="
         f"<bytes>&sha256=<hex>&target=thread:{thread} with a plain caption, upload the file "
         "to the returned uploadUrl with curl, and list it under Media in the work file. "
