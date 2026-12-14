@@ -46,15 +46,78 @@ export const renameAgentConnection = (id: string, label: string) =>
 export const reconnectAgentAccess = (id: string) => post<AgentAccess>(`${base}/${encodeURIComponent(id)}/reconnect`, {});
 export const revokeAgentAccess = (id: string) => request<void>(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
-export type WebhookEvent = 'thread.updated' | 'discovery.updated' | 'decision.requested' | 'message.updated';
-export type AgentWebhook = { host: string; authorization: boolean; events: WebhookEvent[]; lastDeliveryAt?: string | null; lastDeliveryError?: string | null };
+export type WebhookEvent = 'thread.updated' | 'discovery.updated' | 'decision.requested' | 'message.updated' | 'thread.activity';
+export type AgentWebhook = { host: string; authorization: boolean; events: WebhookEvent[]; batch?: boolean; lastDeliveryAt?: string | null; lastDeliveryError?: string | null };
+export type AgentWebhookResponse = {
+  webhook: AgentWebhook | null;
+  label?: string | null;
+  standalone?: boolean;
+  profile?: 'all' | 'balanced' | 'none';
+};
+export type StandaloneWebhook = {
+  connectionId: string;
+  label: string;
+  standalone: boolean;
+  host: string;
+  authorization: boolean;
+  events: WebhookEvent[];
+  batch: boolean;
+  profile: 'all' | 'balanced' | 'none';
+  lastDeliveryAt?: string | null;
+  lastDeliveryError?: string | null;
+};
+export type WebhookTestResult = {
+  connectionId: string;
+  kind: 'webhook';
+  host: string;
+  delivered: boolean;
+  error?: string | null;
+};
 const webhookPath = (id: string) => `${base}/${encodeURIComponent(id)}/webhook`;
-export const loadAgentWebhook = (id: string, signal?: AbortSignal) => request<{ webhook: AgentWebhook | null }>(webhookPath(id), { signal });
-export const saveAgentWebhook = (id: string, url: string, authorization: string, events: WebhookEvent[]) =>
-  request<{ webhook: AgentWebhook | null }>(webhookPath(id), { method: 'PUT', body: JSON.stringify({ url, authorization: authorization || null, events }) });
+export const loadAgentWebhook = (id: string, signal?: AbortSignal) => request<AgentWebhookResponse>(webhookPath(id), { signal });
+export const saveAgentWebhook = (
+  id: string,
+  input: { url?: string; authorization?: string; clearAuthorization?: boolean; label?: string; events: WebhookEvent[]; batch?: boolean },
+) =>
+  request<AgentWebhookResponse>(webhookPath(id), {
+    method: 'PUT',
+    body: JSON.stringify({
+      ...(input.url !== undefined ? { url: input.url || null } : {}),
+      ...(input.authorization !== undefined ? { authorization: input.authorization || null } : {}),
+      ...(input.clearAuthorization ? { clearAuthorization: true } : {}),
+      ...(input.label !== undefined ? { label: input.label } : {}),
+      events: input.events,
+      ...(input.batch !== undefined ? { batch: input.batch } : {}),
+    }),
+  });
 export const removeAgentWebhook = (id: string) => request<void>(webhookPath(id), { method: 'DELETE' });
+export const testAgentWebhook = (id: string) => post<WebhookTestResult>(`${webhookPath(id)}/test`, {});
+export const createStandaloneWebhook = (
+  orgId: string,
+  input: { label?: string; url: string; authorization?: string; events?: WebhookEvent[]; batch?: boolean; projectIds?: string[] },
+) =>
+  post<StandaloneWebhook>(`/api/v1/organizations/${encodeURIComponent(orgId)}/webhooks`, {
+    label: input.label?.trim() || undefined,
+    url: input.url,
+    authorization: input.authorization?.trim() || undefined,
+    events: input.events,
+    batch: input.batch,
+    projectIds: input.projectIds,
+  });
 
-export type UpdatesDestination = { kind: 'webhook' | 'slack' | 'agent'; host?: string; profile?: 'all' | 'balanced' | 'none'; lastDeliveryAt?: string | null; failing?: boolean; pending?: 'link' | 'starting' };
+export type UpdatesDestination = {
+  kind: 'webhook' | 'slack' | 'agent';
+  connectionId?: string;
+  label?: string;
+  standalone?: boolean;
+  host?: string;
+  events?: WebhookEvent[];
+  profile?: 'all' | 'balanced' | 'none';
+  lastDeliveryAt?: string | null;
+  lastDeliveryError?: string | null;
+  failing?: boolean;
+  pending?: 'link' | 'starting';
+};
 export type UpdatesState = {
   setUp: boolean;
   declined: boolean;

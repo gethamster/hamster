@@ -35,12 +35,16 @@ pub(super) async fn projection(state: &AppState, id: Uuid, actor: Uuid) -> AppRe
 /// explicit external MCP grant. Never shown in Settings > Agents and auto-renewed on use.
 pub const WEB_CLIENT: &str = "studio-web";
 pub const WEB_CLIENT_LABEL: &str = "Studio Web";
+/// Studio-held connection for a standalone webhook added in Settings > Agents without an
+/// MCP agent client. Hidden from the MCP agent list, auto-renewed while its webhook and
+/// organization membership stay active, and revoked when its webhook is removed.
+pub const WEBHOOK_CLIENT: &str = "webhook";
 
-/// Connections Studio holds for the member (the Slack link, the incident hand-off, Studio Web).
-/// They act as the member, but they are not MCP clients, so the agent list does not offer Revoke
-/// for them. Revoke, rename and project changes by id still work: linking again and an install
-/// moving project use those routes.
-const STUDIO_HELD_CLIENTS: &[&str] = &["slack", "incident-handoff", WEB_CLIENT];
+/// Connections Studio holds for the member (the Slack link, the incident hand-off, Studio Web,
+/// and standalone webhooks). They act as the member, but they are not MCP clients, so the agent
+/// list does not offer Revoke for them. Revoke, rename and project changes by id still work:
+/// linking again and an install moving project use those routes.
+const STUDIO_HELD_CLIENTS: &[&str] = &["slack", "incident-handoff", WEB_CLIENT, WEBHOOK_CLIENT];
 
 pub(super) async fn list(
     State(state): State<AppState>,
@@ -254,7 +258,7 @@ pub(super) async fn insert(
 /// Set the further projects a connection covers, replacing what it covered before. Each must
 /// be an active project of the connection's organization that the member can read now. The
 /// home project is always covered and is not stored again.
-pub(super) async fn cover(
+pub async fn cover(
     state: &AppState,
     conn: &mut sqlx::PgConnection,
     grant: &Grant,
@@ -710,7 +714,7 @@ mod tests {
                 .await?;
             let mut tx = pool.begin().await?;
             let mut ids = Vec::new();
-            for client in ["claude", "slack", "incident-handoff", WEB_CLIENT] {
+            for client in ["claude", "slack", "incident-handoff", WEB_CLIENT, WEBHOOK_CLIENT] {
                 let grant = Grant {
                     id: Uuid::new_v4(),
                     actor_id: owner,

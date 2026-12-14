@@ -409,8 +409,10 @@ async fn accepted_repair(state: &AppState, vertex: &Vertex, client: bool) -> any
         state,
         &grant,
         settings::Webhook {
-            url: url.clone(),
+            url: Some(url.clone()),
             authorization: Some("Bearer old-receiver-token".into()),
+            clear_authorization: false,
+            label: None,
             events: vec![MESSAGE_UPDATED.into()],
             batch: None,
         },
