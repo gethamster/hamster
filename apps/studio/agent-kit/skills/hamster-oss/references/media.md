@@ -44,7 +44,8 @@ frame, retry or failed attempt.
 1. Describe the file:
    `python3 <this skill's folder>/scripts/media.py describe <file>`.
    It prints the media `type`, `size` and `sha256`, and refuses a file the instance would
-   refuse (SVG, an unknown type, too large).
+   refuse (SVG, an unknown type, too large). `type`, `size` and `sha256` are required to
+   get an `uploadUrl`, and are only omitted for the inline `data:` URL fallback below.
 2. Create the item on the thread:
    `create media?key=media-<slug>&type=<type>&size=<size>&sha256=<sha256>&target=thread:<threadId>`
    with the caption as body: one line of at most 200 characters that says what it shows,

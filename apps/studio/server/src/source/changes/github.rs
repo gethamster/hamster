@@ -239,6 +239,95 @@ pub(super) async fn list_selected(
     Ok((changes, errors))
 }
 
+/// A compact, read-only snapshot for the local agent. The member's MCP grant
+/// stays in the client. Never return patches or the App's installation token.
+pub(super) async fn open_files(
+    state: &AppState,
+    grant: &super::Grant,
+    name: &str,
+    states: &[String],
+    limit: Option<usize>,
+) -> AppResult<Value> {
+    let (actor, org, project) = (grant.actor_id, grant.org_id, grant.project_id);
+    let permissions = super::authorize(state, actor, org, project).await?;
+    let repository = super::reachable_github_repositories(state, actor, org, project, permissions)
+        .await?
+        .into_iter()
+        .find(|repo| repo.binder.full_name.eq_ignore_ascii_case(name))
+        .ok_or(AppError::NotFound)?;
+    let app = GitHubApp::configured().await?;
+    let links = project_links(&state.pool, project).await?;
+    let pulls = list_repository(&app, &repository, &links).await?;
+    let pulls: Vec<_> = pulls
+        .into_iter()
+        .filter(|pr| matches!(pr.state.as_str(), "pending" | "draft"))
+        .filter(|pr| states.is_empty() || states.contains(&pr.state))
+        .collect();
+    let threads = pulls.iter().filter_map(|pr| pr.thread_id).collect();
+    let visible = state
+        .authz
+        .filter_visible(actor, org, threads, "read")
+        .await?;
+    let context: HashMap<Uuid, (String, Option<String>)> =
+        sqlx::query_as::<_, (Uuid, String, Option<String>)>(
+            "SELECT t.id,t.title,(SELECT left(split_part(a.body,chr(10),1),200)
+            FROM thread_activity a WHERE a.thread_id=t.id AND a.org_id=$1
+            AND a.kind='comment' AND a.subject_kind IS NULL AND a.data->>'kind' IS NULL
+            AND a.body IS NOT NULL ORDER BY a.created_at DESC,a.id DESC LIMIT 1)
+         FROM workspace_threads t JOIN resources r ON r.id=t.id
+         WHERE r.org_id=$1 AND r.project_id=$2 AND t.id=ANY($3)",
+        )
+        .bind(org)
+        .bind(project)
+        .bind(visible)
+        .fetch_all(&state.pool)
+        .await?
+        .into_iter()
+        .map(|(id, title, line)| (id, (title, line)))
+        .collect();
+    let token = app.review_token(&repository.binder.grant()?, false).await?;
+    let pulls = pulls
+        .into_iter()
+        .filter(|pr| pr.thread_id.is_none_or(|id| context.contains_key(&id)))
+        .take(limit.unwrap_or(usize::MAX));
+    let results = stream::iter(pulls).map(|pr| {
+        let (app, repository, token, context) = (&app, &repository, &token, &context);
+        async move {
+            let super::ChangeId::Github(_, number) = super::ChangeId::parse(&pr.id)? else {
+                return Err(AppError::NotFound);
+            };
+            let path = format!("{}/pulls/{number}/files?per_page=100", repo_path(repository));
+            let value = app.review_request(Method::GET, &path, token, None).await?;
+            let files: Vec<_> = project_files(&value)?.into_iter().map(|mut file| file["path"].take()).collect();
+            let thread = pr.thread_id.and_then(|id| context.get(&id));
+            Ok(json!({"id":pr.id, "provider":"github", "repository":pr.repository,
+                "state":pr.state, "threadId":pr.thread_id, "title":thread.map_or(&pr.title, |c| &c.0),
+                "progress":thread.and_then(|c| c.1.as_ref()), "files":files}))
+        }
+    }).buffered(4).collect::<Vec<_>>().await;
+    let mut changes = Vec::new();
+    let mut errors = Vec::new();
+    for result in results {
+        match result {
+            Ok(pr) => changes.push(pr),
+            Err(error) => errors.push(super::public_error(&error)),
+        }
+    }
+    let permissions = super::authorize(state, actor, org, project).await?;
+    super::external_access(
+        state,
+        actor,
+        org,
+        project,
+        permissions,
+        Host::Github,
+        &repository.binder.repository_id.to_string(),
+        false,
+    )
+    .await?;
+    Ok(json!({"changes":changes,"errors":errors,"openFiles":repository.binder.full_name}))
+}
+
 async fn list_repository(
     app: &GitHubApp,
     repository: &Repository,

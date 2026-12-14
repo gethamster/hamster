@@ -3937,6 +3937,8 @@ fn changes_take_a_state_filter_and_a_limit() {
         open.arguments,
         json!({"states": ["available", "pending", "held"], "limit": 20})
     );
+    let files = call(Verb::Read, "changes?openFiles=owner%2Frepo", None);
+    assert_eq!(files.arguments, json!({"openFiles":"owner/repo"}));
     for wrong in ["changes?state=open", "changes?limit=0", "changes?limit=201"] {
         let refusal = refused(Verb::Read, wrong, None);
         assert_eq!(refusal["code"], "invalid_input", "{wrong}: {refusal}");

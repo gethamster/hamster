@@ -7,9 +7,8 @@
 //! that groups apps/crates ([`GROUPING`]): `cmd/dashboard/billing`, not `cmd/dashboard`.
 //! Container folders such as `server` and `src` are also too broad: use the module below
 //! them. Crates and skills get their own areas; a flat file under `tests` is its own area.
-//! Shallower roots are quiet
-//! context. A session says only its
-//! repository, so it counts as that whole repository until the thread has a change there; after
+//! Shallower roots are quiet context. A session names only its repository, so it
+//! counts as that whole repository until the thread has a change there. After
 //! that the thread's changes say where in the repository it works.
 //!
 //! When a change is raised, or a session joins, inside another active thread's scope, the
@@ -17,14 +16,12 @@
 //! help waiting on it, its holds in force and its "more coming" line. Nothing is refused and
 //! nothing waits.
 //!
-//! Only matching narrow areas of open changes with a head pushed within [`LINK_DAYS`] days
-//! may link. App roots, merged work and stale changes stay quiet. At most
-//! [`MAX_LINKS_PER_RAISE`] pairs link per raise or join. Each thread also has a
-//! [`MAX_LINKS_PER_THREAD_PER_DAY`] cap during [`LINK_WINDOW_HOURS`], counting both incoming
-//! and outgoing links. Further matches remain quiet context with a reason.
+//! Folder matches rank quiet context only. A raise or push separately checks every
+//! open change sharing a file, regardless of age, rank or prior notices. Only a
+//! conflicting trial merge tells both threads, only when a new path conflicts.
 //!
-//! Only threads the member can read, in the same project, active lately and not finished, are
-//! described or linked ([`super::overlap::candidates`] decides the last two, and leaves out the
+//! Only unfinished threads the member can read in the same project are
+//! described or linked ([`super::overlap::candidates`] leaves out the
 //! thread's declared follow-ups). A thread with nobody else in its scope gets no entry and no
 //! field: every result this module adds to is unchanged then.
 //!
@@ -41,16 +38,10 @@ use uuid::Uuid;
 
 /// How much of a linked thread's latest progress comment a result carries.
 const PROGRESS_MAX: usize = 600;
-/// The most threads whose state is read for one raise or join: the nearest matches, a shared
+/// The most threads considered for quiet context: the nearest matches, a shared
 /// area first, then the most recently changed.
 const NEAREST: usize = 12;
-/// Maximum pairs linked by one raise or join.
-pub(super) const MAX_LINKS_PER_RAISE: usize = 3;
-/// Maximum new incoming and outgoing scope links per thread during the daily window.
-pub(super) const MAX_LINKS_PER_THREAD_PER_DAY: usize = 3;
-/// Rolling window for each thread's scope-link budget, in hours.
-pub(super) const LINK_WINDOW_HOURS: i32 = 24;
-/// An open change's head must have been pushed within a week to notify its thread.
+/// Recent changes rank above older ones in quiet context.
 const LINK_DAYS: i32 = 7;
 /// The most recently updated threads looked at for a session with no change yet.
 const SESSION_THREADS: i64 = 300;
@@ -596,10 +587,7 @@ async fn session_repositories(
     Ok(sessions)
 }
 
-/// What a raise adds to its result when the change is inside other active threads' scopes:
-/// links at most [`MAX_LINKS_PER_RAISE`] recent open-change matches and returns quiet context for the rest.
-/// `None` when nothing matches, so
-/// a thread alone in its scope reads as before. Never fails the raise: an error is logged.
+/// Notify on trial-merge conflicts and include quiet context. Never fail a raise.
 pub(crate) async fn on_raise(
     state: &AppState,
     actor: Uuid,
@@ -631,7 +619,7 @@ pub(crate) async fn on_raise(
             (actor, org, project, thread),
             mine,
             near,
-            "This change touches",
+            Some(submission),
         )
         .await
     };
@@ -696,7 +684,7 @@ pub(crate) async fn on_join(
             (actor, org, project, thread),
             scope(own, [named]),
             near,
-            "This session works in",
+            None,
         )
         .await
     };
@@ -815,158 +803,319 @@ async fn nearest(
         .collect())
 }
 
-/// Describes nearby active work and links only a bounded number of recent narrow matches.
+/// Match shared files and revisit known conflicts even when a push removes
+/// the last common path. Only the former need a trip to Git.
+#[derive(sqlx::FromRow)]
+struct Pair {
+    thread_id: Uuid,
+    mine_id: Uuid,
+    theirs_id: Uuid,
+    mine: String,
+    theirs: String,
+    repository: String,
+    compare: bool,
+}
+
+async fn pairs(
+    pool: &sqlx::PgPool,
+    submission: Uuid,
+    project: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<Pair>> {
+    Ok(sqlx::query_as(
+        "SELECT * FROM (
+           SELECT s.thread_id,m.id AS mine_id,s.id AS theirs_id,
+                  m.head_sha AS mine,s.head_sha AS theirs,g.full_name AS repository,
+                  m.head_sha<>s.head_sha AND EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(m.file_stats->'files') a
+                    JOIN jsonb_array_elements(s.file_stats->'files') b ON (a->>'path')=(b->>'path')
+                  ) AS compare
+           FROM source_submissions m JOIN source_submissions s
+             ON s.project_id=m.project_id AND s.repository_id=m.repository_id AND s.thread_id<>m.thread_id
+           JOIN our_git_repositories g ON g.id=m.repository_id
+           WHERE m.id=$1 AND m.project_id=$2 AND m.thread_id=$3
+             AND m.state IN ('pending','held','approved') AND s.state IN ('pending','held','approved')
+         ) p WHERE compare OR EXISTS (
+           SELECT 1 FROM source_change_conflicts
+           WHERE first_change=least(mine_id,theirs_id) AND second_change=greatest(mine_id,theirs_id)
+         ) ORDER BY thread_id,theirs_id"
+    ).bind(submission).bind(project).bind(thread).fetch_all(pool).await?)
+}
+
+/// A settled change can no longer contribute a path to any thread pair.
+/// Its row is already locked by the merge or rejection transaction.
+pub(crate) async fn clear_changes(conn: &mut sqlx::PgConnection, ids: &[Uuid]) -> AppResult<()> {
+    sqlx::query(
+        "DELETE FROM source_change_conflicts WHERE first_change=ANY($1) OR second_change=ANY($1)",
+    )
+    .bind(ids)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// A close leaves changes open for review. Forget their conflicts so a
+/// reopened thread starts fresh. Exclude concurrent writers until commit.
+pub(crate) async fn clear_thread(conn: &mut sqlx::PgConnection, thread: Uuid) -> AppResult<()> {
+    sqlx::query("SELECT id FROM workspace_threads WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(thread)
+        .execute(&mut *conn)
+        .await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM source_submissions WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_all(&mut *conn)
+        .await?;
+    clear_changes(conn, &ids).await
+}
+
+type Conflicts = BTreeMap<(Uuid, Uuid), Vec<String>>;
+
+fn paths(conflicts: &Conflicts) -> Vec<String> {
+    let mut files: Vec<_> = conflicts.values().flatten().cloned().collect();
+    files.sort_unstable();
+    files.dedup();
+    files
+}
+
+/// Serialize both directions of the thread pair. Commits only validate the Git
+/// read. The union across open changes determines whether to tell people again.
+async fn record_conflicts(
+    state: &AppState,
+    (org, project, repo, thread): (Uuid, Uuid, Uuid, Uuid),
+    other: &Candidate,
+    results: &[(&Pair, Vec<String>)],
+) -> AppResult<Option<(Vec<Shared>, Vec<String>, bool)>> {
+    let Some((sample, _)) = results.first() else {
+        return Ok(None);
+    };
+    let (a, b) = overlap::pair(thread, other.thread);
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("conflict:{repo}:{a}:{b}"))
+        .execute(&mut *tx)
+        .await?;
+    let live: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id,head_sha FROM source_submissions WHERE project_id=$1 AND repository_id=$2
+         AND thread_id IN ($3,$4) AND state IN ('pending','held','approved') ORDER BY id FOR SHARE",
+    )
+    .bind(project)
+    .bind(repo)
+    .bind(a)
+    .bind(b)
+    .fetch_all(&mut *tx)
+    .await?;
+    // Serialize with a close, including a stopped delivery. Check closure in a
+    // fresh statement after acquiring the locks in case we waited for it.
+    sqlx::query("SELECT id FROM workspace_threads WHERE id IN ($1,$2) ORDER BY id FOR SHARE")
+        .bind(a)
+        .bind(b)
+        .fetch_all(&mut *tx)
+        .await?;
+    if super::lifecycle::closed_as(&mut tx, a).await?.is_some()
+        || super::lifecycle::closed_as(&mut tx, b).await?.is_some()
+    {
+        return Ok(None);
+    }
+    let live: HashMap<_, _> = live.into_iter().collect();
+    let ids: Vec<_> = live.keys().copied().collect();
+    let stored: Vec<(Uuid, Uuid, Vec<String>)> = sqlx::query_as(
+        "SELECT first_change,second_change,files FROM source_change_conflicts
+         WHERE first_change=ANY($1) AND second_change=ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut current: Conflicts = stored
+        .into_iter()
+        .map(|(l, r, files)| ((l, r), files))
+        .collect();
+    let previous = paths(&current);
+    let mut checked = false;
+    for (pair, files) in results {
+        if live.get(&pair.mine_id) != Some(&pair.mine)
+            || live.get(&pair.theirs_id) != Some(&pair.theirs)
+        {
+            continue;
+        }
+        checked = true;
+        let key = overlap::pair(pair.mine_id, pair.theirs_id);
+        if files.is_empty() {
+            if current.remove(&key).is_some() {
+                sqlx::query("DELETE FROM source_change_conflicts WHERE first_change=$1 AND second_change=$2")
+                    .bind(key.0).bind(key.1).execute(&mut *tx).await?;
+            }
+        } else if current.get(&key) != Some(files) {
+            sqlx::query(
+                "INSERT INTO source_change_conflicts(first_change,second_change,files) VALUES($1,$2,$3)
+                 ON CONFLICT(first_change,second_change) DO UPDATE SET files=EXCLUDED.files"
+            ).bind(key.0).bind(key.1).bind(files).execute(&mut *tx).await?;
+            current.insert(key, files.clone());
+        }
+    }
+    let files = paths(&current);
+    if !checked || files.is_empty() {
+        tx.commit().await?;
+        return Ok(None);
+    }
+    let shared: Vec<_> = files
+        .iter()
+        .map(|path| Shared {
+            place: Place {
+                repository: sample.repository.clone(),
+                path: Some(path.clone()),
+            },
+            links: true,
+            stale: false,
+        })
+        .collect();
+    // A smaller set is still persisted. Only an entering path warrants a notice.
+    let changed = files
+        .iter()
+        .any(|file| previous.binary_search(file).is_err());
+    if changed {
+        let data = json!({"matchedBy":"scope","conflictingFiles":files,
+            "why":format!("The changes conflict in {}.", words(&shared)),
+            "shared":shared.iter().map(Shared::json).collect::<Vec<_>>() });
+        // A fresh occurrence needs its own history even when these paths
+        // conflicted once before and have since merged cleanly.
+        let key = format!("conflict:{}", Uuid::new_v4());
+        overlap::record_link(&mut tx, org, project, thread, other, &key, &data).await?;
+    }
+    tx.commit().await?;
+    Ok(Some((shared, files, changed)))
+}
+
 async fn link(
     state: &AppState,
     (actor, org, project, thread): (Uuid, Uuid, Uuid, Uuid),
     mine: Scope,
     near: Near,
-    lead: &str,
+    submission: Option<Uuid>,
 ) -> AppResult<Option<Value>> {
-    if mine.is_empty() || near.repositories.is_empty() {
-        return Ok(None);
-    }
+    let pairs = match submission {
+        Some(id) => pairs(&state.pool, id, project, thread).await?,
+        None => Vec::new(),
+    };
     let mut nearest = nearest(state, (org, project, thread), &mine, &near).await?;
     nearest.truncate(NEAREST);
-    if nearest.is_empty() {
+    let mut ids: Vec<_> = nearest.iter().map(|(id, _)| *id).collect();
+    ids.extend(pairs.iter().map(|p| p.thread_id));
+    if ids.is_empty() {
         return Ok(None);
     }
-    let ids: Vec<Uuid> = nearest.iter().map(|(id, _)| *id).collect();
-    let mut active: HashMap<Uuid, Candidate> =
-        overlap::candidates(&state.pool, org, project, Some(thread), Some(&ids))
-            .await?
-            .into_iter()
-            .filter(|candidate| !candidate.finished)
-            .map(|candidate| (candidate.thread, candidate))
-            .collect();
-    let mut inside: Vec<(Candidate, Vec<Shared>)> = Vec::new();
-    for (id, shared) in nearest {
-        let Some(candidate) = active.remove(&id) else {
+    let mut active = HashMap::new();
+    for candidate in
+        overlap::candidates(&state.pool, org, project, Some(thread), Some(&ids)).await?
+    {
+        if !candidate.finished
+            && state
+                .authz
+                .check(actor, org, candidate.thread, "read")
+                .await
+                .is_ok()
+        {
+            active.insert(candidate.thread, candidate);
+        }
+    }
+    let origin = state.config.origin();
+    let origin = origin.trim_end_matches('/');
+    let mut inside = Vec::new();
+    let mut linked = std::collections::HashSet::new();
+    if !pairs.is_empty() {
+        let repo = near.repositories[0];
+        crate::source::require_our_git_access(state, actor, org, project, repo, "git_read").await?;
+        for group in pairs.chunk_by(|left, right| left.thread_id == right.thread_id) {
+            let Some(other) = active.get(&group[0].thread_id) else {
+                continue;
+            };
+            let mut results = Vec::new();
+            for pair in group {
+                let heads = [pair.mine.as_str(), pair.theirs.as_str()];
+                let mut files = if pair.compare {
+                    match crate::source::trial_merge(state, org, project, repo, heads).await {
+                        Ok(files) => files,
+                        Err(error) => {
+                            tracing::warn!(%thread, other=%other.thread, %error, "Could not compare open changes");
+                            continue;
+                        }
+                    }
+                } else {
+                    Vec::new()
+                };
+                files.sort_unstable();
+                files.dedup();
+                results.push((pair, files));
+            }
+            if let Some((shared, files, first)) =
+                record_conflicts(state, (org, project, repo, thread), other, &results).await?
+            {
+                linked.insert(other.thread);
+                let mut value = link_json(origin, other, &shared, Some(first));
+                value["conflictingFiles"] = json!(files);
+                inside.push((other.thread, value));
+            }
+        }
+    }
+    let conflicts = inside.len();
+    for (id, mut shared) in nearest {
+        let Some(other) = active.get(&id) else {
             continue;
         };
-        // As the overlap check: a thread the member cannot read is neither named nor linked.
-        if state.authz.check(actor, org, id, "read").await.is_ok() {
-            inside.push((candidate, shared));
+        if linked.contains(&id) {
+            continue;
         }
+        let reason = if links(&shared) {
+            "unconfirmed"
+        } else if shared.iter().any(|s| s.stale) {
+            "stale"
+        } else {
+            "broad"
+        };
+        for area in &mut shared {
+            area.links = false;
+        }
+        let mut value = link_json(origin, other, &shared, None);
+        value["quietBecause"] = json!(reason);
+        inside.push((id, value));
     }
     if inside.is_empty() {
         return Ok(None);
     }
-    let more = inside.len().saturating_sub(overlap::SCOPE_LINKS);
-    inside.truncate(overlap::SCOPE_LINKS);
-    let mut quiet: HashMap<Uuid, &str> = inside
-        .iter()
-        .filter(|(_, shared)| !links(shared))
-        .map(|(other, shared)| {
-            (
-                other.thread,
-                if shared.iter().any(|place| place.stale) {
-                    "stale"
-                } else {
-                    "broad"
-                },
-            )
+    let limit = conflicts + overlap::SCOPE_LINKS;
+    let more = inside.len().saturating_sub(limit);
+    inside.truncate(limit);
+    let ids: Vec<_> = inside.iter().map(|(id, _)| *id).collect();
+    let details = details(state, org, &ids)
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(%thread,%error,"Could not read nearby threads' progress");
         })
+        .ok();
+    let described: Vec<_> = inside
+        .into_iter()
+        .map(|(id, link)| described(link, details.as_ref().and_then(|all| all.get(&id))))
         .collect();
-    // The result still describes further matches, but only the nearest three may notify.
-    for (other, shared) in inside
-        .iter_mut()
-        .filter(|(_, shared)| links(shared))
-        .skip(MAX_LINKS_PER_RAISE)
-    {
-        quiet.insert(other.thread, "raise-cap");
-        for place in shared {
-            place.links = false;
-        }
-    }
-    let to_link: Vec<overlap::Link<'_>> = inside
-        .iter()
-        .filter(|(_, shared)| links(shared))
-        .map(|(other, shared)| overlap::Link {
-            other,
-            data: json!({
-                "matchedBy": "scope",
-                "why": format!("Both threads work in {}.", words(shared)),
-                "shared": shared.iter().filter(|shared| shared.links).map(Shared::json).collect::<Vec<_>>(),
-            }),
-        })
-        .collect();
-    let recorded = overlap::record_links(state, org, project, thread, &to_link).await?;
-    for ((other, shared), recorded) in inside
-        .iter_mut()
-        .filter(|(_, shared)| links(shared))
-        .zip(&recorded)
-    {
-        if recorded.is_none() {
-            quiet.insert(other.thread, "daily-cap");
-            for place in shared {
-                place.links = false;
-            }
-        }
-    }
-    let mut first = recorded.into_iter().flatten();
-    // The people were told above. From here a failed read costs the details, never the links.
-    let ids: Vec<Uuid> = inside.iter().map(|(other, _)| other.thread).collect();
-    let details = details(state, org, &ids).await;
-    if let Err(error) = &details {
-        tracing::warn!(%thread, %error, "linked threads' progress, help and holds could not be read");
-    }
-    let origin = state.config.origin().trim_end_matches('/').to_owned();
-    let described: Vec<Value> = inside
-        .iter()
-        .map(|(other, shared)| {
-            let first = links(shared).then(|| first.next().unwrap_or(false));
-            let mut link = link_json(&origin, other, shared, first);
-            if let Some(reason) = quiet.get(&other.thread) {
-                link["quietBecause"] = json!(reason);
-            }
-            described(
-                link,
-                details.as_ref().ok().and_then(|all| all.get(&other.thread)),
-            )
-        })
-        .collect();
-    Ok(Some(json!({
-        "notice": notice(lead, &inside, more),
-        "links": described,
-        "more": more,
-    })))
-}
-
-/// The line the agent reads first.
-fn notice(lead: &str, inside: &[(Candidate, Vec<Shared>)], more: usize) -> String {
-    let named = inside
-        .iter()
-        .map(|(other, shared)| {
-            let owner = other
-                .owner
-                .as_ref()
-                .map(|(_, name)| name.as_str())
-                .unwrap_or("no owner");
-            format!(
-                "“{}” ({owner}, {}; {})",
-                other.title,
-                other.state,
-                words(shared)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    let linked = inside.iter().filter(|(_, shared)| links(shared)).count();
-    let told = match (linked, inside.len() - linked) {
-        (0, _) => " These matches are shown here quietly; nobody on them was told.",
-        (_, 0) => " The people on both threads were told once, when the threads were first linked.",
-        _ => {
-            " Where linked is true, the people on both threads were told once, when the threads were first linked; the other threads are shown here and nobody on them was told."
-        }
+    let notice = if conflicts == 0 {
+        "Nearby work is shown for context. No conflict notice was sent.".to_owned()
+    } else {
+        let named = described[..conflicts]
+            .iter()
+            .map(|link| {
+                format!(
+                    "{} ({})",
+                    link["title"].as_str().unwrap_or_default(),
+                    link["where"].as_str().unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "The trial merge found conflicts with {named}. Check the other thread's progress and coordinate the edits."
+        )
     };
-    let rest = match more {
-        0 => String::new(),
-        n => format!(" and {n} more"),
-    };
-    format!(
-        "{lead} code that other active threads work on: {named}{rest}. Nothing is refused and nothing waits. Each link below carries that thread's latest progress, the help waiting on it, its holds in force and what it says is still coming: read them before you go on. If your work affects theirs, add a help entry on their thread (create threads/<threadId>/comments?key=<key>&kind=help) instead of objecting or pausing anything.{told}"
-    )
+    Ok(Some(
+        json!({"notice": notice,"links":described,"more":more}),
+    ))
 }
 
 /// One linked or described thread, without what its people said: who, where, and whether the

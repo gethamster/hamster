@@ -149,6 +149,40 @@ fn body(text: &str) -> Body {
     }
 }
 
+fn declare_upload_file(args: &Value) -> AppResult<(String, u64, String)> {
+    let declared = |name: &str| {
+        args[name]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    match (declared("type"), args["size"].as_u64(), declared("sha256")) {
+        (Some(media_type), Some(size), Some(sha256)) => Ok((media_type, size, sha256)),
+        (media_type, size, sha256) => {
+            let mut missing = Vec::with_capacity(3);
+            if media_type.is_none() {
+                missing.push("type");
+            }
+            if size.is_none() {
+                missing.push("size");
+            }
+            if sha256.is_none() {
+                missing.push("sha256");
+            }
+            let noun = if missing.len() == 1 {
+                "parameter"
+            } else {
+                "parameters"
+            };
+            Err(AppError::Invalid(format!(
+                "Missing required query {noun} for uploadUrl: {}. Pass type=<mime>&size=<bytes>&sha256=<64-hex> in the path, or send one image, or one chart, table or prototype as .html, of at most 1 MiB as a data URL in the body.",
+                missing.join(", "),
+            )))
+        }
+    }
+}
+
 async fn create(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Value> {
     let key = args["operationId"].as_str().unwrap_or_default();
     let id = super::tools::change_operation(CREATE, grant, key);
@@ -165,18 +199,7 @@ async fn create(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Valu
             args["size"].as_u64().unwrap_or(bytes.len() as u64),
             declared("sha256").unwrap_or_else(|| crate::knowledge_files::digest(bytes)),
         ),
-        None => {
-            let missing = || {
-                AppError::Invalid(
-                    "Name the file's type, size and sha256 in the path (type=image/png&size=<bytes>&sha256=<hex>), or send one image, or one chart, table or prototype as .html, of at most 1 MiB as a data URL in the body.".into(),
-                )
-            };
-            (
-                declared("type").ok_or_else(missing)?,
-                args["size"].as_u64().ok_or_else(missing)?,
-                declared("sha256").ok_or_else(missing)?,
-            )
-        }
+        None => declare_upload_file(args)?,
     };
     let mut targets = Vec::new();
     for named in args["targets"].as_array().into_iter().flatten() {
@@ -364,6 +387,70 @@ mod tests {
         assert!(
             result.get("hint").is_none(),
             "PNG image should omit hint: {result}"
+        );
+    }
+
+    #[test]
+    fn declare_upload_file_names_all_missing_params() {
+        let err = declare_upload_file(&json!({})).expect_err("all 3 params missing");
+        let AppError::Invalid(message) = err else {
+            panic!("expected AppError::Invalid, got {err:?}");
+        };
+        assert!(
+            message.starts_with("Missing required query parameters for uploadUrl: type, size, sha256."),
+            "unexpected message: {message}"
+        );
+        assert!(
+            message.contains("type=<mime>&size=<bytes>&sha256=<64-hex>"),
+            "missing query format: {message}"
+        );
+        assert!(
+            message.contains("data URL in the body"),
+            "missing inline data URL note: {message}"
+        );
+    }
+
+    #[test]
+    fn declare_upload_file_names_single_missing_param_singular() {
+        let err = declare_upload_file(&json!({"type": "image/png", "size": 128}))
+            .expect_err("sha256 missing");
+        let AppError::Invalid(message) = err else {
+            panic!("expected AppError::Invalid, got {err:?}");
+        };
+        assert!(
+            message.starts_with("Missing required query parameter for uploadUrl: sha256."),
+            "unexpected message: {message}"
+        );
+        assert!(
+            !message.contains("Missing required query parameters"),
+            "expected singular parameter: {message}"
+        );
+    }
+
+    #[test]
+    fn ontology_media_marks_type_size_sha256_required_without_brackets() {
+        let super::super::tools::Resolved::Section(media_section) = super::super::tools::route(
+            super::super::tools::Verb::Read,
+            &json!({"path": "ontology/media"}),
+        )
+        .expect("read ontology/media should resolve") else {
+            panic!("expected Resolved::Section for ontology/media");
+        };
+        assert!(
+            media_section.contains("`media?key=<key>&type=<media type>&size=<bytes>&sha256=<hex>["),
+            "create media path should not wrap type/size/sha256 in optional brackets: {media_section}"
+        );
+        assert!(
+            !media_section.contains("[&type=<media type>&size=<bytes>&sha256=<hex>]"),
+            "create media path must not wrap type/size/sha256 in optional brackets: {media_section}"
+        );
+        assert!(
+            !media_section.contains("The type is read from the"),
+            "misleading type sentence should be removed: {media_section}"
+        );
+        assert!(
+            media_section.contains("verifies them against the uploaded bytes"),
+            "ontology should explain byte verification: {media_section}"
         );
     }
 }

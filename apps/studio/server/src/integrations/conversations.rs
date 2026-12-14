@@ -59,6 +59,47 @@ struct Cancel {
     operation_id: String,
 }
 
+pub(crate) enum StopOutcome {
+    Requested,
+    Gone,
+}
+
+/// Asks the harness to cancel the conversation's running turn and the tasks it owns. A turn
+/// that already ended makes this a no-op on the harness side.
+pub(crate) async fn stop_turn(state: &AppState, asker: Uuid, id: Uuid) -> AppResult<StopOutcome> {
+    let conversation = load(state, asker, id, "comment").await?;
+    let Some(session) = conversation.session.clone() else {
+        // Delivered, but no session holds it: nothing runs.
+        return Ok(StopOutcome::Gone);
+    };
+    let request = Clients::configured(conversation.org)?
+        .conversation_request(
+            reqwest::Method::POST,
+            &["eve", "v1", "session", session.as_str(), "cancel"],
+            &conversation,
+            asker,
+            state.authz.external_grant_id(),
+        )?
+        .timeout(Duration::from_secs(20))
+        .json(&json!({"tasks": true}));
+    let response = request.send().await.map_err(|error| {
+        tracing::warn!(conversation_id=%id, %error, "Chief cancel did not reach the harness");
+        AppError::Unavailable("Chief's workspace did not receive the cancel. Cancel again.".into())
+    })?;
+    let status = response.status();
+    // A session the harness no longer holds runs nothing either.
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(StopOutcome::Gone);
+    }
+    if status.is_success() {
+        return Ok(StopOutcome::Requested);
+    }
+    tracing::warn!(conversation_id=%id, %status, "Chief cancel refused by the harness");
+    Err(AppError::Unavailable(
+        "Chief's workspace did not accept the cancel. Cancel again.".into(),
+    ))
+}
+
 /// Stop in the Chief view: cancels the person's running ask in their own Chief conversation,
 /// as `update discovery/<invocationId>/cancellation` does over MCP. A thread's conversation
 /// has its own stop.

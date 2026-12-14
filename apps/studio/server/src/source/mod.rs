@@ -17,6 +17,8 @@ mod bindings;
 mod bundle;
 mod catalog;
 mod git;
+#[cfg(test)]
+pub(crate) use git::tests::conflicting_branches;
 mod git_mirror;
 mod imports;
 pub(crate) mod landing;
@@ -60,6 +62,21 @@ use axum::{
     Router,
     routing::{get, post, put},
 };
+
+/// A read-only merge of two open changes in one authorized project repository.
+pub(crate) async fn trial_merge(
+    state: &AppState,
+    org: uuid::Uuid,
+    project: uuid::Uuid,
+    repository: uuid::Uuid,
+    heads: [&str; 2],
+) -> crate::error::AppResult<Vec<String>> {
+    let binding = submissions::project_repository(state, org, project, repository).await?;
+    let remote = binding
+        .and_then(|b| b.remote)
+        .ok_or(crate::error::AppError::NotFound)?;
+    git::Checkout::trial_merge(&remote, heads).await
+}
 
 pub fn router() -> Router<AppState> {
     Router::new()

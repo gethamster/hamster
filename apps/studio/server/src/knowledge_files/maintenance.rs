@@ -47,7 +47,7 @@ pub(super) struct RunNowResult {
 
 // The loop and the sweeper use the same locked decision. Also reconcile
 // receipts stranded by the old absolute deadline, once per expired review.
-async fn expire_stale_runs(pool: &sqlx::PgPool, project: Option<Uuid>) -> AppResult<()> {
+async fn expire_stale_runs(state: &AppState, project: Option<Uuid>) -> AppResult<()> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM knowledge_maintenance_runs
          WHERE ($2::uuid IS NULL OR project_id=$2)
@@ -56,10 +56,10 @@ async fn expire_stale_runs(pool: &sqlx::PgPool, project: Option<Uuid>) -> AppRes
     )
     .bind(IDLE_MINUTES)
     .bind(project)
-    .fetch_all(pool)
+    .fetch_all(&state.pool)
     .await?;
     for id in ids {
-        chief::observe(pool, id, None).await?;
+        chief::observe(state, id, None).await?;
     }
     Ok(())
 }
@@ -67,10 +67,10 @@ async fn expire_stale_runs(pool: &sqlx::PgPool, project: Option<Uuid>) -> AppRes
 pub(crate) use chief::record_answers;
 
 pub(super) async fn active_and_cooldown(
-    pool: &sqlx::PgPool,
+    state: &AppState,
     project: Uuid,
 ) -> AppResult<(Option<RunRecord>, Option<chrono::DateTime<chrono::Utc>>)> {
-    expire_stale_runs(pool, Some(project)).await?;
+    expire_stale_runs(state, Some(project)).await?;
     let active = sqlx::query_as::<_, RunRecord>(
         "SELECT id, state, trigger, started_at, error
          FROM knowledge_maintenance_runs
@@ -79,7 +79,7 @@ pub(super) async fn active_and_cooldown(
          LIMIT 1",
     )
     .bind(project)
-    .fetch_optional(pool)
+    .fetch_optional(&state.pool)
     .await?;
     let cooldown_until: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
         "SELECT finished_at + make_interval(secs => $2)
@@ -93,7 +93,7 @@ pub(super) async fn active_and_cooldown(
     )
     .bind(project)
     .bind(RUN_NOW_COOLDOWN_SECS as f64)
-    .fetch_optional(pool)
+    .fetch_optional(&state.pool)
     .await?;
     Ok((active, cooldown_until))
 }
@@ -105,7 +105,7 @@ pub(super) async fn request_run_now(
     project: Uuid,
     actor: Uuid,
 ) -> AppResult<RunNowResult> {
-    expire_stale_runs(&state.pool, Some(project)).await?;
+    expire_stale_runs(state, Some(project)).await?;
     let enabled: Option<bool> = sqlx::query_scalar(
         "SELECT enabled FROM knowledge_maintenance_projects WHERE project_id = $1",
     )
@@ -285,14 +285,18 @@ fn combined(kept: &Node, other: &Node, reason: &str) -> AppResult<String> {
 }
 
 pub(super) fn fingerprint(a: &Node, b: &Node) -> String {
-    let (a, b) = if a.id < b.id { (a, b) } else { (b, a) };
+    fingerprint_with(a.id, &a.content, b)
+}
+
+fn fingerprint_with(id: Uuid, content: &str, other: &Node) -> String {
+    let mut pair = [(id, content), (other.id, other.content.as_str())];
+    pair.sort_by_key(|(id, _)| *id);
+    let [(a, left), (b, right)] = pair;
     digest(
         format!(
-            "{}/{}:{}/{}",
-            a.id,
-            digest(a.content.as_bytes()),
-            b.id,
-            digest(b.content.as_bytes())
+            "{a}/{}:{b}/{}",
+            digest(left.as_bytes()),
+            digest(right.as_bytes())
         )
         .as_bytes(),
     )
@@ -377,9 +381,9 @@ async fn has_pending_work(pool: &sqlx::PgPool) -> AppResult<bool> {
     .await?)
 }
 
-async fn fail_run(pool: &sqlx::PgPool, run_id: Uuid, reason: &str) {
+async fn fail_run(state: &AppState, run_id: Uuid, reason: &str) {
     tracing::warn!(%run_id, %reason, "Chief knowledge review failed");
-    if let Err(error) = chief::observe(pool, run_id, Some(reason)).await {
+    if let Err(error) = chief::observe(state, run_id, Some(reason)).await {
         tracing::error!(%run_id, %error, "Could not record the failed knowledge review");
     }
 }
@@ -409,7 +413,7 @@ where
         }
         return Ok(TickOutcome::NoDueProject);
     }
-    expire_stale_runs(&state.pool, None).await?;
+    expire_stale_runs(state, None).await?;
     // Prefer queued runs, including a deferred review once its retry is due.
     let claimed = if let Some(queued) = sqlx::query(
         r#"UPDATE knowledge_maintenance_runs
@@ -440,7 +444,7 @@ where
         .fetch_optional(&state.pool)
         .await?;
         let Some(window) = window else {
-            fail_run(&state.pool, run_id, "project_disabled").await;
+            fail_run(state, run_id, "project_disabled").await;
             return Ok(TickOutcome::NoDueProject);
         };
         let trigger = match queued.get::<&str, _>("trigger") {
@@ -515,7 +519,7 @@ where
             })
         }
         Err(error) => {
-            fail_run(&state.pool, run_id, &error.to_string()).await;
+            fail_run(state, run_id, &error.to_string()).await;
             Err(error)
         }
     }
