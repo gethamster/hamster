@@ -45,7 +45,9 @@ const REPOSITORIES: &str = "/sandbox/repos";
 /// turn as hung after 45 minutes without progress (`team_work/stall.rs`). While the
 /// session runs, only its progress counts there, not this call's return.
 const CALL_LIMIT: Duration = Duration::from_secs(40 * 60);
-const SESSION_WAIT_SECS: u64 = 300;
+// Each session wake drains the outbox. A five-minute wait can hide a working
+// screenshot until the session has already finished.
+const SESSION_WAIT_SECS: u64 = 15;
 /// Times the session is asked to fix a failed check or a refused completion.
 const FIX_ROUNDS: u32 = 2;
 /// Times a session whose process stopped is asked to continue.
@@ -401,6 +403,13 @@ impl Report {
     }
 }
 
+/// One intermediate capture, scoped to its checkout when a round raises several changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct WorkingImage {
+    id: String,
+    repository: Option<PathBuf>,
+}
+
 /// How far the current round got. Counters start again with a new `operationId`; the
 /// attempt stays, because a thread has one primary coding session.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -438,6 +447,9 @@ pub(crate) struct Progress {
     /// When the session's last comment went to the thread (Unix seconds). Kept across rounds:
     /// comments keep their distance whatever round sends them (`outbox::COMMENT_GAP`).
     last_comment: Option<i64>,
+    /// One explicitly chosen milestone and one ready working image per round, across wakes.
+    shared_milestone: bool,
+    working_image: Option<WorkingImage>,
     /// Outbox items returned since the session's last turn, for its next turn to rewrite.
     returned: Vec<String>,
     /// The screenshots this turn sent to the thread, by media id: the raised change's evidence.
@@ -1209,7 +1221,7 @@ async fn drain<E: Effects>(
     progress: &mut Progress,
     ending: bool,
 ) -> anyhow::Result<()> {
-    let pass = outbox::send(effects, progress, ending).await;
+    let pass = outbox::send(effects, progress, ending).await?;
     progress.returned.extend(pass.returned);
     effects.save(progress)
 }
@@ -2014,7 +2026,7 @@ async fn raise<E: Effects>(
     report: &Report,
     offered: Result<Vec<Repository>, String>,
     description: &str,
-    evidence: &[String],
+    progress: &Progress,
     defer_evidence: bool,
 ) -> RaiseOutcome {
     let candidates = raisable(report);
@@ -2042,6 +2054,7 @@ async fn raise<E: Effects>(
     let mut conflicts = Vec::new();
     let mut short_of_evidence = Vec::new();
     let mut pull_requests = Vec::new();
+    let single = candidates.len() == 1;
     for (repo_index, delivered) in candidates {
         let directory = delivered
             .path
@@ -2062,7 +2075,17 @@ async fn raise<E: Effects>(
         let is_github = repository.provider.as_deref() == Some("github");
         let mut arguments = json!({"headSha": delivered.commit.trim(),
             "repositoryId": repository.repository_id, "description": description,
-            "mediaIds": evidence});
+            "mediaIds": progress.evidence});
+        if let Some(image) = &progress.working_image
+            && image
+                .repository
+                .as_deref()
+                .map_or(single, |path| path == Path::new(&delivered.path))
+            && let Some(items) = arguments["mediaIds"].as_array_mut()
+        {
+            // Reserve a place inside Studio's 16-item limit, after the walkthrough.
+            items.insert(items.len().min(SCREENSHOTS), json!(image.id));
+        }
         if let Some(title) = card_title(report) {
             arguments["title"] = json!(title);
         }
@@ -2565,7 +2588,7 @@ async fn after<E: Effects>(
         &report,
         offered,
         &description,
-        &progress.evidence,
+        progress,
         defer_evidence,
     )
     .await;

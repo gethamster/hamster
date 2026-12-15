@@ -3607,6 +3607,112 @@ fn delivered_with(extra: Value) -> Result<Report, String> {
 }
 
 #[tokio::test]
+async fn live_evidence_goes_to_the_thread_before_checks_and_follows_the_change_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("working.png");
+    std::fs::write(&path, b"\x89PNG\r\n\x1a\n...").unwrap();
+    let image = json!({"kind":"screenshot","path":path,"caption":"2 of 3 steps work."}).to_string();
+    for media_ready in [false, true] {
+        let fake = Fake {
+            offered: one_repository(),
+            screenshots: Some(dir.path().into()),
+            media_ready,
+            ..Fake::default()
+        }.with_outbox(&[("00.json", r#"{"kind":"comment","body":"I am checking the last step."}"#),
+            ("01.json", &image), ("02.json", &image),
+            ("03.json", r#"{"kind":"comment","milestone":true,"body":"The importer catches duplicate customers."}"#)])
+        .with_sessions(&["running","idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+        let result = run(
+            &fake,
+            &input("round-1", Some("Change the checklist.")),
+            LONG,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["state"], "completed", "{result}");
+        let calls = fake.calls();
+        let at = |prefix: &str| calls.iter().position(|c| c.starts_with(prefix)).unwrap();
+        assert!(at("media:begin") < at("validate"), "{calls:?}");
+        assert!(calls[at("media:begin")].ends_with(":Work in progress · 2 of 3 steps work."));
+        assert_eq!(fake.count("media:begin"), 1);
+        assert_eq!(fake.count("media:finish"), usize::from(!media_ready));
+        assert_eq!(fake.writes("comment")[0]["milestone"], true);
+        assert_eq!(fake.writes("submit")[0]["mediaIds"], json!(["m-1"]));
+        assert!(at("submit:") < at("complete:"));
+    }
+}
+
+#[tokio::test]
+async fn live_evidence_is_only_attached_to_its_own_checkout() {
+    let mut report = delivered().unwrap();
+    let mut other = report.repositories[0].clone();
+    other.path = "/sandbox/repos/other".into();
+    report.repositories.push(other);
+    let mut repos = one_repository();
+    let mut second = repos[0].clone();
+    second.repository_id = "other".into();
+    second.full_name = "gethamster/other".into();
+    repos.push(second);
+    for repository in [None, Some(PathBuf::from("/sandbox/repos/other"))] {
+        let fake = Fake::default();
+        let expected = if repository.is_some() {
+            json!(["m-1"])
+        } else {
+            json!([])
+        };
+        let progress = Progress {
+            working_image: Some(WorkingImage {
+                id: "m-1".into(),
+                repository,
+            }),
+            ..Progress::default()
+        };
+        let result = raise(
+            &fake,
+            &report,
+            Ok(repos.clone()),
+            "Two changes.",
+            &progress,
+            true,
+        )
+        .await;
+        assert!(result.changes.is_ok());
+        let changes = fake.writes("submit");
+        assert_eq!(changes[0]["mediaIds"], json!([]));
+        assert_eq!(changes[1]["mediaIds"], expected);
+    }
+}
+
+#[tokio::test]
+async fn live_evidence_limits_milestones_and_refuses_non_screenshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("page.png");
+    std::fs::write(&file, b"<html>not an image").unwrap();
+    let image = json!({"kind":"screenshot","path":file,"caption":"The new layout."}).to_string();
+    let fake = Fake { screenshots: Some(dir.path().into()), ..Fake::default() }.with_outbox(&[
+        ("01.json", &image),
+        ("02.json", r#"{"kind":"comment","milestone":true,"body":"The importer catches duplicate customers."}"#),
+        ("03.json", r#"{"kind":"comment","milestone":true,"body":"I am checking the last step."}"#),
+    ]);
+    let mut progress = Progress::default().for_round("first");
+    drain(&fake, &mut progress, false).await.unwrap();
+    assert_eq!(fake.count("media:"), 0);
+    assert!(progress.working_image.is_none());
+    assert_eq!(progress.returned.len(), 1);
+    assert_eq!(fake.writes("comment").len(), 1);
+    *fake.clock.lock().unwrap() += outbox::COMMENT_GAP;
+    let mut resumed = fake.load();
+    drain(&fake, &mut resumed, false).await.unwrap();
+    let notes = fake.writes("comment");
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0]["milestone"], true);
+    assert!(notes[1].get("milestone").is_none());
+    assert!(!resumed.for_round("second").shared_milestone);
+}
+
+#[tokio::test]
 async fn the_outbox_goes_to_the_thread_while_the_session_works() {
     let fake = Fake {
         offered: one_repository(),
