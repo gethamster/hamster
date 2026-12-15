@@ -451,8 +451,10 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
             state.authz.grant_owner_in_tx(&mut tx, sam.org_id, other, actor).await?;
         }
         tx.commit().await?;
+        sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
+            .bind(sam.id).bind(sam.org_id).bind(other).execute(&pool).await?;
         let other_grant = Grant { project_id: other, ..sam.clone() };
-        let healthy = events::propose(&state, &other_grant, "healthy-review", "Healthy review title").await?;
+        let healthy = events::propose(&state, &other_grant, "healthy-review", "Healthy review title").await.map_err(|err| anyhow::anyhow!("publish second project review: {err}"))?;
         let healthy_read = events::knowledge(&state, &other_grant, "knowledge.get", json!({"id": healthy})).await?;
         let share = review_share(&state, &other_grant, &blair, healthy, &healthy_read, "Healthy review note").await?;
         record(&state, &chat_subscription(&blair), &share.to_string()).await?;
