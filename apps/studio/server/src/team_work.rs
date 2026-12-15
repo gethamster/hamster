@@ -3172,6 +3172,10 @@ async fn delegate_thread(
         // Thread work (a minion's conversation) cannot fan out new threads.
         return Err(AppError::Forbidden);
     }
+    let user_prompt =
+        latest_conversation_prompt(&state.pool, grant.org_id, conversation).await?;
+    let title = decode_accidental_html_entities(title, user_prompt.as_deref());
+    let title = title.as_str();
     // Validate mediaIds before drafting scopes or creating a thread (fail fast, no orphans).
     // Uses `raw_state` so cross-project `can_read` checks on the conversation's home project
     // succeed when delivery routes to a different target project.
@@ -3310,6 +3314,65 @@ async fn delegate_thread(
 }
 
 const MAX_DELEGATE_MEDIA: usize = 8;
+
+/// Defensively decodes accidental LLM HTML entities (`&lt;`, `&gt;`, `&amp;`) in a
+/// Chief-supplied thread title while preserving any entity that appeared literally in the
+/// originating user prompt. Runs in a single pass so `&amp;lt;` never double-decodes into `<`.
+fn decode_accidental_html_entities(title: &str, user_prompt: Option<&str>) -> String {
+    if !title.contains('&') {
+        return title.to_owned();
+    }
+    let decode_lt = user_prompt.is_none_or(|prompt| !prompt.contains("&lt;"));
+    let decode_gt = user_prompt.is_none_or(|prompt| !prompt.contains("&gt;"));
+    let decode_amp = user_prompt.is_none_or(|prompt| !prompt.contains("&amp;"));
+    if !decode_lt && !decode_gt && !decode_amp {
+        return title.to_owned();
+    }
+
+    let mut out = String::with_capacity(title.len());
+    let mut rest = title;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp..];
+        if decode_lt && let Some(tail) = after.strip_prefix("&lt;") {
+            out.push('<');
+            rest = tail;
+        } else if decode_gt && let Some(tail) = after.strip_prefix("&gt;") {
+            out.push('>');
+            rest = tail;
+        } else if decode_amp && let Some(tail) = after.strip_prefix("&amp;") {
+            out.push('&');
+            rest = tail;
+        } else {
+            out.push('&');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+async fn latest_conversation_prompt(
+    pool: &sqlx::PgPool,
+    org_id: Uuid,
+    conversation_id: Uuid,
+) -> AppResult<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT request->>'text' \
+         FROM backend_operations \
+         WHERE org_id = $1 \
+           AND resource_id = $2 \
+           AND action = 'agent_message' \
+           AND state <> 'rejected' \
+           AND request->>'text' IS NOT NULL \
+         ORDER BY updated_at DESC, operation_id DESC \
+         LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(conversation_id)
+    .fetch_optional(pool)
+    .await?)
+}
 
 fn requested_media_ids(args: &Value) -> AppResult<Vec<Uuid>> {
     let Some(raw) = args.get("mediaIds").filter(|v| !v.is_null()) else {
@@ -5197,6 +5260,228 @@ mod tests {
             parked_on_session_limit(&history(json!([altered]))),
             Some(Err(_))
         ));
+    }
+
+    #[test]
+    fn decode_accidental_html_entities_decodes_angle_brackets_and_ampersands() {
+        assert_eq!(
+            decode_accidental_html_entities(
+                "Fix /projects/&lt;id&gt;/threads/&lt;id&gt;",
+                Some("Fix /projects/<id>/threads/<id>"),
+            ),
+            "Fix /projects/<id>/threads/<id>"
+        );
+        assert_eq!(
+            decode_accidental_html_entities("Fix A &amp; B", Some("Fix A & B")),
+            "Fix A & B"
+        );
+        assert_eq!(
+            decode_accidental_html_entities("Fix &lt;id&gt; &amp; &gt;0", None),
+            "Fix <id> & >0"
+        );
+    }
+
+    #[test]
+    fn decode_accidental_html_entities_preserves_intentional_and_mixed_entities() {
+        assert_eq!(
+            decode_accidental_html_entities(
+                "Fix &lt;id&gt; rendering",
+                Some("Fix &lt;id&gt; rendering"),
+            ),
+            "Fix &lt;id&gt; rendering"
+        );
+        assert_eq!(
+            decode_accidental_html_entities(
+                "Fix &lt;id&gt; and A &amp; B",
+                Some("Fix &lt;id&gt; and A & B"),
+            ),
+            "Fix &lt;id&gt; and A & B"
+        );
+    }
+
+    #[test]
+    fn decode_accidental_html_entities_does_not_double_decode() {
+        assert_eq!(
+            decode_accidental_html_entities("Fix &amp;lt;id&amp;gt;", Some("Fix <id>")),
+            "Fix &lt;id&gt;"
+        );
+        assert_eq!(
+            decode_accidental_html_entities("Fix &amp;lt;", Some("Fix &amp;lt;")),
+            "Fix &amp;lt;"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+    async fn postgres_delegate_thread_decodes_accidental_html_entities_and_preserves_intentional()
+    -> anyhow::Result<()> {
+        let schema =
+            studio_db::test_util::TestSchema::create("team_delegate_title_entities", 8).await?;
+        let pool = schema.pool();
+        let result = async {
+            let state =
+                super::browser_message_tests::contract_state(&pool, "test-only".into()).await?;
+            let owner = Uuid::new_v4();
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner')")
+                .bind(owner)
+                .execute(&mut *tx)
+                .await?;
+            let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+            let project = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Entities','entities')",
+            )
+            .bind(project)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) \
+                 VALUES($1,$2,$1,$2,'project',$3)",
+            )
+            .bind(project)
+            .bind(org)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+            let grant = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) \
+                 VALUES($1,$2,$3,$4,'other','Contract',$5,now()+interval '1 hour')",
+            )
+            .bind(grant)
+            .bind(owner)
+            .bind(org)
+            .bind(project)
+            .bind(Uuid::new_v4().to_string())
+            .execute(&mut *tx)
+            .await?;
+
+            // Conversation 1: plain `<id>` and `&` in prompt, escaped by Chief.
+            let conv_plain = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) \
+                 VALUES($1,$2,$3,$3,'conversation',$4)",
+            )
+            .bind(conv_plain)
+            .bind(org)
+            .bind(project)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation) \
+                 VALUES($1,$2,$3,$4,'test-plain')",
+            )
+            .bind(conv_plain)
+            .bind(org)
+            .bind(project)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) \
+                 VALUES($1,$2,$3,'op-plain','agent_message','h1',$4,'complete')",
+            )
+            .bind(org)
+            .bind(conv_plain)
+            .bind(owner)
+            .bind(json!({"text": "Fix /projects/<id>/threads/<id> and A & B", "sourceKind": "human"}))
+            .execute(&mut *tx)
+            .await?;
+
+            // Conversation 2: intentional literal `&lt;id&gt;` in prompt.
+            let conv_literal = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) \
+                 VALUES($1,$2,$3,$3,'conversation',$4)",
+            )
+            .bind(conv_literal)
+            .bind(org)
+            .bind(project)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation) \
+                 VALUES($1,$2,$3,$4,'test-literal')",
+            )
+            .bind(conv_literal)
+            .bind(org)
+            .bind(project)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) \
+                 VALUES($1,$2,$3,'op-literal','agent_message','h2',$4,'complete')",
+            )
+            .bind(org)
+            .bind(conv_literal)
+            .bind(owner)
+            .bind(json!({"text": "Fix &lt;id&gt; rendering", "sourceKind": "human"}))
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+
+            let mut chief_plain =
+                crate::intelligence::browser_context(&state, owner, org, Some(project)).await?;
+            chief_plain.conversation_id = Some(conv_plain);
+            chief_plain.external_grant_id = Some(grant);
+            let receipt_plain = delegate_thread(
+                &state,
+                &chief_plain,
+                &json!({
+                    "title": "Fix /projects/&lt;id&gt;/threads/&lt;id&gt; and A &amp; B",
+                    "message": "Track this fix.",
+                    "startDelivery": false
+                }),
+            )
+            .await?;
+            let thread_plain: Uuid = receipt_plain["threadId"].as_str().unwrap().parse()?;
+            let (stored_title, stored_brief): (String, String) =
+                sqlx::query_as("SELECT title, brief FROM workspace_threads WHERE id=$1")
+                    .bind(thread_plain)
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!(stored_title, "Fix /projects/<id>/threads/<id> and A & B");
+            assert_eq!(stored_brief, "Fix /projects/<id>/threads/<id> and A & B");
+            let stored_msg: String = sqlx::query_scalar(
+                "SELECT text FROM workspace_messages WHERE thread_id=$1 ORDER BY created_at LIMIT 1",
+            )
+            .bind(thread_plain)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(stored_msg, "Fix /projects/<id>/threads/<id> and A & B");
+
+            let mut chief_literal =
+                crate::intelligence::browser_context(&state, owner, org, Some(project)).await?;
+            chief_literal.conversation_id = Some(conv_literal);
+            chief_literal.external_grant_id = Some(grant);
+            let receipt_literal = delegate_thread(
+                &state,
+                &chief_literal,
+                &json!({
+                    "title": "Fix &lt;id&gt; rendering",
+                    "message": "Track this fix.",
+                    "startDelivery": false
+                }),
+            )
+            .await?;
+            let thread_literal: Uuid = receipt_literal["threadId"].as_str().unwrap().parse()?;
+            let stored_literal: String =
+                sqlx::query_scalar("SELECT title FROM workspace_threads WHERE id=$1")
+                    .bind(thread_literal)
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!(stored_literal, "Fix &lt;id&gt; rendering");
+
+            Ok(())
+        }
+        .await;
+        schema.drop().await?;
+        result
     }
 }
 

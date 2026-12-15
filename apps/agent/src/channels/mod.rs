@@ -42,6 +42,7 @@ async fn observe(event: StreamEvent, ctx: HookContext) -> anyhow::Result<()> {
         "turn.completed" | "turn.failed" | "turn.cancelled"
     ) {
         crate::client::evict_turn_context(&session.id, &session.turn.id);
+        crate::model_selection::evict_turn_model_selection(&session.id, &session.turn.id);
         crate::guidance::evict_prefetched_package(&session.id, &session.turn.id);
     }
     crate::external_native::admit(session).await?;
