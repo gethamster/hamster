@@ -617,7 +617,7 @@ pub(crate) async fn views_open_response(
     trigger_id: &str,
     view: Value,
 ) -> AppResult<Option<Value>> {
-    post_view_json_response(
+    post_view_json(
         token,
         "views.open",
         json!({
@@ -626,6 +626,33 @@ pub(crate) async fn views_open_response(
         }),
     )
     .await
+}
+
+/// Opens a Block Kit modal inside Slack (`views.open`) and returns its `view.id`, failing fast
+/// without 30s retries so transient 429s do not outlast Slack's three-second `trigger_id` window.
+/// Returns `Ok(None)` on non-retryable Slack refusals (such as an expired `trigger_id`).
+pub(crate) async fn views_open_id(
+    token: &str,
+    trigger_id: &str,
+    view: Value,
+) -> AppResult<Option<String>> {
+    let Some(answer) = post_view_json(
+        token,
+        "views.open",
+        json!({
+            "trigger_id": trigger_id,
+            "view": view,
+        }),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    Ok(answer["view"]["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned))
 }
 
 /// Updates an already-open Slack Block Kit modal in place (`views.update`).
@@ -649,16 +676,10 @@ pub(crate) async fn views_update_with_hash(
     if let Some(hash) = hash.filter(|s| !s.is_empty()) {
         body["hash"] = json!(hash);
     }
-    Ok(post_view_json_response(token, "views.update", body)
-        .await?
-        .is_some())
+    Ok(post_view_json(token, "views.update", body).await?.is_some())
 }
 
-async fn post_view_json_response(
-    token: &str,
-    method: &str,
-    mut body: Value,
-) -> AppResult<Option<Value>> {
+async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult<Option<Value>> {
     redact_json_strings(&mut body);
     let sent = HTTP
         .post(format!("{}/{method}", base()))
