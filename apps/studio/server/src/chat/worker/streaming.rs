@@ -232,7 +232,18 @@ pub(super) async fn continue_reply(
     media: Option<&crate::chat::media::Section>,
 ) -> AppResult<()> {
     for part in overflow {
-        post_ask(install, None, conversation, thread, &part, &[], None, None).await?;
+        post_ask(
+            install,
+            None,
+            conversation,
+            thread,
+            &part,
+            &[],
+            None,
+            None,
+            None,
+        )
+        .await?;
     }
     if let Some(section) = media.filter(|m| !m.text.trim().is_empty() || !m.images.is_empty()) {
         let text = if section.text.trim().is_empty() {
@@ -247,6 +258,7 @@ pub(super) async fn continue_reply(
             thread,
             &unindented(text),
             &section.images,
+            None,
             None,
             None,
         )
@@ -877,6 +889,7 @@ mod tests {
             Some(&media),
             Some(&action),
             None,
+            None,
         )
         .await?;
         {
@@ -948,6 +961,7 @@ mod tests {
             "1700.1",
             "Ordinary reply",
             &[],
+            None,
             None,
             None,
         )
