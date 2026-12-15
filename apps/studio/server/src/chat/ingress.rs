@@ -469,6 +469,7 @@ async fn acted_on(
         || is_calibration_reaction(envelope)
         || super::slack::link_shared(envelope).is_some()
         || super::slack::entity_details_requested(envelope).is_some()
+        || super::slack::assistant::parse_event(envelope).is_some()
     {
         return Ok(true);
     }

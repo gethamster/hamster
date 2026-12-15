@@ -204,8 +204,9 @@ fn first_question(data: &Value) -> Option<&str> {
 pub(super) fn question_prompt(provider: Provider, data: &Value) -> CardElement {
     let mut children = Vec::new();
     if let Some(question) = first_question(data) {
+        let plain = super::slack::markdown::strip_quote_indents(&cut(question, 1000));
         children.push(CardChild::Text {
-            content: provider.escape(&cut(question, 1000)),
+            content: provider.escape(&plain),
             style: TextStyle::Plain,
         });
     }

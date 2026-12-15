@@ -472,6 +472,183 @@ async fn open_dm(token: &str, user_id: &str) -> AppResult<String> {
         })
 }
 
+/// Sets suggested starter prompts in a Slack agent split-pane thread
+/// (`assistant.threads.setSuggestedPrompts`, requires `assistant:write`).
+/// Uses JSON POST so the nested `prompts` array serializes cleanly.
+/// Returns `Ok(false)` on non-retryable Slack refusals (e.g. missing scope or closed thread).
+pub(crate) async fn set_suggested_prompts(
+    token: &str,
+    channel: &str,
+    thread_ts: &str,
+    title: &str,
+    prompts: Vec<Value>,
+) -> AppResult<bool> {
+    let mut body = json!({
+        "channel_id": channel,
+        "thread_ts": thread_ts,
+        "prompts": prompts,
+    });
+    if !title.trim().is_empty() {
+        body["title"] = json!(title.trim());
+    }
+    post_assistant_json(token, "assistant.threads.setSuggestedPrompts", body).await
+}
+
+/// Sets the display title of a Slack agent split-pane thread (`assistant.threads.setTitle`,
+/// requires `assistant:write`) so it shows cleanly in Slack's Agent History sidebar.
+/// Returns `Ok(false)` on non-retryable Slack refusals.
+pub(crate) async fn set_thread_title(
+    token: &str,
+    channel: &str,
+    thread_ts: &str,
+    title: &str,
+) -> AppResult<bool> {
+    let body = json!({
+        "channel_id": channel,
+        "thread_ts": thread_ts,
+        "title": title,
+    });
+    post_assistant_json(token, "assistant.threads.setTitle", body).await
+}
+
+async fn post_assistant_json(token: &str, method: &str, mut body: Value) -> AppResult<bool> {
+    redact_json_strings(&mut body);
+    let sent = HTTP
+        .post(format!("{}/{method}", base()))
+        .bearer_auth(token)
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, method, "slack assistant call network error");
+            AppError::Unavailable("Hamster could not reach Slack. Try again in a moment.".into())
+        })?;
+    let status = sent.status();
+    if !status.is_success() {
+        tracing::warn!(%status, method, "slack assistant call non-2xx HTTP response");
+        return Err(slack_rate_limited(method, &sent)
+            .unwrap_or_else(|| slack_refused(method, status)));
+    }
+    let answer: Value = sent.json().await.map_err(|error| {
+        tracing::warn!(%error, method, "slack assistant call unreadable JSON response");
+        AppError::Unavailable("Slack sent an answer Hamster could not read. Try again.".into())
+    })?;
+    if answer["ok"] == json!(true) {
+        return Ok(true);
+    }
+    let code = answer["error"].as_str().unwrap_or("unknown");
+    if matches!(
+        code,
+        "missing_scope"
+            | "channel_not_found"
+            | "thread_not_found"
+            | "invalid_thread_ts"
+            | "not_in_channel"
+            | "not_allowed"
+            | "invalid_arguments"
+            | "method_not_supported_for_channel_type"
+    ) {
+        tracing::info!(
+            slack_error = code,
+            method,
+            response_metadata = ?answer.get("response_metadata"),
+            "slack assistant call skipped"
+        );
+        return Ok(false);
+    }
+    tracing::warn!(
+        slack_error = code,
+        method,
+        response_metadata = ?answer.get("response_metadata"),
+        "slack assistant call refused"
+    );
+    Err(slack_refused(method, code))
+}
+
+/// Opens a Block Kit modal inside Slack (`views.open`) in response to a `block_actions` click.
+/// Returns `Ok(false)` on non-retryable Slack refusals (such as an expired `trigger_id`).
+pub(crate) async fn views_open(token: &str, trigger_id: &str, view: Value) -> AppResult<bool> {
+    post_view_json(
+        token,
+        "views.open",
+        json!({
+            "trigger_id": trigger_id,
+            "view": view,
+        }),
+    )
+    .await
+}
+
+/// Updates an already-open Slack Block Kit modal in place (`views.update`).
+/// Returns `Ok(false)` on non-retryable Slack refusals (such as a closed modal or `not_found`).
+pub(crate) async fn views_update(token: &str, view_id: &str, view: Value) -> AppResult<bool> {
+    post_view_json(
+        token,
+        "views.update",
+        json!({
+            "view_id": view_id,
+            "view": view,
+        }),
+    )
+    .await
+}
+
+async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult<bool> {
+    redact_json_strings(&mut body);
+    let sent = HTTP
+        .post(format!("{}/{method}", base()))
+        .bearer_auth(token)
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, method, "slack view call network error");
+            AppError::Unavailable("Hamster could not reach Slack. Try again in a moment.".into())
+        })?;
+    let status = sent.status();
+    if !status.is_success() {
+        tracing::warn!(%status, method, "slack view call non-2xx HTTP response");
+        return Err(slack_rate_limited(method, &sent)
+            .unwrap_or_else(|| slack_refused(method, status)));
+    }
+    let answer: Value = sent.json().await.map_err(|error| {
+        tracing::warn!(%error, method, "slack view call unreadable JSON response");
+        AppError::Unavailable("Slack sent an answer Hamster could not read. Try again.".into())
+    })?;
+    if answer["ok"] == json!(true) {
+        return Ok(true);
+    }
+    let code = answer["error"].as_str().unwrap_or("unknown");
+    if matches!(
+        code,
+        "expired_trigger_id"
+            | "trigger_exchanged"
+            | "not_found"
+            | "view_not_found"
+            | "hash_conflict"
+            | "invalid_arguments"
+            | "invalid_blocks"
+            | "missing_scope"
+    ) {
+        tracing::info!(
+            slack_error = code,
+            method,
+            response_metadata = ?answer.get("response_metadata"),
+            "slack view call skipped"
+        );
+        return Ok(false);
+    }
+    tracing::warn!(
+        slack_error = code,
+        method,
+        response_metadata = ?answer.get("response_metadata"),
+        "slack view call refused"
+    );
+    Err(slack_refused(method, code))
+}
+
 /// Opens a 1:1 DM with `user_id` via `conversations.open` and posts a Block Kit message.
 pub(crate) async fn send_dm_blocks(
     token: &str,
@@ -533,9 +710,9 @@ fn set_markdown(
     options: &mut adam_channel_slack::chat_adapter_slack::api::SlackMessageOptions,
     text: &str,
 ) {
-    let text = redact_text(text);
+    let text = super::markdown::strip_quote_indents(&redact_text(text));
     if adam_channel_slack::limits::js_length(&text) <= MARKDOWN_TEXT_MAX {
-        options.markdown_text = Some(text.into_owned());
+        options.markdown_text = Some(text);
     } else {
         options.text = Some(bounded(&super::markdown::gfm_to_slack_mrkdwn(&text)));
     }
@@ -675,7 +852,10 @@ fn post_body(
                 json!(bounded(&super::markdown::gfm_to_slack_mrkdwn(&text))),
             );
         } else if adam_channel_slack::limits::js_length(&text) <= MARKDOWN_TEXT_MAX {
-            body.insert("markdown_text".to_owned(), json!(text.as_ref()));
+            body.insert(
+                "markdown_text".to_owned(),
+                json!(super::markdown::strip_quote_indents(&text)),
+            );
         } else {
             body.insert(
                 "text".to_owned(),
@@ -683,7 +863,10 @@ fn post_body(
             );
         }
     } else {
-        body.insert("text".to_owned(), json!(bounded(&plain(&text))));
+        body.insert(
+            "text".to_owned(),
+            json!(bounded(&super::markdown::strip_quote_indents(&plain(&text)))),
+        );
         body.insert("blocks".to_owned(), Value::Array(blocks));
     }
     body.insert("unfurl_links".to_owned(), json!(false));
@@ -841,7 +1024,7 @@ async fn send_raw_mrkdwn(
     options.thread_ts = thread_ts.map(str::to_owned);
     options.unfurl_links = false;
     options.unfurl_media = false;
-    let text = redact_text(text);
+    let text = super::markdown::strip_quote_indents(&redact_text(text));
     options.text = Some(bounded(&text));
     let posted = post_slack_message(&options)
         .await
@@ -919,7 +1102,7 @@ pub(crate) async fn update_mrkdwn(
     ts: &str,
     text: &str,
 ) -> AppResult<bool> {
-    let text = redact_text(text);
+    let text = super::markdown::strip_quote_indents(&redact_text(text));
     let body = json!({
         "channel": channel,
         "ts": ts,
@@ -1051,16 +1234,17 @@ fn update_body(channel: &str, ts: &str, text: &str, mut blocks: Vec<Value>) -> V
         redact_json_strings(block);
     }
     if blocks.is_empty() {
-        if adam_channel_slack::limits::js_length(&text) <= MARKDOWN_TEXT_MAX {
+        let stripped = super::markdown::strip_quote_indents(&text);
+        if adam_channel_slack::limits::js_length(&stripped) <= MARKDOWN_TEXT_MAX {
             json!({
                 "channel": channel,
                 "ts": ts,
-                "markdown_text": text.as_ref(),
+                "markdown_text": stripped,
                 "unfurl_links": false,
                 "unfurl_media": false,
             })
         } else {
-            let text = bounded(&super::markdown::gfm_to_slack_mrkdwn(&text));
+            let text = bounded(&super::markdown::gfm_to_slack_mrkdwn(&stripped));
             json!({
                 "channel": channel,
                 "ts": ts,
@@ -1070,7 +1254,7 @@ fn update_body(channel: &str, ts: &str, text: &str, mut blocks: Vec<Value>) -> V
             })
         }
     } else {
-        let text = bounded(&plain(&text));
+        let text = bounded(&super::markdown::strip_quote_indents(&plain(&text)));
         json!({
             "channel": channel,
             "ts": ts,
@@ -1588,7 +1772,7 @@ mod tests {
     }
 
     #[test]
-    fn transcript_replies_use_mrkdwn_text_for_blockquotes() {
+    fn transcript_replies_use_mrkdwn_text_without_quote_indents() {
         let body = post_body(
             "C1",
             Some("1.1"),
@@ -1599,7 +1783,8 @@ mod tests {
         assert!(body.get("markdown_text").is_none());
         let text = body["text"].as_str().unwrap();
         assert!(text.contains("_Local founder"));
-        assert!(text.contains("> looks good"));
+        assert!(text.contains("looks good"));
+        assert_eq!(super::super::markdown::find_quote_indent(&body), None);
     }
 
     #[test]

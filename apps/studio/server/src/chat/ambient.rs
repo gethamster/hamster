@@ -744,12 +744,35 @@ async fn post(
     let url = link(cite, state.config.origin().trim_end_matches('/'), project);
     let text = note(cite, &url);
     let result = match super::install(state, burst.install).await? {
-        Some(install) => {
-            install
-                .provider
-                .post(&install, &burst.conversation, Some(&burst.thread), &text)
+        Some(install) => match install.provider {
+            super::Provider::Slack => {
+                let with_feedback = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
+                let blocks = super::slack::ambient_note_blocks(&text, decision, with_feedback)
+                    .unwrap_or_default();
+                match super::slack::api::post_in_thread(
+                    &install.token,
+                    &burst.conversation,
+                    &burst.thread,
+                    &text,
+                    blocks,
+                )
                 .await
-        }
+                {
+                    Err(error) if super::slack::refused_blocks(&error) => {
+                        super::slack::api::post_in_thread_mrkdwn(
+                            &install.token,
+                            &burst.conversation,
+                            &burst.thread,
+                            &text,
+                            Vec::new(),
+                        )
+                        .await
+                        .map(drop)
+                    }
+                    other => other,
+                }
+            }
+        },
         None => Err(crate::error::AppError::NotFound),
     };
     let (posted, outcome) = match &result {
