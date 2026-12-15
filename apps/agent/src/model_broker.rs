@@ -782,6 +782,18 @@ pub(crate) async fn stream(
             "Hosted inference requires supported stateless transport and host-owned headers.",
         ));
     }
+    // A route the sandbox's model relay does not carry is refused inside the sandbox with a
+    // bare 403, which reads as the model refusing: say what happened before reserving.
+    if !relayable(model.provider(), model.model_id()) {
+        tracing::warn!(
+            provider = model.provider(),
+            model = model.model_id(),
+            "hosted model route is not relayed"
+        );
+        return Err(budgets::error(
+            "The sandbox's model relay does not carry this model's route, so the call was not sent.",
+        ));
+    }
     let config = CONFIG
         .get()
         .and_then(Option::as_ref)
@@ -791,6 +803,28 @@ pub(crate) async fn stream(
         reserve_and_send(config, &model, &request, &scope, &bytes)
     })
     .await
+}
+
+/// The broker route a hosted call of `provider` is sent on, as [`reserve_and_send_with`]
+/// builds its base URL; `None` for a provider the hosted transport does not send.
+fn hosted_route(provider: &str, model_id: &str) -> Option<String> {
+    Some(match provider {
+        "openrouter.chat" | "tuara.chat" | "openai.chat" => format!(
+            "/{}/v1/chat/completions",
+            provider.trim_end_matches(".chat")
+        ),
+        "openai.responses" | "openai-compatible.responses" => "/openai/v1/responses".into(),
+        "anthropic.messages" => "/anthropic/v1/messages".into(),
+        "google.vertex.chat" => {
+            format!("/google/v1/models/{model_id}:streamGenerateContent?alt=sse")
+        }
+        _ => return None,
+    })
+}
+
+/// Whether the sandbox's model relay, and the owner's forward behind it, carry this call.
+fn relayable(provider: &str, model_id: &str) -> bool {
+    hosted_route(provider, model_id).is_some_and(|path| crate::model_relay::allowed_path(&path))
 }
 
 /// The relay configuration [`configure`] validated, when this process sends hosted calls.
@@ -1071,6 +1105,62 @@ mod tests {
         )
     }
     use wiremock::{Mock, MockServer, Respond, ResponseTemplate, matchers::path};
+
+    /// Every provider [`stream`] accepts is sent on a route the sandbox's model relay
+    /// carries. On Foundry (15 December 2026) `openai.chat`, a Delivery model on an
+    /// OpenAI-compatible endpoint, was not, and each such delivery failed on its first call.
+    #[test]
+    fn every_hosted_provider_route_is_relayed() {
+        for provider in [
+            "openai.responses",
+            "openai.chat",
+            "openai-compatible.responses",
+            "anthropic.messages",
+            "openrouter.chat",
+            "tuara.chat",
+        ] {
+            assert!(
+                relayable(provider, "any/model"),
+                "{provider} is not relayed"
+            );
+        }
+        for model in ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"] {
+            assert!(relayable("google.vertex.chat", model), "{model}");
+        }
+        assert!(!relayable("google.vertex.chat", "gemini-other"));
+        assert!(!relayable("codex.responses", "gpt"));
+    }
+
+    /// A call the relay would turn away is not reserved or sent, and says it did not start,
+    /// so the person reads that Hamster stopped it, not that the model refused.
+    #[tokio::test]
+    async fn an_unrelayed_route_fails_as_not_started() {
+        let model: SharedModel = Arc::new(
+            GoogleModel::new("gemini-other", ModelAuth::ApiKey("unused".into()))
+                .with_vertex_base_url("https://unused.example/google/v1"),
+        );
+        let error = stream(model, ModelRequest::default(), json!({}), vec![])
+            .await
+            .err()
+            .expect("an unrelayed route is refused before it is sent");
+        assert!(not_started(&error), "{error:?}");
+        use adam_harness::model_call_error::describe_model_call_failure;
+        use adam_protocol::FailureCode;
+        let reported = |error: ModelError| {
+            describe_model_call_failure(&adam_harness::HarnessError::from(error)).code
+        };
+        assert_eq!(reported(error), FailureCode::ModelCallNotStarted);
+        // What the relay's bare 403 read as before: the model refusing the request.
+        let relay_refusal = ModelError::ApiCall {
+            provider: "openai.chat".into(),
+            status: 403,
+            message: "HTTP 403".into(),
+            body: String::new(),
+            data: None,
+            retryable: None,
+        };
+        assert_eq!(reported(relay_refusal), FailureCode::ModelRequestRefused);
+    }
 
     #[test]
     fn native_web_search_selection_reaches_each_provider_and_off_adds_nothing() {
