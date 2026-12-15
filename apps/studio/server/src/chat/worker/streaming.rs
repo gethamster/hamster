@@ -114,11 +114,52 @@ pub(super) struct Edit<'a> {
     pub conversation_url: Option<String>,
 }
 
+/// Slack turns a leading marker into a quote indent. Normalize the complete prefix
+/// before computing deltas so a marker split across tokens never reaches the stream.
+/// Keep literal comparisons and shell redirections in fenced examples intact.
+fn unindented(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('>') && !text.contains("&gt;") {
+        return text.into();
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut fence = None;
+    for line in text.split_inclusive('\n') {
+        let mut content = line;
+        if fence.is_none() {
+            loop {
+                let start = content.trim_start_matches([' ', '\t']);
+                let Some(rest) = start
+                    .strip_prefix('>')
+                    .or_else(|| start.strip_prefix("&gt;"))
+                else {
+                    break;
+                };
+                content = rest.trim_start_matches([' ', '\t']);
+            }
+        }
+        let start = content.trim_start();
+        for marker in ["```", "~~~"] {
+            if start.starts_with(marker) {
+                if fence.is_none() {
+                    fence = Some(marker);
+                } else if fence == Some(marker)
+                    && start.trim_end().chars().all(|c| marker.starts_with(c))
+                {
+                    fence = None;
+                }
+            }
+        }
+        output.push_str(content);
+    }
+    output.into()
+}
+
 /// Split the redacted answer at a paragraph or word where possible, preserving every
 /// word even for one long line of Unicode. Slack counts UTF-16 code units.
 pub(super) fn parts(text: &str, origin: &str) -> (String, Vec<String>) {
     let text = crate::system_mcp::links::linkify_settings(text, origin);
-    let safe = system_secret_redact::redact_secrets(&text);
+    let redacted = system_secret_redact::redact_secrets(&text);
+    let safe = unindented(&redacted);
     if adam_channel_slack::limits::js_length(&safe) <= api::MARKDOWN_TEXT_MAX {
         return (safe.into_owned(), Vec::new());
     }
@@ -167,7 +208,7 @@ pub(super) async fn continue_reply(
             None,
             conversation,
             thread,
-            text,
+            &unindented(text),
             &section.images,
             None,
             None,
@@ -218,7 +259,8 @@ impl Draft {
         }
         // Redact the whole prefix, never individual tokens. Hold the unfinished word so a
         // credential spanning multiple model deltas cannot leak before it matches.
-        let redacted = system_secret_redact::redact_secrets(&self.text);
+        let safe = system_secret_redact::redact_secrets(&self.text);
+        let redacted = unindented(&safe);
         if let Some(end) = redacted.rfind(char::is_whitespace)
             && let Some(delta) = redacted[..end].strip_prefix(&self.sent)
             && !delta.is_empty()
@@ -468,6 +510,30 @@ mod tests {
         );
         assert_eq!(draft.chunks()[0]["text"], " [redacted] end");
         assert!(draft.chunks().is_empty());
+    }
+
+    #[test]
+    fn no_quote_indent_in_the_draft_or_final_answer() {
+        let mut draft = Draft::default();
+        let mut visible = String::new();
+        for delta in [
+            "Mia said\n >",
+            " > Ready.\n&gt;",
+            " Next step ",
+            "is 5 > 2. ",
+        ] {
+            draft.observe(&json!({"type":"message.appended","data":{"messageDelta":delta}}));
+            for chunk in draft.chunks() {
+                if let Some(text) = chunk["text"].as_str() {
+                    visible.push_str(text);
+                }
+            }
+        }
+        assert_eq!(visible, "Mia said\nReady.\nNext step is 5 > 2.");
+        let (finished, _) = parts(&draft.text, "https://example.org");
+        assert_eq!(visible, finished.trim_end());
+        let example = "```sh\n> output.txt\n```\n> Saved.";
+        assert_eq!(unindented(example), "```sh\n> output.txt\n```\nSaved.");
     }
 
     #[test]
