@@ -6583,4 +6583,785 @@ mod tests {
         }
         result
     }
+
+    #[test]
+    fn unfurl_hash_changes_on_status_and_work_object_entity_updates() {
+        let project = Uuid::new_v4();
+        let entity_id = Uuid::new_v4();
+        let origin = "https://studio.example";
+
+        for target in [
+            UnfurlTarget::Thread(entity_id),
+            UnfurlTarget::Change {
+                project,
+                submission: entity_id,
+            },
+            UnfurlTarget::Knowledge {
+                project,
+                doc: entity_id,
+            },
+            UnfurlTarget::Incident {
+                project,
+                incident: entity_id,
+            },
+        ] {
+            let tracked = TrackedLink::from_target(format!("{origin}/link"), &target);
+            assert_eq!(tracked.to_target(), Some(target));
+        }
+
+        let inc_url = incident_url_for_origin(origin, project, entity_id);
+        let open_card = json!({ &inc_url: render_entity_unfurl(
+            "API 5xx spike",
+            &inc_url,
+            ThreadCardState::Blocked,
+            "Open",
+            StateEmphasis::Active,
+            &["Critical".into(), "Core".into()],
+            None,
+        ) });
+        let closed_card = json!({ &inc_url: render_entity_unfurl(
+            "API 5xx spike",
+            &inc_url,
+            ThreadCardState::Done,
+            "Closed",
+            StateEmphasis::Muted,
+            &["Critical".into(), "Core".into()],
+            None,
+        ) });
+        let open_entity = build_work_object_entity(
+            &inc_url,
+            &inc_url,
+            "slack#/entities/incident",
+            "incident",
+            format!("{project}:{entity_id}"),
+            &work_object_summary(ThreadCardState::Blocked, "Open", &["Critical", "Core"]),
+            "API 5xx spike",
+        );
+        let closed_entity = build_work_object_entity(
+            &inc_url,
+            &inc_url,
+            "slack#/entities/incident",
+            "incident",
+            format!("{project}:{entity_id}"),
+            &work_object_summary(ThreadCardState::Done, "Closed", &["Critical", "Core"]),
+            "API 5xx spike",
+        );
+
+        let h_open = unfurl_hash(&open_card, std::slice::from_ref(&open_entity));
+        let h_entity_only = unfurl_hash(&open_card, std::slice::from_ref(&closed_entity));
+        let h_closed = unfurl_hash(&closed_card, std::slice::from_ref(&closed_entity));
+        assert_ne!(
+            h_open, h_entity_only,
+            "Work Object entity change alone must invalidate card_hash"
+        );
+        assert_ne!(
+            h_open, h_closed,
+            "Status transition from Open to Closed must invalidate card_hash"
+        );
+        assert_eq!(
+            h_closed,
+            unfurl_hash(&closed_card, std::slice::from_ref(&closed_entity)),
+            "Identical card + entity must hash deterministically"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_mark_dirty_completeness_across_incidents_github_threads_and_knowledge()
+    -> anyhow::Result<()> {
+        use axum::{Router, body::Bytes, http::StatusCode, routing::{post, put}};
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+        use tokio::net::TcpListener;
+
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+
+        let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let s3_put = s3_objects.clone();
+        let s3_get = s3_objects.clone();
+        let calls_srv = calls.clone();
+        let slack_app = Router::new()
+            .route(
+                "/test-bucket/{*key}",
+                put(
+                    move |axum::extract::Path(key): axum::extract::Path<String>, body: Bytes| {
+                        let s3 = s3_put.clone();
+                        async move {
+                            s3.lock().unwrap().insert(key, body.to_vec());
+                            (
+                                StatusCode::OK,
+                                [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                            )
+                        }
+                    },
+                )
+                .get(
+                    move |axum::extract::Path(key): axum::extract::Path<String>| {
+                        let s3 = s3_get.clone();
+                        async move {
+                            match s3.lock().unwrap().get(&key).cloned() {
+                                Some(bytes) => Ok((
+                                    StatusCode::OK,
+                                    [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                                    bytes,
+                                )),
+                                None => Err(StatusCode::NOT_FOUND),
+                            }
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/{method}",
+                post(
+                    move |axum::extract::Path(method): axum::extract::Path<String>,
+                          body: String| {
+                        let calls = calls_srv.clone();
+                        async move {
+                            let parsed: Value = serde_json::from_str(&body)
+                                .unwrap_or_else(|_| Value::String(body.clone()));
+                            calls.lock().unwrap().push((method.clone(), parsed));
+                            let response = match method.as_str() {
+                                "conversations.info" => json!({
+                                    "ok": true,
+                                    "channel": {
+                                        "id": "D_OWNER",
+                                        "is_im": true,
+                                        "user": "U_OWNER",
+                                        "is_shared": false,
+                                        "is_ext_shared": false
+                                    }
+                                }),
+                                "chat.unfurl" => json!({"ok": true}),
+                                _ => json!({"ok": true}),
+                            };
+                            axum::Json(response)
+                        }
+                    },
+                ),
+            );
+        let slack_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let slack_addr = slack_listener.local_addr()?;
+        let _slack_server = tokio::spawn(async move {
+            let _ = axum::serve(slack_listener, slack_app).await;
+        });
+
+        let incident_id = Uuid::new_v4();
+        let incident_status = Arc::new(Mutex::new("open".to_owned()));
+        let signals_tenant = "workspace".to_owned();
+        let signals_project = Arc::new(Mutex::new(String::new()));
+        let inc_status_get = incident_status.clone();
+        let inc_status_close = incident_status.clone();
+        let sig_proj_get = signals_project.clone();
+        let sig_proj_close = signals_project.clone();
+        let sig_tenant_get = signals_tenant.clone();
+        let sig_tenant_close = signals_tenant.clone();
+
+        let signals_app = Router::new()
+            .route(
+                "/v1/incidents/{id}",
+                axum::routing::get(
+                    move |axum::extract::Path(id): axum::extract::Path<String>| {
+                        let status = inc_status_get.clone();
+                        let proj = sig_proj_get.clone();
+                        let tenant = sig_tenant_get.clone();
+                        async move {
+                            let st = status.lock().unwrap().clone();
+                            let p = proj.lock().unwrap().clone();
+                            axum::Json(json!({
+                                "id": id,
+                                "tenant_id": tenant,
+                                "project_id": p,
+                                "scope": "product",
+                                "title": "Checkout 5xx spike",
+                                "status": st,
+                                "severity": "critical",
+                                "service": "checkout-api",
+                                "environment": "production",
+                                "opened_at": "2026-12-15T00:00:00Z"
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/v1/incidents/{id}/close",
+                post(
+                    move |axum::extract::Path(id): axum::extract::Path<String>| {
+                        let status = inc_status_close.clone();
+                        let proj = sig_proj_close.clone();
+                        let tenant = sig_tenant_close.clone();
+                        async move {
+                            *status.lock().unwrap() = "closed".to_owned();
+                            let p = proj.lock().unwrap().clone();
+                            axum::Json(json!({
+                                "id": id,
+                                "tenant_id": tenant,
+                                "project_id": p,
+                                "status": "closed"
+                            }))
+                        }
+                    },
+                ),
+            );
+        let signals_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let signals_addr = signals_listener.local_addr()?;
+        let _signals_server = tokio::spawn(async move {
+            let _ = axum::serve(signals_listener, signals_app).await;
+        });
+
+        let origin = "https://studio.example";
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_origin = std::env::var("STUDIO_CHAT_PUBLIC_ORIGIN").ok();
+        let prev_signals = std::env::var("STUDIO_SIGNALS_URL").ok();
+        let prev_harness = std::env::var("STUDIO_HARNESS_URL").ok();
+        let prev_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+        let prev_tenant = std::env::var("STUDIO_SANDBOX_ACCESS_TENANT").ok();
+        let prev_creds = std::env::var("STUDIO_BACKEND_CREDENTIALS_JSON").ok();
+        let prev_s3_ep = std::env::var("SYSTEM_KNOWLEDGE_S3_ENDPOINT").ok();
+        let prev_s3_bucket = std::env::var("SYSTEM_KNOWLEDGE_S3_BUCKET").ok();
+        let prev_s3_key = std::env::var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY").ok();
+        let prev_s3_sec = std::env::var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY").ok();
+
+        let result = studio_db::test_util::isolated("slack_unfurl_mark_dirty_complete", |pool| {
+            let calls = calls.clone();
+            let signals_project = signals_project.clone();
+            async move {
+                let state = unfurl_test_state(pool.clone(), origin).await;
+                let owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Alice')")
+                    .bind(owner)
+                    .bind(format!("{owner}@example.com"))
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                let project = Uuid::new_v4();
+                let install_id = Uuid::new_v4();
+                let conn_id = Uuid::new_v4();
+                let repo_id = Uuid::new_v4();
+                let submission_id = Uuid::new_v4();
+
+                *signals_project.lock().unwrap() = project.to_string();
+
+                unsafe {
+                    std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{slack_addr}"));
+                    std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", origin);
+                    std::env::set_var("STUDIO_SIGNALS_URL", format!("http://{signals_addr}"));
+                    std::env::set_var("STUDIO_HARNESS_URL", format!("http://{signals_addr}"));
+                    std::env::set_var(
+                        "STUDIO_HARNESS_SERVICE_SECRET",
+                        "unfurl-test-secret-of-32-bytes!!",
+                    );
+                    std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "unfurl-test");
+                    std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", format!("http://{slack_addr}"));
+                    std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
+                    std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test-key");
+                    std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", "test-secret");
+                    std::env::set_var(
+                        "STUDIO_BACKEND_CREDENTIALS_JSON",
+                        json!({
+                            studio_core::project_bindings::INSTANCE_SIGNALS: {
+                                "organizationId": org,
+                                "tenantId": "workspace",
+                                "signalsToken": "test-signals-token"
+                            }
+                        })
+                        .to_string(),
+                    );
+                }
+
+                sqlx::query(
+                    "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Core',$3)",
+                )
+                .bind(project)
+                .bind(org)
+                .bind(format!("core-{project}"))
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
+                     VALUES($1,$2,$1,$2,'project','{}',$3)",
+                )
+                .bind(project)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) \
+                     VALUES($1,$2,'slack','T_DIRTY','U_BOT','ref-dirty',$3,$4)",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(super::super::slack::MANIFEST_VERSION_WORK_OBJECTS)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) \
+                     VALUES($1,$2,$3,$4,'slack','Slack',$5,now()+interval '1 day')",
+                )
+                .bind(conn_id)
+                .bind(owner)
+                .bind(org)
+                .bind(project)
+                .bind(format!("hash-{conn_id}"))
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                     VALUES($1,$2,'U_OWNER',$3,$4)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(install_id)
+                .bind(owner)
+                .bind(conn_id)
+                .execute(&pool)
+                .await?;
+
+                let thread_id =
+                    seed_thread(&pool, org, project, owner, "Unfurl live thread", "discovery")
+                        .await?;
+                let gh_thread_id =
+                    seed_thread(&pool, org, project, owner, "GitHub PR live thread", "discovery")
+                        .await?;
+
+                sqlx::query(
+                    "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) \
+                     VALUES($1,'unfurl','our-git','token','unfurl','organization',$2,'unfurl','unfurl','unfurl','active')",
+                )
+                .bind(repo_id)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) \
+                     VALUES($1,$2,'org/core','main',true)",
+                )
+                .bind(repo_id)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,file_stats) \
+                     VALUES($1,$2,$3,$4,'aaa','bbb','ccc','pending',$5,'feat/live-unfurl','{\"files\":[{\"path\":\"a.rs\",\"additions\":10,\"deletions\":2}]}'::jsonb)",
+                )
+                .bind(submission_id)
+                .bind(project)
+                .bind(thread_id)
+                .bind(repo_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let install = Install {
+                    id: install_id,
+                    provider: super::super::Provider::Slack,
+                    app_user_id: "U_BOT".into(),
+                    token: "xoxb-test".into(),
+                    project_id: Some(project),
+                    app_version: super::super::slack::MANIFEST_VERSION_WORK_OBJECTS,
+                };
+
+                let unfurl_calls = |calls: &Arc<Mutex<Vec<(String, Value)>>>| -> Vec<Value> {
+                    calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(m, _)| m == "chat.unfurl")
+                        .map(|(_, b)| b.clone())
+                        .collect()
+                };
+
+                // 1. Incident unfurl + telemetry::close -> marks dirty & refreshes card + Work Object
+                let _ = crate::telemetry::read_incident(&state, owner, org, project, incident_id)
+                    .await?;
+                let inc_url = incident_url_for_origin(origin, project, incident_id);
+                assert!(
+                    handle(
+                        &state,
+                        &install,
+                        LinkSharedEvent {
+                            user: "U_OWNER".into(),
+                            channel: "D_OWNER".into(),
+                            message_ts: "200.1".into(),
+                            links: vec![inc_url.clone()],
+                        },
+                    )
+                    .await?
+                );
+                let initial = unfurl_calls(&calls);
+                assert_eq!(initial.len(), 1);
+                assert!(
+                    initial[0]["unfurls"][&inc_url]["blocks"]
+                        .to_string()
+                        .contains("Open")
+                );
+                assert!(
+                    initial[0]["metadata"]["entities"][0]["entity_payload"]["attributes"]
+                        ["display_type"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("Open")
+                );
+
+                calls.lock().unwrap().clear();
+                crate::telemetry::close(
+                    &state,
+                    owner,
+                    org,
+                    project,
+                    incident_id,
+                    Uuid::new_v4(),
+                    "Mitigated in production",
+                )
+                .await?;
+                let dirty_count: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM chat_unfurls WHERE message_ts='200.1' AND dirty_at IS NOT NULL",
+                )
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(dirty_count, 1, "telemetry::close must mark incident unfurl dirty");
+                while refresh_next_inner(&state, Some(&install)).await? {}
+                let refreshed = unfurl_calls(&calls);
+                assert_eq!(refreshed.len(), 1, "dirty incident unfurl must re-call chat.unfurl");
+                assert!(
+                    refreshed[0]["unfurls"][&inc_url]["blocks"]
+                        .to_string()
+                        .contains("Closed"),
+                    "refreshed incident Block Kit card must show Closed"
+                );
+                assert!(
+                    refreshed[0]["metadata"]["entities"][0]["entity_payload"]["attributes"]
+                        ["display_type"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("Closed"),
+                    "refreshed incident Work Object entity must show Closed"
+                );
+
+                // 2. Our Git change hold_raised & release_raised -> marks change + thread dirty
+                let ch_url = change_url_for_origin(origin, project, submission_id);
+                calls.lock().unwrap().clear();
+                assert!(
+                    handle(
+                        &state,
+                        &install,
+                        LinkSharedEvent {
+                            user: "U_OWNER".into(),
+                            channel: "D_OWNER".into(),
+                            message_ts: "200.2".into(),
+                            links: vec![ch_url.clone()],
+                        },
+                    )
+                    .await?
+                );
+                calls.lock().unwrap().clear();
+                crate::source::submissions::hold_raised(
+                    &state,
+                    org,
+                    project,
+                    submission_id,
+                    &["a.rs".to_owned()],
+                )
+                .await?;
+                while refresh_next_inner(&state, Some(&install)).await? {}
+                let held_calls = unfurl_calls(&calls);
+                assert_eq!(held_calls.len(), 1, "hold_raised must trigger change unfurl refresh");
+                assert!(
+                    held_calls[0]["unfurls"][&ch_url]["blocks"]
+                        .to_string()
+                        .contains("Held")
+                );
+                assert!(
+                    held_calls[0]["metadata"]["entities"][0]["entity_payload"]["attributes"]
+                        ["display_type"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("Held")
+                );
+
+                calls.lock().unwrap().clear();
+                let released = crate::source::submissions::release_raised(
+                    &state,
+                    org,
+                    project,
+                    submission_id,
+                )
+                .await?;
+                assert_eq!(released.as_deref(), Some("pending"));
+                while refresh_next_inner(&state, Some(&install)).await? {}
+                let rel_calls = unfurl_calls(&calls);
+                assert_eq!(rel_calls.len(), 1, "release_raised must trigger change unfurl refresh");
+                assert!(
+                    rel_calls[0]["unfurls"][&ch_url]["blocks"]
+                        .to_string()
+                        .contains("In review")
+                );
+
+                // 3. Thread close & reopen via workspace::commands::execute_member -> marks dirty
+                let th_url = thread_list::thread_url_for_origin(origin, thread_id);
+                calls.lock().unwrap().clear();
+                assert!(
+                    handle(
+                        &state,
+                        &install,
+                        LinkSharedEvent {
+                            user: "U_OWNER".into(),
+                            channel: "D_OWNER".into(),
+                            message_ts: "200.3".into(),
+                            links: vec![th_url.clone()],
+                        },
+                    )
+                    .await?
+                );
+                calls.lock().unwrap().clear();
+                crate::workspace::commands::execute_member(
+                    &state,
+                    owner,
+                    thread_id,
+                    crate::workspace::commands::Command {
+                        operation_id: format!("close-{}", Uuid::new_v4()),
+                        action: "close".into(),
+                        payload: json!({"reason": "finished", "note": "Shipped"}),
+                        expected_version: None,
+                    },
+                )
+                .await?;
+                while refresh_next_inner(&state, Some(&install)).await? {}
+                let closed_th = unfurl_calls(&calls);
+                assert_eq!(closed_th.len(), 1, "thread close must refresh thread unfurl");
+                assert!(
+                    closed_th[0]["metadata"]["entities"][0]["entity_payload"]["attributes"]
+                        ["display_type"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("Closed")
+                );
+
+                calls.lock().unwrap().clear();
+                crate::workspace::commands::execute_member(
+                    &state,
+                    owner,
+                    thread_id,
+                    crate::workspace::commands::Command {
+                        operation_id: format!("reopen-{}", Uuid::new_v4()),
+                        action: "reopen".into(),
+                        payload: json!({"reason": "Follow-up needed"}),
+                        expected_version: None,
+                    },
+                )
+                .await?;
+                while refresh_next_inner(&state, Some(&install)).await? {}
+                let reopened_th = unfurl_calls(&calls);
+                assert_eq!(reopened_th.len(), 1, "thread reopen must refresh thread unfurl");
+
+                // 4. GitHub external PR reconcile_merged -> marks linked thread unfurl dirty
+                let gh_th_url = thread_list::thread_url_for_origin(origin, gh_thread_id);
+                sqlx::query(
+                    "INSERT INTO thread_external_changes(project_id,thread_id,provider,external_repository_id,external_change_id,raised_by,description,operation_id) \
+                     VALUES($1,$2,'github','4242','99',$3,'PR desc',$4)",
+                )
+                .bind(project)
+                .bind(gh_thread_id)
+                .bind(owner)
+                .bind(Uuid::new_v4())
+                .execute(&pool)
+                .await?;
+                calls.lock().unwrap().clear();
+                assert!(
+                    handle(
+                        &state,
+                        &install,
+                        LinkSharedEvent {
+                            user: "U_OWNER".into(),
+                            channel: "D_OWNER".into(),
+                            message_ts: "200.4".into(),
+                            links: vec![gh_th_url.clone()],
+                        },
+                    )
+                    .await?
+                );
+                calls.lock().unwrap().clear();
+                crate::source::changes::external::reconcile_merged(
+                    &state,
+                    project,
+                    crate::source::changes::external::Host::Github,
+                    "4242",
+                    "99",
+                    chrono::Utc::now(),
+                    "Add live unfurl",
+                    "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+                )
+                .await;
+                let gh_dirty: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM chat_unfurls WHERE message_ts='200.4' AND dirty_at IS NOT NULL",
+                )
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(
+                    gh_dirty, 1,
+                    "GitHub PR reconcile_merged must mark linked thread unfurl dirty"
+                );
+                while refresh_next_inner(&state, Some(&install)).await? {}
+                let gh_refreshed = unfurl_calls(&calls);
+                assert_eq!(
+                    gh_refreshed.len(),
+                    1,
+                    "GitHub PR merge must refresh linked thread unfurl"
+                );
+
+                // 5. Knowledge proposal edit via knowledge_files::execute -> marks knowledge unfurl dirty & refreshes
+                let owner_grant = match super::super::worker::flexpane_grant_for_project(
+                    &state,
+                    install_id,
+                    "U_OWNER",
+                    project,
+                )
+                .await?
+                {
+                    super::super::worker::FlexpaneGrant::Granted(g) => g,
+                    _ => anyhow::bail!("expected owner grant on project"),
+                };
+                let doc_id = Uuid::new_v4();
+                let doc_path = "decisions/live-unfurl-test.md";
+                let initial_md = "---\ntype: decision\ntitle: Initial Decision\nsupabuild:\n  status: proposed\n---\n\nInitial rationale.\n";
+                let pub1 = knowledge_files::execute(
+                    &state,
+                    &owner_grant,
+                    "knowledge.publish",
+                    &json!({
+                        "operationId": format!("pub1-{}", Uuid::new_v4()),
+                        "expectedRevision": null,
+                        "files": [{
+                            "id": doc_id,
+                            "path": doc_path,
+                            "content": initial_md,
+                        }]
+                    }),
+                )
+                .await?;
+                let rev1 = Uuid::parse_str(pub1["revision"].as_str().unwrap())?;
+
+                let kn_url = knowledge_url_for_origin(origin, project, doc_id);
+                calls.lock().unwrap().clear();
+                assert!(
+                    handle(
+                        &state,
+                        &install,
+                        LinkSharedEvent {
+                            user: "U_OWNER".into(),
+                            channel: "D_OWNER".into(),
+                            message_ts: "200.5".into(),
+                            links: vec![kn_url.clone()],
+                        },
+                    )
+                    .await?
+                );
+                let kn_init = unfurl_calls(&calls);
+                assert_eq!(kn_init.len(), 1);
+                assert!(
+                    kn_init[0]["unfurls"][&kn_url]["blocks"]
+                        .to_string()
+                        .contains("Initial Decision")
+                );
+
+                // Revise proposal title via knowledge.publish -> must mark dirty automatically!
+                let revised_md = "---\ntype: decision\ntitle: Revised Decision\nsupabuild:\n  status: proposed\n---\n\nUpdated rationale.\n";
+                calls.lock().unwrap().clear();
+                let _pub2 = knowledge_files::execute(
+                    &state,
+                    &owner_grant,
+                    "knowledge.publish",
+                    &json!({
+                        "operationId": format!("pub2-{}", Uuid::new_v4()),
+                        "expectedRevision": rev1,
+                        "changed": [{
+                            "id": doc_id,
+                            "path": doc_path,
+                            "content": revised_md,
+                        }]
+                    }),
+                )
+                .await?;
+                let kn_dirty: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM chat_unfurls WHERE message_ts='200.5' AND dirty_at IS NOT NULL",
+                )
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(
+                    kn_dirty, 1,
+                    "knowledge_files::publish must mark edited knowledge unfurl dirty"
+                );
+                while refresh_next_inner(&state, Some(&install)).await? {}
+                let kn_refreshed = unfurl_calls(&calls);
+                assert_eq!(kn_refreshed.len(), 1);
+                assert!(
+                    kn_refreshed[0]["unfurls"][&kn_url]["blocks"]
+                        .to_string()
+                        .contains("Revised Decision")
+                );
+                assert!(
+                    kn_refreshed[0]["metadata"]["entities"][0]["entity_payload"]["attributes"]
+                        ["title"]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("Revised Decision")
+                );
+
+                Ok::<_, anyhow::Error>(())
+            }
+        })
+        .await;
+
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_origin {
+                Some(v) => std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", v),
+                None => std::env::remove_var("STUDIO_CHAT_PUBLIC_ORIGIN"),
+            }
+            match prev_signals {
+                Some(v) => std::env::set_var("STUDIO_SIGNALS_URL", v),
+                None => std::env::remove_var("STUDIO_SIGNALS_URL"),
+            }
+            match prev_harness {
+                Some(v) => std::env::set_var("STUDIO_HARNESS_URL", v),
+                None => std::env::remove_var("STUDIO_HARNESS_URL"),
+            }
+            match prev_secret {
+                Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
+                None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+            match prev_tenant {
+                Some(v) => std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", v),
+                None => std::env::remove_var("STUDIO_SANDBOX_ACCESS_TENANT"),
+            }
+            match prev_creds {
+                Some(v) => std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", v),
+                None => std::env::remove_var("STUDIO_BACKEND_CREDENTIALS_JSON"),
+            }
+            match prev_s3_ep {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT"),
+            }
+            match prev_s3_bucket {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_BUCKET"),
+            }
+            match prev_s3_key {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY"),
+            }
+            match prev_s3_sec {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY"),
+            }
+        }
+        result
+    }
 }

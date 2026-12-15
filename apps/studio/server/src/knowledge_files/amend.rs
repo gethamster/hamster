@@ -184,6 +184,9 @@ pub(super) async fn in_place(
         .await?;
     }
     tx.commit().await?;
+    if !replayed {
+        crate::chat::unfurl::mark_dirty(&state.pool, "knowledge", *id).await;
+    }
     Ok(json!({"documentId":id,"path":path,"revision":revision}))
 }
 

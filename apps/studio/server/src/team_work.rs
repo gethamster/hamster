@@ -1367,6 +1367,7 @@ async fn admit_external(
         ));
     }
     tx.commit().await?;
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
     status(state, grant.actor_id, grant.org_id, thread).await
 }
 
@@ -1541,6 +1542,7 @@ async fn admit_member_answer(
     )
     .await?;
     tx.commit().await?;
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
     Ok(true)
 }
 
@@ -1566,6 +1568,7 @@ pub(crate) async fn member_stop(
         .await?;
     stop_in_tx(&mut tx, actor, thread, reason).await?;
     tx.commit().await?;
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
     Ok(())
 }
 
@@ -1689,7 +1692,7 @@ pub(crate) async fn end_merged_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     project: Uuid,
     change: MergedChange<'_>,
-) -> AppResult<()> {
+) -> AppResult<Vec<Uuid>> {
     let (threads, merged) = match change {
         MergedChange::Submission(thread) => (vec![thread], CHANGE_MERGED),
         MergedChange::PullRequest(branch) => {
@@ -1706,7 +1709,7 @@ pub(crate) async fn end_merged_in_tx(
         }
     };
     if threads.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     // A thread's resource is locked before its work, as `member_stop` locks them.
     sqlx::query("SELECT id FROM resources WHERE id=ANY($1) ORDER BY id FOR UPDATE")
@@ -1720,7 +1723,7 @@ pub(crate) async fn end_merged_in_tx(
     .bind(project)
     .fetch_all(&mut **tx)
     .await?;
-    for thread in threads {
+    for &thread in &threads {
         end_in_tx(
             tx,
             thread,
@@ -1729,7 +1732,7 @@ pub(crate) async fn end_merged_in_tx(
         )
         .await?;
     }
-    Ok(())
+    Ok(threads)
 }
 
 /// Ends delivery work for good. Its work becomes `stopped` with `lead` before its last
@@ -1880,6 +1883,7 @@ async fn admit_composer_message(
     // sign-in (`owner_can_run`).
     queue_follow_up(state, &mut tx, actor, org, None, thread, op, message, owner).await?;
     tx.commit().await?;
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
     Ok(true)
 }
 
@@ -2468,6 +2472,9 @@ pub(crate) async fn native(
         return Err(AppError::Forbidden);
     }
     tx.commit().await?;
+    if operation != "team.progress" {
+        crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
+    }
     if operation == "team.complete" {
         // The pull request's walkthrough is GitHub work: it runs after the response.
         tokio::spawn(screenshot::publish(
@@ -4195,6 +4202,7 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
     withdraw_if_stopped(&mut tx, delivery, thread).await?;
     comments::settle(&mut tx, delivery, thread, comment).await?;
     tx.commit().await?;
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
     result.map(|_| true)
 }
 
@@ -4663,6 +4671,9 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
         queue_session_continuation(&mut tx, thread, session).await?;
     }
     tx.commit().await?;
+    if observed.rows_affected() > 0 {
+        crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
+    }
     Ok(true)
 }
 
