@@ -1594,14 +1594,31 @@ async fn route(
     } else {
         Vec::new()
     };
-    // Stage 1 (ephemeral only, no public fallback): show Slack's shimmer status immediately before
-    // project routing and audience checks so the user gets instant feedback. Cleared on any early
-    // exit or error before `chat_asks` is written.
-    let shown_status = (!message.direct || install.app_version < super::slack::MANIFEST_VERSION_STREAMS) && install
-        .provider
-        .show_working(install, &message.conversation, &message.thread, "is thinking…")
-        .await
-        .is_ok();
+    // Resolve the channel for routing while Slack shows the ephemeral status. Keep this
+    // lookup local to the turn. The draft still waits for the grant and audience checks.
+    let mut turn_channel = super::audience::TurnChannel::new();
+    let (shown_status, ()) = tokio::join!(
+        async {
+            (!message.direct || install.app_version < super::slack::MANIFEST_VERSION_STREAMS)
+                && install
+                    .provider
+                    .show_working(
+                        install,
+                        &message.conversation,
+                        &message.thread,
+                        "is thinking…",
+                    )
+                    .await
+                    .is_ok()
+        },
+        async {
+            if !message.direct && pinned_project.is_none() && renamed_project.is_none() {
+                turn_channel
+                    .is_external(install, &message.conversation)
+                    .await;
+            }
+        }
+    );
     match route_chief_turn(
         state,
         install,
@@ -1612,6 +1629,7 @@ async fn route(
         pinned_project,
         renamed_project,
         shown_status,
+        turn_channel,
     )
     .await
     {
@@ -1891,9 +1909,9 @@ async fn route_chief_turn(
     pinned_project: Option<Uuid>,
     renamed_project: Option<Uuid>,
     shown_status: bool,
+    mut turn_channel: super::audience::TurnChannel,
 ) -> AppResult<bool> {
     let link = active.link;
-    let mut turn_channel = super::audience::TurnChannel::new();
     let project = if let Some(pinned) = renamed_project.or(pinned_project) {
         pinned
     } else {
