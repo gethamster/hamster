@@ -13008,7 +13008,10 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                 }
                 assert!(log[0].1["text"].contains("Retry once.\nCleo's Grok Bot, 1 version\n"));
                 assert!(log[1].1["text"].contains("Retry twice.\nCleo's Grok Bot, 2 versions\n"));
-                let final_text = &log[3].1["text"];
+                // The notification is plain text. Slack renders the link in the section block.
+                let blocks: Vec<Value> = serde_json::from_str(&log[3].1["blocks"])?;
+                let final_text = blocks[0]["text"]["text"].as_str().expect("proposal section");
+                assert!(log[3].1["text"].ends_with("Waiting for Priya. Decide in Hamster"));
                 assert!(final_text.starts_with(concat!(
                     "*Retry failed imports*\nWait five seconds between retries.\n",
                     "Ben's Claude Code, 3 versions\nMarco wrote “Please add a delay.”\n",

@@ -5503,7 +5503,7 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
                 .find(|(method, _)| method == "chat.postMessage")
                 .expect("thread note posted");
             let note_body = url::form_urlencoded::parse(note.1.as_bytes()).collect::<std::collections::HashMap<_, _>>();
-            let note_text = &note_body["text"];
+            let note_text = &note_body["markdown_text"];
             assert!(
                 note_text.contains("already answered") && note_text.contains("remaining"),
                 "expected partial-conflict thread note, got: {note_text}"
@@ -5550,10 +5550,10 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
             .find(|(method, _)| method == "chat.update")
             .expect("final outcome chat.update");
         let final_body = url::form_urlencoded::parse(final_update.1.as_bytes()).collect::<std::collections::HashMap<_, _>>();
+        let final_text = final_body.get("text").or_else(|| final_body.get("markdown_text")).expect("card text");
         assert!(
-            final_body["text"].contains("Answered in"),
-            "when 0 questions remain open, card should render Answered in Hamster: {:?}",
-            final_body["text"]
+            final_text.contains("Answered in"),
+            "when 0 questions remain open, card should render Answered in Hamster: {final_text}"
         );
         Ok(())
     })
