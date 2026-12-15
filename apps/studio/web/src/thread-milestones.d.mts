@@ -47,6 +47,7 @@ export interface MessageMilestoneBadge {
   status: MilestoneStatus;
 }
 
+export const AS_BUILT_EXCLUSION_RE: RegExp;
 export const MILESTONE_STAGE_LABELS: Record<MilestoneKind, string>;
 export const MILESTONE_BADGE_LABELS: Record<MilestoneKind, string>;
 
