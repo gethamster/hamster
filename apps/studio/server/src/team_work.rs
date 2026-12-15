@@ -471,6 +471,30 @@ async fn sandbox_shape(conn: &mut sqlx::PgConnection, thread: Uuid) -> AppResult
     }))
 }
 
+/// The last call in each class for this delivery conversation. A hosted coding
+/// session can have its own model. Direct providers record a receipt instead of
+/// claiming a hosted permit. Never infer a past call from today's Settings.
+const THREAD_MODELS: &str = "
+    SELECT jsonb_object_agg(latest.class, jsonb_build_object(
+        'modelId', latest.model_id, 'provider', COALESCE(c.library_id, latest.provider),
+        'connectionId', latest.connection_id))
+    FROM (
+        SELECT DISTINCT ON (class) * FROM (
+            SELECT p.class, p.model_id, p.provider, p.provider_connection_id AS connection_id,
+                   p.created_at, p.call_id
+            FROM model_interactive_budgets b
+            JOIN model_call_permits p ON p.interactive_budget_id=b.id
+            WHERE b.org_id=team_work.org_id AND b.conversation_id=team_work.conversation_id
+              AND p.claimed_at IS NOT NULL
+            UNION ALL
+            SELECT 'conversation', p.model_id, p.provider, p.connection_id, p.created_at, p.id
+            FROM model_interactive_budgets b
+            JOIN provider_model_calls p ON p.budget_id=b.id
+            WHERE b.org_id=team_work.org_id AND b.conversation_id=team_work.conversation_id
+              AND p.receipt IS NOT NULL
+        ) calls ORDER BY class, created_at DESC, call_id DESC
+    ) latest LEFT JOIN provider_connections c ON c.id=latest.connection_id";
+
 /// Read only stored, explicitly shared state. Never query runtime history or invoke a model.
 pub(crate) async fn status(
     state: &AppState,
@@ -497,7 +521,7 @@ pub(crate) async fn status_with(
         // previewHeld: a member's preview use defers the runtime's asked suspension, so a
         // "suspending" observation is not yet pausing.
         let work = sqlx::query(&format!(
-            "SELECT state,progress,updated_at,workspace_id,(SELECT p.model_id FROM model_interactive_budgets b JOIN model_call_permits p ON p.interactive_budget_id=b.id WHERE b.org_id=team_work.org_id AND b.conversation_id=team_work.conversation_id AND p.class='coding' AND p.claimed_at IS NOT NULL ORDER BY p.created_at DESC LIMIT 1) AS coding_model,workspace_observation||jsonb_build_object('previewHeld',EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND {})) AS workspace_observation,scope_binding,coding_agent,(SELECT preferred_coding_agent FROM users WHERE id=team_work.actor_id) AS preferred_coding_agent,(SELECT value FROM project_variables WHERE project_id=team_work.project_id AND name='VERDICT_MODE' AND environment='' AND kind='variable') AS verdict_mode,(SELECT value FROM project_variables WHERE project_id=team_work.project_id AND name='VERDICT_FROZEN_CONTRACT' AND environment='' AND kind='variable') AS verdict_frozen_contract,(SELECT preview_links FROM projects WHERE id=team_work.project_id) AS preview_links FROM team_work WHERE thread_id=$1 AND org_id=$2",
+            "SELECT state,progress,updated_at,workspace_id,({THREAD_MODELS}) AS models,workspace_observation||jsonb_build_object('previewHeld',EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND {})) AS workspace_observation,scope_binding,coding_agent,(SELECT preferred_coding_agent FROM users WHERE id=team_work.actor_id) AS preferred_coding_agent,(SELECT value FROM project_variables WHERE project_id=team_work.project_id AND name='VERDICT_MODE' AND environment='' AND kind='variable') AS verdict_mode,(SELECT value FROM project_variables WHERE project_id=team_work.project_id AND name='VERDICT_FROZEN_CONTRACT' AND environment='' AND kind='variable') AS verdict_frozen_contract,(SELECT preview_links FROM projects WHERE id=team_work.project_id) AS preview_links FROM team_work WHERE thread_id=$1 AND org_id=$2",
             minion::preview_held()
         ))
         .bind(thread)
@@ -659,7 +683,13 @@ pub(crate) async fn status_with(
             .as_ref()
             .and_then(|r| r.get::<Option<bool>, _>("preview_links"))
             .unwrap_or(false);
-    let mut status = json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"verdictMode":verdict_mode,"frozenContractPath":frozen_contract,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingModel":work.as_ref().and_then(|r|r.get::<Option<String>,_>("coding_model")),"codingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("coding_agent")),"preferredCodingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("preferred_coding_agent")),"codingAttempts":coding,"validationRuns":validation_runs,"recovery":recovery,"startImages":start_images,"previews":previews,"previewLink":preview_link,"screenshots":screenshots,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
+    let models = work
+        .as_ref()
+        .and_then(|r| r.get::<Option<Value>, _>("models"))
+        .unwrap_or_default();
+    let delivery_model = &models["conversation"];
+    let coding_model = models.get("coding").unwrap_or(delivery_model);
+    let mut status = json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"verdictMode":verdict_mode,"frozenContractPath":frozen_contract,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"deliveryModel":delivery_model,"codingModel":coding_model["modelId"],"codingProvider":coding_model["provider"],"codingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("coding_agent")),"preferredCodingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("preferred_coding_agent")),"codingAttempts":coding,"validationRuns":validation_runs,"recovery":recovery,"startImages":start_images,"previews":previews,"previewLink":preview_link,"screenshots":screenshots,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
     // On a billed instance, what the thread's models and sandbox time cost so far.
     add_spend(state, thread, &mut status).await;
     Ok(status)
