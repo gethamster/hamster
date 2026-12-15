@@ -4,6 +4,7 @@ pub mod api;
 pub mod assistant;
 pub mod files;
 pub mod markdown;
+pub mod update_notice;
 pub mod verify;
 pub(crate) mod views;
 
@@ -414,13 +415,13 @@ pub(crate) fn update_notes(installed: i64, latest: i64) -> Vec<&'static str> {
         notes.push("Clicking an unfurled Hamster link in Slack can open full details in Slack's side panel.");
     }
     if installed < MANIFEST_VERSION_STREAMS && latest >= MANIFEST_VERSION_STREAMS {
-        notes.push("Chief shows answers as they form. Use Stop to cancel your current question.");
+        notes.push("Hamster shows answers as they form. Use Stop to cancel your current question.");
     }
     if installed < MANIFEST_VERSION_HOME && latest >= MANIFEST_VERSION_HOME {
         notes.push("See your work in Slack Home and send requests from shortcuts or messages.");
     }
     if installed < MANIFEST_VERSION_ASSISTANT && latest >= MANIFEST_VERSION_ASSISTANT {
-        notes.push("Chief works in Slack's agent split pane with suggested prompts and live thinking status.");
+        notes.push("Hamster works in Slack's agent split pane with suggested prompts and live thinking status.");
     }
     if notes.is_empty() {
         notes.push("Slack scopes and event settings stay in sync with Hamster.");

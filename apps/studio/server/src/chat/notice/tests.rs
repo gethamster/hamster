@@ -517,6 +517,7 @@ async fn origin_row(pool: &sqlx::PgPool) -> anyhow::Result<(Install, Origin)> {
         token: "xoxb-test".into(),
         project_id: None,
         app_version: crate::chat::slack::MANIFEST_VERSION_ACTIONS,
+        managed: true,
     };
     let origin = Origin {
         install,
@@ -714,6 +715,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             token: "xoxb-test".into(),
             project_id: None,
             app_version: crate::chat::slack::MANIFEST_VERSION_ACTIONS,
+            managed: true,
         };
         let dm_origin = Origin {
             install: install_id,

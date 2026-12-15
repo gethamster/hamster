@@ -218,6 +218,7 @@ async fn postgres_inline_media_in_a_shared_conversation_only_when_every_person_r
             token: "xoxb-test".into(),
             project_id: Some(project),
             app_version: 6,
+            managed: true,
         };
         let inline = |conversation: &'static str| {
             let (state, install, asker) = (state.clone(), &install, asker.clone());
@@ -313,6 +314,7 @@ async fn postgres_chief_reads_in_a_shared_conversation_stay_within_what_everyone
             token: "xoxb-test".into(),
             project_id: Some(project),
             app_version: 6,
+            managed: true,
         };
         let sorted = |mut ids: Vec<Uuid>| {
             ids.sort_unstable();

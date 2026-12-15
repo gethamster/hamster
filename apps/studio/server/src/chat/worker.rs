@@ -60,6 +60,10 @@ impl EventOutcome {
 const ASK_LIMIT_HOURS: i32 = 24;
 /// How often finished rows are deleted.
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
+/// Delay after startup before the first Slack app update notice check.
+const UPDATE_NOTICE_INITIAL_DELAY: Duration = Duration::from_secs(10);
+/// How often managed Slack installs are checked for one-time org-admin update DMs.
+const UPDATE_NOTICE_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// Maximum concurrent interactive fast-lane actions (clicks, Flexpane details, unfurls).
 const FAST_ACTION_CONCURRENCY: usize = 4;
@@ -322,10 +326,12 @@ fn spawn_ambient_lane(state: AppState) -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// Lane 6: Unfurl refresh + hourly prune lane (panic-isolated, 5s fallback).
+/// Lane 6: Unfurl refresh + hourly prune + periodic Slack app update notice lane
+/// (panic-isolated, 5s fallback).
 fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut pruned = tokio::time::Instant::now() - PRUNE_EVERY;
+        let mut next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_INITIAL_DELAY;
         loop {
             let step = state.clone();
             let busy = match tokio::spawn(async move { super::unfurl::refresh_next(&step).await })
@@ -341,6 +347,23 @@ fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                     false
                 }
             };
+            if tokio::time::Instant::now() >= next_update_notice {
+                next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_EVERY;
+                let step = state.clone();
+                match tokio::spawn(async move {
+                    super::slack::update_notice::notify_pending(&step).await
+                })
+                .await
+                {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "slack app update notice pending");
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "slack app update notice stopped");
+                    }
+                }
+            }
             if pruned.elapsed() >= PRUNE_EVERY {
                 pruned = tokio::time::Instant::now();
                 let step = state.clone();
@@ -5814,6 +5837,7 @@ pub(in crate::chat) mod tests {
                 token: "xoxb-test".into(),
                 project_id: None,
                 app_version: crate::chat::slack::MANIFEST_VERSION,
+                managed: true,
             };
             let mut results = Vec::new();
             for (user, ended) in [
@@ -5931,6 +5955,7 @@ pub(in crate::chat) mod tests {
                 token: "xoxb-test".into(),
                 project_id: None,
                 app_version: crate::chat::slack::MANIFEST_VERSION,
+                managed: true,
             };
             let message = crate::chat::Message {
                 user: "U1".into(),
@@ -6188,6 +6213,7 @@ pub(in crate::chat) mod tests {
             token: "xoxb-test".into(),
             project_id: Some(Uuid::new_v4()),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+            managed: true,
         };
         let plain_reply = json!({
             "type": "event_callback",
@@ -6421,6 +6447,7 @@ pub(in crate::chat) mod tests {
                 token: "xoxb-test".into(),
                 project_id: Some(project),
                 app_version: super::super::slack::MANIFEST_VERSION,
+                managed: true,
             };
             let grant = crate::agent_access::Grant {
                 id: conn_edwin,
@@ -6692,6 +6719,7 @@ pub(in crate::chat) mod tests {
                 token: "xoxb-test".into(),
                 project_id: Some(project),
                 app_version: super::super::slack::MANIFEST_VERSION,
+                managed: true,
             };
             let grant = crate::agent_access::Grant {
                 id: conn,
@@ -6892,6 +6920,7 @@ pub(in crate::chat) mod tests {
                 token: "xoxb-test".into(),
                 project_id: Some(owner.project_id),
                 app_version: 0,
+                managed: true,
             };
 
             // 1. narrow() writes external = false for an internal private channel
@@ -7469,6 +7498,7 @@ pub(in crate::chat) mod tests {
                 token: "xoxb-test".into(),
                 project_id: Some(owner.project_id),
                 app_version: 1,
+                managed: true,
             };
 
             // Case A: ChannelAccessDenied -> Stage 1 sets "is thinking…", early exit clears it with "".
@@ -7634,6 +7664,7 @@ pub(in crate::chat) mod tests {
                 token: "xoxb-test".into(),
                 project_id: Some(owner.project_id),
                 app_version: 1,
+                managed: true,
             };
 
             // Seed prior conversation so audience_moved_with_turn can compare against it.

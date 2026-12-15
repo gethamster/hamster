@@ -808,6 +808,7 @@ mod tests {
                     token: "xoxb-test-token".into(),
                     project_id: None,
                     app_version: 13,
+                    managed: true,
                 }))
             },
         )

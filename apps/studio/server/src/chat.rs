@@ -1031,10 +1031,12 @@ pub(crate) struct Install {
     pub project_id: Option<Uuid>,
     /// The manifest version of an app Studio made; 0 for one made by hand.
     pub app_version: i64,
+    /// Whether Hamster created and manages this app (`app_id IS NOT NULL`).
+    pub managed: bool,
 }
 
 pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Install>> {
-    let Some(row) = sqlx::query("SELECT provider,app_user_id,token_reference,project_id,coalesce(app_version,0)::bigint AS app_version FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+    let Some(row) = sqlx::query("SELECT provider,app_user_id,token_reference,project_id,coalesce(app_version,0)::bigint AS app_version,app_id IS NOT NULL AS managed FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
         .bind(id)
         .fetch_optional(&state.pool)
         .await?
@@ -1054,6 +1056,7 @@ pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Inst
         token: crate::variables::secret_store::read(id, &reference).await?,
         project_id: row.get("project_id"),
         app_version: row.get("app_version"),
+        managed: row.get("managed"),
     }))
 }
 

@@ -679,6 +679,7 @@ mod tests {
             token: "xoxb-test".into(),
             project_id: None,
             app_version: 0,
+            managed: true,
         };
         assert!(
             !super::conversation_is_external(&install, "C_PLAIN_PRIVATE").await,
@@ -896,6 +897,7 @@ mod tests {
                 token: "xoxb-test".into(),
                 project_id: Some(m1.project_id),
                 app_version: 1,
+                managed: true,
             };
 
             // 2. people_from_ids handles linked + concurrent bots, short-circuits on unlinked human,

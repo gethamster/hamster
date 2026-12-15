@@ -2135,6 +2135,7 @@ mod tests {
                 token: "xoxb-test".into(),
                 project_id: Some(project_id),
                 app_version: 14,
+                managed: true,
             };
             let doc_id = Uuid::new_v4();
 

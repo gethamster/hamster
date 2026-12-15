@@ -722,6 +722,7 @@ mod tests {
                 provider: super::super::Provider::Slack,
                 app_user_id: "UBOT".into(),
                 app_version: super::super::slack::MANIFEST_VERSION,
+                managed: true,
                 token: "xoxb-test".into(),
             };
 
