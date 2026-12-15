@@ -1298,6 +1298,7 @@ async fn publish(
         })
         .collect();
     let mut files = Vec::with_capacity(proposed_set.len());
+    let mut dirty_ids = Vec::new();
     for file in proposed_set {
         // An unchanged file keeps its exact stored object version; only changed bytes upload.
         let unchanged = base
@@ -1307,6 +1308,7 @@ async fn publish(
         let object = match unchanged {
             Some(object) => object,
             None => {
+                dirty_ids.push(file.id);
                 let key = format!("projects/{}/files/{}", grant.project_id, file.id);
                 storage.put(&key, file.content.into_bytes()).await?
             }
@@ -1316,6 +1318,11 @@ async fn publish(
             path: file.path,
             object,
         });
+    }
+    for old in &base {
+        if !proposed.iter().any(|f| f.id == old.0) && !dirty_ids.contains(&old.0) {
+            dirty_ids.push(old.0);
+        }
     }
     let commit = Commit {
         project: grant.project_id,
@@ -1358,6 +1365,9 @@ async fn publish(
         &proposed_pairs,
     )
     .await;
+    for file_id in dirty_ids {
+        crate::chat::unfurl::mark_dirty(&state.pool, "knowledge", file_id).await;
+    }
     Ok(publication_receipt(
         state,
         grant.project_id,

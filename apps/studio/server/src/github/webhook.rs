@@ -647,8 +647,8 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestSync) -> AppResu
 
     // Match only projects that currently select this repository under a connected
     // installation matching the webhook's installation id and have not switched to Our Git.
-    let projects: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT x.project_id
+    let targets: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT x.project_id, x.thread_id
          FROM thread_external_changes x
          JOIN project_repositories r
            ON r.project_id = x.project_id
@@ -675,14 +675,14 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestSync) -> AppResu
     .fetch_all(&state.pool)
     .await?;
 
-    if projects.is_empty() {
+    if targets.is_empty() {
         return Ok(());
     }
 
     let title = event.title.as_deref();
     let head = event.head_sha.trim();
 
-    for project in projects {
+    for (project, thread_id) in targets {
         match event.action.as_str() {
             "closed" if event.merged => {
                 // Record same-repository merges (including stacked PRs targeting another branch
@@ -690,7 +690,7 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestSync) -> AppResu
                 // Studio-driven merges.
                 let merged_at = event.merged_at.unwrap_or_else(Utc::now);
                 let mut tx = state.pool.begin().await?;
-                external::record_merged_in_tx(
+                let recorded = external::record_merged_in_tx(
                     &mut tx,
                     project,
                     Host::Github,
@@ -704,11 +704,14 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestSync) -> AppResu
                 .await?;
                 tx.commit().await?;
                 cache::invalidate_project(project);
+                if let Some(merged_thread) = recorded {
+                    crate::chat::unfurl::mark_dirty(&state.pool, "thread", merged_thread).await;
+                }
             }
             "closed" => {
                 let closed_at = event.closed_at.unwrap_or_else(Utc::now);
                 let mut tx = state.pool.begin().await?;
-                external::record_closed_in_tx(
+                let recorded = external::record_closed_in_tx(
                     &mut tx,
                     project,
                     Host::Github,
@@ -719,13 +722,25 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestSync) -> AppResu
                 .await?;
                 tx.commit().await?;
                 cache::invalidate_project(project);
+                if recorded {
+                    crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread_id).await;
+                }
             }
             "reopened" => {
                 let mut tx = state.pool.begin().await?;
-                external::record_reopened_in_tx(&mut tx, project, Host::Github, &repo_str, &pr_str)
-                    .await?;
+                let recorded = external::record_reopened_in_tx(
+                    &mut tx,
+                    project,
+                    Host::Github,
+                    &repo_str,
+                    &pr_str,
+                )
+                .await?;
                 tx.commit().await?;
                 cache::invalidate_project(project);
+                if recorded {
+                    crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread_id).await;
+                }
             }
             "synchronize" => {
                 if !is_valid_head_sha(head) {
@@ -738,7 +753,7 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestSync) -> AppResu
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 let mut tx = state.pool.begin().await?;
-                external::record_updated_in_tx(
+                let recorded = external::record_updated_in_tx(
                     &mut tx,
                     project,
                     Host::Github,
@@ -751,6 +766,9 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestSync) -> AppResu
                 .await?;
                 tx.commit().await?;
                 cache::invalidate_project(project);
+                if recorded {
+                    crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread_id).await;
+                }
             }
             _ => {}
         }

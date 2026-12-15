@@ -169,6 +169,13 @@ pub(super) async fn reject_as(
     .await?;
     tx.commit().await?;
     crate::source::export::wake();
+    for rejected_id in &rejected {
+        crate::chat::unfurl::mark_dirty(&state.pool, "change", *rejected_id).await;
+    }
+    if !rejected.contains(&record) {
+        crate::chat::unfurl::mark_dirty(&state.pool, "change", record).await;
+    }
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
     let change = our_git::submission(state, org, project, record, false).await?;
     Ok(access.apply(change))
 }

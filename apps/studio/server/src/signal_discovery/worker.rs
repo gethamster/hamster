@@ -256,7 +256,17 @@ async fn ingest_signals(
     }
     let product = client.product_telemetry(&backend, &tenant)?;
     let mut jobs = Vec::new();
+    let mut dirty_incidents = Vec::new();
     for event in page.items {
+        if event.event_type.starts_with("signal.incident.")
+            && let Some(incident_id) = event
+                .payload
+                .get("incident_id")
+                .and_then(|value| serde_json::from_value::<Uuid>(value.clone()).ok())
+            && !dirty_incidents.contains(&incident_id)
+        {
+            dirty_incidents.push(incident_id);
+        }
         if let Some(job) = event_job(org, project, event) {
             if product {
                 if let Some(incident) = job.incident_id {
@@ -297,6 +307,11 @@ async fn ingest_signals(
         }
     }
     tx.commit().await?;
+    if changed.rows_affected() == 1 {
+        for incident_id in dirty_incidents {
+            crate::chat::unfurl::mark_dirty(&state.pool, "incident", incident_id).await;
+        }
+    }
     Ok(())
 }
 
