@@ -1326,8 +1326,11 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
         let subject_kind: Option<String> = row.get("subject_kind");
         let subject_id: Option<String> = row.get("subject_id");
         let mut data: Value = row.get("data");
-        // Which agent connection wrote a comment is Studio's own routing fact: readers never see it.
+        // Keep internal routing and Slack rendering metadata out of public activity.
         if let Some(fields) = data.as_object_mut() {
+            if matches!(kind.as_str(), "proposal" | "revision") {
+                fields.remove("deciders");
+            }
             fields.remove("connection");
             fields.remove("buildReceiver");
         }

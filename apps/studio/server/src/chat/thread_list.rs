@@ -2326,7 +2326,7 @@ fn is_broadcast_mention(rest: &str) -> bool {
 /// - Replaces `|` with `¦` so user text cannot terminate the `<url|label>` token.
 /// - Neutralizes broadcast mentions (`@channel`, `@here`, `@everyone`), autolinks (`://`),
 ///   and Slack inline formatting delimiters (`*`, `_`, `~`, `\`).
-fn slack_safe_link_label(label: &str, fallback: &str) -> String {
+pub(super) fn slack_safe_link_label(label: &str, fallback: &str) -> String {
     let mut cleaned = String::with_capacity(label.len());
     let mut pending_space = false;
     for c in label.chars() {
@@ -12551,6 +12551,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
 
         let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
         let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let shared = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let posting = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
         let ts_seq = Arc::new(AtomicUsize::new(100));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -12579,7 +12582,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                             match s3.lock().unwrap().get(&key).cloned() {
                                 Some(bytes) => Ok((
                                     StatusCode::OK,
-                                    [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                                    [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1"), ("last-modified", "Fri, 01 Jan 2021 00:00:00 GMT")],
                                     bytes,
                                 )),
                                 None => Err(StatusCode::NOT_FOUND),
@@ -12611,10 +12614,16 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                 "/{method}",
                 post({
                     let calls = calls.clone();
+                    let shared = shared.clone();
+                    let posting = posting.clone();
+                    let resume = resume.clone();
                     let ts_seq = ts_seq.clone();
                     let sample_png = sample_png.clone();
                     move |Path(method): Path<String>, body: String| {
                         let calls = calls.clone();
+                        let shared = shared.clone();
+                        let posting = posting.clone();
+                        let resume = resume.clone();
                         let ts_seq = ts_seq.clone();
                         let sample_png = sample_png.clone();
                         async move {
@@ -12654,7 +12663,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                                                 "is_archived": false,
                                                 "is_mpim": false,
                                                 "is_member": true,
-                                                "is_ext_shared": ch == "CCONNECT" || ch == "CEXTERNAL"
+                                                "is_ext_shared": shared.load(Ordering::SeqCst) || ch == "CCONNECT" || ch == "CEXTERNAL"
                                             }
                                         })),
                                     )
@@ -12672,6 +12681,10 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                                     })),
                                 ),
                                 "chat.postMessage" => {
+                                    if fields.get("text").is_some_and(|s| s.starts_with("*Retry failed imports*")) {
+                                        posting.notify_one();
+                                        resume.notified().await;
+                                    }
                                     let n = ts_seq.fetch_add(1, Ordering::SeqCst);
                                     let ch = fields.get("channel").cloned().unwrap_or_default();
                                     (
@@ -12873,6 +12886,125 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     assert_eq!(log[0].1.get("thread_ts").map(String::as_str), Some("1700.0001"));
                 }
                 assert!(row(&pool, install_id, t_origin).await?.is_none());
+
+                // Publish a proposal and two revisions through the agents' real grants.
+                calls.lock().unwrap().clear();
+                sqlx::query("UPDATE users SET name='Priya' WHERE id=$1").bind(owner).execute(&pool).await?;
+                crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, org).await?;
+                let mut agents = Vec::new();
+                for (name, label) in [("Cleo", "Grok Bot"), ("Ben", "Claude Code"), ("Marco", "Review")] {
+                    let actor = Uuid::new_v4();
+                    let id = Uuid::new_v4();
+                    sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,$3)")
+                        .bind(actor).bind(format!("{name}@rollup.test")).bind(name).execute(&pool).await?;
+                    sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+                        .bind(org).bind(actor).execute(&pool).await?;
+                    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+                        .bind(Uuid::new_v4()).bind(org).bind(project_id).bind(actor).execute(&pool).await?;
+                    sqlx::query("INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'test',$5,md5(random()::text),now()+interval '1 day')")
+                        .bind(id).bind(org).bind(project_id).bind(actor).bind(label).execute(&pool).await?;
+                    agents.push(crate::agent_access::Grant {
+                        id, actor_id: actor, org_id: org, project_id, client_id: "test".into(),
+                    });
+                }
+                let reviewer = &agents[2];
+                let content = format!("---\ntype: decision\ntitle: Retry failed imports\nsupabuild:\n  status: proposed\n  deciders: ['{owner}']\n---\nRetry once.\n");
+                let mut receipt = crate::knowledge_files::execute(&state, &agents[0], "knowledge.create", &json!({
+                    "operationId":"rollup-create","threadId":t_origin,"path":"decisions/retry.md","content":content
+                })).await?;
+                let doc = receipt["documentId"].clone();
+                let mut last_event = String::new();
+                for (kind, edit) in [
+                    ("proposal", None),
+                    ("revision", Some((&agents[0], "edit-retries", "Retry twice."))),
+                    ("comment", None),
+                    ("revision", Some((&agents[1], "edit-delay", "Wait five seconds between retries."))),
+                ] {
+                    if let Some((agent, operation, note)) = edit {
+                        receipt = crate::knowledge_files::execute(&state, agent, "knowledge.revise", &json!({
+                            "operationId":operation,"id":doc,"revision":receipt["revision"],
+                            "reason":note,"content":content.replace("Retry once.",note)
+                        })).await?;
+                    } else if kind == "comment" {
+                        crate::thread_conversation::operations::execute(&state, reviewer, "knowledge.comment", &json!({
+                            "operationId":"rollup-review","id":doc,"body":"Please add a delay."
+                        })).await?;
+                    }
+                    let mut conn = pool.acquire().await?;
+                    let entry = sqlx::query_scalar("SELECT id FROM thread_activity WHERE thread_id=$1 AND kind=$2 AND subject_id=$3 ORDER BY created_at DESC LIMIT 1")
+                        .bind(t_origin).bind(kind).bind(doc.as_str()).fetch_one(&mut *conn).await?;
+                    let (mut data, _, _) = crate::thread_conversation::entry(&mut conn, org, entry).await?.unwrap();
+                    drop(conn);
+                    assert!(data["data"].get("connection").is_none());
+                    data["change"] = json!(kind);
+                    data["line"] = data["summary"].clone();
+                    last_event = json!({"name":"thread.activity","data":data}).to_string();
+                    if kind == "proposal" {
+                        // Two syncs race the first send. While Slack holds the response,
+                        // the claim must be committed, unlocked and unavailable to a rival.
+                        let concurrent = async {
+                            posting.notified().await;
+                            let key = format!("origin_proposal:CSYNC:1700.0001:{}", doc.as_str().unwrap());
+                            let claimed: bool = sqlx::query_scalar(
+                                "SELECT reply_claim_until > now() AND reply_ts IS NULL
+                                 FROM slack_thread_list_events WHERE install_id=$1 AND resource_id=$2
+                                 AND event_key=$3 FOR UPDATE NOWAIT")
+                                .bind(install_id).bind(t_origin).bind(key).fetch_one(&pool).await?;
+                            assert!(claimed);
+                            let busy = Box::pin(project(&state, &last_event)).await.unwrap_err();
+                            assert!(matches!(busy, AppError::Unavailable(_)) && !is_permanent_list_error(&busy));
+                            resume.notify_one();
+                            AppResult::Ok(())
+                        };
+                        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                            tokio::try_join!(Box::pin(project(&state, &last_event)), concurrent)
+                        }).await??;
+                        // The losing sweep retries against the committed receipt.
+                    }
+                    project(&state, &last_event).await?;
+                }
+                // An abandoned claim expires without losing the existing Slack receipt.
+                let expired = sqlx::query("UPDATE slack_thread_list_events SET reply_claim_until=now()-interval '1 second'
+                    WHERE install_id=$1 AND resource_id=$2 AND reply_ts IS NOT NULL AND reply_claim_until IS NULL")
+                    .bind(install_id).bind(t_origin).execute(&pool).await?;
+                assert_eq!(expired.rows_affected(), 1);
+                project(&state, &last_event).await?;
+                let log = std::mem::take(&mut *calls.lock().unwrap());
+                assert_eq!(log.len(), 4, "{log:?}");
+                assert_eq!(log[0].0, "chat.postMessage");
+                assert_eq!(log[0].1["thread_ts"], "1700.0001");
+                for (method, fields) in &log[1..] {
+                    assert_eq!(method, "chat.update");
+                    assert_eq!(fields["ts"], log[1].1["ts"]);
+                }
+                let final_text = &log[3].1["text"];
+                for phrase in [
+                    "Cleo's Grok Bot", "Ben's Claude Code", "Marco wrote", "Please add a delay.",
+                    "Priya can accept or reject", "Retry twice.", "Wait five seconds", doc.as_str().unwrap(),
+                ] {
+                    assert!(final_text.contains(phrase), "{final_text}");
+                }
+                sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1").bind(link_id).execute(&pool).await?;
+                project(&state, &last_event).await?;
+                let redacted = std::mem::take(&mut *calls.lock().unwrap());
+                assert_eq!(redacted.len(), 1);
+                assert_eq!(redacted[0].0, "chat.update");
+                assert_eq!(redacted[0].1["ts"], log[1].1["ts"]);
+                let public = super::super::public_origin(&state);
+                assert_eq!(redacted[0].1["text"], format!("A proposal changed. <{public}/threads/{t_origin}|Sign in to view the thread>"));
+                sqlx::query("UPDATE chat_links SET revoked_at=NULL WHERE id=$1").bind(link_id).execute(&pool).await?;
+                shared.store(true, Ordering::SeqCst);
+                project(&state, &last_event).await?;
+                // This also happens to be the sync channel. Its admin hears of the
+                // pause privately. The channel itself gets no proposal, even on edit.
+                let stopped = std::mem::take(&mut *calls.lock().unwrap());
+                assert_eq!(stopped.len(), 1, "{stopped:?}");
+                assert_eq!(stopped[0].0, "chat.postMessage");
+                assert_eq!(stopped[0].1["channel"], "UOWNER");
+                assert!(stopped[0].1["text"].contains("Two-way sync paused"));
+                assert!(!stopped[0].1["text"].contains("Retry failed imports"));
+                shared.store(false, Ordering::SeqCst);
+                sqlx::query("UPDATE users SET name='Edwin Chow' WHERE id=$1").bind(owner).execute(&pool).await?;
 
                 // Echo guard: comment with via="slack" must not post back.
                 calls.lock().unwrap().clear();

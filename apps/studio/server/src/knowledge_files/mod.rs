@@ -539,6 +539,15 @@ struct Authority<'a> {
     grant: Option<&'a Grant>,
     native: Option<&'a crate::intelligence::ExecutionContext>,
 }
+impl Authority<'_> {
+    // Private activity metadata. The timeline removes connection IDs before rendering.
+    fn connection(&self) -> Option<Uuid> {
+        self.grant
+            .map(|grant| grant.id)
+            .or_else(|| self.native.and_then(|context| context.external_grant_id))
+    }
+}
+
 impl<'a> From<&'a Grant> for Authority<'a> {
     fn from(grant: &'a Grant) -> Self {
         Self {
@@ -1469,13 +1478,15 @@ async fn record_revisions(
             .bind(file.id.to_string())
             .fetch_one(&mut **tx)
             .await?;
-        let title = okf::parse(&file.content)
-            .map(|c| c.title)
-            .unwrap_or_default();
+        let concept = okf::parse(&file.content).map_err(invalid)?;
         let mut data = conversation::what_changed(previous.1, &file.content);
+        data["deciders"] = json!(concept.deciders);
+        if let Some(connection) = grant.connection() {
+            data["connection"] = json!(connection);
+        }
         data["from"] = json!(earlier + 1);
         data["to"] = json!(earlier + 2);
-        data["title"] = json!(title);
+        data["title"] = json!(concept.title);
         data["revision"] = json!(revision);
         data["documentId"] = json!(shown);
         data["previousRevision"] = json!(head);
