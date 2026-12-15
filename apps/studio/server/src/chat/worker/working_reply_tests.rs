@@ -206,3 +206,204 @@ async fn exercise(case: Case) -> anyhow::Result<()> {
     })
     .await
 }
+
+fn test_slack_install() -> Install {
+    Install {
+        id: Uuid::new_v4(),
+        provider: crate::chat::Provider::Slack,
+        app_user_id: "U_BOT".into(),
+        token: "xoxb-test-token".into(),
+        project_id: None,
+        app_version: crate::chat::slack::MANIFEST_VERSION_STREAMS,
+    }
+}
+
+async fn with_mock_slack_api<F, Fut>(router: Router, run: F)
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let _lock = crate::chat::slack::api::SLACK_API_URL_LOCK.lock().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock Slack listener");
+    let addr = listener.local_addr().expect("mock Slack local addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let base_url = format!("http://{addr}");
+    let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+    // SAFETY: serialized across chat tests by SLACK_API_URL_LOCK.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+    run().await;
+    // SAFETY: serialized across chat tests by SLACK_API_URL_LOCK.
+    unsafe {
+        match previous {
+            Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+            None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+        }
+    }
+    server.abort();
+}
+
+type RecordedCalls = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+
+#[tokio::test]
+async fn streaming_stop_clears_working_status_on_completion_failure_and_cancellation() {
+    let calls: RecordedCalls = Arc::default();
+    let fail_stop_stream = Arc::new(Mutex::new(false));
+    let log = calls.clone();
+    let fail_stop = fail_stop_stream.clone();
+    let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+        let log = log.clone();
+        let fail_stop = fail_stop.clone();
+        async move {
+            let fields: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+                .into_owned()
+                .collect();
+            log.lock().unwrap().push((uri.path().to_owned(), fields));
+            if uri.path() == "/chat.stopStream" && *fail_stop.lock().unwrap() {
+                return Json(json!({"ok":false,"error":"message_not_found"})).into_response();
+            }
+            Json(json!({"ok":true})).into_response()
+        }
+    });
+
+    with_mock_slack_api(router, || async {
+        let install = test_slack_install();
+
+        // 1. Streaming completion (`answered`).
+        streaming::stop(
+            &install,
+            "D_TEST",
+            "1700.1",
+            "1700.2",
+            "Answer ready",
+            "complete",
+        )
+        .await;
+
+        // 2. Streaming failure (`failed`).
+        streaming::stop(
+            &install,
+            "C_TEST",
+            "1701.1",
+            "1701.2",
+            "Chief stopped",
+            "error",
+        )
+        .await;
+
+        // 3. Streaming cancellation (`cancelled`) where Slack already closed the stream on Stop.
+        *fail_stop_stream.lock().unwrap() = true;
+        streaming::stop(
+            &install,
+            "D_TEST",
+            "1702.1",
+            "1702.2",
+            "Chief stopped",
+            "error",
+        )
+        .await;
+    })
+    .await;
+
+    let recorded = calls.lock().unwrap();
+    let status_clears: Vec<(&str, &str, &str)> = recorded
+        .iter()
+        .filter(|(path, _)| path == "/assistant.threads.setStatus")
+        .map(|(_, fields)| {
+            (
+                fields.get("channel_id").map(String::as_str).unwrap_or(""),
+                fields.get("thread_ts").map(String::as_str).unwrap_or(""),
+                fields
+                    .get("status")
+                    .map(String::as_str)
+                    .unwrap_or("<missing>"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        status_clears,
+        vec![
+            ("D_TEST", "1700.1", ""),
+            ("C_TEST", "1701.1", ""),
+            ("D_TEST", "1702.1", ""),
+        ],
+        "assistant.threads.setStatus with empty status must fire on completion, failure, and cancellation"
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|(path, fields)| path == "/agents.sessions.setStatus"
+                && fields.get("thread_ts").map(String::as_str) == Some("1702.1")
+                && fields.get("status").map(String::as_str) == Some("active")),
+        "cancellation fallback releases session status before clearing working status"
+    );
+}
+
+#[tokio::test]
+async fn terminal_transitions_clear_working_status_and_swallow_errors() {
+    let calls: RecordedCalls = Arc::default();
+    let log = calls.clone();
+    let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+        let log = log.clone();
+        async move {
+            let fields: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+                .into_owned()
+                .collect();
+            let thread = fields.get("thread_ts").cloned().unwrap_or_default();
+            log.lock().unwrap().push((uri.path().to_owned(), fields));
+            // Simulate Slack returning an API error on failure/cancellation and HTTP 400 on waiting;
+            // every error must be swallowed without failing the reply.
+            match thread.as_str() {
+                "1801.1" | "1802.1" => {
+                    Json(json!({"ok":false,"error":"invalid_thread_ts"})).into_response()
+                }
+                "1803.1" => (axum::http::StatusCode::BAD_REQUEST, "bad_request").into_response(),
+                _ => Json(json!({"ok":true})).into_response(),
+            }
+        }
+    });
+
+    with_mock_slack_api(router, || async {
+        let install = test_slack_install();
+        for (state, thread) in [
+            ("answered", "1800.1"),
+            ("failed", "1801.1"),
+            ("cancelled", "1802.1"),
+            ("waiting", "1803.1"),
+            // Non-terminal state should not clear working status.
+            ("working", "1804.1"),
+        ] {
+            clear_working_status_for_transition(&install, "C_TEST", thread, state).await;
+        }
+    })
+    .await;
+
+    let recorded = calls.lock().unwrap();
+    let status_clears: Vec<(&str, &str, &str)> = recorded
+        .iter()
+        .filter(|(path, _)| path == "/assistant.threads.setStatus")
+        .map(|(_, fields)| {
+            (
+                fields.get("channel_id").map(String::as_str).unwrap_or(""),
+                fields.get("thread_ts").map(String::as_str).unwrap_or(""),
+                fields
+                    .get("status")
+                    .map(String::as_str)
+                    .unwrap_or("<missing>"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        status_clears,
+        vec![
+            ("C_TEST", "1800.1", ""),
+            ("C_TEST", "1801.1", ""),
+            ("C_TEST", "1802.1", ""),
+            ("C_TEST", "1803.1", ""),
+        ],
+        "all terminal/waiting transitions must call assistant.threads.setStatus with empty status and swallow errors"
+    );
+}

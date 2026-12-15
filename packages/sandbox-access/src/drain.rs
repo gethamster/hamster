@@ -20,11 +20,41 @@ use axum::{
 use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 
-/// The longest a stop waits for hosted model calls in progress. The agent waits 60
+/// The environment variable with the time, in whole seconds, that this service waits for
+/// hosted model calls in progress on a stop request before exiting.
+pub const DRAIN_VARIABLE: &str = "SANDBOX_ACCESS_DRAIN_SECONDS";
+
+/// The default longest a stop waits for hosted model calls in progress. The agent waits 60
 /// seconds for a call that was not sent, so this plus the restart stays below that. The
 /// platform's stop timeout must be longer: 120 seconds on Standalone (`TimeoutStopSec`),
 /// 60 seconds on Kubernetes (`terminationGracePeriodSeconds`).
+///
+/// `sandbox-owner` also uses this constant directly because it restarts in-place and must
+/// stay below the 60s permit claim floor.
 pub const BOUND: Duration = Duration::from_secs(45);
+
+/// Shortest configurable drain bound when [`DRAIN_VARIABLE`] is set.
+pub const MIN_BOUND: Duration = Duration::from_secs(1);
+
+/// Longest configurable drain bound when [`DRAIN_VARIABLE`] is set.
+pub const MAX_BOUND: Duration = Duration::from_secs(600);
+
+/// The configured drain bound: [`DRAIN_VARIABLE`] clamped to [`MIN_BOUND`]..=[`MAX_BOUND`],
+/// or [`BOUND`] when unset or invalid.
+pub fn bound() -> Duration {
+    bound_from(std::env::var(DRAIN_VARIABLE).ok().as_deref())
+}
+
+fn bound_from(configured: Option<&str>) -> Duration {
+    let Some(value) = configured.map(str::trim).filter(|value| !value.is_empty()) else {
+        return BOUND;
+    };
+    value
+        .parse::<u64>()
+        .ok()
+        .map(|secs| Duration::from_secs(secs.clamp(MIN_BOUND.as_secs(), MAX_BOUND.as_secs())))
+        .unwrap_or(BOUND)
+}
 
 /// How often an open hold sends one byte, so a peer that vanished is noticed.
 const KEEPALIVE: Duration = Duration::from_secs(15);
@@ -110,12 +140,13 @@ pub fn stop_requests() -> impl Future<Output = ()> + Send {
 pub async fn stopped(drain: &Drain, stop: impl Future<Output = ()>) {
     stop.await;
     let started = std::time::Instant::now();
+    let limit = bound();
     tracing::warn!(
         model_calls = drain.open(),
-        bound_seconds = BOUND.as_secs(),
+        bound_seconds = limit.as_secs(),
         "stop requested: waiting for hosted model calls in progress"
     );
-    let unfinished = drain.finish(BOUND).await;
+    let unfinished = drain.finish(limit).await;
     tracing::warn!(
         unfinished_model_calls = unfinished,
         waited_ms = started.elapsed().as_millis() as u64,
@@ -186,5 +217,29 @@ mod tests {
         let started = tokio::time::Instant::now();
         assert_eq!(Drain::default().finish(Duration::from_secs(45)).await, 0);
         assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    #[test]
+    fn drain_bound_defaults_clamps_and_ignores_invalid_values() {
+        // Default when unset or blank.
+        assert_eq!(bound_from(None), BOUND);
+        assert_eq!(bound_from(Some("")), BOUND);
+        assert_eq!(bound_from(Some("   ")), BOUND);
+
+        // Valid custom values (including boundaries and surrounding whitespace).
+        assert_eq!(bound_from(Some("1")), MIN_BOUND);
+        assert_eq!(bound_from(Some("120")), Duration::from_secs(120));
+        assert_eq!(bound_from(Some(" 90 ")), Duration::from_secs(90));
+        assert_eq!(bound_from(Some("600")), MAX_BOUND);
+
+        // Out-of-range values clamp into 1..=600 seconds.
+        assert_eq!(bound_from(Some("0")), MIN_BOUND);
+        assert_eq!(bound_from(Some("601")), MAX_BOUND);
+        assert_eq!(bound_from(Some("99999")), MAX_BOUND);
+
+        // Invalid values fall back to the default 45s bound.
+        for invalid in ["-1", "-45", "soon", "45s", "1.5"] {
+            assert_eq!(bound_from(Some(invalid)), BOUND, "invalid input: {invalid}");
+        }
     }
 }
