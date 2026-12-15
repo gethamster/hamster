@@ -310,7 +310,7 @@ try {
       return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
     });
 
-    await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${baseUrl}/#threads`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=Alpha Thread 01', { timeout: 10000 });
 
     // A) Hover-sweep across 10 ThreadTable rows -> 0 prefetch requests
@@ -354,7 +354,8 @@ try {
     failCloseOnce = true;
     closeGate = gate();
     const row4 = page.locator('tr.list-row', { hasText: 'Alpha Thread 04' });
-    await row4.getByRole('button', { name: 'Close thread' }).click();
+    await row4.getByRole('button', { name: 'Thread status: Open' }).click();
+    await page.getByRole('menuitem', { name: 'Mark as finished' }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Close thread' }).click();
     // Optimistically closed (filtered out of default Open list immediately while server call is still gated!)
     await page.waitForTimeout(50);
@@ -367,7 +368,8 @@ try {
 
     // Now test ThreadClosure success and verify ETag was NOT cleared
     const etagCountBefore = listIfNoneMatchHeaders.length;
-    await page.locator('tr.list-row', { hasText: 'Alpha Thread 04' }).getByRole('button', { name: 'Close thread' }).click();
+    await page.locator('tr.list-row', { hasText: 'Alpha Thread 04' }).getByRole('button', { name: 'Thread status: Open' }).click();
+    await page.getByRole('menuitem', { name: 'Mark as finished' }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Close thread' }).click();
     await page.waitForTimeout(300);
     assert.equal(await page.locator('tr.list-row', { hasText: 'Alpha Thread 04' }).count(), 0, 'Thread 04 stays closed on success');
