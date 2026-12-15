@@ -414,13 +414,19 @@ pub(crate) fn update_notes(installed: i64, latest: i64) -> Vec<&'static str> {
         notes.push("Clicking an unfurled Hamster link in Slack can open full details in Slack's side panel.");
     }
     if installed < MANIFEST_VERSION_STREAMS && latest >= MANIFEST_VERSION_STREAMS {
-        notes.push("Chief shows answers as they form. Use Stop to cancel your current question.");
+        notes.push(concat!(
+            studio_core::product_name!(),
+            " shows answers as they form. Use Stop to cancel your current question."
+        ));
     }
     if installed < MANIFEST_VERSION_HOME && latest >= MANIFEST_VERSION_HOME {
         notes.push("See your work in Slack Home and send requests from shortcuts or messages.");
     }
     if installed < MANIFEST_VERSION_ASSISTANT && latest >= MANIFEST_VERSION_ASSISTANT {
-        notes.push("Chief works in Slack's agent split pane with suggested prompts and live thinking status.");
+        notes.push(concat!(
+            studio_core::product_name!(),
+            " works in Slack's agent split pane with suggested prompts and live thinking status."
+        ));
     }
     if notes.is_empty() {
         notes.push("Slack scopes and event settings stay in sync with Hamster.");
@@ -4010,6 +4016,36 @@ mod tests {
                 .unwrap()
                 .contains(&json!("entity_details_requested"))
         );
+    }
+
+    #[test]
+    fn manifest_update_notes_never_mention_chief() {
+        let all_notes = super::update_notes(0, MANIFEST_VERSION);
+        assert!(
+            all_notes.contains(&concat!(
+                studio_core::product_name!(),
+                " shows answers as they form. Use Stop to cancel your current question."
+            )),
+            "expected streaming note with product name: {all_notes:?}"
+        );
+        assert!(
+            all_notes.contains(&concat!(
+                studio_core::product_name!(),
+                " works in Slack's agent split pane with suggested prompts and live thinking status."
+            )),
+            "expected split-pane note with product name: {all_notes:?}"
+        );
+
+        for installed in 0..=MANIFEST_VERSION {
+            for latest in installed..=MANIFEST_VERSION {
+                for note in super::update_notes(installed, latest) {
+                    assert!(
+                        !note.to_ascii_lowercase().contains("chief"),
+                        "customer-facing Slack manifest update note ({installed} -> {latest}) must not mention Chief: {note:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
