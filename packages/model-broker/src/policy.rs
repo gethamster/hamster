@@ -461,20 +461,20 @@ fn inspect_value(route: &str, input: &mut Value) -> anyhow::Result<Request> {
     };
     ensure!(object.keys().all(|key| fields.contains(&key.as_str())));
     ensure!(input["stream"] == true);
-    if route == "anthropic.messages" {
-        if let Some(metadata) = input.get("metadata") {
-            // The agent binds this digest to authenticated ownership before it
-            // reserves the exact wire request. Do not admit arbitrary metadata.
-            let metadata = metadata
-                .as_object()
-                .ok_or_else(|| anyhow::anyhow!("invalid metadata"))?;
-            ensure!(metadata.len() == 1);
-            let user = metadata
-                .get("user_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| anyhow::anyhow!("missing safety identifier"))?;
-            ensure!(user.len() == 64 && user.bytes().all(|b| b.is_ascii_hexdigit()));
-        }
+    if route == "anthropic.messages"
+        && let Some(metadata) = input.get("metadata")
+    {
+        // The agent binds this digest to authenticated ownership before it
+        // reserves the exact wire request. Do not admit arbitrary metadata.
+        let metadata = metadata
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("invalid metadata"))?;
+        ensure!(metadata.len() == 1);
+        let user = metadata
+            .get("user_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("missing safety identifier"))?;
+        ensure!(user.len() == 64 && user.bytes().all(|b| b.is_ascii_hexdigit()));
     }
     if route == "openai.responses" {
         ensure!(input["store"] == false);

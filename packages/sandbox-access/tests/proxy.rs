@@ -205,7 +205,7 @@ pub(crate) struct ServerState {
     #[allow(dead_code)]
     pub(crate) stable_placeholder_unsupported: Arc<AtomicBool>,
 }
-pub(crate) struct Fixture {
+pub struct Fixture {
     pub(crate) app: App,
     pub(crate) _dir: tempfile::TempDir,
     server: tokio::task::JoinHandle<()>,
@@ -578,7 +578,7 @@ pub(crate) async fn fixture() -> Fixture {
 }
 
 /// Register a Studio using the fixture's existing issuer and gateway binding.
-pub(crate) fn register(fixture: &Fixture, tenant: &str) {
+pub fn register(fixture: &Fixture, tenant: &str) {
     let store = &fixture.app.store;
     let issuer = fixture.app.config.issuer.clone();
     let ca = store

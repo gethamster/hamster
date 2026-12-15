@@ -1908,6 +1908,7 @@ pub(super) async fn ensure_identity(
 const ADMITTING: &str = "issuer=$1 AND subject=$2 AND revoked_at IS NULL \
     AND (expires_at IS NULL OR expires_at>now()) \
     AND (NOT (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash IS NOT NULL ELSE proof_required END) OR (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash ELSE join_token_hash END)=$3)";
+#[cfg(test)]
 pub(super) async fn complete(
     s: &AppState,
     z: &ZitadelClient,
@@ -2618,6 +2619,7 @@ fn session_live_for(result: &Value, subject: &str) -> bool {
             == Some(subject)
 }
 
+#[cfg(test)]
 pub(super) async fn provider_session_valid(
     z: &ZitadelClient,
     id: &str,

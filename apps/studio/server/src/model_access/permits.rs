@@ -119,7 +119,7 @@ pub(crate) async fn reserve_selected_scoped(
     let coding = selection.wire_provider() == vertex::PROVIDER && coding::switched_on();
     if !coding && BudgetClass::of(args)? == BudgetClass::Coding {
         return Err(denied(
-            "reserve: coding class needs the brokered Vertex path",
+            "reserve: coding class needs the installation’s brokered model",
         ));
     }
     if args["hostedBroker"] != true {
@@ -204,7 +204,7 @@ async fn reserve_steps(
     let class = BudgetClass::of(args)?;
     if class == BudgetClass::Coding && !coding_path {
         return Err(denied(
-            "reserve: coding class needs the brokered Vertex path",
+            "reserve: coding class needs the installation’s brokered model",
         ));
     }
     let session = text(&args["scope"], "sessionId", 256)?;
