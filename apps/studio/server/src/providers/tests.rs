@@ -162,34 +162,33 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         StatusCode::SERVICE_UNAVAILABLE,
         "missing gateway must not pretend success"
     );
-    let saved: Value =
-        sqlx::query_scalar("SELECT row_to_json(p) FROM provider_connections p WHERE id=$1")
+    let saved: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_connections WHERE id=$1)")
             .bind(id)
             .fetch_one(&pool)
             .await?;
-    assert_eq!(saved["state"], "pending");
-    assert!(!saved.to_string().contains(key));
-    authorize_credential(
-        &pool,
-        actor,
-        &system_provider_library::connection_name(&id.simple().to_string()),
-    )
-    .await?;
-    assert!(
-        authorize_credential(
-            &pool,
-            Uuid::new_v4(),
-            &system_provider_library::connection_name(&id.simple().to_string())
-        )
-        .await
-        .is_err()
-    );
+    assert!(!saved, "a failed initial connection must not retain a row");
     let other = Uuid::new_v4();
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Other member')")
         .bind(other)
         .execute(&pool)
         .await?;
     let personal = insert(&pool, Some(actor), "personal", "mine").await?;
+    authorize_credential(
+        &pool,
+        actor,
+        &system_provider_library::connection_name(&personal.simple().to_string()),
+    )
+    .await?;
+    assert!(
+        authorize_credential(
+            &pool,
+            Uuid::new_v4(),
+            &system_provider_library::connection_name(&personal.simple().to_string())
+        )
+        .await
+        .is_err()
+    );
     let hidden = insert(&pool, Some(other), "personal", "hidden").await?;
     let shared = insert(&pool, None, "instance", "shared").await?;
     let list = body(get(&app, "/api/v1/providers", &cookie).await).await;
@@ -679,7 +678,7 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
 
     // Claude's token reaches the provider save: this fixture has no gateway, so the
-    // connection stays pending and the attempt reports the gateway's refusal.
+    // attempt reports the gateway’s refusal and leaves no new connection.
     let mut result = Value::Null;
     for _ in 0..100 {
         result = body(get(&hosted, &format!("/api/v1/providers/oauth/{id}"), &cookie).await).await;
@@ -699,7 +698,10 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .bind(operation)
             .fetch_optional(&pool)
             .await?;
-    assert_eq!(saved.as_deref(), Some("pending"));
+    assert!(
+        saved.is_none(),
+        "a failed sign-in must not retain a new connection"
+    );
     let (status, _) = send(
         hosted,
         hosted_origin,
