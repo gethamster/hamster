@@ -525,6 +525,7 @@ async fn origin_row(pool: &sqlx::PgPool) -> anyhow::Result<(Install, Origin)> {
         thread: "1.1".into(),
         starter: Some("UANA".into()),
         review: None,
+        controls: None,
     };
     Ok((installed, origin))
 }
@@ -721,6 +722,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             thread: "100.1".into(),
             starter: Some("U01MEMBER".into()),
             review: None,
+            controls: None,
         };
         let mut shared_origin = Origin {
             install: install_id,
@@ -729,6 +731,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             thread: "200.1".into(),
             starter: Some("U01MEMBER".into()),
             review: None,
+            controls: None,
         };
 
         // Case 1a: Chief's reply in 1:1 DM when delivery starts -> 0 buttons, 0 boilerplate bullet.
