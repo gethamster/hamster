@@ -3319,7 +3319,13 @@ pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
 
 /// File ids on a Slack event. At most ten, in order, with empty and repeated ids left out.
 pub(crate) fn shared_files(event: &Value) -> Vec<SharedFile> {
-    let Some(files) = event["files"].as_array() else {
+    shared_files_from_value(event.get("files"))
+}
+
+/// File ids from a Slack `files` JSON array. At most ten, in order, with empty and repeated ids
+/// left out.
+pub(crate) fn shared_files_from_value(files_value: Option<&Value>) -> Vec<SharedFile> {
+    let Some(files) = files_value.and_then(Value::as_array) else {
         return Vec::new();
     };
     let mut out = Vec::new();

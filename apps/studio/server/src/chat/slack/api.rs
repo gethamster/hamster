@@ -1365,15 +1365,24 @@ fn update_outcome(response: &Value) -> AppResult<bool> {
     }
 }
 
-/// The thread's last `limit` messages, oldest first, as (user, text, from a bot), through
-/// adam's `fetch_slack_thread_replies` (which pages through the whole thread and keeps the
-/// newest). Needs `channels:history` or `groups:history`.
+/// One message returned from `conversations.replies`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReplyMessage {
+    pub(crate) user: String,
+    pub(crate) text: String,
+    pub(crate) bot: bool,
+    pub(crate) files: Vec<super::super::SharedFile>,
+}
+
+/// The thread's last `limit` messages, oldest first, through adam's `fetch_slack_thread_replies`
+/// (which pages through the whole thread and keeps the newest). Needs `channels:history` or
+/// `groups:history`.
 pub(crate) async fn replies(
     token: &str,
     channel: &str,
     thread_ts: &str,
     limit: u32,
-) -> AppResult<Vec<(String, String, bool)>> {
+) -> AppResult<Vec<ReplyMessage>> {
     use adam_channel_slack::chat_adapter_slack::api::{
         SlackThreadRepliesOptions, fetch_slack_thread_replies,
     };
@@ -1389,19 +1398,32 @@ pub(crate) async fn replies(
     Ok(reply_lines(&messages))
 }
 
-fn reply_lines(messages: &[serde_json::Map<String, Value>]) -> Vec<(String, String, bool)> {
+fn reply_lines(messages: &[serde_json::Map<String, Value>]) -> Vec<ReplyMessage> {
     messages
         .iter()
         .filter(|m| {
             m.get("subtype")
-                .is_none_or(|v| v.is_null() || v == "bot_message")
+                .is_none_or(|v| v.is_null() || v == "bot_message" || v == "file_share")
         })
         .map(|m| {
             let text_of = |k: &str| m.get(k).and_then(Value::as_str);
             let bot = m.get("bot_id").is_some_and(|v| !v.is_null());
+            let human_subtype = m
+                .get("subtype")
+                .is_none_or(|v| v.is_null() || v == "file_share");
             let user = text_of("user").or(text_of("bot_id")).unwrap_or_default();
             let text = super::unescape(super::strip_footer(text_of("text").unwrap_or_default()));
-            (user.to_owned(), text.trim().to_owned(), bot)
+            let files = if !bot && human_subtype {
+                super::shared_files_from_value(m.get("files"))
+            } else {
+                Vec::new()
+            };
+            ReplyMessage {
+                user: user.to_owned(),
+                text: text.trim().to_owned(),
+                bot,
+                files,
+            }
         })
         .collect()
 }
@@ -1823,10 +1845,85 @@ mod tests {
         assert_eq!(
             reply_lines(&messages),
             vec![
-                ("U1".into(), "a & b".into(), false),
-                ("B1".into(), "ok".into(), true)
+                ReplyMessage {
+                    user: "U1".into(),
+                    text: "a & b".into(),
+                    bot: false,
+                    files: Vec::new(),
+                },
+                ReplyMessage {
+                    user: "B1".into(),
+                    text: "ok".into(),
+                    bot: true,
+                    files: Vec::new(),
+                },
             ]
         );
+    }
+
+    #[test]
+    fn reply_lines_extracts_human_files_and_skips_bot_and_system_subtypes() {
+        let messages: Vec<serde_json::Map<String, Value>> = [
+            json!({
+                "user": "U1",
+                "text": "initial screenshot",
+                "files": [{"id": "FIMG1", "name": "screen1.png"}]
+            }),
+            json!({
+                "user": "U2",
+                "subtype": "file_share",
+                "text": "",
+                "files": [{"id": "FIMG2", "name": "screen2.jpg"}]
+            }),
+            json!({
+                "user": "UAPP",
+                "bot_id": "BAPP",
+                "text": "bot uploaded preview",
+                "files": [{"id": "FBOT1", "name": "preview.png"}]
+            }),
+            json!({
+                "user": "UAPP",
+                "bot_id": "BAPP",
+                "subtype": "file_share",
+                "text": "bot file_share",
+                "files": [{"id": "FBOT2", "name": "bot_share.png"}]
+            }),
+            json!({
+                "bot_id": "BOTHER",
+                "subtype": "bot_message",
+                "text": "other bot",
+                "files": [{"id": "FBOT3", "name": "other.png"}]
+            }),
+            json!({
+                "user": "U3",
+                "subtype": "channel_join",
+                "text": "joined",
+                "files": [{"id": "FSYS1", "name": "sys.png"}]
+            }),
+        ]
+        .into_iter()
+        .filter_map(|v| v.as_object().cloned())
+        .collect();
+
+        let parsed = reply_lines(&messages);
+        assert_eq!(parsed.len(), 5);
+        assert_eq!(
+            parsed[0].files,
+            vec![crate::chat::SharedFile {
+                id: "FIMG1".into(),
+                name: "screen1.png".into(),
+            }]
+        );
+        assert_eq!(
+            parsed[1].files,
+            vec![crate::chat::SharedFile {
+                id: "FIMG2".into(),
+                name: "screen2.jpg".into(),
+            }]
+        );
+        assert!(parsed[2].bot && parsed[2].files.is_empty());
+        assert!(parsed[3].bot && parsed[3].files.is_empty());
+        assert!(parsed[4].bot && parsed[4].files.is_empty());
     }
 
     #[test]

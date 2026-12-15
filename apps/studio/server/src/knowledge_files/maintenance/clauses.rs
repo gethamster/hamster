@@ -281,38 +281,87 @@ pub(super) fn note(
     target: &Node,
     before: &str,
     after: &str,
-) -> Option<String> {
-    let older = target.concept.as_ref()?;
-    let newer = source.concept.as_ref()?;
+) -> AppResult<String> {
+    let invalid_note = || {
+        invalid(
+            "For a note, cite one conflicting older passage and one newer passage, for example @2 and ?@3. Skip uncertain conflicts.",
+        )
+    };
+    let older = target.concept.as_ref().ok_or_else(invalid_note)?;
+    let newer = source.concept.as_ref().ok_or_else(invalid_note)?;
     let quote = |body: &str, reference: &str| {
         reference.strip_prefix('@')?.parse::<usize>().ok()?;
         let text = resolve(body, reference)?;
         (quoted_rule(body, &text) && !text.contains(". ")).then_some(text)
     };
-    let old = quote(&older.body, before)?;
-    let new = quote(&newer.body, after.strip_prefix('?')?)?;
+    let old = quote(&older.body, before).ok_or_else(invalid_note)?;
+    let new = after
+        .strip_prefix('?')
+        .and_then(|r| quote(&newer.body, r))
+        .ok_or_else(invalid_note)?;
     if !linked_authority(graph, source, target)
         || old == new
         || older.body.contains(&new)
         || instructions(source, target).is_some()
-        || verified_rewrite(&newer.body, &old, &new)
     {
-        return None;
+        return Err(invalid_note());
     }
-    let excerpt = |s: &str| {
-        let mut text: String = s.chars().take(1000).collect();
-        if text.len() < s.len() {
-            text.push('…');
-        }
-        text
-    };
-    let title = excerpt(&newer.title).replace(['`', '\r', '\n'], " ");
-    Some(format!(
+    if let Some(revised) = correction(graph, source, target, &old) {
+        return Err(invalid(&format!(
+            "A correction is available for {before} in {}. Resubmit all changes with this repair's after set to {}.",
+            target.id,
+            json!(revised)
+        )));
+    }
+    Ok(format!(
         "This rule may be out of date. It still says `{}`\n\nThe later accepted decision `{}` says `{}`\n\nPlease review the surrounding guidance. Replacing the whole sentence could remove a condition or leave conflicting instructions, so the wording was left unchanged.",
         excerpt(&old),
-        title,
+        excerpt(&newer.title),
         excerpt(&new)
     ))
+}
+
+fn excerpt(s: &str) -> String {
+    let mut text: String = s.chars().take(1000).collect();
+    if text.len() < s.len() {
+        text.push('…');
+    }
+    text.replace(['`', '\r', '\n'], " ")
+}
+
+/// The passage that explains a conflict need not contain the replacement.
+/// Search the same decision for a correction to the cited rule, then run the
+/// publication validator, including the check for later authority.
+fn correction(graph: &graph::Graph, source: &Node, target: &Node, old: &str) -> Option<String> {
+    if !repairable(old) {
+        return None;
+    }
+    let body = &source.concept.as_ref()?.body;
+    let passes = |after: &str| repair(graph, source, target, old, after).is_some();
+    let evidence = sentences(body);
+    if let Some(sentence) = evidence
+        .iter()
+        .find(|s| quantity_change(old, s) && passes(s))
+    {
+        return Some((*sentence).to_owned());
+    }
+    for (span, subject) in splice_candidates(old) {
+        for clause in evidence.iter().flat_map(|s| clauses(s)) {
+            if !clause
+                .split_once(' ')
+                .is_some_and(|(word, _)| word.eq_ignore_ascii_case(subject))
+            {
+                continue;
+            }
+            // Preserve the initial case of the old subject.
+            let mut revised = old.to_owned();
+            revised.replace_range(span.start + 1..span.end, &clause[1..]);
+            if passes(&revised) {
+                return Some(revised);
+            }
+        }
+    }
+    None
 }
 
 /// Avoid constructing a whole preview for a candidate that will not fit
@@ -395,18 +444,21 @@ fn splice<'a>(before: &str, after: &'a str) -> Option<&'a str> {
     })
 }
 
+fn clauses(sentence: &str) -> impl Iterator<Item = &str> {
+    sentence
+        .trim_end_matches('.')
+        .split(", ")
+        .flat_map(|part| part.split("; "))
+}
+
 fn quoted_clause(source: &str, inserted: &str) -> bool {
     sentences(source).into_iter().any(|sentence| {
         quoted_rule(source, sentence)
-            && sentence
-                .trim_end_matches('.')
-                .split(", ")
-                .flat_map(|part| part.split("; "))
-                .any(|clause| {
-                    let first = |s: &str| s.chars().next().map(|c| c.to_ascii_lowercase());
-                    first(clause) == first(inserted)
-                        && clause.chars().skip(1).eq(inserted.chars().skip(1))
-                })
+            && clauses(sentence).any(|clause| {
+                let first = |s: &str| s.chars().next().map(|c| c.to_ascii_lowercase());
+                first(clause) == first(inserted)
+                    && clause.chars().skip(1).eq(inserted.chars().skip(1))
+            })
     })
 }
 
@@ -689,17 +741,25 @@ mod tests {
                 "On retry, it reports an interruption, beside the usual reason.",
             ),
         ));
-        assert!(apply(&Graph::build(Uuid::new_v4(), files)).is_none());
+        let graph = Graph::build(Uuid::new_v4(), files);
+        assert!(apply(&graph).is_none());
+        assert!(note(&graph, &graph.nodes[&b], &graph.nodes[&a], "@1", "?@1").is_ok());
     }
 
     #[test]
     fn a_move_changes_reporting_and_keeps_the_reason_and_replacement() {
         let old = "It reports the sandbox lost, with the reason, and replaces it on Docker.";
         let new = "When the owner ends a sandbox to move its thread to Docker, it tells Studio that this end is a move to Docker, beside the usual reason.";
-        let (graph, a, b) = decision_pair(old, new);
+        let (graph, a, b) = decision_pair(
+            old,
+            &format!("{new} Studio records a move instead of a loss."),
+        );
         let apply = |after| repair(&graph, &graph.nodes[&b], &graph.nodes[&a], "@1", after);
         let revised = "It tells Studio that this end is a move to Docker, with the reason, and replaces it on Docker.";
         assert!(apply(revised).unwrap().contains(revised));
+        // Chief may cite the explanation, while another passage supplies the clause.
+        let refusal = note(&graph, &graph.nodes[&b], &graph.nodes[&a], "@1", "?@2").unwrap_err();
+        assert!(matches!(refusal, AppError::Invalid(message) if message.contains(revised)));
         for bad in [
             "@1",
             new,
@@ -710,6 +770,19 @@ mod tests {
             "It tells Studio that this end is a move, with the reason, and replaces it on Docker.",
         ] {
             assert!(apply(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_quantity_correction_takes_precedence_over_a_note() {
+        let new = "Keep exports for thirty days.";
+        let (g, a, b) = decision_pair(
+            "Keep exports for seven days.",
+            &format!("Retention changes this month. {new}"),
+        );
+        for after in ["?@1", "?@2"] {
+            let refusal = note(&g, &g.nodes[&b], &g.nodes[&a], "@1", after).unwrap_err();
+            assert!(matches!(refusal, AppError::Invalid(message) if message.contains(new)));
         }
     }
 
@@ -834,6 +907,7 @@ mod tests {
 
     #[test]
     fn a_named_policy_conflict_can_reach_a_reader_without_becoming_an_edit() {
+        assert_eq!(excerpt("Use `code` here."), "Use  code  here.");
         for (old, context, new) in [
             (
                 "There is no count cap.",
@@ -858,9 +932,9 @@ mod tests {
                 ("@1", "?@1-2"),
                 ("invented", "?@1"),
             ] {
-                assert!(note(&graph, source, target, before, after).is_none());
+                assert!(note(&graph, source, target, before, after).is_err());
             }
-            assert!(note(&graph, target, source, "@1", "?@1").is_none());
+            assert!(note(&graph, target, source, "@1", "?@1").is_err());
         }
         let (graph, a, b) = decision_pair(
             "There is no count cap.",

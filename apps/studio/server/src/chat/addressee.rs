@@ -11,7 +11,7 @@
 //! Every judged reply is one `chat_decisions` row of kind `addressee`. The provider only reads
 //! its event into a `Message`; the rules and the model call live here.
 use super::{
-    Install, Message,
+    Install, Message, SharedFile,
     ambient::{
         decide::{Answer, Answers, Question},
         provider, settings,
@@ -31,6 +31,8 @@ const HISTORY_MAX: u32 = 40;
 const STATE_MAX_CHARS: usize = 12_000;
 /// Cap on the thread text a new ask carries.
 const ASK_CONTEXT_MAX_CHARS: usize = 8_000;
+/// Maximum number of prior-thread images pulled into one Chief turn via lookback.
+pub(crate) const THREAD_LOOKBACK_MAX_IMAGES: usize = 4;
 
 /// One message of the thread, as the model reads it.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +41,47 @@ pub struct Turn {
     pub text: String,
     /// The app's own post.
     pub bot: bool,
+    /// Files attached to this turn (empty for bot posts and messages without files).
+    pub files: Vec<SharedFile>,
+}
+
+/// Collects supported image files from prior thread turns, excluding any file IDs already
+/// present in `current_files` and any files on bot turns.
+///
+/// Selects newest-first capped at `THREAD_LOOKBACK_MAX_IMAGES.min(remaining_media)`, then
+/// reverses back to chronological order (oldest first) for Chief.
+#[must_use]
+pub(crate) fn collect_thread_lookback_images(
+    turns: &[Turn],
+    current_files: &[SharedFile],
+    remaining_media: usize,
+) -> Vec<SharedFile> {
+    let cap = THREAD_LOOKBACK_MAX_IMAGES.min(remaining_media);
+    if cap == 0 {
+        return Vec::new();
+    }
+    let mut seen: std::collections::HashSet<&str> =
+        current_files.iter().map(|f| f.id.as_str()).collect();
+    let mut selected = Vec::new();
+    for turn in turns.iter().rev() {
+        if turn.bot {
+            continue;
+        }
+        for file in turn.files.iter().rev() {
+            if !super::slack::files::is_supported_image_name(&file.name) {
+                continue;
+            }
+            if seen.insert(file.id.as_str()) {
+                selected.push(file.clone());
+                if selected.len() == cap {
+                    selected.reverse();
+                    return selected;
+                }
+            }
+        }
+    }
+    selected.reverse();
+    selected
 }
 
 /// Whether the reply needs the model: the speaker did not start the ask, or another person has
@@ -124,23 +167,42 @@ async fn conversation_kind(
 /// A new Discovery ask for a chat turn: the speaker's message with the thread so far, as
 /// speaker-named lines (the shared history, compacted to the posted messages), plus clear
 /// chat-origin context (DM, channel, or the project's two-way sync channel).
+#[cfg(test)]
 pub(crate) async fn ask_text(
     state: &AppState,
     install: &Install,
     message: &Message,
     project_id: Uuid,
 ) -> String {
-    let kind = conversation_kind(state, install, project_id, &message.conversation).await;
     let turns = if message.in_thread {
-        thread_turns(install, message).await
+        Some(thread_turns(install, message).await)
     } else {
-        Vec::new()
+        None
+    };
+    ask_text_with_turns(state, install, message, project_id, turns.as_deref()).await
+}
+
+/// Same as [`ask_text`], reusing already-fetched `prefetched_turns` when available to avoid a
+/// duplicate provider thread-history round trip.
+pub(crate) async fn ask_text_with_turns(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    project_id: Uuid,
+    prefetched_turns: Option<&[Turn]>,
+) -> String {
+    let kind = conversation_kind(state, install, project_id, &message.conversation).await;
+    let turns = match prefetched_turns {
+        Some(turns) => turns.to_vec(),
+        None if message.in_thread => thread_turns(install, message).await,
+        None => Vec::new(),
     };
     let turns = if turns.len() < 2 {
         vec![Turn {
             user: message.user.clone(),
             text: message.text.clone(),
             bot: false,
+            files: message.files.clone(),
         }]
     } else {
         turns
@@ -185,6 +247,7 @@ pub(crate) async fn follow_up_text(
         user: message.user.clone(),
         text: String::new(),
         bot: false,
+        files: Vec::new(),
     }];
     let names = names(state, install, &me).await;
     let speaker = names.get(&message.user).map_or("Someone", String::as_str);
@@ -334,7 +397,24 @@ pub fn named_transcript(
                 })
                 .collect::<Vec<_>>()
                 .join(" / ");
-            format!("{}{who}: {text}", if i == last { "(new) " } else { "" })
+            let attachments = if turn.files.is_empty() {
+                String::new()
+            } else {
+                let names_list = turn
+                    .files
+                    .iter()
+                    .map(|f| super::slack::files::sanitize_filename(&f.name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("[attachments: {names_list}]")
+            };
+            let content = match (text.is_empty(), attachments.is_empty()) {
+                (false, false) => format!("{text} {attachments}"),
+                (false, true) => text,
+                (true, false) => attachments,
+                (true, true) => String::new(),
+            };
+            format!("{}{who}: {content}", if i == last { "(new) " } else { "" })
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -674,6 +754,7 @@ pub(crate) async fn thread_turns(install: &Install, message: &Message) -> Vec<Tu
         user: message.user.clone(),
         text: message.text.clone(),
         bot: false,
+        files: message.files.clone(),
     });
     turns
 }
@@ -725,6 +806,7 @@ mod tests {
             user: user.into(),
             text: text.into(),
             bot: false,
+            files: Vec::new(),
         }
     }
 
@@ -906,5 +988,107 @@ mod tests {
         );
         assert!(ask.contains("(new) Max: Can you summarize this thread?"));
         assert!(ask.ends_with("Answer my message, the line marked (new)."));
+    }
+
+    #[test]
+    fn named_transcript_includes_attachment_hints() {
+        let turns = [
+            Turn {
+                user: "U1".into(),
+                text: "Here is the current settings page".into(),
+                bot: false,
+                files: vec![
+                    SharedFile {
+                        id: "F1".into(),
+                        name: "settings.png".into(),
+                    },
+                    SharedFile {
+                        id: "F2".into(),
+                        name: "modal.webp".into(),
+                    },
+                ],
+            },
+            Turn {
+                user: "U2".into(),
+                text: String::new(),
+                bot: false,
+                files: vec![SharedFile {
+                    id: "F3".into(),
+                    name: "crop.jpg".into(),
+                }],
+            },
+            turn("U1", "Can you tweak the header?"),
+        ];
+        let names: std::collections::HashMap<String, String> = [("U1", "Alice"), ("U2", "Bob")]
+            .into_iter()
+            .map(|(u, n)| (u.to_owned(), n.to_owned()))
+            .collect();
+        let transcript = named_transcript(&turns, &names);
+        assert_eq!(
+            transcript,
+            "Alice: Here is the current settings page [attachments: settings.png, modal.webp]\n\
+             Bob: [attachments: crop.jpg]\n\
+             (new) Alice: Can you tweak the header?"
+        );
+    }
+
+    #[test]
+    fn collect_thread_lookback_images_caps_newest_first_in_chronological_order_and_dedups() {
+        let file = |id: &str, name: &str| SharedFile {
+            id: id.into(),
+            name: name.into(),
+        };
+        let turns = vec![
+            Turn {
+                user: "U1".into(),
+                text: "oldest".into(),
+                bot: false,
+                files: vec![
+                    file("F1", "old1.png"),
+                    file("F2", "old2.jpg"),
+                    file("FPDF", "spec.pdf"),
+                ],
+            },
+            Turn {
+                user: "U2".into(),
+                text: "middle".into(),
+                bot: false,
+                files: vec![
+                    file("F3", "mid3.webp"),
+                    file("FVID", "demo.mp4"),
+                    file("F4", "mid4.gif"),
+                ],
+            },
+            Turn {
+                user: "UBOT".into(),
+                text: "bot reply".into(),
+                bot: true,
+                files: vec![file("FBOT", "bot_preview.png")],
+            },
+            Turn {
+                user: "U1".into(),
+                text: "latest".into(),
+                bot: false,
+                files: vec![
+                    file("F5", "new5.PNG"),
+                    file("FCUR", "current.png"),
+                    file("F5", "dup5.png"),
+                ],
+            },
+        ];
+        let current = vec![file("FCUR", "current.png")];
+
+        // Cap at THREAD_LOOKBACK_MAX_IMAGES (4): newest 4 distinct human images in chronological order.
+        let got = collect_thread_lookback_images(&turns, &current, 8);
+        let ids: Vec<&str> = got.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, vec!["F2", "F3", "F4", "F5"]);
+
+        // Further bounded by remaining_media (e.g. MAX_MESSAGE_MEDIA - 6 = 2).
+        let bounded = collect_thread_lookback_images(&turns, &current, 2);
+        let bounded_ids: Vec<&str> = bounded.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(bounded_ids, vec!["F4", "F5"]);
+
+        // Zero remaining media returns empty.
+        assert!(collect_thread_lookback_images(&turns, &current, 0).is_empty());
     }
 }
