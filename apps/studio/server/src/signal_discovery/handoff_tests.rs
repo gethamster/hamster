@@ -537,15 +537,16 @@ async fn postgres_a_refused_handoff_renewal_waits_before_trying_again() -> anyho
             }
         };
 
-        // The member made 50 connections in the last 5 minutes, so none can be made for them.
-        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at,revoked_at) SELECT gen_random_uuid(),$1,$2,$3,'filler','Filler',now()+interval '30 days',now() FROM generate_series(1,50)")
-            .bind(actor).bind(org).bind(member.project).execute(&state.pool).await?;
+        // Studio-held handoffs are exempt from the member's connection limit.
+        // Reject just the replacement in this isolated test schema.
+        sqlx::query("ALTER TABLE agent_connections ADD CONSTRAINT refuse_handoff CHECK (client_id <> 'incident-handoff') NOT VALID")
+            .execute(&state.pool).await?;
         handoff::renew(&state).await?;
-        assert_eq!(handoffs().await?, 0, "the member is at the connection limit");
+        assert_eq!(handoffs().await?, 0, "the replacement was refused");
 
-        // Room frees up, but the refusal was this worker's last try under 5 minutes ago.
-        sqlx::query("UPDATE agent_connections SET created_at=now()-interval '6 minutes' WHERE actor_id=$1 AND client_id='filler'")
-            .bind(actor).execute(&state.pool).await?;
+        // The connection can now be created, but this worker must still wait.
+        sqlx::query("ALTER TABLE agent_connections DROP CONSTRAINT refuse_handoff")
+            .execute(&state.pool).await?;
         handoff::renew(&state).await?;
         assert_eq!(handoffs().await?, 0, "a refused renewal is not tried again inside the wait");
         let held: Uuid = sqlx::query_scalar("SELECT grant_id FROM signals_discovery_settings WHERE project_id=$1")

@@ -794,6 +794,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         vec![json!({
             "threadId": thread,
             "state": work_state,
+            "title": request["title"],
             "studioUrl": format!("{}/threads/{thread}", state.config.origin()),
         })]
     );
@@ -1420,6 +1421,7 @@ async fn workless(pool: PgPool, url: String) -> anyhow::Result<()> {
         vec![json!({
             "threadId": thread,
             "state": "record",
+            "title": "Nudge idle threads",
             "studioUrl": format!("{}/threads/{thread}", state.config.origin()),
         })]
     );
