@@ -420,6 +420,7 @@ fn grok_bot_gets_the_coordinator_skill_and_sets_up_a_worker_on_the_persons_compu
         "if reusing an existing routine, ask for its URL and key instead",
         "only for the webhook URL from the routine's sidebar",
         "create updates/tests?key=<key>",
+        "later asks to connect Slack, read ontology/updates",
     ] {
         assert!(
             install.contains(required),

@@ -1788,6 +1788,29 @@ mod receiver_tests {
         ));
     }
 
+    /// Once a destination exists the offer is gone, so `ontology/updates` alone must still lead an
+    /// agent asked to "connect Slack" to the app's direct messages, or to the admin step without one.
+    #[test]
+    fn slack_stays_discoverable_after_updates_are_set_up() {
+        let updates = crate::system_mcp::tools::entity_section("updates")
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for expected in [
+            "When the person later asks to connect Slack, even with a webhook or a decline already saved, `read updates`.",
+            "on their yes, call `update updates?to=slack`",
+            "sends `/hamster updates` to the app in Slack to link their account or turn DMs back on if disabled",
+            "A test checks delivery, not their notification preferences.",
+            "when the instance has no Slack app with a default project",
+            "Send `slackSetupUrl` (not `settingsUrl`)",
+            "an admin clicks Connect if no app is connected.",
+            "Channel sync is a separate setting.",
+        ] {
+            assert!(updates.contains(expected), "{expected}");
+        }
+    }
+
     /// A grok.com automation verifies a Standard Webhooks signature made with its own
     /// `whsec_` signing secret (docs.x.ai/grok/automations/webhooks), and takes no bearer key.
     #[test]
