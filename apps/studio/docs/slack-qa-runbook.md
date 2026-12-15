@@ -16,7 +16,7 @@ This runbook defines the two-tier verification workflow for Hamster OSS Slack in
 2. Settings deep-links (`links::linkify_settings` → Slack mrkdwn, including `?tab=models`)
 3. 1-link DM prototype rendering (`created_section` & `render` parity)
 4. 2-way Studio Web ↔ Slack comment mirroring (`origin_mirror::item`)
-5. Compact 3-block delivery card & split `Question` thread prompt (`chat::notice::card`)
+5. Single live delivery card & split `Question` thread prompt (`chat::notice::card`)
 6. Non-image file upload workaround & image caption formatting (`slack::files`, `slack::image_blocks`)
 7. Rapid follow-up coalescing & non-blocking thread isolation (`worker::select_coalesce_candidates`)
 8. Unfurl parser, canonical media sign-in return path, and expired `/m/...` browser navigation detection
@@ -59,15 +59,18 @@ This runbook defines the two-tier verification workflow for Hamster OSS Slack in
   - [ ] Prototype appears attached on the created thread in Studio Web.
   - [ ] Zero duplicate inline posters or repeated `Media on ...` / `All of it on the thread:` footers in the Slack handoff reply.
 
-### 4. Live Delivery Lifecycle (Compact Card + Split `Question` + `Done`/PR)
+### 4. Live Delivery Lifecycle (One card for questions and review)
 - **Trigger:** Start a delivery from Slack (or trigger a delivery that asks a question and raises a change).
 - **Expected behavior:**
-  - One live status card edits in place (`Working` → `Question` → `Working` → `In review` / `Done`), keeping a compact 3-block layout (status, buttons, single muted context footer).
-  - When a question is raised, the live card updates to `🔵 Question — Waiting for your answer.` and a separate lightweight thread prompt posts `> <question>` + `Reply in this thread to answer.` with **no duplicate buttons**.
+  - One live status card edits in place (`Working` → `Question` → `Working` → `In review` / `Done`), keeping a compact status and timeline.
+  - Questions show answer controls on the live card. Older cards and unassigned questions get a short pointer. Only questions without controls need a separate reply prompt.
   - Replying in the Slack thread settles the question and resumes delivery through to `In review` / `Done`.
 - **Pass/Fail check:**
-  - [ ] Live card stays 3 blocks; raw URLs are stripped from progress lines.
-  - [ ] Split `Question` prompt has zero duplicate action buttons.
+  - [ ] Review and completion edit the same message. No second status card appears. Progress lines omit raw URLs.
+  - [ ] Answer controls disappear when the question closes. The pointer never repeats the question or buttons.
+  - [ ] Review shows the summary and working screenshot only to a checked audience. A silent first edit without named reviewers gets one plain pointer.
+  - [ ] Approve confirms scope and merge target privately. A blocked change hides Approve. Stale versions and unauthorized clicks cannot act.
+  - [ ] Request changes requires a note. It reaches the running delivery where permitted. A finished delivery keeps it on the thread and stays finished.
   - [ ] Replying in Slack settles the question and transitions the card to `Done` / change link.
 
 ### 5. Shared Channel `@mention` + Thread Follow-Up
