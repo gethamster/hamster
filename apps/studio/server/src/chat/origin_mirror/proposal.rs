@@ -283,11 +283,11 @@ async fn deliver(
     if kind == slack::UnfurlChannel::Ineligible {
         return Ok(());
     }
-    let text = if proposal
+    let readable = proposal
         .readable(state, install, &origin.channel, kind, user)
         .await
-        .unwrap_or(false)
-    {
+        .unwrap_or(false);
+    let text = if readable {
         // Activity contains an edit note, not the proposal. Read only the version
         // named by this activity, after everyone has passed the document check.
         let revision = serde_json::from_value(current.data["revision"].clone())
@@ -302,27 +302,85 @@ async fn deliver(
             list::slack_media_link(&link, "Sign in to view the thread", "Sign in to Hamster")
         )
     };
+    let blocks = if readable {
+        let target = crate::chat::decision_view::DecisionRef::ProjectDoc {
+            project_id: project,
+            doc_id: document,
+        };
+        vec![
+            json!({
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": slack::api::bounded_section(&text)},
+            }),
+            json!({
+                "type": "actions",
+                "elements": [crate::chat::decision_view::read_document_button(
+                    &target,
+                    "Read proposal",
+                    slack::OPEN_DECISION_ACTION_ID,
+                )],
+            }),
+        ]
+    } else {
+        Vec::new()
+    };
     let hash = list::body_hash(&text);
     if claim.reply_body_hash.as_ref() == Some(&hash) {
         return Ok(());
     }
     match &claim.reply_ts {
         Some(ts) => {
-            if !slack::api::update_mrkdwn(&install.token, &origin.channel, ts, &text).await? {
+            let updated = if blocks.is_empty() {
+                slack::api::update_mrkdwn(&install.token, &origin.channel, ts, &text).await?
+            } else {
+                match slack::api::update_blocks(&install.token, &origin.channel, ts, &text, blocks)
+                    .await
+                {
+                    Ok(ok) => ok,
+                    Err(error) if slack::refused_blocks(&error) => {
+                        slack::api::update_mrkdwn(&install.token, &origin.channel, ts, &text).await?
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            if !updated {
                 tracing::warn!(%thread, %document, "Slack could not edit the proposal reply");
                 return Ok(());
             }
         }
         None => {
-            claim.reply_ts = Some(
+            let posted_ts = if blocks.is_empty() {
                 slack::api::post_in_thread_raw_mrkdwn_ts(
                     &install.token,
                     &origin.channel,
                     &origin.thread,
                     &text,
                 )
-                .await?,
-            );
+                .await?
+            } else {
+                match slack::api::post_in_thread_mrkdwn(
+                    &install.token,
+                    &origin.channel,
+                    &origin.thread,
+                    &text,
+                    blocks,
+                )
+                .await
+                {
+                    Ok(ts) => ts,
+                    Err(error) if slack::refused_blocks(&error) => {
+                        slack::api::post_in_thread_raw_mrkdwn_ts(
+                            &install.token,
+                            &origin.channel,
+                            &origin.thread,
+                            &text,
+                        )
+                        .await?
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            claim.reply_ts = Some(posted_ts);
         }
     };
     claim.reply_body_hash = Some(hash);

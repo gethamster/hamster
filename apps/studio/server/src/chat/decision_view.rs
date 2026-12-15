@@ -33,9 +33,14 @@ use super::{
     worker::{FlexpaneGrant, flexpane_grant_for_project},
 };
 
-/// Canonical `action_id` for opening the in-Slack decision/proposal reader modal.
+/// Canonical `action_id` for opening the in-Slack reader modal from a decision/proposal card.
 /// Shared with the decision-card renderer (`slack-decision-cards-accept`).
 pub(crate) const OPEN_DECISION_ACTION_ID: &str = "open_decision";
+/// Generalized `action_id` for opening any knowledge document (decisions, proposals, guidance,
+/// references, research, lessons, notes) in the in-Slack document modal.
+pub(crate) const OPEN_DOCUMENT_ACTION_ID: &str = "open_document";
+/// Maximum inline knowledge-document read buttons attached under a Chief answer or ambient reply.
+pub(crate) const MAX_INLINE_DOC_BUTTONS: usize = 3;
 /// Modal action: accept the proposal at its reviewed revision.
 pub(crate) const DECISION_VIEW_ACCEPT_ACTION_ID: &str = "decision_view_accept";
 /// Modal action: accept the proposal and queue cloud delivery on its contributing thread.
@@ -379,7 +384,137 @@ pub(crate) fn parse_modal_action_value(value: &str) -> Option<(Uuid, Uuid, Uuid,
     }
 }
 
-/// Rendered proposal data for the Slack Block Kit modal (pure data -> view).
+/// Extracts up to [`MAX_INLINE_DOC_BUTTONS`] unique Hamster knowledge document links from
+/// Markdown (`[Title](url)`) or Slack mrkdwn (`<url|Title>`) text outside fenced code blocks,
+/// returning `(label, target)` pairs so replies can attach in-Slack "Read: …" buttons.
+#[must_use]
+pub(crate) fn extract_knowledge_links(text: &str) -> Vec<(String, DecisionRef)> {
+    let mut found: Vec<(String, DecisionRef)> = Vec::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let mut rest = line;
+        while !rest.is_empty() && found.len() < MAX_INLINE_DOC_BUTTONS {
+            // Skip inline code spans (`...`).
+            if let Some(bt) = rest.find('`')
+                && rest[..bt].find('[').is_none()
+                && rest[..bt].find('<').is_none()
+            {
+                let after = &rest[bt + 1..];
+                if let Some(close) = after.find('`') {
+                    rest = &after[close + 1..];
+                    continue;
+                }
+                break;
+            }
+            let md_pos = rest.find('[');
+            let slack_pos = rest.find('<');
+            if let Some(open) = md_pos
+                && slack_pos.is_none_or(|s| open < s)
+            {
+                let tail = &rest[open + 1..];
+                if let Some(mid) = tail.find("](")
+                    && !tail[..mid].contains(['[', ']'])
+                    && let Some(close) = tail[mid + 2..].find(')')
+                {
+                    let label = tail[..mid].trim();
+                    let url = tail[mid + 2..mid + 2 + close].trim();
+                    push_unique_doc_link(&mut found, label, url);
+                    rest = &tail[mid + 2 + close + 1..];
+                    continue;
+                }
+                rest = tail;
+            } else if let Some(open) = slack_pos {
+                let tail = &rest[open + 1..];
+                if let Some(close) = tail.find('>') {
+                    let inner = &tail[..close];
+                    let (url, label) = match inner.split_once('|') {
+                        Some((u, l)) => (u.trim(), l.trim()),
+                        None => (inner.trim(), ""),
+                    };
+                    if url.starts_with("https://") || url.starts_with("http://") {
+                        push_unique_doc_link(&mut found, label, url);
+                    }
+                    rest = &tail[close + 1..];
+                    continue;
+                }
+                rest = tail;
+            } else {
+                break;
+            }
+        }
+    }
+    found
+}
+
+fn push_unique_doc_link(
+    found: &mut Vec<(String, DecisionRef)>,
+    raw_label: &str,
+    url: &str,
+) {
+    if found.len() >= MAX_INLINE_DOC_BUTTONS {
+        return;
+    }
+    let Some(target) = parse_open_decision_value(url) else {
+        return;
+    };
+    if found.iter().any(|(_, existing)| existing == &target) {
+        return;
+    }
+    let clean_label = raw_label
+        .trim()
+        .trim_matches('`')
+        .trim_matches('*')
+        .trim_matches('_')
+        .trim();
+    let label = if clean_label.is_empty()
+        || clean_label.starts_with("http://")
+        || clean_label.starts_with("https://")
+    {
+        "Read document".to_owned()
+    } else {
+        slack::cut(&format!("Read: {clean_label}"), 75)
+    };
+    found.push((label, target));
+}
+
+/// Serializes a [`DecisionRef`] into a Slack button `value` string.
+#[must_use]
+pub(crate) fn encode_target_value(target: &DecisionRef) -> String {
+    match target {
+        DecisionRef::ProjectDoc { project_id, doc_id } => format!("{project_id}:{doc_id}"),
+        DecisionRef::BareId(id) => id.to_string(),
+    }
+}
+
+/// Builds a Slack Block Kit button that opens any knowledge document inside Slack.
+#[must_use]
+pub(crate) fn read_document_button(
+    target: &DecisionRef,
+    label: &str,
+    action_id: &str,
+) -> Value {
+    let text = slack::cut(label.trim(), 75);
+    json!({
+        "type": "button",
+        "action_id": action_id,
+        "text": {
+            "type": "plain_text",
+            "text": if text.is_empty() { "Read document".to_owned() } else { text },
+        },
+        "value": encode_target_value(target),
+    })
+}
+
+/// Rendered knowledge document data for the Slack Block Kit modal (decisions, proposals,
+/// guidance, references, research, lessons, notes — pure data -> view).
 #[derive(Debug, Clone)]
 pub(crate) struct DecisionModalData {
     pub(crate) project_id: Uuid,
@@ -391,6 +526,7 @@ pub(crate) struct DecisionModalData {
     pub(crate) state_label: String,
     pub(crate) is_proposed: bool,
     pub(crate) is_revision: bool,
+    pub(crate) applies_to: Vec<String>,
     pub(crate) summary: Option<String>,
     pub(crate) body: String,
     pub(crate) versions: Vec<String>,
@@ -411,7 +547,7 @@ pub(crate) fn render_unlinked_modal(link_url: Option<&str>) -> Value {
         "type": "section",
         "text": {
             "type": "mrkdwn",
-            "text": format!("Sign in and link your {product} account to read this decision."),
+            "text": format!("Sign in and link your {product} account to read this document."),
         },
     })];
     if let Some(url) = link_url.map(str::trim).filter(|u| !u.is_empty()) {
@@ -441,29 +577,32 @@ pub(crate) fn render_unauthorized_modal() -> Value {
     let product = studio_core::product_name!();
     json!({
         "type": "modal",
-        "title": {"type": "plain_text", "text": "Decision"},
+        "title": {"type": "plain_text", "text": "Document"},
         "close": {"type": "plain_text", "text": "Close"},
         "blocks": [{
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": format!("Sign in to {product} or ask an admin for access to read this decision."),
+                "text": format!("Sign in to {product} or ask an admin for access to read this document."),
             },
         }],
     })
 }
 
-/// Renders the full proposal/decision Slack Block Kit modal.
-/// Never emits quote indents (`>` or `rich_text_quote`), respects Slack's 24-char title,
-/// 100-block, and 12,000 UTF-16 markdown limits, and keeps "Open in Hamster" as a small
-/// secondary link in the footer context line.
+/// Renders any knowledge document (decision, proposal, guidance, reference, research, lesson,
+/// note) as a Slack Block Kit modal. Never emits quote indents (`>` or `rich_text_quote`),
+/// respects Slack's 24-char title, 100-block, and 12,000 UTF-16 markdown limits, shows decide
+/// buttons only where the reader can decide, and keeps "Open in Hamster" as a small secondary
+/// link in the footer context line.
 #[must_use]
 pub(crate) fn render_decision_modal(data: &DecisionModalData) -> Value {
     let product = studio_core::product_name!();
     let modal_title = if data.is_proposed {
         "Proposal"
+    } else if !data.kind_label.trim().is_empty() {
+        data.kind_label.trim()
     } else {
-        "Decision"
+        "Document"
     };
     let modal_title = slack::cut(modal_title, MODAL_TITLE_MAX);
 
@@ -500,6 +639,24 @@ pub(crate) fn render_decision_modal(data: &DecisionModalData) -> Value {
         "type": "context",
         "elements": [{"type": "mrkdwn", "text": meta_parts.join(" · ")}],
     }));
+
+    // 2b. Optional `applies_to` scope cue (useful for guidance, lessons, references, and scopes).
+    if !data.applies_to.is_empty() {
+        let scopes = data
+            .applies_to
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .take(6)
+            .map(slack::escaped)
+            .collect::<Vec<_>>();
+        if !scopes.is_empty() {
+            blocks.push(json!({
+                "type": "context",
+                "elements": [{"type": "mrkdwn", "text": format!("Applies to: {}", scopes.join(", "))}],
+            }));
+        }
+    }
 
     // 3. Optional status / settlement note (e.g. after Accept or Accept & build).
     if let Some(note) = data
@@ -708,7 +865,7 @@ pub(crate) async fn handle_open(
 
     // Unlinked readers always get the sign-in line + native Link button before we reveal whether
     // a document ID exists in this organization.
-    let Some(_actor_id) = super::audience::linked_actor(state, install.id, &click.user).await?
+    let Some(actor_id) = super::audience::linked_actor(state, install.id, &click.user).await?
     else {
         let link_url = super::link::offer(state, install.id, &click.user, None)
             .await
@@ -719,7 +876,7 @@ pub(crate) async fn handle_open(
     };
 
     let Some((project_id, doc_id)) =
-        resolve_target(state, install.id, install_org_id, &click.target).await?
+        resolve_target(state, install.id, install_org_id, actor_id, &click.target).await?
     else {
         return api::views_open(
             &install.token,
@@ -1092,6 +1249,7 @@ async fn resolve_target(
     state: &AppState,
     install_id: Uuid,
     install_org_id: Uuid,
+    actor_id: Uuid,
     target: &DecisionRef,
 ) -> AppResult<Option<(Uuid, Uuid)>> {
     match *target {
@@ -1130,13 +1288,15 @@ async fn resolve_target(
                     }
                 }
                 if let Some(project_id) =
-                    find_doc_project_in_org(state, install_org_id, doc_id).await?
+                    find_doc_project_in_org(state, install_org_id, actor_id, doc_id).await?
                 {
                     return Ok(Some((project_id, doc_id)));
                 }
             }
             // 2. Otherwise treat `id` as a `doc_id` and look up its project within `install_org_id`.
-            if let Some(project_id) = find_doc_project_in_org(state, install_org_id, id).await? {
+            if let Some(project_id) =
+                find_doc_project_in_org(state, install_org_id, actor_id, id).await?
+            {
                 return Ok(Some((project_id, id)));
             }
             Ok(None)
@@ -1160,6 +1320,7 @@ fn prompt_detail_project(detail: &Value) -> Option<Uuid> {
 async fn find_doc_project_in_org(
     state: &AppState,
     org_id: Uuid,
+    actor_id: Uuid,
     doc_id: Uuid,
 ) -> AppResult<Option<Uuid>> {
     if let Some(proj) = sqlx::query_scalar::<_, Uuid>(
@@ -1217,6 +1378,27 @@ async fn find_doc_project_in_org(
             }
         }
     }
+    // Fallback for non-decision knowledge documents (guidance, references, research, lessons,
+    // notes) referenced by bare `doc_id`: check readable projects with published knowledge in
+    // `org_id` under the viewer's own read authority.
+    let project_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT p.id \
+         FROM projects p \
+         JOIN knowledge_file_heads h ON h.project_id = p.id \
+         WHERE p.org_id = $1 AND p.archived_at IS NULL \
+         ORDER BY p.created_at DESC \
+         LIMIT 25",
+    )
+    .bind(org_id)
+    .fetch_all(&state.pool)
+    .await?;
+    for proj in project_ids {
+        if let Ok(graph) = knowledge_files::current_graph(state, actor_id, proj).await
+            && graph.nodes.contains_key(&doc_id)
+        {
+            return Ok(Some(proj));
+        }
+    }
     Ok(None)
 }
 
@@ -1250,7 +1432,7 @@ async fn load_decision_modal_data(
         return Ok(None);
     };
 
-    let (title, kind_label, state_label, is_proposed, summary, body, decider_ids) =
+    let (title, kind_label, state_label, is_proposed, applies_to, summary, body, decider_ids) =
         match &node.concept {
             Some(concept) => {
                 let kind = capitalize(&concept.kind);
@@ -1272,6 +1454,7 @@ async fn load_decision_modal_data(
                     kind,
                     state_label,
                     is_proposed,
+                    concept.applies_to.clone(),
                     concept.rationale.clone(),
                     concept.body.clone(),
                     concept.deciders.clone(),
@@ -1282,6 +1465,7 @@ async fn load_decision_modal_data(
                 "Document".to_owned(),
                 "Document".to_owned(),
                 false,
+                Vec::new(),
                 None,
                 node.content.clone(),
                 Vec::new(),
@@ -1355,6 +1539,7 @@ async fn load_decision_modal_data(
         state_label,
         is_proposed,
         is_revision,
+        applies_to,
         summary,
         body,
         versions,
@@ -1590,6 +1775,7 @@ mod tests {
             state_label: "Proposed".into(),
             is_proposed: true,
             is_revision: false,
+            applies_to: Vec::new(),
             summary: Some("> Quoted summary from notes".into()),
             body: "## Choice\n\n> Adopt native markdown and table blocks.\n\n| Surface | Format |\n| --- | --- |\n| Answers | Native markdown + table |\n| Split pane | Assistant thread |".into(),
             versions: vec!["v2 · 2026-12-15 10:00 UTC · Max · Proposed".into(), "v1 · 2026-12-14 09:00 UTC · Edwin".into()],
@@ -1645,6 +1831,74 @@ mod tests {
         assert!(serialized.contains("v2 · 2026-12-15"));
         assert!(serialized.contains("Open in "));
         assert!(!elements.iter().any(|e| e["action_id"] == "open_link"));
+    }
+
+    #[test]
+    fn non_decision_knowledge_document_modal_shows_full_content_without_decide_actions() {
+        let project_id = Uuid::new_v4();
+        let doc_id = Uuid::new_v4();
+        let revision = Uuid::new_v4();
+        let data = DecisionModalData {
+            project_id,
+            doc_id,
+            revision,
+            project_name: "oss-system".into(),
+            title: "Slack latency benchmark methodology".into(),
+            kind_label: "Research".into(),
+            state_label: "Research".into(),
+            is_proposed: false,
+            is_revision: false,
+            applies_to: vec!["apps/studio/server/src/chat/".into(), "slack".into()],
+            summary: Some("How we measure Chief-in-Slack latency end to end.".into()),
+            body: "## Findings\n\n| Step | P50 |\n| --- | ---: |\n| Ingress | 14ms |\n| First token | 820ms |".into(),
+            versions: vec!["v1 · 2026-12-15 10:00 UTC · Max".into()],
+            reviewers: Vec::new(),
+            receipts: Vec::new(),
+            can_approve: false,
+            build_thread: None,
+            canonical_url: format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{doc_id}"),
+            status_note: None,
+        };
+        let view = render_decision_modal(&data);
+        assert_eq!(view["title"]["text"], "Research");
+        assert_eq!(markdown::find_quote_indent(&json!({"view": view})), None);
+        let blocks = view["blocks"].as_array().unwrap();
+        assert!(
+            !blocks.iter().any(|b| b["type"] == "actions"),
+            "non-decision documents must never render decide action buttons: {view}"
+        );
+        let serialized = view.to_string();
+        assert!(serialized.contains("Applies to: apps/studio/server/src/chat/, slack"));
+        assert!(serialized.contains("First token"));
+        assert!(serialized.contains("Open in "));
+    }
+
+    #[test]
+    fn extract_knowledge_links_finds_markdown_and_slack_links_and_deduplicates() {
+        let p = Uuid::new_v4();
+        let d1 = Uuid::new_v4();
+        let d2 = Uuid::new_v4();
+        let t = Uuid::new_v4();
+        let text = format!(
+            "See [Slack formatting decision](https://foundry.tryhamster.dev/projects/{p}/knowledge/{d1}), \
+             repeat [same doc](https://foundry.tryhamster.dev/#knowledge&project={p}&doc={d1}), \
+             and <https://foundry.tryhamster.dev/#thread={t}&doc={d2}|Latency research>. \
+             Ignore [thread link](https://foundry.tryhamster.dev/threads/{t}) and \
+             `[code](https://foundry.tryhamster.dev/projects/{p}/knowledge/{t})`.\n\
+             ```\n[fenced](https://foundry.tryhamster.dev/projects/{p}/knowledge/{t})\n```"
+        );
+        let links = extract_knowledge_links(&text);
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].0, "Read: Slack formatting decision");
+        assert_eq!(
+            links[0].1,
+            DecisionRef::ProjectDoc {
+                project_id: p,
+                doc_id: d1
+            }
+        );
+        assert_eq!(links[1].0, "Read: Latency research");
+        assert_eq!(links[1].1, DecisionRef::BareId(d2));
     }
 
     #[test]
@@ -1822,12 +2076,12 @@ mod tests {
             assert_eq!(markdown::find_quote_indent(&calls[0].1), None);
 
             assert_eq!(calls[1].1["trigger_id"], "trig-2");
-            assert_eq!(calls[1].1["view"]["title"]["text"], "Decision");
+            assert_eq!(calls[1].1["view"]["title"]["text"], "Document");
             assert!(calls[1].1["view"].to_string().contains("Sign in to"));
             assert_eq!(markdown::find_quote_indent(&calls[1].1), None);
 
             assert_eq!(calls[2].1["trigger_id"], "trig-3");
-            assert_eq!(calls[2].1["view"]["title"]["text"], "Decision");
+            assert_eq!(calls[2].1["view"]["title"]["text"], "Document");
             assert_eq!(markdown::find_quote_indent(&calls[2].1), None);
 
             Ok(())

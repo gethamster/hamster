@@ -924,16 +924,30 @@ pub(crate) fn ask_reply_blocks(
     });
     let mut blocks = markdown::render_native_markdown_and_table_blocks(text, api::MARKDOWN_TEXT_MAX)?;
     blocks.extend(images.iter().map(image_block));
+    let mut action_elements: Vec<Value> = Vec::new();
     if let Some(button) = action {
+        action_elements.push(json!({
+            "type": "button",
+            "action_id": button.action_id,
+            "style": "primary",
+            "text": {"type": "plain_text", "text": cut(button.label.trim(), LABEL_MAX)},
+            "url": button.url.trim(),
+        }));
+    }
+    for (doc_label, doc_ref) in super::decision_view::extract_knowledge_links(text) {
+        if action_elements.len() >= 5 {
+            break;
+        }
+        action_elements.push(super::decision_view::read_document_button(
+            &doc_ref,
+            &doc_label,
+            super::decision_view::OPEN_DOCUMENT_ACTION_ID,
+        ));
+    }
+    if !action_elements.is_empty() && blocks.len() + 1 < markdown::MAX_BLOCKS {
         blocks.push(json!({
             "type": "actions",
-            "elements": [{
-                "type": "button",
-                "action_id": button.action_id,
-                "style": "primary",
-                "text": {"type": "plain_text", "text": cut(button.label.trim(), LABEL_MAX)},
-                "url": button.url.trim(),
-            }],
+            "elements": action_elements,
         }));
     }
     if let Some(cue) = cue {
@@ -1366,8 +1380,11 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             }),
         ));
     }
-    // `open_decision` can be clicked from a channel card, DM, split pane, or App Home.
-    if action_id == super::decision_view::OPEN_DECISION_ACTION_ID {
+    // `open_decision` and `open_document` open any knowledge document inside Slack from a
+    // channel card, DM, Chief answer, unfurl card, split pane, or App Home.
+    if action_id == OPEN_DECISION_ACTION_ID
+        || action_id == super::decision_view::OPEN_DOCUMENT_ACTION_ID
+    {
         let team = click
             .team_id
             .as_deref()
@@ -1987,18 +2004,24 @@ pub(crate) fn prompt_card_blocks(
     }
     let mut secondary_open: Option<String> = None;
     if !link.is_empty() {
-        if card["kind"] == "decision" {
-            let value = match super::decision_view::parse_open_decision_value(link) {
-                Some(super::decision_view::DecisionRef::ProjectDoc { project_id, doc_id }) => {
-                    format!("{project_id}:{doc_id}")
-                }
-                Some(super::decision_view::DecisionRef::BareId(doc_id)) => doc_id.to_string(),
+        let parsed_doc = super::decision_view::parse_open_decision_value(link);
+        if card["kind"] == "decision" || parsed_doc.is_some() {
+            let value = match parsed_doc {
+                Some(ref doc_ref) => super::decision_view::encode_target_value(doc_ref),
                 None => prompt.to_string(),
+            };
+            let (btn_action, btn_label) = if card["kind"] == "decision" {
+                (OPEN_DECISION_ACTION_ID, "Read proposal")
+            } else {
+                (
+                    super::decision_view::OPEN_DOCUMENT_ACTION_ID,
+                    "Read document",
+                )
             };
             elements.push(json!({
                 "type": "button",
-                "action_id": OPEN_DECISION_ACTION_ID,
-                "text": {"type": "plain_text", "text": "Read proposal"},
+                "action_id": btn_action,
+                "text": {"type": "plain_text", "text": btn_label},
                 "value": value,
             }));
             secondary_open = Some(format!("<{link}|Open in {PRODUCT_NAME}>"));
@@ -4833,6 +4856,29 @@ mod tests {
             super::super::decision_view::DecisionRef::ProjectDoc { project_id, doc_id }
         );
 
+        let open_doc_payload = json!({
+            "type": "block_actions",
+            "team": {"id": "T123"},
+            "user": {"id": "U999"},
+            "trigger_id": "12345.trig.doc",
+            "actions": [{
+                "type": "button",
+                "action_id": super::super::decision_view::OPEN_DOCUMENT_ACTION_ID,
+                "value": format!("{project_id}:{doc_id}"),
+                "action_ts": "1700000001.000180",
+            }],
+        });
+        let form_doc = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &open_doc_payload.to_string())
+            .finish();
+        let (_, env_doc) = action(form_doc.as_bytes()).expect("open_document parsed");
+        let parsed_doc =
+            super::super::decision_view::OpenDecisionClick::of(&env_doc).expect("doc click");
+        assert_eq!(
+            parsed_doc.target,
+            super::super::decision_view::DecisionRef::ProjectDoc { project_id, doc_id }
+        );
+
         let modal_payload = json!({
             "type": "block_actions",
             "team": {"id": "T123"},
@@ -4867,15 +4913,24 @@ mod tests {
         let project_id = Uuid::new_v4();
         let thread_id = Uuid::new_v4();
 
-        // 1. Chief native markdown/table reply containing a quoted requirement in input.
+        // 1. Chief native markdown/table reply containing a quoted requirement and knowledge doc link.
+        let doc_url = format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{decision_id}");
         let chief_blocks = ask_reply_blocks(
-            "Demo teammate wrote:\n> Please add a delay.\n\n| Step | Status |\n| --- | --- |\n| Build | Ready |",
+            &format!("Demo teammate wrote:\n> Please add a delay.\n\nSee [Latency guide]({doc_url}).\n\n| Step | Status |\n| --- | --- |\n| Build | Ready |"),
             &[],
             None,
             Some("oss-system"),
             Some(super::super::feedback::FeedbackTarget::ChiefAnswer(invocation)),
         )
         .expect("chief blocks");
+        assert!(
+            chief_blocks.iter().any(|b| {
+                b["type"] == "actions"
+                    && b["elements"][0]["action_id"] == super::super::decision_view::OPEN_DOCUMENT_ACTION_ID
+                    && b["elements"][0]["text"]["text"] == "Read: Latency guide"
+            }),
+            "Chief answer citing a knowledge document must attach an in-Slack Read button: {chief_blocks:?}"
+        );
         assert_eq!(
             markdown::find_quote_indent(&json!({"channel": "C1", "blocks": chief_blocks})),
             None
@@ -4973,6 +5028,7 @@ mod tests {
                 state_label: "Proposed".into(),
                 is_proposed: true,
                 is_revision: false,
+                applies_to: Vec::new(),
                 summary: Some("> Summary quote".into()),
                 body: "> Body quote".into(),
                 versions: vec!["v1 · 2026-12-15".into()],
