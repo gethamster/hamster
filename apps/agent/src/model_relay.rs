@@ -38,6 +38,7 @@ pub(crate) fn allowed_path(path: &str) -> bool {
     matches!(
         path,
         "/openai/v1/responses"
+            | "/openai/v1/chat/completions"
             | "/anthropic/v1/messages"
             | "/openrouter/v1/chat/completions"
             | "/tuara/v1/chat/completions"
@@ -60,6 +61,7 @@ pub(crate) fn router() -> Router {
         .route("/_model/pending/{id}", get(pending))
         .route("/_model/reply/{id}", post(reply))
         .route("/openai/v1/responses", post(request))
+        .route("/openai/v1/chat/completions", post(request))
         .route("/openrouter/v1/chat/completions", post(request))
         .route("/tuara/v1/chat/completions", post(request))
         .route("/anthropic/v1/messages", post(request))
@@ -330,6 +332,46 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(duplicate.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// Foundry, 15 December 2026: a Delivery model on an OpenAI-compatible endpoint calls
+    /// the broker's `openai.chat` route. The sandbox's relay did not list it, so the
+    /// system relay's fallback answered 403 inside the sandbox, the harness read that as
+    /// "the model refused this request", and every such delivery failed on its first call.
+    #[tokio::test]
+    async fn a_compatible_endpoint_chat_call_reaches_the_owner() {
+        let router = crate::system_relay::router();
+        let pending = tokio::spawn(
+            router.clone().oneshot(
+                axum::http::Request::post("/openai/v1/chat/completions")
+                    .header("authorization", format!("Bearer {}", "x".repeat(64)))
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            ),
+        );
+        let next = router
+            .oneshot(
+                axum::http::Request::get("/_model/next")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        if next.status() != StatusCode::OK {
+            let refused = pending.await.unwrap().unwrap();
+            panic!(
+                "the chat call was not queued for the owner: the relay answered {}",
+                refused.status()
+            );
+        }
+        let request: Request = serde_json::from_slice(
+            &axum::body::to_bytes(next.into_body(), INPUT_LIMIT)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(request.path, "/openai/v1/chat/completions");
+        pending.abort();
     }
 
     #[tokio::test]
