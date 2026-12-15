@@ -2,6 +2,7 @@ use super::*;
 use crate::signal_discovery::github::rules;
 use axum::{Json, body::to_bytes, routing::post};
 use std::future::IntoFuture;
+use tokio::net::TcpListener;
 
 const REPO: &str = "eyaltoledano/claude-task-master";
 const SECRET: &str = "receiver-test-secret";
@@ -130,41 +131,155 @@ async fn postgres_github_signed_deliveries_route_dedupe_and_pause() -> anyhow::R
     studio_db::test_util::isolated("github_intake", exercise).await
 }
 
-async fn exercise(pool: PgPool) -> anyhow::Result<()> {
-    let state = test_state(&pool).await?;
-    let router = crate::router(state.clone());
+async fn setup(
+    state: &AppState,
+    listener: &TcpListener,
+) -> anyhow::Result<(Uuid, Uuid, Uuid, Uuid)> {
+    let pool = &state.pool;
     let (actor, org, project, adopted) =
-        seed_github_project_and_adopted_pr(&pool, &state, 42, 9, 7, "github-replay").await?;
+        seed_github_project_and_adopted_pr(pool, state, 42, 9, 7, "github-replay").await?;
     // The PR sync fixture needs no interactive permissions. Give its founder
     // the same sign-in receipt and project hierarchy as a Studio member.
     sqlx::query("INSERT INTO browser_bootstraps(user_id,org_id) VALUES($1,$2)")
         .bind(actor)
         .bind(org)
-        .execute(&pool)
+        .execute(pool)
         .await?;
     sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
-            .bind(project).bind(org).bind(actor).execute(&pool).await?;
+            .bind(project).bind(org).bind(actor).execute(pool).await?;
     sqlx::query("UPDATE resources SET parent_id=$1 WHERE id=$2")
         .bind(project)
         .bind(adopted)
-        .execute(&pool)
+        .execute(pool)
         .await?;
     sqlx::query(
         "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Adopted','Existing change')",
     )
     .bind(adopted)
-    .execute(&pool)
+    .execute(pool)
     .await?;
     sqlx::query("UPDATE project_repositories SET full_name=$1")
         .bind(REPO)
-        .execute(&pool)
+        .execute(pool)
         .await?;
 
+    let url = format!("http://{}", listener.local_addr()?);
+    // SAFETY: database tests run one per process (scripts/database_tests.py).
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_URL", &url);
+        std::env::set_var("STUDIO_SIGNALS_URL", &url);
+        std::env::set_var(
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            "github-fixture-32-characters-long",
+        );
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON",json!({
+                studio_core::project_bindings::INSTANCE_SIGNALS:{"organizationId":org,"tenantId":"fixture","signalsToken":"operator"}
+            }).to_string());
+        std::env::remove_var("STUDIO_SIGNALS_GITHUB_GRANTS_JSON");
+    }
+    Ok((actor, org, project, adopted))
+}
+
+fn grant_writer(project: Uuid) {
+    // SAFETY: database tests run one per process (scripts/database_tests.py).
+    unsafe {
+        std::env::set_var(
+            "STUDIO_SIGNALS_GITHUB_GRANTS_JSON",
+            json!({project.to_string():{
+                "tenantId":"fixture","projectId":project,"token":"github-writer"
+            }})
+            .to_string(),
+        );
+    }
+}
+
+fn selection(enabled: bool, bugs_only: bool) -> rules::Selection {
+    serde_json::from_value(json!({
+        "repositoryId":"9","enabled":enabled,
+        "routes":{"issues":"open","comments":"push","pulls":"open","reviews":"push",
+                  "failures":"open","bugsOnly":bugs_only}
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_github_dispatch_releases_the_connection_during_http() -> anyhow::Result<()> {
+    let _serial = WEBHOOK_TEST_LOCK.lock().await;
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let _secret = install_test_webhook_secret(Some(SECRET.into()));
+    studio_db::test_util::isolated("github_dispatch", |pool| async move {
+        let single = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*pool.connect_options()).clone())
+            .await?;
+        let state = test_state(&single).await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (actor, org, project, _) = setup(&state, &listener).await?;
+        grant_writer(project);
+        rules::update(&state, actor, org, project, selection(true, true)).await?;
+
+        // Signals must be able to borrow the only connection before replying.
+        let respond = move || async move {
+            let _conn = single.acquire().await.unwrap();
+            Json(json!({"id":Uuid::new_v4()}))
+        };
+        let signals = axum::Router::new().route("/v1/findings", post(respond));
+        let server = tokio::spawn(axum::serve(listener, signals).into_future());
+        let router = crate::router(state);
+        let status = deliver(&router, "issues", "issue", &fixture("issues", 11), SECRET).await?;
+        server.abort();
+        assert_eq!(status, StatusCode::OK);
+        let sent: bool =
+            sqlx::query_scalar("SELECT dispatched_at IS NOT NULL FROM signals_discovery_jobs")
+                .fetch_one(&pool)
+                .await?;
+        assert!(sent);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_github_enabled_rule_uses_the_manager_editing_routes() -> anyhow::Result<()> {
+    let _serial = WEBHOOK_TEST_LOCK.lock().await;
+    studio_db::test_util::isolated("github_editor", |pool| async move {
+        let state = test_state(&pool).await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (actor, org, project, _) = setup(&state, &listener).await?;
+        grant_writer(project);
+        rules::update(&state, actor, org, project, selection(true, true)).await?;
+
+        let editor = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Second manager')")
+            .bind(editor)
+            .execute(&mut *tx)
+            .await?;
+        assert_eq!(state.authz.bootstrap_org_in_tx(&mut tx, editor).await?, org);
+        tx.commit().await?;
+        rules::update(&state, editor, org, project, selection(true, false)).await?;
+        let saved_actor: Uuid = sqlx::query_scalar(
+            "SELECT (github_intake->'9'->>'actor')::uuid FROM projects WHERE id=$1",
+        )
+        .bind(project)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(saved_actor, editor);
+        Ok(())
+    })
+    .await
+}
+
+async fn exercise(pool: PgPool) -> anyhow::Result<()> {
+    let state = test_state(&pool).await?;
+    let router = crate::router(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (actor, org, project, adopted) = setup(&state, &listener).await?;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let recorded = calls.clone();
     let db = pool.clone();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let url = format!("http://{}", listener.local_addr()?);
     let record = move |headers: HeaderMap, Json(body): Json<Value>| {
         let calls = recorded.clone();
         let pool = db.clone();
@@ -194,24 +309,8 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     };
     let signals = axum::Router::new().route("/v1/findings", post(record));
     let server = tokio::spawn(axum::serve(listener, signals).into_future());
-    // SAFETY: database tests run one per process (scripts/database_tests.py).
-    unsafe {
-        std::env::set_var("STUDIO_HARNESS_URL", &url);
-        std::env::set_var("STUDIO_SIGNALS_URL", &url);
-        std::env::set_var(
-            "STUDIO_HARNESS_SERVICE_SECRET",
-            "github-fixture-32-characters-long",
-        );
-        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON",json!({
-                studio_core::project_bindings::INSTANCE_SIGNALS:{"organizationId":org,"tenantId":"fixture","signalsToken":"operator"}
-            }).to_string());
-        std::env::remove_var("STUDIO_SIGNALS_GITHUB_GRANTS_JSON");
-    }
-    let configure = |actor, enabled| {
-        let settings=serde_json::from_value(json!({"repositoryId":"9","enabled":enabled,
-                "routes":{"issues":"open","comments":"push","pulls":"open","reviews":"push","failures":"open","bugsOnly":true}})).unwrap();
-        rules::update(&state, actor, org, project, settings)
-    };
+    let configure =
+        |actor, enabled| rules::update(&state, actor, org, project, selection(enabled, true));
     let view = || async {
         let response = rules::view(&state, actor, org, project).await?;
         anyhow::Ok(serde_json::from_slice::<Value>(
@@ -223,15 +322,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     };
     assert_eq!(view().await?["repositories"][0]["enabled"], false);
     assert!(configure(actor, true).await.is_err());
-    unsafe {
-        std::env::set_var(
-            "STUDIO_SIGNALS_GITHUB_GRANTS_JSON",
-            json!({project.to_string():{
-                "tenantId":"fixture","projectId":project,"token":"github-writer"
-            }})
-            .to_string(),
-        );
-    }
+    grant_writer(project);
     let ok = StatusCode::OK;
     let issue = fixture("issues", 11);
     assert_eq!(deliver(&router, "issues", "off", &issue, SECRET).await?, ok);
@@ -311,22 +402,25 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     }
     assert_eq!(count().await?, 8);
     {
-        let calls = calls.lock().unwrap();
-        assert_eq!(calls.len(), 9);
-        assert_eq!(calls[1].1["thread_id"], calls[2].1["thread_id"]);
-        assert_ne!(calls[1].1["thread_id"], calls[3].1["thread_id"]);
-        for i in 4..=7 {
-            assert_eq!(calls[3].1["thread_id"], calls[i].1["thread_id"]);
+        // Each concurrent pair can reach Signals twice. Only identical keys
+        // and bodies represent the same finding.
+        let mut findings = calls.lock().unwrap().clone();
+        findings.dedup();
+        assert_eq!(findings.len(), 8);
+        assert_eq!(findings[0].1["thread_id"], findings[1].1["thread_id"]);
+        assert_ne!(findings[0].1["thread_id"], findings[2].1["thread_id"]);
+        for i in 3..=6 {
+            assert_eq!(findings[2].1["thread_id"], findings[i].1["thread_id"]);
         }
-        assert_eq!(calls[8].1["thread_id"], json!(adopted));
+        assert_eq!(findings[7].1["thread_id"], json!(adopted));
         assert!(
-            calls[7].1["summary"]
+            findings[6].1["summary"]
                 .as_str()
                 .unwrap()
                 .contains(&"f".repeat(40))
         );
         assert!(
-            calls[7].1["summary"]
+            findings[6].1["summary"]
                 .as_str()
                 .unwrap()
                 .contains("Linux tests")
@@ -356,6 +450,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     );
     assert!(!shown.to_string().contains("private"));
 
+    let before_burst = calls.lock().unwrap().len();
     for n in 0..12 {
         assert_eq!(
             deliver(
@@ -381,7 +476,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     );
     configure(actor, false).await?;
     assert_eq!(count().await?, 16);
-    assert_eq!(calls.lock().unwrap().len(), 17);
+    assert_eq!(calls.lock().unwrap().len(), before_burst + 8);
     server.abort();
     Ok(())
 }
