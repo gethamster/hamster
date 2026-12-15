@@ -239,51 +239,136 @@ function compareByTime(a, b) {
   return ta - tb;
 }
 
-function findLatestBeforeAfterPair(items) {
+const DARK_THEME_RE = /(?:^|[^a-z0-9])dark(?:[^a-z0-9]|$)/i;
+const LIGHT_THEME_RE = /(?:^|[^a-z0-9])light(?:[^a-z0-9]|$)/i;
+const LANDSCAPE_TEXT_RE = /(?:^|[^a-z0-9])(desktop|wide|landscape|1440|1280|1920)(?:[^a-z0-9]|$)/i;
+const PORTRAIT_TEXT_RE = /(?:^|[^a-z0-9])(mobile|phone|narrow|portrait|390|375|414)(?:[^a-z0-9]|$)/i;
+
+function inferPairOrientation(pair) {
+  const afterW = Number(pair?.after?.width ?? 0);
+  const afterH = Number(pair?.after?.height ?? 0);
+  const beforeW = Number(pair?.before?.width ?? 0);
+  const beforeH = Number(pair?.before?.height ?? 0);
+  const width = afterW > 0 && afterH > 0 ? afterW : beforeW;
+  const height = afterW > 0 && afterH > 0 ? afterH : beforeH;
+  if (width > 0 && height > 0) {
+    if (width > height) return 'landscape';
+    if (height > width) return 'portrait';
+    return 'unknown';
+  }
+  const text = [pair?.id, pair?.after?.caption, pair?.before?.caption, pair?.after?.filename, pair?.before?.filename]
+    .filter(Boolean)
+    .join(' ');
+  const isLandscape = LANDSCAPE_TEXT_RE.test(text);
+  const isPortrait = PORTRAIT_TEXT_RE.test(text);
+  if (isLandscape && !isPortrait) return 'landscape';
+  if (isPortrait && !isLandscape) return 'portrait';
+  return 'unknown';
+}
+
+function inferPairTheme(pair) {
+  const text = [pair?.id, pair?.after?.caption, pair?.before?.caption, pair?.after?.filename, pair?.before?.filename]
+    .filter(Boolean)
+    .join(' ');
+  const hasDark = DARK_THEME_RE.test(text);
+  const hasLight = LIGHT_THEME_RE.test(text);
+  if (hasDark && !hasLight) return 'dark';
+  if (hasLight && !hasDark) return 'light';
+  return null;
+}
+
+function pairLatestTimeMs(pair) {
+  const times = [pair?.before?.at, pair?.after?.at].filter(validTime).map(timeMs);
+  return times.length ? Math.max(...times) : -Infinity;
+}
+
+function orientationRank(orientation) {
+  if (orientation === 'landscape') return 0;
+  if (orientation === 'portrait') return 2;
+  return 1;
+}
+
+function themeRank(pairTheme, activeTheme) {
+  const target = activeTheme === 'dark' || activeTheme === 'light' ? activeTheme : 'light';
+  if (pairTheme === target) return 0;
+  if (pairTheme === null) return 1;
+  return 2;
+}
+
+function findLatestBeforeAfterPairs(items, activeTheme = null) {
   const images = items.filter(item => item.kind === 'image');
-  if (images.length < 2) return null;
+  if (images.length < 2) return [];
 
   // 1. Explicit `pair` identifier matching a `before` and `after` image.
   const byPair = new Map();
   for (const item of images) {
     if (!item.pair || (item.side !== 'before' && item.side !== 'after')) continue;
-    const bucket = byPair.get(item.pair) ?? { before: null, after: null };
-    if (item.side === 'before') bucket.before = item;
-    if (item.side === 'after') bucket.after = item;
+    const bucket = byPair.get(item.pair) ?? { id: item.pair, before: null, after: null };
+    if (item.side === 'before' && (!bucket.before || compareByTime(bucket.before, item) <= 0)) {
+      bucket.before = item;
+    }
+    if (item.side === 'after' && (!bucket.after || compareByTime(bucket.after, item) <= 0)) {
+      bucket.after = item;
+    }
     byPair.set(item.pair, bucket);
   }
-  const explicitPairs = [...byPair.values()]
-    .filter(pair => pair.before && pair.after)
-    .sort((a, b) => compareByTime(a.after, b.after));
+  const explicitPairs = [...byPair.values()].filter(pair => pair.before && pair.after);
+
+  let candidatePairs = [];
   if (explicitPairs.length > 0) {
-    return explicitPairs.at(-1);
+    const latestMs = Math.max(...explicitPairs.map(pairLatestTimeMs));
+    candidatePairs = Number.isFinite(latestMs)
+      ? explicitPairs.filter(pair => {
+          const ms = pairLatestTimeMs(pair);
+          return Number.isFinite(ms) && latestMs - ms <= GROUP_WINDOW_MS;
+        })
+      : explicitPairs;
+  } else {
+    // 2. Fallback: latest `side === 'after'` paired with a matching `side === 'before'` image.
+    const afters = images.filter(item => item.side === 'after').sort(compareByTime);
+    const befores = images.filter(item => item.side === 'before').sort(compareByTime);
+    if (!afters.length || !befores.length) return [];
+
+    const latestAfter = afters.at(-1);
+    const afterTime = validTime(latestAfter.at) ? timeMs(latestAfter.at) : null;
+    const sameCaption = befores.findLast(
+      item => item.caption && latestAfter.caption && item.caption.trim().toLowerCase() === latestAfter.caption.trim().toLowerCase(),
+    );
+    const nearBefore = afterTime !== null
+      ? befores.findLast(item => validTime(item.at) && Math.abs(afterTime - timeMs(item.at)) <= GROUP_WINDOW_MS)
+      : null;
+    const matchedBefore = sameCaption ?? nearBefore ?? befores.at(-1);
+    if (matchedBefore) {
+      candidatePairs = [{ id: `${matchedBefore.id}:${latestAfter.id}`, before: matchedBefore, after: latestAfter }];
+    }
   }
 
-  // 2. Fallback: latest `side === 'after'` paired with a matching `side === 'before'` image.
-  const afters = images.filter(item => item.side === 'after').sort(compareByTime);
-  const befores = images.filter(item => item.side === 'before').sort(compareByTime);
-  if (!afters.length || !befores.length) return null;
-
-  const latestAfter = afters.at(-1);
-  const afterTime = validTime(latestAfter.at) ? timeMs(latestAfter.at) : null;
-  const sameCaption = befores.findLast(
-    item => item.caption && latestAfter.caption && item.caption.trim().toLowerCase() === latestAfter.caption.trim().toLowerCase(),
-  );
-  const nearBefore = afterTime !== null
-    ? befores.findLast(item => validTime(item.at) && Math.abs(afterTime - timeMs(item.at)) <= GROUP_WINDOW_MS)
-    : null;
-  const matchedBefore = sameCaption ?? nearBefore ?? befores.at(-1);
-  return matchedBefore ? { before: matchedBefore, after: latestAfter } : null;
+  return candidatePairs
+    .map(pair => ({
+      ...pair,
+      orientation: inferPairOrientation(pair),
+      theme: inferPairTheme(pair),
+      latestMs: pairLatestTimeMs(pair),
+    }))
+    .sort((a, b) => {
+      const oDiff = orientationRank(a.orientation) - orientationRank(b.orientation);
+      if (oDiff !== 0) return oDiff;
+      const tDiff = themeRank(a.theme, activeTheme) - themeRank(b.theme, activeTheme);
+      if (tDiff !== 0) return tDiff;
+      if (a.latestMs !== b.latestMs) return b.latestMs - a.latestMs;
+      return String(a.id).localeCompare(String(b.id));
+    });
 }
 
 /**
  * Derive the latest visual aids (Proposed UX + As-built UX) from `thread.media`,
  * strictly excluding `evidence.html` and HTML verification reports.
  */
-export function deriveVisualAids(thread) {
+export function deriveVisualAids(thread, options = {}) {
   const rawMedia = Array.isArray(thread?.media) ? thread.media.filter(Boolean) : [];
   const usable = rawMedia.filter(item => !isExcludedVisualArtifact(item) && mediaTile(item) !== null);
   const mediaById = new Map(rawMedia.map(item => [item.id, item]));
+  const activeTheme = options?.theme === 'dark' || options?.theme === 'light' ? options.theme : null;
 
   // Also capture media explicitly linked from comments classified as `proposed_ux`.
   const explicitProposedIds = new Set();
@@ -310,21 +395,38 @@ export function deriveVisualAids(thread) {
     : null;
 
   let pairAid = null;
-  const pair = findLatestBeforeAfterPair(usable);
-  if (pair) {
-    const beforeTile = mediaTile(pair.before)?.image;
-    const afterTile = mediaTile(pair.after)?.image;
-    if (beforeTile && afterTile) {
-      pairAid = {
-        mode: 'before_after',
-        label: 'As-built UX',
-        badge: 'Verified',
+  let pairBurstMs = -Infinity;
+  const rawPairs = findLatestBeforeAfterPairs(usable, activeTheme);
+  const resolvedPairs = rawPairs
+    .map(pair => {
+      const beforeTile = mediaTile(pair.before)?.image;
+      const afterTile = mediaTile(pair.after)?.image;
+      if (!beforeTile || !afterTile) return null;
+      return {
+        id: pair.id,
         caption: pair.after.caption.trim() || pair.before.caption.trim(),
         before: beforeTile,
         after: afterTile,
         at: pair.after.at ?? pair.before.at ?? null,
+        orientation: pair.orientation,
+        theme: pair.theme,
       };
-    }
+    })
+    .filter(Boolean);
+
+  if (resolvedPairs.length > 0) {
+    const primary = resolvedPairs[0];
+    pairBurstMs = Math.max(...rawPairs.map(pair => pair.latestMs));
+    pairAid = {
+      mode: 'before_after',
+      label: 'As-built UX',
+      badge: 'Verified',
+      caption: primary.caption,
+      before: primary.before,
+      after: primary.after,
+      at: primary.at,
+      pairs: resolvedPairs,
+    };
   }
 
   let singleAsBuiltAid = null;
@@ -345,7 +447,7 @@ export function deriveVisualAids(thread) {
 
   let asBuilt = null;
   if (pairAid && singleAsBuiltAid) {
-    const pairMs = validTime(pairAid.at) ? timeMs(pairAid.at) : -Infinity;
+    const pairMs = Number.isFinite(pairBurstMs) ? pairBurstMs : (validTime(pairAid.at) ? timeMs(pairAid.at) : -Infinity);
     const singleMs = validTime(singleAsBuiltAid.at) ? timeMs(singleAsBuiltAid.at) : -Infinity;
     // Pick whichever is newer; prefer the before/after pair on tie or within the same upload burst.
     asBuilt = singleMs > pairMs + GROUP_WINDOW_MS ? singleAsBuiltAid : pairAid;
