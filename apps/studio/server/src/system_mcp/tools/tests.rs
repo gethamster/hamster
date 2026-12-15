@@ -1345,6 +1345,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Create,
+            format!("threads/{D}/comments?key=k1&media={D}&milestone=proposed_ux"),
+            Some("Prototype layout"),
+            "threads.comment",
+            json!({"threadId":D,"operationId":"k1","body":"Prototype layout","mediaIds":[D],"milestone":"proposed_ux"}),
+        ),
+        (
+            Verb::Create,
             format!("threads/{D}/comments?key=k1&to={D}"),
             Some("Please check this"),
             "threads.comment",
@@ -4271,6 +4278,32 @@ fn scope_is_untrusted_on_every_result_that_carries_it() {
         assert!(
             untrusted(operation).contains(&"scope"),
             "{operation} marks scope untrusted"
+        );
+    }
+}
+
+#[test]
+fn thread_comment_milestone_routes_valid_values_and_rejects_unknown() {
+    for allowed in ["proposed_ux", "as_built_ux", "review", "decision"] {
+        let path = format!("threads/{D}/comments?key=k1&milestone={allowed}");
+        let call = match route(Verb::Create, &args(&path, Some("Milestone comment"))) {
+            Ok(Resolved::Call(call)) => call,
+            Ok(_) => panic!("expected Call for {allowed}"),
+            Err(err) => panic!("expected {allowed} to route, got {err:?}"),
+        };
+        assert_eq!(call.route.operation, "threads.comment");
+        assert_eq!(call.arguments["milestone"], json!(allowed));
+    }
+    let bad = format!("threads/{D}/comments?key=k1&milestone=bogus");
+    let err = match route(Verb::Create, &args(&bad, Some("Bad milestone"))) {
+        Err(err) => err,
+        Ok(_) => panic!("expected bogus milestone to be rejected"),
+    };
+    let message = format!("{err:?}");
+    for allowed in ["proposed_ux", "as_built_ux", "review", "decision"] {
+        assert!(
+            message.contains(allowed),
+            "error should list allowed milestone {allowed}: {message}"
         );
     }
 }

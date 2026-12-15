@@ -29,6 +29,10 @@ chat:
 - Do not write or publish a plan: no Plan notes, no plan documents, and no planning
   stage before coding. Start building and share progress in short comments as you go.
 - Screenshots carry the detail. With images, say in one sentence what to look at.
+- Tag key UX milestone comments explicitly: pass `&milestone=proposed_ux` when sharing a
+  pre-build prototype or mockup, and `&milestone=as_built_ux` when sharing verified
+  before/after screenshots or walkthroughs of the finished UI. Keep routine intermediate
+  progress comments untagged (existing untagged threads still work automatically).
 
 Good: "Checkout now shows the order total under the cart, so people see what they will pay
 before they pay. Next I'm adding the free-shipping note. One question for design: grey or

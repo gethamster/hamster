@@ -59,6 +59,10 @@ frame, retry or failed attempt.
 4. Record it in the work file's `## Media` section:
    `- <mediaId> <caption> (thread)`. Mark the ones meant as evidence with `evidence`, and
    the side for a pair, for example `- <mediaId> Settings page before (thread, evidence, before)`.
+5. When posting the thread comment that presents key UX media (`&media=<mediaId>,…`), pass
+   `&milestone=proposed_ux` for a pre-build prototype or mockup and `&milestone=as_built_ux`
+   for verified before/after screenshots or walkthroughs of the finished UI. Leave routine
+   intermediate progress comments untagged (existing untagged threads still work automatically).
 
 A failed create or upload never blocks the developer's work: follow `error.recovery`,
 or say in one line that the screenshot was not shared, and carry on. A link that expired
