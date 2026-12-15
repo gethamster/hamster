@@ -254,8 +254,9 @@ pub(crate) async fn export_import(
     super::export_import::import_in(state, user(actor), org, project, repository).await
 }
 
-/// Remove the selected repository's export target and revoke its token. Whether one was
-/// removed is in the result; the repository on the other host is not changed.
+/// Remove the selected repository's export target and revoke its token, as the Source
+/// settings page does for that repository. Other repositories' exports are not changed.
+/// Whether one was removed is in the result; the repository on the other host is not changed.
 pub(crate) async fn export_remove(
     state: &AppState,
     actor: Uuid,
@@ -263,22 +264,16 @@ pub(crate) async fn export_remove(
     project: Uuid,
 ) -> AppResult<Value> {
     require_admin(state, actor, org).await?;
-    let targets: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT t.repository_id FROM source_export_targets t
-         JOIN our_git_repositories r ON r.id=t.repository_id AND r.selected
-         WHERE t.project_id=$1 ORDER BY t.created_at",
-    )
-    .bind(project)
-    .fetch_all(&state.pool)
-    .await?;
-    for id in &targets {
-        match export::remove_in(state, user(actor), org, project, *id).await {
-            // A second call removed it first.
-            Ok(()) | Err(AppError::NotFound) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(json!({"removed": !targets.is_empty()}))
+    let Some(repository) = selected_repository(state, org, project).await? else {
+        return Ok(json!({"removed": false}));
+    };
+    let removed = match export::remove_in(state, user(actor), org, project, repository).await {
+        Ok(()) => true,
+        // It has no export, or a second call removed it first.
+        Err(AppError::NotFound) => false,
+        Err(error) => return Err(error),
+    };
+    Ok(json!({"removed": removed}))
 }
 
 /// The state of the project's export to `remote`, when it has one.
