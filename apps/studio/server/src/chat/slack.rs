@@ -1243,7 +1243,12 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             click
         }
         SlackWebhookPayload::Unsupported { raw, .. } => return views::interaction(Value::Object(raw)),
-        SlackWebhookPayload::ViewSubmission(view) => return views::interaction(Value::Object(view.raw)),
+        SlackWebhookPayload::ViewSubmission(view) => {
+            if view.callback_id == super::notice::review::KIND {
+                return super::notice::review::submission(&view);
+            }
+            return views::interaction(Value::Object(view.raw));
+        }
         _ => return None,
     };
     let action = click.actions.first()?;
@@ -1355,6 +1360,9 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
                 }
             }),
         ));
+    }
+    if let Some(envelope) = super::notice::review::click(&click, action_id) {
+        return Some((id, envelope));
     }
     if action_id == ALIGNMENT_DECISION_ACCEPT_ACTION_ID
         || action_id == ALIGNMENT_DECISION_REJECT_ACTION_ID

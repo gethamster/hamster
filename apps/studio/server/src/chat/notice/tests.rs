@@ -42,6 +42,21 @@ fn only_delivery_updates_are_notices() {
 }
 
 #[test]
+fn work_ending_with_a_pending_change_keeps_one_review_in_either_event_order() {
+    let mut data = event("completed");
+    assert_eq!(notice_change(&data), "completed");
+    data["sourceChange"]["state"] = json!("pending");
+    let key = |d: &Value| crate::chat::worker::bridge_key(notice_change(d), d);
+    let completion = key(&data);
+    data["change"] = json!("submitted");
+    assert_eq!(key(&data), completion);
+    data["change"] = json!("progress");
+    assert_eq!(key(&data), completion);
+    data["sourceChange"]["headSha"] = json!("updated");
+    assert_ne!(key(&data), completion);
+}
+
+#[test]
 fn the_fallback_says_what_happened_without_a_link() {
     let text = fallback("submitted", &event("submitted"));
     assert_eq!(text, "Stream CSV rows: a change is ready for review.");
@@ -452,14 +467,18 @@ async fn stub_slack() -> (String, Calls, Mode) {
         async move {
             let edit = *answer.lock().unwrap();
             let method = uri.path().trim_start_matches('/').to_owned();
+            let thread = url::form_urlencoded::parse(body.as_bytes())
+                .find(|(key,_)| key == "thread_ts")
+                .map(|(_,value)| value.into_owned());
             let n = {
                 let mut calls = seen.lock().unwrap();
                 calls.push((method.clone(), body));
                 calls.len()
             };
             axum::Json(match (method.as_str(), edit) {
+                ("chat.getPermalink", _) => json!({"ok": true, "permalink":"https://example.org/review"}),
                 ("chat.update", "ok") | ("chat.postMessage", _) => {
-                    json!({"ok": true, "channel": "C1", "ts": format!("{n}.000100")})
+                    json!({"ok": true, "channel": "C1", "ts": format!("{n}.000100"), "message":{"thread_ts":thread}})
                 }
                 (_, error) => json!({"ok": false, "error": error}),
             })
@@ -503,6 +522,7 @@ async fn origin_row(pool: &sqlx::PgPool) -> anyhow::Result<(Install, Origin)> {
         conversation: "C1".into(),
         thread: "1.1".into(),
         starter: Some("UANA".into()),
+        review: None,
     };
     Ok((installed, origin))
 }
@@ -698,13 +718,15 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             conversation: "D0123DM".into(),
             thread: "100.1".into(),
             starter: Some("U01MEMBER".into()),
+            review: None,
         };
-        let shared_origin = Origin {
+        let mut shared_origin = Origin {
             install: install_id,
             key: "C0123SHARED:200.1".into(),
             conversation: "C0123SHARED".into(),
             thread: "200.1".into(),
             starter: Some("U01MEMBER".into()),
+            review: None,
         };
 
         // Case 1a: Chief's reply in 1:1 DM when delivery starts -> 0 buttons, 0 boilerplate bullet.
@@ -781,6 +803,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
         );
 
         // Case 3: Delivery transitions to In review -> updates live card in-place.
+        shared_origin.review = Some(review::fixture());
         let shared_submitted = json!({
             "change": "submitted",
             "title": "Fix Soundfont loading errors for bright-piano",
@@ -857,13 +880,40 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
         assert_eq!(update_call["method"], "chat.update");
         assert_eq!(update_call["payload"]["ts"], "3.000100");
         let update_blocks = update_call["payload"]["blocks"].as_array().unwrap();
-        assert_eq!(update_blocks.len(), 3, "compact 3-block updated live card");
+        assert_eq!(update_blocks.len(), 5);
+        assert_eq!(update_blocks[4]["type"], "context");
+        assert_eq!(update_blocks[2]["type"], "image");
+        assert_eq!(update_blocks[3]["elements"][0]["text"]["text"], "Approve");
+        assert_eq!(update_blocks[3]["elements"][1]["text"]["text"], "Request changes");
         let update_json = serde_json::to_string(update_blocks)?;
         assert_eq!(update_json.matches("|Full change>").count(), 1);
         assert!(!update_json.contains("Open in Hamster"));
         assert!(update_json.contains("abc1234 · oss-signals"));
         assert!(update_json.contains("Working <!date^1700000000^"));
         assert!(update_json.contains("In review <!date^1700000420^"));
+
+        // A new version still edits that message, and does not repeat the first alert.
+        let mut revised = shared_submitted.clone();
+        revised["sourceChange"]["headSha"] = json!("fresh");
+        shared_origin.review.as_mut().unwrap().notify = true;
+        let key = crate::chat::worker::bridge_key("submitted", &revised);
+        assert!(handle(&pool, &installed, &shared_origin, "submitted", &key, &revised, 1_700_000_450).await?);
+        assert_eq!(calls.lock().unwrap().len(), 5);
+        assert_eq!(calls.lock().unwrap()[4].0, "chat.update");
+
+        // In a second conversation, the first silent edit has no named reviewer.
+        let mut dm_origin = dm_origin;
+        dm_origin.review = shared_origin.review;
+        assert!(handle(&pool, &installed, &dm_origin, "submitted", &key, &revised, 1_700_000_460).await?);
+        assert!(!handle(&pool, &installed, &dm_origin, "submitted", &key, &revised, 1_700_000_470).await?);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 8);
+        assert_eq!(calls[5].0, "chat.update");
+        assert_eq!(calls[6].0, "chat.getPermalink");
+        assert_eq!(calls[7].0, "chat.postMessage");
+        let pointer: std::collections::HashMap<_,_> = url::form_urlencoded::parse(calls[7].1.as_bytes()).collect();
+        assert_eq!(pointer["text"], "<@U01MEMBER> <https://example.org/review|Review it here>.");
+        assert!(!pointer.contains_key("blocks"));
 
         Ok(())
     })
@@ -1014,6 +1064,24 @@ async fn postgres_question_edits_once_reminds_only_when_needed_and_replaces_a_de
         assert_eq!(calls.lock().unwrap()[8].0,"chat.postMessage");
         assert!(blocks(8).contains("Write an answer"));
         assert_eq!(stored(&pool,&origin).await?.0.ts.as_deref(),Some("9.000100"));
+
+        // The replacement stays live when delivery moves from a question to review.
+        *mode.lock().unwrap() = "ok";
+        assert!(send("answered",data.clone(),1010).await?);
+        let mut origin = origin;
+        origin.review = Some(review::fixture());
+        data["sourceChange"] = json!({"id":"chg-1","headSha":"abc1234567890def","studioUrl":"https://example.test/change"});
+        let key = crate::chat::worker::bridge_key("submitted",&data);
+        assert!(handle(&pool,&install,&origin,"submitted",&key,&data,1020).await?);
+        let state = stored(&pool,&origin).await?.0;
+        assert_eq!(state.ts.as_deref(),Some("9.000100"));
+        assert!(state.questions.is_empty() && state.review.is_some());
+        assert_eq!(calls.lock().unwrap().len(),11);
+        assert_eq!(calls.lock().unwrap()[10].0,"chat.update");
+        let review = blocks(10);
+        assert!(review.contains("Approve") && review.contains("Request changes"),"{review}");
+        assert_eq!(review.matches("|Full change>").count(),1);
+        assert!(!review.contains("Write an answer") && !review.contains("Which account?"));
         Ok(())
     }).await
 }

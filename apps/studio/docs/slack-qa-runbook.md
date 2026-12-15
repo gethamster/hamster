@@ -16,7 +16,7 @@ This runbook defines the two-tier verification workflow for Hamster OSS Slack in
 2. Settings deep-links (`links::linkify_settings` → Slack mrkdwn, including `?tab=models`)
 3. 1-link DM prototype rendering (`created_section` & `render` parity)
 4. 2-way Studio Web ↔ Slack comment mirroring (`origin_mirror::item`)
-5. Compact 3-block delivery card & split `Question` thread prompt (`chat::notice::card`)
+5. Single live delivery card & split `Question` thread prompt (`chat::notice::card`)
 6. Non-image file upload workaround & image caption formatting (`slack::files`, `slack::image_blocks`)
 7. Rapid follow-up coalescing & non-blocking thread isolation (`worker::select_coalesce_candidates`)
 8. Unfurl parser, canonical media sign-in return path, and expired `/m/...` browser navigation detection
@@ -68,6 +68,9 @@ This runbook defines the two-tier verification workflow for Hamster OSS Slack in
 - **Pass/Fail check:**
   - [ ] Review and completion edit the same message. No second status card appears. Progress lines omit raw URLs.
   - [ ] Answer controls disappear when the question closes. The pointer never repeats the question or buttons.
+  - [ ] Review shows the summary and working screenshot only to a checked audience. A silent first edit without named reviewers gets one plain pointer.
+  - [ ] Approve confirms scope and merge target privately. A blocked change hides Approve. Stale versions and unauthorized clicks cannot act.
+  - [ ] Request changes requires a note. It reaches the running delivery where permitted. A finished delivery keeps it on the thread and stays finished.
   - [ ] Replying in Slack settles the question and transitions the card to `Done` / change link.
 
 ### 5. Shared Channel `@mention` + Thread Follow-Up

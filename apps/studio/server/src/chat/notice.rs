@@ -1,6 +1,8 @@
 //! Delivery notices in the chat thread that started a delivery.
 //!
 //! One status card follows each delivery. Only questions without Slack controls need a reply prompt.
+pub(super) mod review;
+
 use adam_channel_slack::card::{CardChild, CardElement, TextStyle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,6 +29,7 @@ fn is_notice(change: &str) -> bool {
             | "submitted"
             | "completed"
             | "merged"
+            | "rejected"
             | "stopped"
     )
 }
@@ -58,6 +61,7 @@ fn stage(change: &str, data: &Value) -> (&'static str, &'static str, &'static st
         ),
         "submitted" => ("In review", "🔵", "a change is ready for review."),
         "approved" => ("Approved", "🟢", "the change is approved."),
+        "rejected" => ("Rejected", "⚪", "the change was rejected."),
         "merged" => ("Merged", "🟢", "the change is merged."),
         "held" if data["sourceChange"]["heldReason"] == "conflict" => {
             ("Held", "🟠", "the change conflicts with its base branch.")
@@ -118,6 +122,11 @@ pub(crate) struct CardState {
     /// The questions offered on this specific message, cleared on the next stage.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<review::Version>,
+    /// Even after the bounded timeline drops the first review, don't ping the asker again.
+    #[serde(default)]
+    announced_review: bool,
     /// (stage, unix seconds), oldest first.
     #[serde(default)]
     pub timeline: Vec<(String, i64)>,
@@ -333,6 +342,19 @@ fn footer(
     parts.join(" · ")
 }
 
+/// Completion and submission can arrive in either order. When completion already
+/// carries the pending change, use its review key and never overwrite it with Done.
+fn notice_change(data: &Value) -> &str {
+    let change = data["change"].as_str().unwrap_or("");
+    if matches!(change, "completed" | "progress")
+        && data["sourceChange"]["state"] == "pending"
+        && words(&data["sourceChange"]["headSha"]).is_some()
+    {
+        return "submitted";
+    }
+    change
+}
+
 /// Show a thread update once per origin, even when several subscriptions report it.
 pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
     let event: Value = serde_json::from_str(body).unwrap_or(Value::Null);
@@ -340,7 +362,7 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
         return Ok(());
     }
     let data = &event["data"];
-    let change = data["change"].as_str().unwrap_or("");
+    let change = notice_change(data);
     if !is_notice(change) {
         return Ok(());
     }
@@ -351,10 +373,18 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
         return Ok(());
     };
     let key = super::worker::bridge_key(change, data);
-    for origin in origins(&state.pool, delivery).await? {
+    for mut origin in origins(&state.pool, delivery, &key).await? {
         let Some(install) = super::install(state, origin.install).await? else {
             continue;
         };
+        if matches!(change, "submitted" | "held") {
+            match review::load(state, &install, &origin, delivery, data).await {
+                Ok(review) => origin.review = review,
+                Err(error) => {
+                    tracing::warn!(%error, %delivery, "delivery review limited to its link")
+                }
+            }
+        }
         let now = chrono::Utc::now().timestamp();
         if !handle(&state.pool, &install, &origin, change, &key, data, now).await? {
             continue;
@@ -399,16 +429,29 @@ async fn handle(
         save(pool, origin, &previous, last.as_deref()).await?;
         return Err(error);
     }
+    let first_review = change == "submitted" && !card.announced_review;
+    card.announced_review |= first_review;
     save(pool, origin, &card, Some(key)).await?;
+    // An edit is silent. Point to it once, after saving the live message even if
+    // the pointer fails. A first post and named reviewer notifications already alert.
+    if let Some(ts) = card.ts.as_deref()
+        && before.0.ts.as_deref() == Some(ts)
+        && origin.review.as_ref().is_some_and(|review| review.notify)
+        && first_review
+        && let Err(error) = review::point(install, origin, ts).await
+    {
+        tracing::warn!(%error, "could not point to the live review");
+    }
     Ok(true)
 }
 
 /// The chat threads that started `delivery`, with the chat user who started each.
-async fn origins(pool: &sqlx::PgPool, delivery: Uuid) -> AppResult<Vec<Origin>> {
+async fn origins(pool: &sqlx::PgPool, delivery: Uuid, key: &str) -> AppResult<Vec<Origin>> {
     let rows = sqlx::query(
-        "SELECT t.connection_id, t.thread_key, t.origin_channel, t.origin_thread, (SELECT l.external_user_id FROM chat_links l WHERE l.install_id=t.connection_id AND l.actor_id=t.initiating_actor_id AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS starter FROM intelligence_channel_threads t WHERE t.resource_id=$1 AND t.origin_channel IS NOT NULL AND t.origin_thread IS NOT NULL",
+        "SELECT t.connection_id, t.thread_key, t.origin_channel, t.origin_thread, (SELECT l.external_user_id FROM chat_links l WHERE l.install_id=t.connection_id AND l.actor_id=t.initiating_actor_id AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS starter FROM intelligence_channel_threads t WHERE t.resource_id=$1 AND t.origin_channel IS NOT NULL AND t.origin_thread IS NOT NULL AND NOT coalesce((t.notice_card->'seen') ? $2,false)",
     )
     .bind(delivery)
+    .bind(key)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -419,6 +462,7 @@ async fn origins(pool: &sqlx::PgPool, delivery: Uuid) -> AppResult<Vec<Origin>> 
             conversation: row.get("origin_channel"),
             thread: row.get("origin_thread"),
             starter: row.get("starter"),
+            review: None,
         })
         .collect())
 }
@@ -430,6 +474,7 @@ struct Origin {
     conversation: String,
     thread: String,
     starter: Option<String>,
+    review: Option<review::Review>,
 }
 
 /// Records `key` as handled for this origin, under a row lock. `None` when it was handled
@@ -537,6 +582,10 @@ async fn show(
     } else {
         fallback(change, data)
     };
+    card.review = origin.review.as_ref().map(|review| {
+        review.render(&mut live, install);
+        review.version.clone()
+    });
     let edited = match card.ts.as_deref() {
         Some(ts) => {
             provider
