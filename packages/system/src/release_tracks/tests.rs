@@ -62,6 +62,36 @@ fn public_track_artifacts_require_immutable_release_paths() {
 }
 
 #[test]
+fn aws_artifacts_require_release_keys_and_digest_pinned_registry_hosts() {
+    let digest = "a".repeat(64);
+    let artifact = |uri: String| Artifact {
+        uri,
+        sha256: digest.clone(),
+        bytes: 1,
+    };
+    assert!(
+        artifact("s3://test-artifacts/releases/r1/manifest.json".into())
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        artifact("s3://test-artifacts/channels/current.json".into())
+            .validate()
+            .is_err()
+    );
+    let host = "123456789012.dkr.ecr.us-west-2.amazonaws.com";
+    let image = |host: &str| artifact(format!("oci://{host}/test/agent@sha256:{digest}"));
+    assert!(image(host).validate().is_ok());
+    assert!(image(&format!("{host}.example")).validate().is_err());
+    assert!(image(&format!("{host}:8080")).validate().is_err());
+    assert!(
+        image("invalid.dkr.ecr.us-west-2.amazonaws.com")
+            .validate()
+            .is_err()
+    );
+}
+
+#[test]
 fn unrelated_track_changes_do_not_change_qualification_identity() -> Result<()> {
     let mut value = manifest();
     let original = Manifest::parse(&serde_json::to_vec(&value)?)?;
