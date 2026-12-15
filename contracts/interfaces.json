@@ -176,9 +176,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio native ops & model auth. L30: ES384 proofs; L31: team.pickup; L32: web.search/fetch; L33: endpointCapable transport; L34: web.search.report; L35: projects.search/read & optional projectId on research.list/team.delegate; L36: optional triggers on team.knowledge.used; L37: isolated Chief knowledge review; L38: knowledge.read page.ifNoneMatch; L39: optional team.comment milestone.",
+      "summary": "Studio native ops & model auth. L30: ES384 proofs; L31: team.pickup; L32: web.search/fetch; L33: endpointCapable transport; L34: web.search.report; L35: projects.search/read, projectId on research.list/team.delegate; L36: triggers on team.knowledge.used; L37: isolated Chief knowledge review; L38: knowledge.read page.ifNoneMatch; L39: team.comment milestone; L40: projects.search since, mergedAt.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 39},
+      "serves": {"min": 30, "max": 40},
       "consumers": {
         "agent": {"speaks": 37}
       }

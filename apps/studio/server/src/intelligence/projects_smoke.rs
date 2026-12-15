@@ -18,7 +18,7 @@ use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
 use uuid::Uuid;
 
-fn test_state(pool: PgPool, authz: crate::authz::Authorization) -> AppState {
+pub(super) fn test_state(pool: PgPool, authz: crate::authz::Authorization) -> AppState {
     AppState {
         pool,
         config: Arc::new(crate::config::Config {
@@ -41,7 +41,7 @@ fn test_state(pool: PgPool, authz: crate::authz::Authorization) -> AppState {
     }
 }
 
-async fn insert_user(pool: &PgPool, name: &str) -> anyhow::Result<Uuid> {
+pub(super) async fn insert_user(pool: &PgPool, name: &str) -> anyhow::Result<Uuid> {
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
         .bind(id)
@@ -51,7 +51,7 @@ async fn insert_user(pool: &PgPool, name: &str) -> anyhow::Result<Uuid> {
     Ok(id)
 }
 
-async fn add_member_with_role(
+pub(super) async fn add_member_with_role(
     state: &AppState,
     org: Uuid,
     _actor: Uuid,
@@ -89,7 +89,7 @@ async fn add_member_with_role(
     Ok(())
 }
 
-async fn create_project(
+pub(super) async fn create_project(
     pool: &PgPool,
     org: Uuid,
     creator: Uuid,
@@ -123,7 +123,7 @@ async fn create_project(
     Ok(project)
 }
 
-async fn grant_project_role(
+pub(super) async fn grant_project_role(
     state: &AppState,
     org: Uuid,
     project: Uuid,
@@ -157,7 +157,7 @@ async fn grant_project_role(
     Ok(())
 }
 
-async fn insert_thread(
+pub(super) async fn insert_thread(
     pool: &PgPool,
     org: Uuid,
     project: Uuid,
@@ -185,7 +185,7 @@ async fn insert_thread(
     Ok(thread)
 }
 
-async fn insert_conversation(
+pub(super) async fn insert_conversation(
     pool: &PgPool,
     org: Uuid,
     project: Uuid,
@@ -366,7 +366,7 @@ async fn publish_knowledge_doc(
     Ok(revision)
 }
 
-fn make_ctx(
+pub(super) fn make_ctx(
     org: Uuid,
     actor: Uuid,
     project: Uuid,

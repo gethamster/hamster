@@ -14,8 +14,11 @@ pub mod outbound_connections;
 pub mod outreach;
 pub mod presentation;
 pub(crate) mod projects;
+mod projects_records;
 #[cfg(test)]
 mod projects_smoke;
+#[cfg(test)]
+mod projects_records_smoke;
 pub mod research;
 pub(crate) mod runtime_affinity;
 mod slow_call;
