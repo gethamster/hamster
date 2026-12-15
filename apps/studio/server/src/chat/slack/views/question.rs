@@ -47,6 +47,27 @@ fn parts(text: &str) -> (String, Vec<&str>) {
     (body.join("\n\n"), choices)
 }
 
+// Keep the complete question in the private form, including choices that
+// would exceed Slack's button limits. Never put a long label on a control.
+fn question_detail(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let Some(answers) = line
+                .strip_prefix("Answers:")
+                .or_else(|| line.strip_prefix("Options:"))
+            else {
+                return line.to_owned();
+            };
+            answers
+                .split(" · ")
+                .map(|answer| format!("• {}", answer.trim()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Keep the shared timeline and title. Details that require Studio get a small
 /// secondary link. A question with an ID can be answered entirely in Slack.
 pub(in crate::chat) fn render(
@@ -227,7 +248,7 @@ impl Target {
         connection: Uuid,
     ) -> AppResult<Value> {
         let (_, _, text) = self.current(state, install.id, user, connection).await?;
-        let mut blocks: Vec<_> = text
+        let mut blocks: Vec<_> = question_detail(&text)
             .chars()
             .collect::<Vec<_>>()
             .chunks(1400)
@@ -361,6 +382,10 @@ mod tests {
                 "{one}"
             );
             assert!(parts(&full).0.contains(&choices));
+            assert_eq!(
+                question_detail(&full),
+                format!("Choose\n\n• {}", choices.replace(" · ", "\n• "))
+            );
         }
         let many = render_case(json!([
             question("First?".into()),
@@ -404,7 +429,7 @@ async fn postgres_assigned_button_answer_wins_over_a_late_modal() -> anyhow::Res
         let raw=json!({"type":"block_actions","team":{"id":"T1"},"user":{"id":"U1"},"channel":{"id":"C1"},"message":{"ts":"1.2"},"actions":[{"action_id":CHOICES[1],"value":qid,"action_ts":"100.2"}]});
         assert!(load(&state,&install,"U2",TYPE,&raw).await.is_err());
         let mut stale=load(&state,&install,"U1",TYPE,&raw).await?;
-        assert!(stale.to_string().contains("Answers: A · B"));
+        assert!(stale["blocks"][0]["text"]["text"].as_str().unwrap().contains("• A\n• B"));
         stale["id"]=json!("V2");
         stale["state"]=json!({"values":{"answer":{"answer":{"value":"Late answer"}}}});
         for _ in 0..2 {
