@@ -21,7 +21,7 @@ export type ReleaseChange = {
   /** Earlier heads of a change raised from a member's branch, oldest first: it follows its branch. */
   previousHeads?: { headSha: string; at: string; rewritten: boolean }[];
   mergeSha?: string; blockers: string[]; canReview: boolean; canApprove: boolean; canReject?: boolean;
-  checks: { name: string; state: 'pending' | 'passed' | 'failed'; reportOnly?: boolean; output?: string }[];
+  checks: { name: string; state: 'pending' | 'passed' | 'failed'; reportOnly?: boolean; output?: string; missingToolchain?: string; unavailable?: boolean; explanation?: string; falsifier?: string; obligationState?: string; contractHash?: string; evidenceLinks?: string[]; verdictId?: number; evidence?: { id: number; procedure_id?: string; observation: { result?: string; exit_code?: number | null; output_tail?: string }; collection_status?: string; limitations?: string[] }[] }[];
   files?: { path: string; status: string; additions: number; deletions: number; patch?: string }[];
   diff?: string;
   /** Whether the head merges with the base branch as it is now: read with the review. */
