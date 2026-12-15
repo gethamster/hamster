@@ -201,7 +201,9 @@ starting from [the reusable template](../templates/evidence.html). The page cont
   Keep the separately attached screenshot pair required by the existing evidence check.
   Remove this section for a non-UI change; mockups do not prove a component rendered.
 - Optional raw logs or payload excerpts in a closed `<details>` section at the bottom,
-  or omit them. Never make a log dump, JSON lines or a test-output wall the main evidence.
+  or omit them. Never make a raw `<pre>` dump, base64-escaped HTML text wall, JSON lines,
+  or a test-output dump the main evidence. Upload screenshots directly as native `image/png`
+  (or JPEG/WebP) media items as well as embedding real `<img>` elements when UI changed.
 
 Copy the template under `.hamster-oss/media/`, replace its clearly marked example values
 with actual observations, and remove unused sections. The table is readable without the
