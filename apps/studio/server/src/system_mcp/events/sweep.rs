@@ -394,6 +394,8 @@ async fn deliver_event(
             return false;
         }
         messages_delivered(&state.pool, &event.subscription, &event.body).await;
+        // The member's Slack Home shows the same work: redraw it if they opened it.
+        crate::chat::slack::views::home_changed(state, event.subscription.grant_id).await;
         return true;
     }
     // Chat already recorded. Every other origin is masked by this connection's profile.
