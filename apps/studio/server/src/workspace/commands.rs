@@ -409,6 +409,28 @@ async fn execute_tracked(
         }
         finish_operation(&mut tx, org, actor, &input.operation_id, &json!({"id":id})).await?;
         tx.commit().await?;
+        if matches!(
+            input.action.as_str(),
+            "close"
+                | "reopen"
+                | "metadata"
+                | "finish"
+                | "join"
+                | "stop"
+                | "answer_question"
+                | "accept"
+        ) {
+            crate::chat::unfurl::mark_dirty(&state.pool, "thread", id).await;
+        }
+        if input.action == "accept_knowledge"
+            && let Some(file_id) = input
+                .payload
+                .get("fileId")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            crate::chat::unfurl::mark_dirty(&state.pool, "knowledge", file_id).await;
+        }
         project_thread(state, actor, id).await
     }
     .await;

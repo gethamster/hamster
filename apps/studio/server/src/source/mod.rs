@@ -48,7 +48,7 @@ pub(crate) use changes::{
 pub(crate) use project_source::{ProjectSource, project_sources, project_sources_in};
 mod first_run;
 mod status;
-mod submissions;
+pub(crate) mod submissions;
 pub(crate) use bindings::{
     authorize_remote, checkpoint_directories, git_author, require_our_git_access,
     require_repository_access, require_repository_access_in, restore_sources, thread_repositories,

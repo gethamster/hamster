@@ -2199,7 +2199,7 @@ async fn record(
         .bind(reviewed.operation)
         .execute(&mut *tx)
         .await?;
-    finish(
+    let merged_threads = finish(
         &mut tx,
         project_id,
         reviewed.operation,
@@ -2226,6 +2226,9 @@ async fn record(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    for thread_id in merged_threads {
+        crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread_id).await;
+    }
     Ok(())
 }
 
@@ -2305,7 +2308,7 @@ async fn finish(
     sha: Option<&str>,
     head_ref: Option<&str>,
     external_meta: (i64, u64, Uuid, &str, &str, DateTime<Utc>),
-) -> AppResult<()> {
+) -> AppResult<Vec<Uuid>> {
     let (repo_id, number, actor, title, head, merged_at) = external_meta;
     let stage: String =
         sqlx::query_scalar("SELECT stage FROM source_review_operations WHERE id=$1")
@@ -2313,17 +2316,18 @@ async fn finish(
             .fetch_one(&mut **tx)
             .await?;
     sqlx::query("UPDATE source_review_operations SET stage='merged',merge_sha=$2,head_ref=COALESCE($3,head_ref),updated_at=CASE WHEN stage='merged' THEN updated_at ELSE now() END WHERE id=$1").bind(id).bind(sha).bind(head_ref).execute(&mut **tx).await?;
+    let mut dirty_threads = Vec::new();
     if stage != "merged"
         && let Some(branch) = head_ref
     {
-        crate::team_work::end_merged_in_tx(
+        dirty_threads = crate::team_work::end_merged_in_tx(
             tx,
             project,
             crate::team_work::MergedChange::PullRequest(branch),
         )
         .await?;
     }
-    external::record_merged_in_tx(
+    if let Some(external_thread) = external::record_merged_in_tx(
         tx,
         project,
         Host::Github,
@@ -2334,8 +2338,12 @@ async fn finish(
         Some(title),
         head,
     )
-    .await?;
-    Ok(())
+    .await?
+        && !dirty_threads.contains(&external_thread)
+    {
+        dirty_threads.push(external_thread);
+    }
+    Ok(dirty_threads)
 }
 
 async fn ensure_review(

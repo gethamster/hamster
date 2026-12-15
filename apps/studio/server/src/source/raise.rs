@@ -507,6 +507,8 @@ async fn record(
     .await?;
     tx.commit().await?;
     super::export::wake();
+    crate::chat::unfurl::mark_dirty(&state.pool, "change", id).await;
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", raise.thread_id).await;
     Ok(id)
 }
 

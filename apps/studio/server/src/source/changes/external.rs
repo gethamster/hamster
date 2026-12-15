@@ -424,6 +424,7 @@ async fn adopt_with_mode(
     .await?;
     tx.commit().await?;
     cache::invalidate_project(project);
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", adopt.thread_id).await;
 
     raise::show_evidence(
         state,
@@ -562,7 +563,7 @@ pub(crate) async fn record_merged_in_tx(
     actor: Option<Uuid>,
     title: Option<&str>,
     head: &str,
-) -> AppResult<bool> {
+) -> AppResult<Option<Uuid>> {
     let updated: Option<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
         "UPDATE thread_external_changes x
          SET merged_at=$5,closed_at=NULL,updated_at=now()
@@ -583,7 +584,7 @@ pub(crate) async fn record_merged_in_tx(
     .fetch_optional(&mut **tx)
     .await?;
     let Some((thread_id, org, description)) = updated else {
-        return Ok(false);
+        return Ok(None);
     };
     let change_id = host.change_id(repository, change);
     let title = resolve_change_title_in_tx(tx, thread_id, &change_id, change, title).await?;
@@ -612,7 +613,7 @@ pub(crate) async fn record_merged_in_tx(
         crate::thread_conversation::subscribe(tx, org, thread_id, &[actor], Reason::Decided)
             .await?;
     }
-    Ok(true)
+    Ok(Some(thread_id))
 }
 
 /// Records that an adopted external change was closed without merging.
@@ -734,7 +735,7 @@ pub(crate) async fn record_updated_in_tx(
 
 /// Lazy merge reconciliation: records an observed external merge in one short transaction.
 /// Failures are logged and never fail the read; the next read tries again.
-pub(super) async fn reconcile_merged(
+pub(crate) async fn reconcile_merged(
     state: &AppState,
     project: Uuid,
     host: Host,
@@ -744,7 +745,7 @@ pub(super) async fn reconcile_merged(
     title: &str,
     head: &str,
 ) {
-    let result: AppResult<bool> = async {
+    let result: AppResult<Option<Uuid>> = async {
         let mut tx = state.pool.begin().await?;
         let recorded = record_merged_in_tx(
             &mut tx,
@@ -763,8 +764,11 @@ pub(super) async fn reconcile_merged(
     }
     .await;
     match result {
-        Ok(true) => cache::invalidate_project(project),
-        Ok(false) => {}
+        Ok(Some(thread_id)) => {
+            cache::invalidate_project(project);
+            crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread_id).await;
+        }
+        Ok(None) => {}
         Err(error) => {
             tracing::warn!(
                 %project,
