@@ -48,7 +48,7 @@ try {
     assert.deepEqual(listed.errors, []);
     await listed.page.close();
     const empty = await open(canManageAccess, []);
-    await empty.telemetry.getByText('No application credentials', { exact: true }).waitFor();
+    await empty.telemetry.getByText('Nothing has sent telemetry yet', { exact: true }).waitFor();
     await empty.telemetry.getByRole('combobox', { name: 'Protocol', exact: true }).waitFor();
     assert.equal(await empty.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Add application when nothing is listed`);
     assert.deepEqual(empty.errors, []);
@@ -56,12 +56,12 @@ try {
   }
   // A hosted project has no repository connection; the instance's Signals still serves it.
   const unconnected = await open(true, [], { backendProjectId: null, telemetryConfigured: true });
-  await unconnected.telemetry.getByText('No application credentials', { exact: true }).waitFor();
+  await unconnected.telemetry.getByText('Nothing has sent telemetry yet', { exact: true }).waitFor();
   assert.equal(await unconnected.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), 1, 'A project with no repository adds an application');
   assert.deepEqual(unconnected.errors, []);
   await unconnected.page.close();
   const unconfigured = await open(true, [], { backendProjectId: null, telemetryConfigured: false });
-  await unconfigured.telemetry.getByText('This project has no Signals connection', { exact: false }).waitFor();
+  await unconfigured.telemetry.getByText('Signals finds problems in application telemetry.', { exact: false }).waitFor();
   assert.equal(await unconfigured.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), 0, 'Without Signals there is nothing to add');
   await unconfigured.page.close();
   console.log('PASS Telemetry offers Add application and Revoke only to a member who manages access, with or without a repository.');
