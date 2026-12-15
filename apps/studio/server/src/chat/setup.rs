@@ -282,7 +282,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .await?;
     let earlier: Vec<Uuid> = replaced.iter().map(|(id, _)| *id).collect();
     sqlx::query(
-        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,app_id,project_id,app_version,client_id,client_reference) SELECT $1,$2,$3,$4,NULLIF($9,''),$5,$6,$7,$10,COALESCE($11,(SELECT project_id FROM chat_installs WHERE id=ANY($8) LIMIT 1)),$12,$13,$14",
+        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,app_id,project_id,app_version,client_id,client_reference,update_notified_version) SELECT $1,$2,$3,$4,NULLIF($9,''),$5,$6,$7,$10,COALESCE($11,(SELECT project_id FROM chat_installs WHERE id=ANY($8) LIMIT 1)),$12,$13,$14,$15",
     )
     .bind(install)
     .bind(org)
@@ -298,6 +298,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .bind(app.as_ref().map(|a| a.version))
     .bind(app.as_ref().and_then(|a| a.client_id))
     .bind(app.as_ref().and_then(|a| a.client_ref))
+    .bind(app.as_ref().map(|a| a.version).unwrap_or(0))
     .execute(&mut *tx)
     .await?;
     // A same-workspace app update keeps the thread list. Another workspace starts without one.

@@ -1736,6 +1736,7 @@ mod tests {
                 app_user_id: "UAPP".into(),
                 token: String::new(),
                 app_version: 2,
+                managed: true,
             };
 
             let msg = |conv: &str, direct: bool, text: &str| Message {

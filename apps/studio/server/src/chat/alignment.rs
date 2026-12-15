@@ -3286,6 +3286,7 @@ g2
                     token: "xoxb-test".into(),
                     project_id: Some(project),
                     app_version: 8,
+                    managed: true,
                 };
 
                 // ── 1. Direct hook publish (v1) + post + v1->v2 refresh ──────────────────────

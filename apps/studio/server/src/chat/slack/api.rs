@@ -2021,6 +2021,7 @@ mod tests {
             token: "xoxb-test".into(),
             project_id: None,
             app_version: super::super::MANIFEST_VERSION,
+            managed: true,
         };
         let card = json!({
             "context": "Ana · now",
