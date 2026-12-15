@@ -375,7 +375,7 @@ fn invariant_5_compact_delivery_card_and_split_question_card() {
     let mut state = CardState::default();
     state.record("started", "started:1", &data, 1_700_000_000);
 
-    // Compact 3-child live card in a DM: status text + actions + muted footer (no "Started by").
+    // Compact live card in a DM: status text + muted footer (no "Started by").
     let live_dm = notice::card(
         Provider::Slack,
         "progress",
@@ -383,9 +383,8 @@ fn invariant_5_compact_delivery_card_and_split_question_card() {
         &state,
         Some("U_STARTER"),
         true,
-        true,
     );
-    assert_eq!(live_dm.children.len(), 3, "expected 3-block live card");
+    assert_eq!(live_dm.children.len(), 2, "expected status and timeline");
     match &live_dm.children[0] {
         CardChild::Text { content, .. } => {
             assert!(content.contains("*Fix Slack delivery card*"), "{content}");
@@ -397,10 +396,12 @@ fn invariant_5_compact_delivery_card_and_split_question_card() {
         }
         other => panic!("expected status text block, got {other:?}"),
     }
-    assert!(matches!(live_dm.children[1], CardChild::Actions { .. }));
-    match &live_dm.children[2] {
+    match &live_dm.children[1] {
         CardChild::Text { content, .. } => {
-            assert!(!content.contains("Started by"), "DM omits Started by: {content}");
+            assert!(
+                !content.contains("Started by"),
+                "DM omits Started by: {content}"
+            );
             assert!(content.contains("gethamster/oss-system"), "{content}");
         }
         other => panic!("expected muted footer block, got {other:?}"),
@@ -414,9 +415,8 @@ fn invariant_5_compact_delivery_card_and_split_question_card() {
         &state,
         Some("U_STARTER"),
         false,
-        true,
     );
-    match &live_shared.children[2] {
+    match &live_shared.children[1] {
         CardChild::Text { content, .. } => {
             assert!(
                 content.contains("Started by <@U_STARTER>"),
@@ -426,7 +426,7 @@ fn invariant_5_compact_delivery_card_and_split_question_card() {
         other => panic!("expected muted footer block, got {other:?}"),
     }
 
-    // Split Question card: live card stays compact without repeating question body; posted
+    // When controls are unavailable the question falls back to a reply prompt. The
     // short notice is a lightweight thread prompt with zero duplicate buttons.
     state.record("question", "question:1", &data, 1_700_000_060);
     let live_question = notice::card(
@@ -436,26 +436,20 @@ fn invariant_5_compact_delivery_card_and_split_question_card() {
         &state,
         Some("U_STARTER"),
         true,
-        true,
     );
     assert_eq!(live_question.children.len(), 3);
     if let CardChild::Text { content, .. } = &live_question.children[0] {
-        assert!(content.contains("🔵 *Question* — Waiting for your answer."), "{content}");
+        assert!(
+            content.contains("🔵 *Question* — Waiting for your answer."),
+            "{content}"
+        );
         assert!(
             !content.contains("legacy route"),
             "live card must not duplicate full question body: {content}"
         );
     }
 
-    let short_question = notice::card(
-        Provider::Slack,
-        "question",
-        &data,
-        &state,
-        Some("U_STARTER"),
-        true,
-        false,
-    );
+    let short_question = notice::question_prompt(Provider::Slack, &data);
     assert!(
         short_question
             .children
@@ -473,7 +467,7 @@ fn invariant_5_compact_delivery_card_and_split_question_card() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        short_text.contains("> Should we keep the legacy route for one release?"),
+        short_text.starts_with("Should we keep the legacy route for one release?"),
         "{short_text}"
     );
     assert!(
