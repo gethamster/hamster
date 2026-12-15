@@ -230,19 +230,7 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
         return Ok(());
     }
     let trigger = word(&raw["trigger_id"]).ok_or(AppError::Forbidden)?;
-    let opened = api::call(
-        &install.token,
-        "views.open",
-        json!({"trigger_id":trigger,
-        "view":notice("Checking your access…")}),
-    )
-    .await?;
-    tracing::info!(
-        action,
-        elapsed_ms = started.elapsed().as_millis(),
-        "Slack form opened"
-    );
-    let view = match load(state, &install, user, action, raw).await {
+    let render = |result| match result {
         Ok(view) => view,
         Err(AppError::Unauthorized) => notice(LINK),
         Err(AppError::NotFound) if action == question::TYPE => notice(question::CLOSED),
@@ -254,13 +242,46 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
             notice(RETRY)
         }
     };
-    api::call(
+    // A fast views.update can reach the Slack client before it mounts the
+    // placeholder. Open a ready form in one request when the reads are local.
+    // A message needs Slack channel checks, so exchange its trigger immediately.
+    let pending = load(state, &install, user, action, raw);
+    tokio::pin!(pending);
+    let ready = if action == MESSAGE {
+        None
+    } else {
+        tokio::time::timeout(std::time::Duration::from_millis(120), &mut pending)
+            .await
+            .ok()
+    };
+    let deferred = ready.is_none();
+    let initial = ready
+        .map(render)
+        .unwrap_or_else(|| notice("Checking your access…"));
+    let opened = api::call(
         &install.token,
-        "views.update",
-        json!({"view_id":opened["view"]["id"],
-        "hash":opened["view"]["hash"],"view":view}),
+        "views.open",
+        json!({"trigger_id":trigger,"view":initial}),
     )
     .await?;
+    tracing::info!(
+        action,
+        elapsed_ms = started.elapsed().as_millis(),
+        "Slack form opened"
+    );
+    if deferred {
+        let view = render(pending.await);
+        api::call(
+            &install.token,
+            "views.update",
+            json!({
+                "view_id":opened["view"]["id"],
+                "hash":opened["view"]["hash"],
+                "view":view,
+            }),
+        )
+        .await?;
+    }
     tracing::info!(
         action,
         elapsed_ms = started.elapsed().as_millis(),
