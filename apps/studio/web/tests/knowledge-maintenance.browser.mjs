@@ -94,6 +94,9 @@ try {
   assert.equal(await runningBtn.isDisabled(), true, 'Run button is disabled while a review is running');
   assert.equal(runNowCalls, 1);
   await page.getByText(/Review running \(started /).waitFor();
+  status.activeRun = { ...status.activeRun, state: 'queued', deferredReason: "Chief's workspace agent is older than this Studio; reviews resume after the agent updates" };
+  await page.getByText(status.activeRun.deferredReason, { exact: true }).waitFor();
+  assert.ok(await page.getByRole('button', { name: 'Review queued' }).isDisabled());
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 850 });
     for (const mode of ['light', 'dark']) {
