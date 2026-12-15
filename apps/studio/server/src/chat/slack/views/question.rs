@@ -1,7 +1,7 @@
 //! Delivery questions live on the original status message. Slack carries an
 //! option index only. Resolve its text from the unanswered question in Studio.
 use super::*;
-use adam_channel_slack::card::{ActionsChild, ButtonElement, CardChild, CardElement, TextStyle};
+use adam_channel_slack::card::{ActionsChild, ButtonElement, CardChild, CardElement};
 
 pub(super) const CLOSED: &str =
     "This question is no longer open for you. Your answer was not sent.";
@@ -70,25 +70,15 @@ fn question_detail(text: &str) -> String {
 
 /// Keep the shared timeline and title. Details that require Studio get a small
 /// secondary link. A question with an ID can be answered entirely in Slack.
-pub(in crate::chat) fn render(
-    install: &Install,
-    change: &str,
-    data: &Value,
-    card: &mut CardElement,
-) -> bool {
+pub(in crate::chat) fn render(install: &Install, data: &Value, card: &mut CardElement) -> bool {
     if install.app_version < super::super::MANIFEST_VERSION_ACTIONS {
         return false;
     }
     let question = &data["questions"][0];
-    let target = id(&question["id"]).zip(word(&question["question"]));
-    if change == "question" && target.is_none() {
-        return false;
-    }
-    card.children
-        .retain(|c| !matches!(c, CardChild::Actions { .. }));
-    if change == "question"
-        && let Some((key, text)) = target
-    {
+    if let Some((key, text)) = id(&question["id"]).zip(word(&question["question"])) {
+        // The answer controls replace the fallback link on this message.
+        card.children
+            .retain(|c| !matches!(c, CardChild::Link { .. }));
         let questions = data["questions"].as_array().unwrap();
         let (body, choices) = parts(text);
         let simple = questions.len() == 1
@@ -170,24 +160,6 @@ pub(in crate::chat) fn render(
                 .insert(1, CardChild::Actions { children: answers });
         }
         return true;
-    }
-    let link = match change {
-        "available" | "submitted" => {
-            word(&data["sourceChange"]["studioUrl"]).map(|url| (url, "Review change"))
-        }
-        "blocked" | "failed" | "held" => {
-            word(&data["studioUrl"]).map(|url| (url, "Open in Hamster"))
-        }
-        _ => None,
-    };
-    if let Some((url, label)) = link
-        && url.starts_with("https://")
-        && !url.contains(['<', '>', '|'])
-    {
-        card.children.push(CardChild::Text {
-            content: format!("<{url}|{label}>"),
-            style: TextStyle::Muted,
-        });
     }
     false
 }
@@ -369,9 +341,8 @@ mod tests {
                 &notice::CardState::default(),
                 None,
                 false,
-                true,
             );
-            assert!(render(&install, "question", &data, &mut card));
+            assert!(render(&install, &data, &mut card));
             json!(slack::card_blocks(&card, install.app_version)).to_string()
         };
         for choices in ["x".repeat(76) + " · no", "a · b · c · d · e".into()] {

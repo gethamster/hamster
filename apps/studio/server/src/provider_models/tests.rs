@@ -504,11 +504,12 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
             .bind(openrouter).bind(roles.actor).bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&roles.state.pool).await?;
         roles.save_on("system", openrouter, "particle-ai/particle-1").await?;
 
-        // No setting: the model reasons at its own default, and the call gets room for it.
+        // No setting (Discovery Auto fallback when Jev is unavailable): defaults to `medium`
+        // (24,576) even on `particle-1` whose own default is `high`.
         let chief = handed(roles, &roles.chief).await?;
         assert_eq!(chief["modelId"], "particle-ai/particle-1");
-        assert!(chief.get("reasoningEffort").is_none(), "{chief}");
-        assert_eq!(chief["maxOutputTokens"], 32_768);
+        assert_eq!(chief["reasoningEffort"], "medium");
+        assert_eq!(chief["maxOutputTokens"], 24_576);
 
         set_reasoning(roles, true, "discovery", Some("low")).await?;
         let chief = handed(roles, &roles.chief).await?;
@@ -517,13 +518,13 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
         // A thread's delivery agent does not follow the Discovery setting.
         let delivery = handed(roles, &roles.delivery).await?;
         assert_eq!(delivery["reasoningEffort"], "medium");
-        assert_eq!(delivery["maxOutputTokens"], 16_384);
+        assert_eq!(delivery["maxOutputTokens"], 24_576);
 
         // A level this model does not offer is kept and not sent.
         set_reasoning(roles, true, "discovery", Some("xhigh")).await?;
         let chief = handed(roles, &roles.chief).await?;
         assert!(chief.get("reasoningEffort").is_none(), "{chief}");
-        assert_eq!(chief["maxOutputTokens"], 32_768);
+        assert_eq!(chief["maxOutputTokens"], 49_152);
         let shown = settings::settings_for(&roles.state, roles.actor, true).await?;
         assert_eq!(shown["reasoning"], json!([{"scope":"instance","role":"discovery","effort":"xhigh"}]));
         assert_eq!(
@@ -627,14 +628,14 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
         set_reasoning(roles, true, "discovery", Some("high")).await?;
         let chief = handed(roles, &roles.chief).await?;
         assert_eq!(chief["reasoningEffort"], "high");
-        assert_eq!(chief["maxOutputTokens"], 32_768);
+        assert_eq!(chief["maxOutputTokens"], 49_152);
         assert_eq!(jev_calls.load(Ordering::SeqCst), 1);
         set_reasoning(roles, true, "discovery", None).await?;
 
         // Delivery stays fixed at medium and skips Jev completely.
         let delivery = handed(roles, &roles.delivery).await?;
         assert_eq!(delivery["reasoningEffort"], "medium");
-        assert_eq!(delivery["maxOutputTokens"], 16_384);
+        assert_eq!(delivery["maxOutputTokens"], 24_576);
         assert_eq!(jev_calls.load(Ordering::SeqCst), 1);
 
         // Packaged Vertex default (`selection: null`): opt-in `packagedReasoningCapable`
@@ -672,7 +673,7 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
         assert_eq!(capable_packaged["maxOutputTokens"], 12_288);
         assert_eq!(jev_calls.load(Ordering::SeqCst), 1);
 
-        // Unconfigured Jev falls back safely to the model's own default without failing.
+        // Unconfigured Jev falls back safely to `medium` (24,576) without failing.
         reasoning::set_classifier_for_test(None::<fn(&str, &[_]) -> Result<Answers, String>>);
         let fallback_packaged = selection::native(
             &roles.state,
@@ -685,8 +686,8 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
         )
         .await?;
         assert!(fallback_packaged["selection"].is_null());
-        assert!(fallback_packaged.get("reasoningEffort").is_none());
-        assert_eq!(fallback_packaged["maxOutputTokens"], 16_384);
+        assert_eq!(fallback_packaged["reasoningEffort"], "medium");
+        assert_eq!(fallback_packaged["maxOutputTokens"], 24_576);
         Ok(())
     })
     .await
