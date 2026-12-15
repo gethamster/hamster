@@ -6352,3 +6352,59 @@ async fn check_edited_proposal(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// A pre-existing card can outlive the request to decide. Without a named decider there is
+/// no new request for the sweep to deliver, so the refusal itself must retire the buttons.
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL and knowledge storage"]
+async fn postgres_decision_stale_click_without_a_new_request_leaves_only_the_link()
+-> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
+    studio_db::test_util::isolated("chat_decision_old_card", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, olga) = events::decider_and_editor(&state).await?;
+        let app_id = app(&pool, &bob).await?;
+        link(&pool, app_id, "UBOB", &bob).await?;
+        let doc = events::propose(&state, &olga, "original", "Original proposal").await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id":doc})).await?;
+        let rev = read["revision"].as_str().unwrap();
+        let link = "https://studio.example.test/current-proposal";
+        let item = items(&json!({"name":"decision.requested","data":{
+            "change":"requested","documentId":doc,"revision":rev,"awaited":true,
+            "title":"Original proposal","studioUrl":link,"decideWith":{"tool":"update"}
+        }})).remove(0);
+        insert(&pool, app_id, "UBOB", &item).await?;
+        let id: Uuid = sqlx::query_scalar(
+            "UPDATE chat_prompts SET conversation_id='DUBOB',message_ts='1.0' WHERE target_id=$1 RETURNING id",
+        ).bind(doc).fetch_one(&pool).await?;
+        events::knowledge(&state, &olga, "knowledge.revise", json!({
+            "id":doc,"operationId":"unnamed-revision","revision":rev,
+            "content":"---\ntype: Decision\ntitle: New proposal\nsupabuild:\n  status: proposed\n---\nNew terms.\n"
+        })).await?;
+        let install = super::super::Install {
+            id: app_id, project_id: Some(bob.project_id), provider: super::super::Provider::Slack,
+            app_user_id: "UAPP".into(), token: "xoxb-test".into(),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let old = Click {
+            user: "UBOB".into(), conversation: "DUBOB".into(), message_ts: "1.0".into(),
+            prompt: id, option: format!("accept:{rev}"),
+        };
+        click(&state, &install, old, "stale-accept").await?;
+        let log = calls.lock().await;
+        let (_, update) = log.iter().rev().find(|(method,_)| method=="chat.update").unwrap();
+        let fields: std::collections::HashMap<_,_> = url::form_urlencoded::parse(update.as_bytes()).collect();
+        let blocks = &fields["blocks"];
+        assert_eq!(fields["ts"], "1.0");
+        assert!(!blocks.contains("prompt_option_"), "{blocks}");
+        assert!(blocks.contains(link) && blocks.contains("proposal changed"), "{blocks}");
+        drop(log);
+        let current = events::knowledge(&state, &bob, "knowledge.get", json!({"id":doc})).await?;
+        assert_eq!(current["document"]["standing"], "proposed");
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM chat_prompts WHERE target_id=$1")
+            .bind(doc).fetch_one(&pool).await?, 1);
+        Ok(())
+    }).await
+}

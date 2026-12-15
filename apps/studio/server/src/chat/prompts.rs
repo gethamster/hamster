@@ -3275,6 +3275,7 @@ pub(crate) async fn answer(
         .cloned()
         .unwrap_or_default();
     // What the updated message shows as the answer: an option's label, or the typed words.
+    let via_reply = matches!(&given, Given::Text(_));
     let mut shown = match &given {
         Given::Option(id) => label(&options, id),
         Given::Text(text) => chosen(&options, text)
@@ -3448,6 +3449,22 @@ pub(crate) async fn answer(
             })
         }
         Err(AppError::ConflictWithRecovery { .. }) if prompt.kind == "proposal" => {
+            // A revision with no named decider produces no replacement request. Retire
+            // this version's controls without overwriting a concurrent in-place refresh.
+            // Clicks restore the card immediately. Typed replies need the refresh worker.
+            let retired = json!({
+                "options": [], "text": CHANGED, "dirty": via_reply,
+                "card": {"kind": "decision", "title": CHANGED}
+            });
+            sqlx::query(
+                "UPDATE chat_prompts SET detail=(detail - 'build' - 'decide' - 'freeform') || $3::jsonb,
+                 attempts=0, updated_at=now() WHERE id=$1 AND request_id=$2 AND state='open'",
+            )
+            .bind(prompt.id)
+            .bind(&prompt.request)
+            .bind(retired)
+            .execute(&state.pool)
+            .await?;
             Ok(CHANGED.into())
         }
         Err(AppError::Conflict(_)) => {
@@ -3615,7 +3632,7 @@ async fn decide(
 
 /// Why a proposal is not decided from a message that shows an older text of it.
 const CHANGED: &str = concat!(
-    "This proposal changed. No decision was recorded. Review the updated card or open it in ",
+    "This proposal changed. No decision was recorded. Open the latest proposal in ",
     studio_core::product_name!(),
     "."
 );
