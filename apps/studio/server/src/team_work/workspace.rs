@@ -308,6 +308,26 @@ pub(crate) async fn ensure(state: &AppState, project: Uuid) -> AppResult<()> {
     Ok(())
 }
 
+/// A linked member opened chat. Ask the normal lifecycle owner to resume a sleeping
+/// workspace once, without keeping an active workspace alive on repeated view events.
+pub(crate) async fn prewarm(state: &AppState, project: Uuid) -> AppResult<()> {
+    // Provisioning and principal registration belong to ensure_all. A view can wake
+    // an existing workspace, never create a new principal or extend an active lease.
+    sqlx::query(
+        "UPDATE team_workspaces w SET
+            phase=CASE WHEN w.phase='idle' THEN 'active' ELSE w.phase END,
+            last_activity_at=CASE WHEN w.phase='idle' THEN now() ELSE w.last_activity_at END,
+            wake_requested_at=CASE WHEN w.phase='idle' THEN NULL ELSE now() END,
+            updated_at=now()
+         FROM projects p WHERE w.project_id=$1 AND p.id=w.project_id AND p.archived_at IS NULL
+           AND (w.phase='idle' OR (w.phase IN ('suspended','stopping') AND w.wake_requested_at IS NULL))",
+    )
+    .bind(project)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
 /// Seconds between sweeps that request ordinary project team workspaces.
 pub const ENSURE_INTERVAL_SECONDS: u64 = 10;
 
