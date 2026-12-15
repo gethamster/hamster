@@ -2570,11 +2570,31 @@ pub(crate) fn command(body: &[u8]) -> Option<super::CommandCall> {
         conversation,
         text: call.text.trim().to_owned(),
         workspace: call.team_id,
-        // Only Slack's own address is ever called back.
+        // Only Slack's own address is ever called back (or the exact configured loopback
+        // STUDIO_SLACK_API_URL stub in local/eval runs).
         later: call
             .response_url
-            .filter(|url| url.starts_with("https://hooks.slack.com/")),
+            .filter(|url| allowed_response_url(url)),
     })
+}
+
+fn allowed_response_url(raw: &str) -> bool {
+    if raw.starts_with("https://hooks.slack.com/") {
+        return true;
+    }
+    let Ok(api_base) = studio_core::env::var("STUDIO_SLACK_API_URL") else {
+        return false;
+    };
+    let (Ok(url), Ok(base)) = (reqwest::Url::parse(raw), reqwest::Url::parse(&api_base)) else {
+        return false;
+    };
+    url.username().is_empty()
+        && url.password().is_none()
+        && base.scheme() == "http"
+        && matches!(base.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+        && url.scheme() == base.scheme()
+        && url.host_str() == base.host_str()
+        && url.port_or_known_default() == base.port_or_known_default()
 }
 
 /// Strips both `<@BOT>` and `<@BOT|label>` mentions of `bot_user` from `raw`, returning the
