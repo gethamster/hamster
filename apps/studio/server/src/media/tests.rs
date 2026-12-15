@@ -93,6 +93,22 @@ impl Session {
         (status, serde_json::from_slice(&body).unwrap_or_default())
     }
 
+    pub(crate) async fn post(
+        &self,
+        uri: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        self.send("POST", uri, body).await
+    }
+
+    pub(crate) async fn put(
+        &self,
+        uri: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        self.send("PUT", uri, body).await
+    }
+
     async fn upload(&self, path: &str, bytes: Vec<u8>) -> StatusCode {
         let request = Request::put(path).body(Body::from(bytes)).unwrap();
         self.app.clone().oneshot(request).await.unwrap().status()
@@ -171,7 +187,7 @@ pub(crate) async fn thread(pool: &sqlx::PgPool, org: Uuid, project: Uuid, creato
     thread
 }
 
-fn new(
+pub(crate) fn new(
     org: Uuid,
     project: Uuid,
     uploader: Uuid,
@@ -192,7 +208,7 @@ fn new(
     }
 }
 
-fn on(thread: Uuid) -> Target {
+pub(crate) fn on(thread: Uuid) -> Target {
     Target::new(TargetRef::Thread(thread), Source::Local)
 }
 

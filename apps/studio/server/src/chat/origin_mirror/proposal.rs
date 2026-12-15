@@ -151,7 +151,7 @@ fn summary(history: &[Line], url: &str) -> Option<String> {
     let link = list::slack_media_link(url, "View decision and history", "View decision in Hamster");
     let footer = format!("\n{action} {link}");
     let room = list::SLACK_FIT.saturating_sub(footer.chars().count());
-    Some(list::fit_slack(&text, room) + &footer)
+    Some(list::fit_slack(&text, room) + footer.as_str())
 }
 
 #[derive(sqlx::FromRow)]

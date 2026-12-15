@@ -312,7 +312,7 @@ pub(super) fn respond(served: Served, request: &HeaderMap) -> AppResult<Response
 }
 
 /// [`respond`], with Studio's theme for an HTML page.
-fn respond_themed(
+pub(super) fn respond_themed(
     served: Served,
     request: &HeaderMap,
     theme: Option<super::html::Theme>,

@@ -99,7 +99,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
       label:null,
       by:null,
       count:items.length,
-      rows:items.map(item=>[{key:item.mediaId,kind:"html" as const,name:item.caption,src:item.url}]),
+      rows:items.map(item=>[{key:item.mediaId,kind:"html" as const,name:item.caption,src:item.url,shareable:true}]),
     }}/>;
   };
   // The card the hint at Send shows before Chief's turn; the latest placed card, read when the hint answers.
