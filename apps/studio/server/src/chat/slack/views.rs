@@ -116,6 +116,8 @@ pub(super) fn handles(key: &str) -> bool {
                 | GLOBAL
                 | question::TYPE
                 | home::SWITCH
+                | home::SET_DEFAULT_PROJECT
+                | home::THREAD_ACTION
                 | home::TASKS
                 | home::OVERVIEW
                 | home::PROFILE
