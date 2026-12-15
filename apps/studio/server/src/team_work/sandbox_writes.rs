@@ -38,6 +38,9 @@ struct Comment {
     /// addressed to them. Used when a proposal goes up while the work carries on.
     #[serde(default)]
     notify: Option<String>,
+    /// An explicit delivery milestone for the original conversation. Older clients omit it.
+    #[serde(default)]
+    milestone: bool,
 }
 
 /// Records the sandbox's comment on `thread`.
@@ -74,6 +77,10 @@ pub(super) async fn comment(
             "This thread is closed, so nothing more goes on it.".into(),
         ));
     }
+    let mut data = json!({"agent": AGENT, "mediaIds": []});
+    if input.milestone {
+        data["milestone"] = json!(true);
+    }
     let id = crate::thread_conversation::record(
         &mut tx,
         crate::thread_conversation::Entry {
@@ -85,7 +92,7 @@ pub(super) async fn comment(
             subject: None,
             addressed,
             body: Some(body),
-            data: json!({"agent": AGENT, "mediaIds": []}),
+            data,
             operation: format!("sandbox-comment:{thread}:{}", input.operation_id),
         },
     )

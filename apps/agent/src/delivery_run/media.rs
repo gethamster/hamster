@@ -61,14 +61,13 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 /// Sends one file: `begin` (a retry finds the same item and the parts Studio holds),
-/// the parts Studio does not have, then `finish`. Returns the id of a page it sent, which
-/// is the change's evidence as a screenshot is; None for an image or a video.
+/// the parts Studio does not have, then `finish`. Only a ready item yields an id.
 async fn send<E: Effects>(
     effects: &E,
     operation: String,
     entry: &Value,
     bytes: Vec<u8>,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<String> {
     use base64::Engine;
     let media_type = media_type(&bytes)
         .context("it is not a PNG, JPEG, WebP or GIF image, an MP4 or WebM video, or text output saved as one .html page")?;
@@ -81,14 +80,13 @@ async fn send<E: Effects>(
         }
     }
     let started = effects.media(begin).await?;
-    let evidence = |media: Option<&str>| media.filter(|_| media_type == PAGE).map(str::to_owned);
-    if started["state"] == "ready" {
-        return Ok(evidence(started["mediaId"].as_str()));
-    }
     let media = started["mediaId"]
         .as_str()
         .context("Studio named no media item")?
         .to_owned();
+    if started["state"] == "ready" {
+        return Ok(media);
+    }
     let part = started["partBytes"]
         .as_u64()
         .filter(|size| (1..=PART_BYTES).contains(size))
@@ -115,7 +113,26 @@ async fn send<E: Effects>(
         finished["state"] == "ready",
         "Studio did not finish the upload"
     );
-    Ok(evidence(Some(&media)))
+    Ok(media)
+}
+
+/// A working image is independent of the numbered walkthrough. Retaking the final
+/// before/after pair must never replace it. Studio validates the image on finish.
+pub(super) async fn working_image<E: Effects>(
+    effects: &E,
+    round: &str,
+    bytes: Vec<u8>,
+    caption: &str,
+) -> anyhow::Result<String> {
+    // Retries resume the same upload. A corrected PNG after a refusal, or a new
+    // round using the same filename, must not collide with the original bytes.
+    let operation = format!(
+        "working-{}-{}",
+        &sha256(round.as_bytes())[..32],
+        &sha256(&bytes)[..32]
+    );
+    let entry = json!({"caption": format!("Work in progress · {}", caption.trim())});
+    send(effects, operation, &entry, bytes).await
 }
 
 /// Sends the report's media to the thread, in order. Returns one line for each item that
@@ -150,7 +167,9 @@ pub(super) async fn attach<E: Effects>(
             let path = path.context("it names no file path")?;
             let bytes = file(&effects.screenshots(), Path::new(path), MEDIA_BYTES)?;
             let operation = format!("{}:media:{}:{index}", input.operation_id, progress.turns);
-            send(effects, operation, entry, bytes).await
+            let page = is_page(&bytes);
+            let id = send(effects, operation, entry, bytes).await?;
+            Ok::<_, anyhow::Error>(page.then_some(id))
         }
         .await;
         if let Ok(Some(id)) = &sent {

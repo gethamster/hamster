@@ -82,11 +82,14 @@ This runbook defines the two-tier verification workflow for Hamster OSS Slack in
   1. Post a human text comment in Studio Web.
   2. Post a reply in the origin Slack thread.
   3. Observe any delivery-sandbox / system activity on the thread.
-- **Expected behavior:** The human Web comment mirrors once to the Slack origin thread; the Slack reply posts to Studio Web without echoing back to Slack; delivery-sandbox and system comments never mirror to Slack.
+- **Expected behavior:** The human Web comment mirrors once to the Slack origin thread; the Slack reply posts to Studio Web without echoing back to Slack; ordinary delivery and system comments stay on the Hamster thread.
 - **Pass/Fail check:**
   - [ ] Human Web comment appears in Slack exactly once.
   - [ ] Slack reply appears in Studio Web with zero echo back to Slack.
-  - [ ] Zero delivery-sandbox or system status chatter in the Slack thread.
+  - [ ] Zero routine delivery or system comments in the Slack thread.
+  - [ ] In a test channel, explicitly request cloud delivery of a three-step checklist. Ask for a real screenshot when two steps work, one milestone worth sharing and one routine progress note. Keep the final before and after images separate.
+  - [ ] While delivery is still working, the original conversation shows one image marked “Work in progress” and one “See the evidence” link. Open the thread and the image. Verify that they match the request and the two working steps.
+  - [ ] Only the chosen milestone is posted. After review starts, open the change and find the same working image alongside the final evidence. A repeated delivery of the same event leaves one link.
 
 ### 7. File Uploads (PNG, `.csv`/`.txt`, Unsupported `.zip`)
 - **Trigger:** Send three Slack messages to Hamster:
