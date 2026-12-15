@@ -36,8 +36,12 @@ try {
     fixture.set(snapshot);
     await page.goto('about:blank');
     await page.goto(`${fixture.base}#thread=${threadId}`);
-    await detail.getByText(text).first().waitFor();
     await detail.getByRole('region', { name: /^(Artifacts|Changes)$/ }).first().waitFor();
+    const timelineTab = detail.locator('[data-thread-view-tab="timeline"]');
+    if (await timelineTab.isVisible()) {
+      await timelineTab.click();
+    }
+    await detail.getByText(text).first().waitFor();
   }
   /** Each line's sentence, without its time. */
   const texts = () => lines.locator('.timeline-event-line').evaluateAll(nodes => nodes.map(node => {
