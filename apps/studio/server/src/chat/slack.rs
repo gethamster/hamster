@@ -1992,7 +1992,8 @@ pub(crate) fn prompt_card_blocks(
                 Some(super::decision_view::DecisionRef::ProjectDoc { project_id, doc_id }) => {
                     format!("{project_id}:{doc_id}")
                 }
-                _ => prompt.to_string(),
+                Some(super::decision_view::DecisionRef::BareId(doc_id)) => doc_id.to_string(),
+                None => prompt.to_string(),
             };
             elements.push(json!({
                 "type": "button",

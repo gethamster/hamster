@@ -1817,11 +1817,20 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         .find(|b| b["type"] == "actions")
         .and_then(|b| b["elements"].as_array())
         .and_then(|els| els.iter().find(|e| e["action_id"] == "open_decision"))
-        .expect("Open in Hamster button");
-    assert_eq!(open_btn["url"], doc_in_thread_url);
-    assert_eq!(
-        open_btn["text"]["text"],
-        concat!("Open in ", studio_core::product_name!())
+        .expect("Read proposal modal button");
+    assert!(open_btn.get("url").is_none(), "in-Slack modal button must not open a browser tab");
+    assert_eq!(open_btn["value"], doc_id.to_string());
+    assert_eq!(open_btn["text"]["text"], "Read proposal");
+    let pending_footer = pending_blocks
+        .last()
+        .and_then(|b| b["elements"][0]["text"].as_str())
+        .expect("secondary footer link");
+    assert!(
+        pending_footer.contains(&format!(
+            "<{doc_in_thread_url}|Open in {}>",
+            studio_core::PRODUCT_NAME
+        )),
+        "secondary footer must keep Open in Hamster link: {pending_footer}"
     );
 
     // Resolved card (accepted): preserves clickable thread link and thread-context URL.
@@ -1883,7 +1892,24 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         .and_then(|b| b["elements"].as_array())
         .and_then(|els| els.iter().find(|e| e["action_id"] == "open_decision"))
         .expect("fallback button");
-    assert_eq!(fallback_btn["url"], standalone_url);
+    assert!(fallback_btn.get("url").is_none());
+    assert_eq!(fallback_btn["text"]["text"], "Read proposal");
+    assert!(
+        fallback_btn["value"]
+            .as_str()
+            .is_some_and(|v| v.ends_with(&format!(":{doc_id}")))
+    );
+    let fallback_footer = fallback_blocks
+        .last()
+        .and_then(|b| b["elements"][0]["text"].as_str())
+        .expect("fallback footer link");
+    assert!(
+        fallback_footer.contains(&format!(
+            "<{standalone_url}|Open in {}>",
+            studio_core::PRODUCT_NAME
+        )),
+        "{fallback_footer}"
+    );
 }
 
 fn submitted() -> Value {

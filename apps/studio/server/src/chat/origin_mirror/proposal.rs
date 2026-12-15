@@ -120,7 +120,12 @@ fn summary(history: &[Line], current: &Line, body: &str, url: &str) -> String {
     text.push_str(&format!("\n{who}, {count} {versions}"));
     for e in history.iter().filter(|e| e.kind == "comment").take(3) {
         let name = plain(e.actor.as_deref().unwrap_or("A reviewer"), 60);
-        let comment = plain(&prose(e.body.as_deref().unwrap_or_default()), 220);
+        let comment = plain(
+            &prose(&super::super::slack::markdown::strip_quote_indents(
+                e.body.as_deref().unwrap_or_default(),
+            )),
+            220,
+        );
         if !comment.is_empty() {
             text.push_str(&format!("\n{name} wrote “{comment}”"));
         }
@@ -352,6 +357,10 @@ mod tests {
             &history[1],
             "# Imports\nRetry **once**. More detail.",
             url,
+        );
+        assert_eq!(
+            super::super::slack::markdown::find_quote_indent(&json!({"text": text})),
+            None
         );
         assert!(text.chars().count() <= list::SLACK_FIT);
         assert!(text.starts_with("*Imports*\nRetry once.\n"));

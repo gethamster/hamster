@@ -1544,8 +1544,8 @@ pub(crate) async fn complete_external_uploads(
         complete_body.insert("thread_ts".to_owned(), json!(thread_ts));
     }
     if !initial_comment.is_empty() {
-        let comment = redact_text(initial_comment);
-        complete_body.insert("initial_comment".to_owned(), json!(comment.as_ref()));
+        let comment = super::markdown::strip_quote_indents(&redact_text(initial_comment));
+        complete_body.insert("initial_comment".to_owned(), json!(comment));
     }
     call(
         token,
@@ -2635,7 +2635,7 @@ mod tests {
         assert_eq!(api_calls[2].2["thread_ts"].as_str(), Some("1700.99"));
         assert_eq!(
             api_calls[2].2["initial_comment"].as_str(),
-            Some("Edwin Chow commented:\n> Before and after screenshots")
+            Some("Edwin Chow commented:\nBefore and after screenshots")
         );
         let files_val = match &api_calls[2].2["files"] {
             Value::Array(arr) => Value::Array(arr.clone()),

@@ -83,8 +83,8 @@ pub(crate) fn parse_open_decision_value(value: &str) -> Option<DecisionRef> {
     if let Ok(id) = Uuid::parse_str(trimmed) {
         return Some(DecisionRef::BareId(id));
     }
-    if let Some((project_id, doc_id)) = parse_knowledge_url_ids(trimmed) {
-        return Some(DecisionRef::ProjectDoc { project_id, doc_id });
+    if let Some(target) = parse_knowledge_url_ref(trimmed) {
+        return Some(target);
     }
     let parts: Vec<&str> = trimmed.split(':').collect();
     match parts.as_slice() {
@@ -101,6 +101,27 @@ pub(crate) fn parse_open_decision_value(value: &str) -> Option<DecisionRef> {
         }
         _ => None,
     }
+}
+
+/// Extracts a [`DecisionRef`] from a Hamster proposal/knowledge URL:
+/// - `/projects/{project}/knowledge/{doc}` -> `ProjectDoc`
+/// - `/projects/{project}/knowledge?doc={doc}` -> `ProjectDoc`
+/// - `/#knowledge&project={project}&doc={doc}` -> `ProjectDoc`
+/// - `/#thread={thread}&doc={doc}` -> `BareId(doc)`
+fn parse_knowledge_url_ref(url: &str) -> Option<DecisionRef> {
+    if let Some((project_id, doc_id)) = parse_knowledge_url_ids(url) {
+        return Some(DecisionRef::ProjectDoc { project_id, doc_id });
+    }
+    if let Some((_, fragment)) = url.split_once('#') {
+        for (k, v) in url::form_urlencoded::parse(fragment.as_bytes()) {
+            if k == "doc"
+                && let Ok(doc_id) = Uuid::parse_str(v.trim())
+            {
+                return Some(DecisionRef::BareId(doc_id));
+            }
+        }
+    }
+    None
 }
 
 /// Extracts `(project_id, doc_id)` from a Hamster knowledge URL:
@@ -1552,6 +1573,12 @@ mod tests {
                 project_id: p,
                 doc_id: d
             })
+        );
+        assert_eq!(
+            parse_open_decision_value(&format!(
+                "https://foundry.tryhamster.dev/#thread={r}&doc={d}"
+            )),
+            Some(DecisionRef::BareId(d))
         );
         assert_eq!(parse_open_decision_value("not-a-valid-ref"), None);
     }

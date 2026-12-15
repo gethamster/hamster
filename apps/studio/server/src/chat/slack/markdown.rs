@@ -1435,12 +1435,14 @@ fn find_quote_indent_at(value: &Value, path: &str) -> Option<String> {
             let check_text_field = matches!(block_type, Some("markdown" | "mrkdwn"))
                 || (block_type.is_none()
                     && (map.contains_key("channel")
+                        || map.contains_key("channel_id")
                         || map.contains_key("blocks")
                         || map.contains_key("markdown_text")
+                        || map.contains_key("initial_comment")
                         || map.contains_key("fallback")
                         || path == "$"));
             if check_text_field {
-                for key in ["markdown_text", "text"] {
+                for key in ["markdown_text", "text", "initial_comment"] {
                     if let Some(text) = map.get(key).and_then(Value::as_str)
                         && let Some(line) = first_leading_quote_line(text)
                     {
@@ -1449,7 +1451,9 @@ fn find_quote_indent_at(value: &Value, path: &str) -> Option<String> {
                 }
             }
             for (key, child) in map {
-                if matches!(key.as_str(), "text" | "markdown_text") && child.is_string() {
+                if matches!(key.as_str(), "text" | "markdown_text" | "initial_comment")
+                    && child.is_string()
+                {
                     continue;
                 }
                 if let Some(found) = find_quote_indent_at(child, &format!("{path}.{key}")) {
