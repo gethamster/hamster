@@ -1148,6 +1148,13 @@ async fn act(
             .await
             .map(EventOutcome::from_acted);
     }
+    // An inline action click (Accept / Reject / Approve & merge / Request changes / Got it)
+    // on a native Slack Block Kit card attached to a Chief reply.
+    if let Some(click) = ChiefCardActionClick::of(envelope) {
+        return chief_card_action_click(state, &install, click, event_id)
+            .await
+            .map(EventOutcome::from_acted);
+    }
     // A thumbs-up / thumbs-down click on a Chief reply or ambient channel note.
     if let Some(click) = super::feedback::FeedbackClick::of(envelope) {
         return super::feedback::handle_click(state, &install, click)
@@ -3373,13 +3380,19 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 } else {
                     None
                 };
-            let read_card = if buttons(&install) && picker.is_none() {
-                card_for_reply.and_then(super::card_render::read_card_blocks)
+            let chief_card = if buttons(&install) && picker.is_none() {
+                card_for_reply.and_then(|card| {
+                    super::card_render::chief_reply_card_blocks(card, Some(grant.project_id))
+                })
             } else {
                 None
             };
-            let text = answer(&result);
-            let reply_action = if picker.is_some() || read_card.is_some() {
+            let raw_text = answer(&result);
+            let text = match (chief_card.as_ref(), card_for_reply) {
+                (Some(_), Some(card)) => super::card_render::compact_lead_for_card(&raw_text, card),
+                _ => raw_text,
+            };
+            let reply_action = if picker.is_some() || chief_card.is_some() {
                 None
             } else {
                 action.as_ref()
@@ -3396,8 +3409,9 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 Some(super::feedback::FeedbackTarget::ChiefAnswer(invocation)),
             )
             .await?;
-            // Post the interactive repository picker as its own follow-up card in the same
-            // DM thread so clicking Save updates only the picker card and never wipes Chief's reply.
+            // Post the interactive repository picker or native Chief reply card as its own
+            // follow-up card in the same thread so inline button updates modify only the card
+            // and never wipe Chief's reply or feedback buttons.
             if let Some(picker) = picker {
                 let blocks = super::card_render::source_picker_blocks(&picker);
                 let fallback_text = format!(
@@ -3415,7 +3429,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 {
                     tracing::warn!(%error, install = %install.id, "slack inline source picker not posted");
                 }
-            } else if let Some(blocks) = read_card {
+            } else if let Some(blocks) = chief_card {
                 let fallback_text = card_for_reply
                     .and_then(|c| c["summary"].as_str())
                     .map(str::trim)
@@ -3431,7 +3445,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 )
                 .await
                 {
-                    tracing::warn!(%error, install = %install.id, "slack read card not posted");
+                    tracing::warn!(%error, install = %install.id, "slack chief reply card not posted");
                 }
             }
         }
@@ -4206,6 +4220,341 @@ async fn source_select_click(
         }
     }
     Ok(true)
+}
+
+/// Verified `block_actions` click on an inline action button of a native Chief reply card
+/// (`Decision` Accept/Reject, `Change` Approve & merge/Request changes, `Message` Got it).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ChiefCardActionClick {
+    pub(crate) user: String,
+    pub(crate) conversation: String,
+    pub(crate) message_ts: String,
+    pub(crate) action_id: String,
+    pub(crate) value: String,
+    pub(crate) title: String,
+    pub(crate) link_url: String,
+}
+
+impl ChiefCardActionClick {
+    pub(crate) const KIND: &'static str = "chief_card_action";
+
+    pub(crate) fn of(envelope: &Value) -> Option<Self> {
+        if envelope["kind"] != Self::KIND {
+            return None;
+        }
+        Some(Self {
+            user: envelope["user"].as_str()?.to_owned(),
+            conversation: envelope["conversation"].as_str()?.to_owned(),
+            message_ts: envelope["messageTs"].as_str()?.to_owned(),
+            action_id: envelope["actionId"].as_str()?.to_owned(),
+            value: envelope["value"].as_str()?.to_owned(),
+            title: envelope["title"].as_str().unwrap_or_default().to_owned(),
+            link_url: envelope["linkUrl"].as_str().unwrap_or_default().to_owned(),
+        })
+    }
+}
+
+/// Handles an inline action click on a native Chief reply Block Kit card, verifying the clicker's
+/// link & project authorization fail-closed before executing and updating the card in place.
+async fn chief_card_action_click(
+    state: &AppState,
+    install: &Install,
+    click: ChiefCardActionClick,
+    event_id: &str,
+) -> AppResult<bool> {
+    let reply_message = Message {
+        user: click.user.clone(),
+        conversation: click.conversation.clone(),
+        thread: click.message_ts.clone(),
+        in_thread: true,
+        text: String::new(),
+        direct: install.provider.private_conversation(&click.conversation),
+        mention: false,
+        mentions_other: false,
+        files: Vec::new(),
+    };
+    let link_url = (!click.link_url.trim().is_empty()).then_some(click.link_url.as_str());
+
+    match click.action_id.as_str() {
+        super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID
+        | super::slack::CHIEF_CARD_DECISION_REJECT_ACTION_ID => {
+            let parts: Vec<&str> = click.value.split(':').collect();
+            let [proj_str, doc_str, rev_str] = parts.as_slice() else {
+                return Ok(true);
+            };
+            let (Ok(project_id), Ok(doc_id), Ok(revision)) = (
+                Uuid::parse_str(proj_str),
+                Uuid::parse_str(doc_str),
+                Uuid::parse_str(rev_str),
+            ) else {
+                return Ok(true);
+            };
+            let grant = match flexpane_grant_for_project(state, install.id, &click.user, project_id)
+                .await?
+            {
+                FlexpaneGrant::Granted(g) => g,
+                FlexpaneGrant::Unlinked => {
+                    let _ = active_link(state, install, &reply_message, None, false).await?;
+                    return Ok(true);
+                }
+                FlexpaneGrant::NoAccess => {
+                    tell(
+                        install,
+                        &reply_message,
+                        "You do not have permission to decide proposals in this project.",
+                    )
+                    .await?;
+                    return Ok(true);
+                }
+            };
+            // Never blindly approve a diff revision from Slack; require Studio review.
+            if let Ok(graph) =
+                crate::knowledge_files::current_graph(state, grant.actor_id, project_id).await
+                && graph
+                    .outgoing(doc_id)
+                    .any(|edge| edge.rel == crate::knowledge_files::okf::REVISES)
+            {
+                tell(
+                    install,
+                    &reply_message,
+                    &format!(
+                        "This proposal revises an accepted document. Open it in {} to review the diff and decide.",
+                        studio_core::product_name!()
+                    ),
+                )
+                .await?;
+                return Ok(true);
+            }
+            let verb = if click.action_id == super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID {
+                "accept"
+            } else {
+                "reject"
+            };
+            let outcome_label = if verb == "accept" { "Accepted" } else { "Rejected" };
+            let operation = format!("chat:chief_card_decision:{event_id}");
+            match super::prompts::decide_proposal(
+                state,
+                &grant,
+                doc_id,
+                revision,
+                verb,
+                String::new(),
+                &operation,
+            )
+            .await
+            {
+                Ok(_) => {
+                    let title = if click.title.is_empty() {
+                        "Decision"
+                    } else {
+                        &click.title
+                    };
+                    let blocks = super::card_render::decision_settled_blocks(
+                        title,
+                        outcome_label,
+                        &click.user,
+                        Some(&click.value),
+                        link_url,
+                    );
+                    let plain = format!("{title} — {outcome_label}.");
+                    if let Err(error) = super::slack::api::update_blocks(
+                        &install.token,
+                        &click.conversation,
+                        &click.message_ts,
+                        &plain,
+                        blocks,
+                    )
+                    .await
+                    {
+                        tracing::warn!(%error, install = %install.id, "chief decision card update failed");
+                        tell(install, &reply_message, &plain).await?;
+                    }
+                }
+                Err(AppError::Forbidden) => {
+                    tell(
+                        install,
+                        &reply_message,
+                        "You do not have permission to decide this proposal.",
+                    )
+                    .await?;
+                }
+                Err(error) => {
+                    let msg = error.to_string();
+                    tell(
+                        install,
+                        &reply_message,
+                        &format!("Could not record your decision. {msg}"),
+                    )
+                    .await?;
+                }
+            }
+            Ok(true)
+        }
+        super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID
+        | super::slack::CHIEF_CARD_CHANGE_REJECT_ACTION_ID => {
+            let mut parts = click.value.splitn(3, ':');
+            let (Some(proj_str), Some(change_id), Some(head_sha)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                return Ok(true);
+            };
+            let Ok(project_id) = Uuid::parse_str(proj_str) else {
+                return Ok(true);
+            };
+            if change_id.trim().is_empty() || head_sha.trim().is_empty() {
+                return Ok(true);
+            }
+            let grant = match flexpane_grant_for_project(state, install.id, &click.user, project_id)
+                .await?
+            {
+                FlexpaneGrant::Granted(g) => g,
+                FlexpaneGrant::Unlinked => {
+                    let _ = active_link(state, install, &reply_message, None, false).await?;
+                    return Ok(true);
+                }
+                FlexpaneGrant::NoAccess => {
+                    tell(
+                        install,
+                        &reply_message,
+                        "You do not have permission to review changes in this project.",
+                    )
+                    .await?;
+                    return Ok(true);
+                }
+            };
+            let is_approve =
+                click.action_id == super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID;
+            let op_name = if is_approve {
+                "changes.approve"
+            } else {
+                "changes.reject"
+            };
+            let outcome_label = if is_approve {
+                "Approved & merged"
+            } else {
+                "Changes requested"
+            };
+            let operation = format!("chat:chief_card_change:{event_id}");
+            match run(
+                state,
+                &grant,
+                op_name,
+                json!({
+                    "operationId": operation,
+                    "changeId": change_id,
+                    "headSha": head_sha,
+                }),
+            )
+            .await
+            {
+                Ok(_) => {
+                    let title = if click.title.is_empty() {
+                        "Change"
+                    } else {
+                        &click.title
+                    };
+                    let blocks = super::card_render::change_settled_blocks(
+                        title,
+                        outcome_label,
+                        &click.user,
+                        link_url,
+                    );
+                    let plain = format!("{title} — {outcome_label}.");
+                    if let Err(error) = super::slack::api::update_blocks(
+                        &install.token,
+                        &click.conversation,
+                        &click.message_ts,
+                        &plain,
+                        blocks,
+                    )
+                    .await
+                    {
+                        tracing::warn!(%error, install = %install.id, "chief change card update failed");
+                        tell(install, &reply_message, &plain).await?;
+                    }
+                }
+                Err(AppError::Forbidden) => {
+                    tell(
+                        install,
+                        &reply_message,
+                        "You need Merge Git permission on this project to approve or request changes.",
+                    )
+                    .await?;
+                }
+                Err(error) => {
+                    let msg = error.to_string();
+                    tell(
+                        install,
+                        &reply_message,
+                        &format!("Could not update this change. {msg}"),
+                    )
+                    .await?;
+                }
+            }
+            Ok(true)
+        }
+        super::slack::CHIEF_CARD_MESSAGE_ACK_ACTION_ID => {
+            let Ok(message_id) = Uuid::parse_str(click.value.trim()) else {
+                return Ok(true);
+            };
+            let Some(active) = active_link(state, install, &reply_message, None, false).await?
+            else {
+                return Ok(true);
+            };
+            let Some(grant) =
+                grant_for_project(state, install, &reply_message, &active, active.home_project_id)
+                    .await?
+            else {
+                return Ok(true);
+            };
+            let operation = format!("chat:chief_card_msg_ack:{event_id}");
+            match run(
+                state,
+                &grant,
+                "messages.respond",
+                json!({"operationId": operation, "messageId": message_id}),
+            )
+            .await
+            {
+                Ok(_) => {
+                    let title = if click.title.is_empty() {
+                        "Teammate message"
+                    } else {
+                        &click.title
+                    };
+                    let blocks = super::card_render::message_acked_blocks(
+                        title,
+                        &click.user,
+                        link_url,
+                    );
+                    let plain = format!("{title} — Seen.");
+                    if let Err(error) = super::slack::api::update_blocks(
+                        &install.token,
+                        &click.conversation,
+                        &click.message_ts,
+                        &plain,
+                        blocks,
+                    )
+                    .await
+                    {
+                        tracing::warn!(%error, install = %install.id, "chief message card update failed");
+                        tell(install, &reply_message, &plain).await?;
+                    }
+                }
+                Err(error) => {
+                    let msg = error.to_string();
+                    tell(
+                        install,
+                        &reply_message,
+                        &format!("Could not mark this message seen. {msg}"),
+                    )
+                    .await?;
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 fn source_select_error_reason(error: AppError) -> String {

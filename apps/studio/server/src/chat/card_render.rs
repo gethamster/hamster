@@ -502,6 +502,21 @@ pub fn read_card_blocks(card: &Value) -> Option<Vec<Value>> {
                 .and_then(Value::as_array)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
+            let proposals = data
+                .and_then(|d| d.get("openProposals").or_else(|| d.get("proposals")))
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let questions = data
+                .and_then(|d| d.get("openQuestions").or_else(|| d.get("questions")))
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let gaps = data
+                .and_then(|d| d.get("gaps"))
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let d_total = data
                 .and_then(|d| d.get("decisionsCount"))
                 .and_then(Value::as_u64)
@@ -514,7 +529,30 @@ pub fn read_card_blocks(card: &Value) -> Option<Vec<Value>> {
                 .map(|n| n as usize)
                 .unwrap_or(methods.len())
                 .max(methods.len());
-            total_count = d_total + m_total;
+            let p_total = data
+                .and_then(|d| d.get("openProposalsCount").or_else(|| d.get("proposalsCount")))
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(proposals.len())
+                .max(proposals.len());
+            let q_total = data
+                .and_then(|d| d.get("openQuestionsCount").or_else(|| d.get("questionsCount")))
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(questions.len())
+                .max(questions.len());
+            let g_total = data
+                .and_then(|d| d.get("gapsCount"))
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(gaps.len())
+                .max(gaps.len());
+            let l_total = data
+                .and_then(|d| d.get("lessonsCount"))
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(0);
+            total_count = d_total + m_total + p_total + q_total + g_total;
 
             let push_guidance = |rows: &mut Vec<String>, item: &Value, tag: &str| {
                 if rows.len() >= READ_CARD_MAX_ROWS {
@@ -522,6 +560,8 @@ pub fn read_card_blocks(card: &Value) -> Option<Vec<Value>> {
                 }
                 let row_title = item["title"]
                     .as_str()
+                    .or_else(|| item["question"].as_str())
+                    .or_else(|| item["summary"].as_str())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or(tag);
@@ -540,6 +580,36 @@ pub fn read_card_blocks(card: &Value) -> Option<Vec<Value>> {
             }
             for item in methods {
                 push_guidance(&mut rows, item, "Method");
+            }
+            for item in proposals {
+                push_guidance(&mut rows, item, "Open proposal");
+            }
+            for item in questions {
+                push_guidance(&mut rows, item, "Open question");
+            }
+            for item in gaps {
+                push_guidance(&mut rows, item, "Gap");
+            }
+
+            let mut extra_counts = Vec::new();
+            if p_total > 0 && proposals.is_empty() {
+                let noun = if p_total == 1 { "open proposal" } else { "open proposals" };
+                extra_counts.push(format!("{p_total} {noun}"));
+            }
+            if q_total > 0 && questions.is_empty() {
+                let noun = if q_total == 1 { "open question" } else { "open questions" };
+                extra_counts.push(format!("{q_total} {noun}"));
+            }
+            if g_total > 0 && gaps.is_empty() {
+                let noun = if g_total == 1 { "gap" } else { "gaps" };
+                extra_counts.push(format!("{g_total} {noun}"));
+            }
+            if l_total > 0 {
+                let noun = if l_total == 1 { "lesson" } else { "lessons" };
+                extra_counts.push(format!("{l_total} {noun}"));
+            }
+            if !extra_counts.is_empty() {
+                rows.push(format!("• Also: {}", extra_counts.join(" · ")));
             }
         }
         _ => return None,
@@ -582,6 +652,639 @@ pub fn read_card_blocks(card: &Value) -> Option<Vec<Value>> {
 pub fn read_card_blocks_for_descriptor(descriptor: &Descriptor) -> Option<Vec<Value>> {
     let value = serde_json::to_value(descriptor).ok()?;
     read_card_blocks(&value)
+}
+
+fn action_allowed(card: &Value, id: &str) -> bool {
+    card.get("actions")
+        .and_then(Value::as_array)
+        .is_some_and(|actions| {
+            actions
+                .iter()
+                .any(|a| a["id"].as_str() == Some(id) && a["allowed"].as_bool() == Some(true))
+        })
+}
+
+fn action_arg_str<'a>(card: &'a Value, action_id: &str, key: &str) -> Option<&'a str> {
+    card.get("actions")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|a| a["id"].as_str() == Some(action_id))
+        .and_then(|a| a["arguments"].get(key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn non_empty_str(v: &Value) -> Option<&str> {
+    v.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn safe_open_button(link: &CardLink, action_id: &str) -> Value {
+    json!({
+        "type": "button",
+        "action_id": action_id,
+        "text": {"type": "plain_text", "text": plain_text_cut(link.label.trim(), SLACK_BUTTON_LABEL_MAX)},
+        "url": link.url,
+    })
+}
+
+/// Renders a compact native Slack Block Kit card for a single `CardKind::Decision` hit on a Chief
+/// reply: title + standing badge, project/path metadata, concise rationale (quote-free), and
+/// inline `Accept` / `Reject` (when permitted at an exact revision), `Review & decide` / `Read in
+/// Slack` (in-Slack modal), and `Open in Hamster`.
+pub fn decision_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> Option<Vec<Value>> {
+    let kind = card.get("kind")?.as_str().and_then(CardKind::parse)?;
+    if kind != CardKind::Decision {
+        return None;
+    }
+    let link = Descriptor::fallback_link_from_json(card)?;
+    let data = card.get("data");
+    let title = non_empty_str(&card["title"])
+        .or_else(|| data.and_then(|d| non_empty_str(&d["title"])))
+        .unwrap_or("Decision");
+    let standing = data
+        .and_then(|d| non_empty_str(&d["standing"]))
+        .unwrap_or("proposed");
+    let status_label = card
+        .pointer("/status/label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| mrkdwn_inline(s, 48))
+        .unwrap_or_else(|| badge_label(standing));
+
+    let mut body = format!("*{}* · {}", mrkdwn_inline(title, 140), status_label);
+
+    let mut meta_parts: Vec<String> = Vec::new();
+    if let Some(project) = data.and_then(|d| non_empty_str(&d["projectName"])) {
+        meta_parts.push(mrkdwn_inline(project, 60));
+    }
+    if let Some(path) = data.and_then(|d| non_empty_str(&d["path"])) {
+        let safe_path = mrkdwn_inline(path, 80).replace('`', "'");
+        meta_parts.push(format!("`{safe_path}`"));
+    }
+    if !meta_parts.is_empty() {
+        body.push('\n');
+        body.push_str(&meta_parts.join(" · "));
+    }
+
+    if let Some(rationale) = data
+        .and_then(|d| non_empty_str(&d["rationale"]))
+        .or_else(|| non_empty_str(&card["summary"]))
+    {
+        body.push('\n');
+        body.push_str(&mrkdwn_inline(rationale, 320));
+    }
+
+    let doc_id = data
+        .and_then(|d| non_empty_str(&d["id"]))
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let revision = data
+        .and_then(|d| non_empty_str(&d["revision"]))
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let project_id = data
+        .and_then(|d| non_empty_str(&d["projectId"]))
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .or(default_project_id);
+
+    let is_proposed = standing.eq_ignore_ascii_case("proposed");
+    let mut elements: Vec<Value> = Vec::new();
+    if is_proposed
+        && action_allowed(card, "accept")
+        && let (Some(pid), Some(did), Some(rev)) = (project_id, doc_id, revision)
+    {
+        let value = format!("{pid}:{did}:{rev}");
+        elements.push(json!({
+            "type": "button",
+            "action_id": super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID,
+            "style": "primary",
+            "text": {"type": "plain_text", "text": "Accept"},
+            "value": value,
+        }));
+        elements.push(json!({
+            "type": "button",
+            "action_id": super::slack::CHIEF_CARD_DECISION_REJECT_ACTION_ID,
+            "style": "danger",
+            "text": {"type": "plain_text", "text": "Reject"},
+            "value": value,
+        }));
+    }
+    if let Some(did) = doc_id {
+        let open_value = match (project_id, revision) {
+            (Some(pid), Some(rev)) => format!("{pid}:{did}:{rev}"),
+            (Some(pid), None) => format!("{pid}:{did}"),
+            (None, _) => did.to_string(),
+        };
+        let label = if is_proposed {
+            "Review & decide"
+        } else {
+            "Read in Slack"
+        };
+        elements.push(json!({
+            "type": "button",
+            "action_id": super::slack::OPEN_DECISION_ACTION_ID,
+            "text": {"type": "plain_text", "text": label},
+            "value": open_value,
+        }));
+    }
+    elements.push(safe_open_button(&link, "open_link"));
+
+    let bounded = super::slack::api::bounded_section(&body);
+    Some(vec![
+        json!({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": bounded},
+        }),
+        json!({
+            "type": "actions",
+            "elements": elements,
+        }),
+    ])
+}
+
+/// Renders the settled in-place Slack Block Kit card after an inline Accept / Reject click on a
+/// Chief reply Decision card.
+pub(crate) fn decision_settled_blocks(
+    title: &str,
+    outcome_label: &str,
+    actor_user_id: &str,
+    open_value: Option<&str>,
+    link_url: Option<&str>,
+) -> Vec<Value> {
+    let heading = mrkdwn_inline(title, 140);
+    let body = format!(
+        "*{heading}* · *{}* by <@{actor_user_id}>",
+        mrkdwn_inline(outcome_label, 48)
+    );
+    let mut blocks = vec![json!({
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": super::slack::api::bounded_section(&body)},
+    })];
+    let mut elements = Vec::new();
+    if let Some(val) = open_value.filter(|v| !v.is_empty()) {
+        elements.push(json!({
+            "type": "button",
+            "action_id": super::slack::OPEN_DECISION_ACTION_ID,
+            "text": {"type": "plain_text", "text": "Read in Slack"},
+            "value": val,
+        }));
+    }
+    if let Some(url) = link_url {
+        let link = CardLink {
+            url: url.trim().to_owned(),
+            label: format!("Open in {PRODUCT_NAME}"),
+        };
+        if link.is_safe_http() {
+            elements.push(safe_open_button(&link, "open_link"));
+        }
+    }
+    if !elements.is_empty() {
+        blocks.push(json!({
+            "type": "actions",
+            "elements": elements,
+        }));
+    }
+    blocks
+}
+
+/// Renders a compact native Slack Block Kit card for a single `CardKind::Thread` hit on a Chief
+/// reply.
+pub fn thread_card_blocks(card: &Value) -> Option<Vec<Value>> {
+    let kind = card.get("kind")?.as_str().and_then(CardKind::parse)?;
+    if kind != CardKind::Thread {
+        return None;
+    }
+    let link = Descriptor::fallback_link_from_json(card)?;
+    let data = card.get("data");
+    let title = non_empty_str(&card["title"])
+        .or_else(|| data.and_then(|d| non_empty_str(&d["title"])))
+        .unwrap_or("Thread");
+    let state = data
+        .and_then(|d| non_empty_str(&d["state"]))
+        .unwrap_or("active");
+    let status_label = card
+        .pointer("/status/label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| mrkdwn_inline(s, 48))
+        .unwrap_or_else(|| badge_label(state));
+    let phase = data
+        .and_then(|d| non_empty_str(&d["phase"]))
+        .filter(|p| !p.eq_ignore_ascii_case(state) && !p.eq_ignore_ascii_case(&status_label));
+
+    let mut body = format!("*{}* · {}", mrkdwn_inline(title, 140), status_label);
+    if let Some(stage) = phase {
+        body.push_str(&format!(" · {}", mrkdwn_inline(stage, 48)));
+    }
+    if let Some(project) = data.and_then(|d| non_empty_str(&d["projectName"])) {
+        body.push_str(&format!("\n{}", mrkdwn_inline(project, 60)));
+    }
+    if let Some(progress) = data
+        .and_then(|d| non_empty_str(&d["progress"]))
+        .or_else(|| non_empty_str(&card["summary"]))
+    {
+        body.push('\n');
+        body.push_str(&mrkdwn_inline(progress, 280));
+    }
+
+    let mut elements = vec![safe_open_button(&link, "open_link")];
+    if let Some(change_url) = data.and_then(|d| non_empty_str(&d["changeUrl"])) {
+        let change_link = CardLink {
+            url: change_url.to_owned(),
+            label: "Review change".into(),
+        };
+        if change_link.is_safe_http() && change_link.url != link.url {
+            elements.push(safe_open_button(&change_link, "open_change_link"));
+        }
+    }
+
+    let bounded = super::slack::api::bounded_section(&body);
+    Some(vec![
+        json!({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": bounded},
+        }),
+        json!({
+            "type": "actions",
+            "elements": elements,
+        }),
+    ])
+}
+
+/// Renders a compact native Slack Block Kit card for a single `CardKind::Change` hit on a Chief
+/// reply: title + status badge, branch/diff stats/evidence/short headSha, compact file list, and
+/// permission-gated `Approve & merge` / `Request changes` (pinned to exact `headSha`) + `Open in
+/// Hamster`.
+pub fn change_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> Option<Vec<Value>> {
+    let kind = card.get("kind")?.as_str().and_then(CardKind::parse)?;
+    if kind != CardKind::Change {
+        return None;
+    }
+    let link = Descriptor::fallback_link_from_json(card)?;
+    let data = card.get("data");
+    let title = non_empty_str(&card["title"])
+        .or_else(|| data.and_then(|d| non_empty_str(&d["title"])))
+        .unwrap_or("Change");
+    let status_label = card
+        .pointer("/status/label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| mrkdwn_inline(s, 48))
+        .unwrap_or_else(|| {
+            data.and_then(|d| non_empty_str(&d["status"]))
+                .map(badge_label)
+                .unwrap_or_else(|| "Awaiting review".to_owned())
+        });
+
+    let mut body = format!("*{}* · {}", mrkdwn_inline(title, 140), status_label);
+
+    let mut meta: Vec<String> = Vec::new();
+    if let Some(branch) = data.and_then(|d| non_empty_str(&d["branch"]).or_else(|| non_empty_str(&d["headBranch"]))) {
+        let safe_branch = mrkdwn_inline(branch, 60).replace('`', "'");
+        meta.push(format!("`{safe_branch}`"));
+    }
+
+    let files_arr = data.and_then(|d| d.get("files")).and_then(Value::as_array);
+    let file_count = data
+        .and_then(|d| d["fileCount"].as_u64())
+        .or_else(|| files_arr.map(|f| f.len() as u64))
+        .filter(|&n| n > 0);
+    let additions = data.and_then(|d| d["additions"].as_u64()).or_else(|| {
+        files_arr
+            .filter(|f| f.iter().any(|item| item["additions"].as_u64().is_some()))
+            .map(|f| f.iter().filter_map(|item| item["additions"].as_u64()).sum())
+    });
+    let deletions = data.and_then(|d| d["deletions"].as_u64()).or_else(|| {
+        files_arr
+            .filter(|f| f.iter().any(|item| item["deletions"].as_u64().is_some()))
+            .map(|f| f.iter().filter_map(|item| item["deletions"].as_u64()).sum())
+    });
+    if let Some(n) = file_count {
+        let plural = if n == 1 { "" } else { "s" };
+        match (additions, deletions) {
+            (Some(a), Some(d)) => meta.push(format!("{n} file{plural} · +{a} −{d}")),
+            _ => meta.push(format!("{n} file{plural}")),
+        }
+    }
+    if let Some(merge_status) = data.and_then(|d| non_empty_str(&d["mergeStatus"])) {
+        meta.push(mrkdwn_inline(merge_status, 32));
+    }
+    let head_sha = data
+        .and_then(|d| non_empty_str(&d["headSha"]))
+        .or_else(|| action_arg_str(card, "approve", "headSha"));
+    if let Some(sha) = head_sha {
+        let short_sha: String = sha.chars().take(7).collect();
+        meta.push(format!("head `{}`", short_sha.replace('`', "")));
+    }
+    if let Some(ev_count) = data
+        .and_then(|d| d["evidenceCount"].as_u64().or_else(|| d["evidenceCheck"]["count"].as_u64()))
+        .filter(|&n| n > 0)
+    {
+        meta.push(format!("Evidence attached ({ev_count})"));
+    }
+    if !meta.is_empty() {
+        body.push('\n');
+        body.push_str(&meta.join(" · "));
+    }
+
+    if let Some(files) = files_arr.filter(|f| !f.is_empty()) {
+        let mut names: Vec<String> = files
+            .iter()
+            .take(3)
+            .filter_map(|f| {
+                f.as_str()
+                    .or_else(|| f["path"].as_str())
+                    .or_else(|| f["name"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|p| {
+                        let base = p.rsplit('/').next().unwrap_or(p);
+                        format!("`{}`", mrkdwn_inline(base, 40).replace('`', "'"))
+                    })
+            })
+            .collect();
+        if files.len() > 3 {
+            names.push(format!("_+{} more_", files.len() - 3));
+        }
+        if !names.is_empty() {
+            body.push('\n');
+            body.push_str(&names.join(" · "));
+        }
+    } else if let Some(summary) = non_empty_str(&card["summary"]) {
+        body.push('\n');
+        body.push_str(&mrkdwn_inline(summary, 240));
+    }
+
+    let change_id = data
+        .and_then(|d| non_empty_str(&d["changeId"]).or_else(|| non_empty_str(&d["id"])))
+        .or_else(|| action_arg_str(card, "approve", "changeId"));
+    let project_id = data
+        .and_then(|d| non_empty_str(&d["projectId"]))
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .or(default_project_id);
+    let can_approve = data
+        .and_then(|d| d["canApprove"].as_bool())
+        .unwrap_or_else(|| action_allowed(card, "approve"));
+
+    let mut elements = Vec::new();
+    if can_approve
+        && let (Some(pid), Some(cid), Some(sha)) = (project_id, change_id, head_sha)
+    {
+        let value = format!("{pid}:{cid}:{sha}");
+        if value.len() <= 256 {
+            elements.push(json!({
+                "type": "button",
+                "action_id": super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID,
+                "style": "primary",
+                "text": {"type": "plain_text", "text": "Approve & merge"},
+                "value": value,
+            }));
+            elements.push(json!({
+                "type": "button",
+                "action_id": super::slack::CHIEF_CARD_CHANGE_REJECT_ACTION_ID,
+                "style": "danger",
+                "text": {"type": "plain_text", "text": "Request changes"},
+                "value": value,
+            }));
+        }
+    }
+    elements.push(safe_open_button(&link, "open_link"));
+
+    let bounded = super::slack::api::bounded_section(&body);
+    Some(vec![
+        json!({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": bounded},
+        }),
+        json!({
+            "type": "actions",
+            "elements": elements,
+        }),
+    ])
+}
+
+/// Renders the settled in-place Slack Block Kit card after an inline Approve / Request changes
+/// click on a Chief reply Change card.
+pub(crate) fn change_settled_blocks(
+    title: &str,
+    outcome_label: &str,
+    actor_user_id: &str,
+    link_url: Option<&str>,
+) -> Vec<Value> {
+    let heading = mrkdwn_inline(title, 140);
+    let body = format!(
+        "*{heading}* · *{}* by <@{actor_user_id}>",
+        mrkdwn_inline(outcome_label, 48)
+    );
+    let mut blocks = vec![json!({
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": super::slack::api::bounded_section(&body)},
+    })];
+    if let Some(url) = link_url {
+        let link = CardLink {
+            url: url.trim().to_owned(),
+            label: format!("Open in {PRODUCT_NAME}"),
+        };
+        if link.is_safe_http() {
+            blocks.push(json!({
+                "type": "actions",
+                "elements": [safe_open_button(&link, "open_link")],
+            }));
+        }
+    }
+    blocks
+}
+
+/// Renders a compact native Slack Block Kit card for a single `CardKind::Message` hit on a Chief
+/// reply, with an inline `Got it` acknowledge button when permitted.
+pub fn message_card_blocks(card: &Value) -> Option<Vec<Value>> {
+    let kind = card.get("kind")?.as_str().and_then(CardKind::parse)?;
+    if kind != CardKind::Message {
+        return None;
+    }
+    let link = Descriptor::fallback_link_from_json(card)?;
+    let data = card.get("data");
+    let title = non_empty_str(&card["title"]).unwrap_or("Teammate message");
+    let status_label = card
+        .pointer("/status/label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| mrkdwn_inline(s, 32));
+    let mut header = format!("*{}*", mrkdwn_inline(title, 100));
+    if let Some(person) = data.and_then(|d| non_empty_str(&d["recipient"])) {
+        header.push_str(&format!(" · {}", mrkdwn_inline(person, 60)));
+    } else if let Some(status) = status_label {
+        header.push_str(&format!(" · {status}"));
+    }
+
+    let mut body = header;
+    if let Some(msg_body) = data
+        .and_then(|d| non_empty_str(&d["body"]))
+        .or_else(|| non_empty_str(&card["summary"]))
+    {
+        body.push('\n');
+        body.push_str(&mrkdwn_inline(msg_body, 600));
+    }
+
+    let msg_id = data
+        .and_then(|d| non_empty_str(&d["messageId"]))
+        .or_else(|| action_arg_str(card, "ack", "messageId"))
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let mut elements = Vec::new();
+    if action_allowed(card, "ack")
+        && let Some(id) = msg_id
+    {
+        elements.push(json!({
+            "type": "button",
+            "action_id": super::slack::CHIEF_CARD_MESSAGE_ACK_ACTION_ID,
+            "style": "primary",
+            "text": {"type": "plain_text", "text": "Got it"},
+            "value": id.to_string(),
+        }));
+    }
+    elements.push(safe_open_button(&link, "open_link"));
+
+    let bounded = super::slack::api::bounded_section(&body);
+    Some(vec![
+        json!({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": bounded},
+        }),
+        json!({
+            "type": "actions",
+            "elements": elements,
+        }),
+    ])
+}
+
+/// Renders the settled in-place Slack Block Kit card after clicking `Got it` on a Chief reply
+/// Message card.
+pub(crate) fn message_acked_blocks(
+    title: &str,
+    actor_user_id: &str,
+    link_url: Option<&str>,
+) -> Vec<Value> {
+    let heading = mrkdwn_inline(title, 140);
+    let body = format!("*{heading}* · *Seen* by <@{actor_user_id}>");
+    let mut blocks = vec![json!({
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": super::slack::api::bounded_section(&body)},
+    })];
+    if let Some(url) = link_url {
+        let link = CardLink {
+            url: url.trim().to_owned(),
+            label: format!("Open in {PRODUCT_NAME}"),
+        };
+        if link.is_safe_http() {
+            blocks.push(json!({
+                "type": "actions",
+                "elements": [safe_open_button(&link, "open_link")],
+            }));
+        }
+    }
+    blocks
+}
+
+/// Renders a compact native Slack Block Kit card for any supported Chief reply `card` descriptor:
+/// list read cards (`decisions`, `threads`, `guidance`) and single-hit interactive cards
+/// (`decision`, `thread`, `change`, `message`).
+pub fn chief_reply_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> Option<Vec<Value>> {
+    let kind = card.get("kind")?.as_str().and_then(CardKind::parse)?;
+    match kind {
+        CardKind::Decisions | CardKind::Threads | CardKind::Guidance => read_card_blocks(card),
+        CardKind::Decision => decision_card_blocks(card, default_project_id),
+        CardKind::Thread => thread_card_blocks(card),
+        CardKind::Change => change_card_blocks(card, default_project_id),
+        CardKind::Message => message_card_blocks(card),
+        CardKind::Question | CardKind::Source | CardKind::Notice | CardKind::Capture => None,
+    }
+}
+
+/// Compacts Chief's prose lead-in when a native Slack Block Kit card renders directly below it,
+/// avoiding double-verbosity where Chief repeats every card field (`Title:`, `Standing:`, `Why:`,
+/// `Path:`, or bulleted item dumps) verbatim above the card.
+///
+/// Short replies (<= 240 chars, single paragraph, no bullet lists) are returned unchanged.
+pub(crate) fn compact_lead_for_card(text: &str, card: &Value) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let has_list_or_fields = trimmed.lines().any(|line| {
+        let l = line.trim_start();
+        l.starts_with("- ")
+            || l.starts_with("* ")
+            || l.starts_with("• ")
+            || l.starts_with("**Title:")
+            || l.starts_with("**Standing:")
+            || l.starts_with("**Why:")
+            || l.starts_with("**Path:")
+            || l.starts_with("**Status:")
+            || l.starts_with("Title:")
+            || l.starts_with("Standing:")
+            || l.starts_with("Why:")
+            || l.starts_with("Path:")
+    });
+    let card_title = non_empty_str(&card["title"]).unwrap_or_default();
+    let repeats_title = card_title.len() >= 12
+        && trimmed
+            .to_ascii_lowercase()
+            .contains(&card_title.to_ascii_lowercase());
+    let multi_paragraph = trimmed.contains("\n\n");
+
+    if trimmed.chars().count() <= 240 && !has_list_or_fields && !multi_paragraph {
+        return trimmed.to_owned();
+    }
+    if !has_list_or_fields && !repeats_title {
+        return trimmed.to_owned();
+    }
+
+    // Extract the first non-empty lead line (skipping markdown heading markers or field dumps).
+    let first_line = trimmed
+        .lines()
+        .map(str::trim)
+        .find(|line| {
+            !line.is_empty()
+                && !line.starts_with("- ")
+                && !line.starts_with("* ")
+                && !line.starts_with("• ")
+                && !line.starts_with("**Title:")
+                && !line.starts_with("**Standing:")
+                && !line.starts_with("**Why:")
+                && !line.starts_with("**Path:")
+                && !line.starts_with("Title:")
+                && !line.starts_with("Standing:")
+        })
+        .map(|line| line.trim_start_matches('#').trim())
+        .filter(|line| !line.is_empty());
+
+    if let Some(lead) = first_line {
+        // Keep up to the first sentence when the first paragraph is itself long.
+        let candidate = if lead.chars().count() > 220 {
+            lead.split_inclusive(['.', '!', '?'])
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(lead)
+        } else {
+            lead
+        };
+        return plain_text_cut(candidate, 240);
+    }
+
+    match card.get("kind").and_then(Value::as_str).and_then(CardKind::parse) {
+        Some(CardKind::Decision) => "Here's the decision:".to_owned(),
+        Some(CardKind::Decisions) => "Here are the decisions:".to_owned(),
+        Some(CardKind::Thread) => "Here's the thread:".to_owned(),
+        Some(CardKind::Threads) => "Here are the threads:".to_owned(),
+        Some(CardKind::Change) => "Here's the change:".to_owned(),
+        Some(CardKind::Guidance) => "Here's the project guidance:".to_owned(),
+        Some(CardKind::Message) => "Here's the message:".to_owned(),
+        _ => plain_text_cut(trimmed, 240),
+    }
 }
 
 #[cfg(test)]
@@ -915,5 +1618,178 @@ mod tests {
             "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
             "data": {"decisions": [], "methods": [], "decisionsCount": 0, "methodsCount": 0}
         })).is_none());
+    }
+
+    #[test]
+    fn guidance_card_surfaces_all_five_sections_and_stays_link_only() {
+        let card = json!({
+            "kind": "guidance",
+            "title": "Project guidance",
+            "status": {"label": "1 decision · 1 method", "tone": "info"},
+            "summary": "Guidance for System.",
+            "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+            "data": {
+                "decisions": [{"title": "Private channels only"}],
+                "methods": [{"title": "Use Forge for Rust builds"}],
+                "openProposals": [{"title": "Slack Alignment channel"}],
+                "openQuestionsCount": 1,
+                "gapsCount": 2,
+                "lessonsCount": 3
+            }
+        });
+        let blocks = read_card_blocks(&card).expect("guidance 5-section card");
+        let text = blocks[0]["text"]["text"].as_str().unwrap();
+        assert!(text.contains("Private channels only — *Decision*"), "{text}");
+        assert!(text.contains("Use Forge for Rust builds — *Method*"), "{text}");
+        assert!(text.contains("Slack Alignment channel — *Open proposal*"), "{text}");
+        assert!(text.contains("1 open question"), "{text}");
+        assert!(text.contains("2 gaps"), "{text}");
+        assert!(text.contains("3 lessons"), "{text}");
+        let elements = blocks[1]["elements"].as_array().unwrap();
+        assert_eq!(elements.len(), 1);
+        assert_eq!(elements[0]["action_id"], "open_link");
+    }
+
+    #[test]
+    fn decision_change_thread_and_message_cards_render_inline_actions_with_acl_guards() {
+        let project_id = Uuid::new_v4();
+        let doc_id = Uuid::new_v4();
+        let rev_id = Uuid::new_v4();
+        let msg_id = Uuid::new_v4();
+
+        // 1. Decision card: proposed + allowed -> Accept, Reject, Review & decide, Open in Hamster.
+        let decision = json!({
+            "kind": "decision",
+            "title": "Chief answers records questions from one ranked search",
+            "status": {"label": "Proposed", "tone": "attention"},
+            "summary": "AND-matching forced 30 retries.",
+            "link": {"url": "https://foundry.tryhamster.dev/projects/p/knowledge/d", "label": "Open in Hamster"},
+            "data": {
+                "id": doc_id.to_string(),
+                "revision": rev_id.to_string(),
+                "projectId": project_id.to_string(),
+                "projectName": "System",
+                "path": "decisions/chief-ranked-search.md",
+                "standing": "proposed",
+                "rationale": "AND-matching forced 30 retries."
+            },
+            "actions": [
+                {"id": "accept", "label": "Accept", "allowed": true},
+                {"id": "reject", "label": "Reject", "allowed": true}
+            ]
+        });
+        let blocks = chief_reply_card_blocks(&decision, Some(project_id)).expect("decision card");
+        assert_eq!(blocks.len(), 2);
+        let text = blocks[0]["text"]["text"].as_str().unwrap();
+        assert!(text.contains("Chief answers records questions"), "{text}");
+        assert!(text.contains("decisions/chief-ranked-search.md"), "{text}");
+        let els = blocks[1]["elements"].as_array().unwrap();
+        assert_eq!(els.len(), 4);
+        assert_eq!(els[0]["action_id"], super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID);
+        assert_eq!(els[1]["action_id"], super::super::slack::CHIEF_CARD_DECISION_REJECT_ACTION_ID);
+        assert_eq!(els[2]["action_id"], super::super::slack::OPEN_DECISION_ACTION_ID);
+        assert_eq!(els[2]["text"]["text"], "Review & decide");
+        assert_eq!(els[3]["action_id"], "open_link");
+
+        // Unpermitted decider -> no Accept/Reject, keeps Review & decide + Open in Hamster.
+        let mut unpermitted = decision.clone();
+        unpermitted["actions"][0]["allowed"] = json!(false);
+        let blocks_ro = chief_reply_card_blocks(&unpermitted, Some(project_id)).expect("ro decision");
+        let els_ro = blocks_ro[1]["elements"].as_array().unwrap();
+        assert_eq!(els_ro.len(), 2);
+        assert_eq!(els_ro[0]["action_id"], super::super::slack::OPEN_DECISION_ACTION_ID);
+        assert_eq!(els_ro[1]["action_id"], "open_link");
+
+        // 2. Change card: with headSha + canApprove -> Approve & merge + Request changes + Open.
+        let change = json!({
+            "kind": "change",
+            "title": "Show merged GitHub PRs in web thread timeline",
+            "status": {"label": "Awaiting review", "tone": "attention"},
+            "summary": "Adds PR timeline events.",
+            "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Open in Hamster"},
+            "data": {
+                "changeId": "chg-42",
+                "headSha": "ade6b6b999999",
+                "branch": "chowed/github-pr-timeline-parity",
+                "fileCount": 8,
+                "additions": 244,
+                "deletions": 31,
+                "mergeStatus": "Merge clean",
+                "evidenceCount": 5,
+                "canApprove": true,
+                "files": [
+                    {"path": "apps/studio/web/src/thread-timeline.mjs"},
+                    {"path": "apps/studio/web/src/change-title.mjs"},
+                    {"path": "apps/studio/web/src/TimelineEventLine.tsx"},
+                    {"path": "apps/studio/web/src/extra.tsx"}
+                ]
+            }
+        });
+        let c_blocks = chief_reply_card_blocks(&change, Some(project_id)).expect("change card");
+        let c_text = c_blocks[0]["text"]["text"].as_str().unwrap();
+        assert!(c_text.contains("8 files · +244 −31"), "{c_text}");
+        assert!(c_text.contains("head `ade6b6b`"), "{c_text}");
+        assert!(c_text.contains("Evidence attached (5)"), "{c_text}");
+        assert!(c_text.contains("`thread-timeline.mjs`"), "{c_text}");
+        assert!(c_text.contains("+1 more"), "{c_text}");
+        let c_els = c_blocks[1]["elements"].as_array().unwrap();
+        assert_eq!(c_els.len(), 3);
+        assert_eq!(c_els[0]["action_id"], super::super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID);
+        assert_eq!(c_els[1]["action_id"], super::super::slack::CHIEF_CARD_CHANGE_REJECT_ACTION_ID);
+        assert_eq!(c_els[2]["action_id"], "open_link");
+
+        // 3. Thread card with changeUrl -> Open in Hamster + Review change.
+        let thread = json!({
+            "kind": "thread",
+            "title": "Slack native cards",
+            "status": {"label": "Running", "tone": "info"},
+            "summary": "Implementing Block Kit cards.",
+            "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Open in Hamster"},
+            "data": {
+                "id": Uuid::new_v4().to_string(),
+                "state": "running",
+                "phase": "delivery",
+                "changeUrl": "https://foundry.tryhamster.dev/threads/t-1#change"
+            }
+        });
+        let t_blocks = chief_reply_card_blocks(&thread, Some(project_id)).expect("thread card");
+        let t_els = t_blocks[1]["elements"].as_array().unwrap();
+        assert_eq!(t_els.len(), 2);
+        assert_eq!(t_els[0]["action_id"], "open_link");
+        assert_eq!(t_els[1]["action_id"], "open_change_link");
+
+        // 4. Message card with ack allowed -> Got it + Open in Hamster.
+        let message = json!({
+            "kind": "message",
+            "title": "Teammate message",
+            "status": {"label": "Message", "tone": "info"},
+            "summary": "Please take fixes #2 and #3.",
+            "link": {"url": "https://foundry.tryhamster.dev/#messages", "label": "Open in Hamster"},
+            "data": {"messageId": msg_id.to_string(), "recipient": "Max", "body": "Please take fixes #2 and #3."},
+            "actions": [{"id": "ack", "label": "Got it", "allowed": true}]
+        });
+        let m_blocks = chief_reply_card_blocks(&message, Some(project_id)).expect("message card");
+        let m_els = m_blocks[1]["elements"].as_array().unwrap();
+        assert_eq!(m_els.len(), 2);
+        assert_eq!(m_els[0]["action_id"], super::super::slack::CHIEF_CARD_MESSAGE_ACK_ACTION_ID);
+        assert_eq!(m_els[0]["text"]["text"], "Got it");
+        assert_eq!(m_els[0]["value"], msg_id.to_string());
+        assert_eq!(m_els[1]["action_id"], "open_link");
+    }
+
+    #[test]
+    fn compact_lead_for_card_trims_verbose_field_dumps_and_preserves_concise_replies() {
+        let card = json!({
+            "kind": "decision",
+            "title": "Chief answers records questions from one ranked search"
+        });
+        let short = "Here's Max's open search-ranking proposal — ready for your decision:";
+        assert_eq!(compact_lead_for_card(short, &card), short);
+
+        let wall = "Here is the proposed decision from Max on ranked search:\n\n**Title:** Chief answers records questions from one ranked search\n**Standing:** Proposed\n**Why:** A 5-day onboarding summary took 9 min.\n**Path:** decisions/chief-ranked-search.md";
+        assert_eq!(
+            compact_lead_for_card(wall, &card),
+            "Here is the proposed decision from Max on ranked search:"
+        );
     }
 }

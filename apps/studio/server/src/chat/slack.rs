@@ -1275,6 +1275,16 @@ pub(crate) const FLEXPANE_DECISION_REJECT_ACTION_ID: &str = "flexpane_decision_r
 pub(crate) const ALIGNMENT_DECISION_ACCEPT_ACTION_ID: &str = "alignment_decision_accept";
 /// Slack `action_id` for rejecting a team-wide proposal on an Alignment Channel decision card.
 pub(crate) const ALIGNMENT_DECISION_REJECT_ACTION_ID: &str = "alignment_decision_reject";
+/// Slack `action_id` for accepting a proposed decision directly from a Chief reply card.
+pub(crate) const CHIEF_CARD_DECISION_ACCEPT_ACTION_ID: &str = "chief_card_decision_accept";
+/// Slack `action_id` for rejecting a proposed decision directly from a Chief reply card.
+pub(crate) const CHIEF_CARD_DECISION_REJECT_ACTION_ID: &str = "chief_card_decision_reject";
+/// Slack `action_id` for approving & merging a pending change directly from a Chief reply card.
+pub(crate) const CHIEF_CARD_CHANGE_APPROVE_ACTION_ID: &str = "chief_card_change_approve";
+/// Slack `action_id` for requesting changes on a pending change directly from a Chief reply card.
+pub(crate) const CHIEF_CARD_CHANGE_REJECT_ACTION_ID: &str = "chief_card_change_reject";
+/// Slack `action_id` for acknowledging (`Got it`) a teammate message directly from a Chief reply card.
+pub(crate) const CHIEF_CARD_MESSAGE_ACK_ACTION_ID: &str = "chief_card_message_ack";
 /// Maximum byte length of a single Slack checkbox option value.
 pub(crate) const SOURCE_VALUE_MAX: usize = VALUE_MAX;
 
@@ -1633,6 +1643,65 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
                 "messageTs": message_ts,
                 "projectId": project_id,
                 "repositories": repositories,
+                "team": click.team_id,
+            }),
+        ));
+    }
+    if matches!(
+        action_id,
+        CHIEF_CARD_DECISION_ACCEPT_ACTION_ID
+            | CHIEF_CARD_DECISION_REJECT_ACTION_ID
+            | CHIEF_CARD_CHANGE_APPROVE_ACTION_ID
+            | CHIEF_CARD_CHANGE_REJECT_ACTION_ID
+            | CHIEF_CARD_MESSAGE_ACK_ACTION_ID
+    ) {
+        let value = action
+            .value
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && v.len() <= VALUE_MAX)?;
+        let message_blocks = click
+            .raw
+            .get("message")
+            .and_then(|m| m.get("blocks"))
+            .and_then(Value::as_array);
+        let card_title = message_blocks
+            .and_then(|blocks| {
+                blocks.iter().find_map(|b| {
+                    let txt = b.pointer("/text/text").and_then(Value::as_str)?;
+                    let first_line = txt.lines().next()?;
+                    let rest = first_line.strip_prefix('*')?;
+                    let end = rest.find('*')?;
+                    let heading = rest[..end].trim();
+                    (!heading.is_empty()).then(|| heading.to_owned())
+                })
+            })
+            .unwrap_or_default();
+        let link_url = message_blocks
+            .and_then(|blocks| {
+                blocks.iter().find_map(|b| {
+                    b.get("elements")
+                        .and_then(Value::as_array)?
+                        .iter()
+                        .find(|el| el["action_id"].as_str() == Some("open_link"))
+                        .and_then(|el| el["url"].as_str())
+                        .map(str::trim)
+                        .filter(|u| !u.is_empty())
+                        .map(str::to_owned)
+                })
+            })
+            .unwrap_or_default();
+        return Some((
+            id,
+            json!({
+                "kind": super::worker::ChiefCardActionClick::KIND,
+                "user": click.user_id,
+                "conversation": conversation,
+                "messageTs": message_ts,
+                "actionId": action_id,
+                "value": value,
+                "title": card_title,
+                "linkUrl": link_url,
                 "team": click.team_id,
             }),
         ));
@@ -5075,5 +5144,93 @@ mod tests {
             },
         );
         assert_eq!(markdown::find_quote_indent(&json!({"view": modal})), None);
+
+        // 8. Chief reply native Block Kit cards (Decision, Thread, Change, Message, Guidance)
+        // with `>` quoted text in their inputs must never emit quote indents.
+        let doc_uuid = Uuid::new_v4();
+        let rev_uuid = Uuid::new_v4();
+        let msg_uuid = Uuid::new_v4();
+        let cards = [
+            json!({
+                "kind": "decision",
+                "title": "> Quoted decision title",
+                "status": {"label": "Proposed", "tone": "attention"},
+                "summary": "> Quoted rationale line\n> Second line",
+                "link": {"url": "https://foundry.tryhamster.dev/projects/p/knowledge/d", "label": "Open in Hamster"},
+                "data": {
+                    "id": doc_uuid.to_string(),
+                    "revision": rev_uuid.to_string(),
+                    "projectId": project_id.to_string(),
+                    "projectName": "oss-system",
+                    "path": "decisions/test.md",
+                    "standing": "proposed",
+                    "rationale": "> Quoted why"
+                },
+                "actions": [
+                    {"id": "accept", "label": "Accept", "allowed": true},
+                    {"id": "reject", "label": "Reject", "allowed": true}
+                ]
+            }),
+            json!({
+                "kind": "thread",
+                "title": "> Quoted thread",
+                "status": {"label": "Running", "tone": "info"},
+                "summary": "> Working on delivery",
+                "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Open in Hamster"},
+                "data": {"id": Uuid::new_v4().to_string(), "state": "running", "phase": "delivery", "progress": "> Step 1"}
+            }),
+            json!({
+                "kind": "change",
+                "title": "> Quoted change",
+                "status": {"label": "Awaiting review", "tone": "attention"},
+                "summary": "> Diff summary",
+                "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Open in Hamster"},
+                "data": {
+                    "changeId": "chg-1",
+                    "headSha": "ade6b6b1234",
+                    "branch": "chowed/test",
+                    "fileCount": 3,
+                    "additions": 42,
+                    "deletions": 7,
+                    "mergeStatus": "Merge clean",
+                    "evidenceCount": 2,
+                    "canApprove": true,
+                    "files": [{"path": "apps/studio/server/src/chat/card_render.rs"}]
+                }
+            }),
+            json!({
+                "kind": "message",
+                "title": "Teammate message",
+                "status": {"label": "Message", "tone": "info"},
+                "summary": "> Please take #2 and #3",
+                "link": {"url": "https://foundry.tryhamster.dev/#messages", "label": "Open in Hamster"},
+                "data": {"messageId": msg_uuid.to_string(), "recipient": "Max", "body": "> Please take #2 and #3"},
+                "actions": [{"id": "ack", "label": "Got it", "allowed": true}]
+            }),
+            json!({
+                "kind": "guidance",
+                "title": "Project guidance",
+                "status": {"label": "1 decision · 1 method", "tone": "info"},
+                "summary": "> Applies before building",
+                "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+                "data": {
+                    "decisions": [{"title": "> Rule 1", "why": "> Reason 1"}],
+                    "methods": [{"title": "> Method 1", "why": "> Reason 2"}],
+                    "openProposals": [{"title": "> Proposal 1"}],
+                    "openQuestionsCount": 1,
+                    "gapsCount": 2
+                }
+            }),
+        ];
+        for card in &cards {
+            let blocks = super::super::card_render::chief_reply_card_blocks(card, Some(project_id))
+                .expect("native Chief reply card blocks");
+            assert_eq!(
+                markdown::find_quote_indent(&json!({"channel": "C1", "blocks": blocks})),
+                None,
+                "quote indent found in Chief reply card kind={}",
+                card["kind"]
+            );
+        }
     }
 }
