@@ -546,7 +546,12 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
             };
             let from = data["from"]["name"].as_str().unwrap_or("A teammate");
             // The sender's member id groups their messages into one card (`post_messages`).
-            let mut detail = json!({"from": from, "link": link, "options": [], "freeform": true});
+            let mut detail = json!({
+                "from": from,
+                "link": link,
+                "options": MESSAGE_ACK_OPTIONS.clone(),
+                "freeform": true,
+            });
             if let Some(sender) = data["from"]["memberId"].as_str() {
                 detail["sender"] = json!(sender);
             }
@@ -847,6 +852,13 @@ static APPROVAL_OPTIONS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|
     json!([
         {"id": "approve", "label": "Approve", "style": "primary"},
         {"id": "reject", "label": super::surface::label("reject"), "style": "danger"},
+    ])
+});
+
+/// One-click acknowledge button rendered on Slack DM teammate message cards.
+static MESSAGE_ACK_OPTIONS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    json!([
+        {"id": "ack", "label": "Got it", "style": "primary"},
     ])
 });
 
@@ -2590,6 +2602,10 @@ async fn post_messages(
     let messages: Vec<Value> = reads.into_iter().map(|(_, read)| read).collect();
     let (card, link) = group_card(&prompt.detail, &messages, origin);
     let text = card_text(&card);
+    let ack_options = MESSAGE_ACK_OPTIONS
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let (conversation, ts) = install
         .provider
         .post_prompt(
@@ -2599,7 +2615,7 @@ async fn post_messages(
             &text,
             &text,
             prompt.id,
-            &[],
+            ack_options,
             Some((&card, &link)),
         )
         .await?;
@@ -3839,35 +3855,49 @@ async fn answer_inner(
             )
             .await
         }
-        // A teammate message: "seen" marks it acknowledged; any other direct reply sends the
-        // exact words to the teammate via `messages.respond`.
+        // A teammate message: "seen" or clicking `Got it` marks it acknowledged; any other direct
+        // reply sends the exact words to the teammate via `messages.respond`.
         "message" => {
-            let Given::Text(text) = given else {
-                return Ok("Reply in this thread to answer.".into());
-            };
-            let trimmed = text.trim();
-            if is_seen(trimmed) {
-                shown = "Seen".into();
-                worker::run(
-                    state,
-                    grant,
-                    "messages.respond",
-                    json!({"operationId": operation, "messageId": prompt.target}),
-                )
-                .await
-            } else {
-                shown = "Replied".into();
-                worker::run(
-                    state,
-                    grant,
-                    "messages.respond",
-                    json!({
-                        "operationId": operation,
-                        "messageId": prompt.target,
-                        "body": trimmed,
-                    }),
-                )
-                .await
+            match given {
+                Given::Option(ref id) if id == "ack" => {
+                    shown = "Seen".into();
+                    worker::run(
+                        state,
+                        grant,
+                        "messages.respond",
+                        json!({"operationId": operation, "messageId": prompt.target}),
+                    )
+                    .await
+                }
+                Given::Text(text) => {
+                    let trimmed = text.trim();
+                    if is_seen(trimmed) {
+                        shown = "Seen".into();
+                        worker::run(
+                            state,
+                            grant,
+                            "messages.respond",
+                            json!({"operationId": operation, "messageId": prompt.target}),
+                        )
+                        .await
+                    } else {
+                        shown = "Replied".into();
+                        worker::run(
+                            state,
+                            grant,
+                            "messages.respond",
+                            json!({
+                                "operationId": operation,
+                                "messageId": prompt.target,
+                                "body": trimmed,
+                            }),
+                        )
+                        .await
+                    }
+                }
+                Given::Option(_) => {
+                    return Ok("Reply in this thread to answer.".into());
+                }
             }
         }
         "proposal" => {
@@ -5496,6 +5526,29 @@ pub(crate) async fn click(
         if added == 0 {
             worker::tell(install, &message, "Everything that waits is already here.").await?;
         }
+        return Ok(true);
+    }
+    if prompt.kind == "message" && click.option == "ack" {
+        let mut last_id = None;
+        for row in card_rows(state, install, &message).await? {
+            if row.state == "open" {
+                let operation = format!("chat:{event_id}:{}", row.id);
+                let _ = answer_inner(
+                    state,
+                    &grant,
+                    &row,
+                    Given::Option("ack".into()),
+                    &operation,
+                    message.direct,
+                )
+                .await?;
+                last_id = Some(row.id);
+            }
+        }
+        if let Some(id) = last_id {
+            let _ = show_prompt_outcome(state, install, id).await;
+        }
+        worker::wake_prompts();
         return Ok(true);
     }
     let mut click = click;
