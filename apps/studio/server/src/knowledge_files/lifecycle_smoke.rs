@@ -748,6 +748,27 @@ async fn review_fixture(
                 Err(AppError::Invalid(message)) if message.contains("quotes")
             ));
         }
+        // Citing a different passage cannot defer the one-number correction.
+        // The refusal must leave this pair open for the same review.
+        assert!(matches!(
+            maintenance::execute(
+                state,
+                &context,
+                "knowledge.dream_publish",
+                json!({"changes":[{"action":"repair","document":a,"evidence":b,
+                    "before":"@2","after":"?@1","reason":"The retention limit changed."}]}),
+            )
+            .await,
+            Err(AppError::Invalid(message)) if message.contains("bucket 1 for 30 days")
+        ));
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM knowledge_maintenance_reviews WHERE run_id=$1)"
+            )
+            .bind(run_id)
+            .fetch_one(&state.pool)
+            .await?
+        );
         // A note uses two validated quotes and leaves the document untouched.
         changes.push(json!({"action":"repair","document":a,"evidence":b,
             "before":"@4","after":"?@1","reason":"The cap requires a broader amendment."}));
