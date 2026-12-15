@@ -143,6 +143,7 @@ function makeActiveThread() {
       sourceChanges: [
         { id: 'chg-1', repository: 'gethamster/oss-system', state: 'merged', title: 'Add inline Context & Where we are at', raisedBy: 'Jordan Lee', approvedBy: 'Max Tuzzolino', raisedAt: t(6), approvedAt: t(10) },
         { id: 'chg-2', repository: 'gethamster/oss-system', state: 'merged', title: 'Move raw feed behind Full timeline tab', raisedBy: 'Jordan Lee', approvedBy: 'Max Tuzzolino', raisedAt: t(11), approvedAt: t(14) },
+        { id: 'chg-4', repository: 'gethamster/oss-system', state: 'pending', title: 'Polish milestone change links', raisedBy: 'Jordan Lee', raisedAt: t(3), updatedAt: t(3) },
         { id: 'chg-3', repository: 'gethamster/oss-system', state: 'pending', title: 'Wire inline visual overview & lightbox', raisedBy: 'Jordan Lee', raisedAt: t(19), updatedAt: t(25) },
       ],
       questions: [
@@ -368,6 +369,29 @@ try {
   assert.equal(await asBuiltCard.getAttribute('data-ba-mode'), 'split');
   await asBuiltCard.locator('[data-ba-slider]').fill('72');
 
+  // Inspect buttons sit in the top-right corner of each visual stage and are always visible (no hover-only hiding).
+  for (const id of ['proposed', 'asbuilt']) {
+    const pos = await whereSection.evaluate((root, inspectId) => {
+      const card = root.querySelector(`[data-visual-card="${inspectId}"]`);
+      const btn = root.querySelector(`[data-visual-inspect="${inspectId}"]`);
+      if (!card || !btn) return null;
+      const cardRect = card.getBoundingClientRect();
+      const btnRect = btn.getBoundingClientRect();
+      const style = getComputedStyle(btn);
+      return {
+        opacity: style.opacity,
+        topOffset: btnRect.top - cardRect.top,
+        rightOffset: cardRect.right - btnRect.right,
+        duplicateHtmlExpand: card.querySelectorAll('.html-frame-expand').length,
+      };
+    }, id);
+    assert.ok(pos, `Inspect button exists for ${id}`);
+    assert.equal(pos.opacity, '1', `${id} inspect button is always visible`);
+    assert.ok(pos.topOffset >= 0 && pos.topOffset <= 32, `${id} inspect button sits in top-right corner (topOffset=${pos.topOffset})`);
+    assert.ok(pos.rightOffset >= 0 && pos.rightOffset <= 32, `${id} inspect button sits in top-right corner (rightOffset=${pos.rightOffset})`);
+    assert.equal(pos.duplicateHtmlExpand, 0, `${id} card does not render duplicate HtmlFrame expand buttons`);
+  }
+
   // Inspect opens ImageLightbox for As-built UX pair and Proposed UX HTML prototype.
   await asBuiltCard.locator('[data-visual-inspect="asbuilt"]').click();
   const dialog = page.getByRole('dialog');
@@ -383,18 +407,68 @@ try {
   await dialog.waitFor({ state: 'hidden' });
 
   // Inline expandable milestone artifacts: clicking a change row with artifacts expands drawer beneath it.
-  const pendingChangeRow = overview.locator('[data-overview-milestone="change"][data-overview-group="remaining"]').first();
-  await pendingChangeRow.click();
-  const drawer = overview.locator('[data-milestone-drawer]').first();
+  const visualChangeRow = overview.locator('[data-overview-milestone-key="change:chg-3"][data-overview-group="remaining"]');
+  assert.equal(await visualChangeRow.evaluate(el => el.tagName), 'BUTTON', 'Change row with artifacts stays a drawer toggle button');
+  const visualChangeLink = overview.locator('a[data-overview-change-link="change:chg-3"]');
+  assert.equal(await visualChangeLink.getAttribute('href'), '#releases?project=proj-sys&change=chg-3');
+  assert.equal((await visualChangeLink.textContent())?.trim(), 'Review');
+  await visualChangeRow.click();
+  const drawer = overview.locator('[data-milestone-drawer="change:chg-3"]');
   await drawer.waitFor();
   assert.ok((await drawer.locator('[data-artifact-thumb]').count()) >= 2, 'Drawer renders compact artifact thumbnails');
   await capture(page, 'overview-milestone-expanded-light.png');
 
-  // Clicking "Jump to timeline" inside the drawer switches to Full timeline with Back to Overview + All|Key events.
+  // Clicking inside the expanded drawer keeps it open; clicking outside closes it; Escape closes it.
+  await drawer.click({ position: { x: 8, y: 8 } });
+  assert.equal(await drawer.isVisible(), true, 'Clicking inside expanded drawer keeps it open');
+  await overview.locator('[data-overview-section="context"] h2').click();
+  await drawer.waitFor({ state: 'hidden' });
+
+  await visualChangeRow.click();
+  await drawer.waitFor();
+  await page.keyboard.press('Escape');
+  await drawer.waitFor({ state: 'hidden' });
+
+  // Re-open drawer to verify "Jump to timeline" inside the drawer switches to Full timeline with Back to Overview + All|Key events.
+  await visualChangeRow.click();
+  await drawer.waitFor();
   await drawer.locator('[data-milestone-jump]').click();
   await page.locator('[data-timeline-bar]').waitFor();
   assert.equal(await page.locator('[data-thread-view-tab="timeline"]').getAttribute('aria-selected'), 'true');
   await page.locator('[data-conversation-filter]').waitFor();
+  await page.locator('[data-back-to-overview]').click();
+  await overview.waitFor();
+
+  // Clicking the Review link on a change row with artifacts navigates straight to the change without toggling the drawer.
+  await visualChangeLink.click();
+  await page.waitForFunction(() => window.location.hash === '#releases?project=proj-sys&change=chg-3');
+  await page.goto(`${base}/#thread=${THREAD_ID}`);
+  await overview.waitFor();
+  if (await closeWorkBtn.isVisible()) await closeWorkBtn.click();
+
+  // Remaining change row WITHOUT visual artifacts renders directly as <a href="#releases?..."> and navigates to the change.
+  const plainRemainingChange = overview.locator('a[data-overview-milestone-key="change:chg-4"][data-overview-group="remaining"]');
+  assert.equal(await plainRemainingChange.getAttribute('href'), '#releases?project=proj-sys&change=chg-4');
+  await plainRemainingChange.click();
+  await page.waitForFunction(() => window.location.hash === '#releases?project=proj-sys&change=chg-4');
+  await page.goto(`${base}/#thread=${THREAD_ID}`);
+  await overview.waitFor();
+  if (await closeWorkBtn.isVisible()) await closeWorkBtn.click();
+
+  // Done change row WITHOUT visual artifacts renders directly as <a href="#releases?..."> and navigates to the change.
+  const doneChange = overview.locator('a[data-overview-milestone-key="change:chg-1"][data-overview-group="done"]');
+  assert.equal(await doneChange.getAttribute('href'), '#releases?project=proj-sys&change=chg-1');
+  await doneChange.click();
+  await page.waitForFunction(() => window.location.hash === '#releases?project=proj-sys&change=chg-1');
+  await page.goto(`${base}/#thread=${THREAD_ID}`);
+  await overview.waitFor();
+  if (await closeWorkBtn.isVisible()) await closeWorkBtn.click();
+
+  // Non-change Remaining row (question) still jumps to Full timeline cleanly.
+  const questionRow = overview.locator('button[data-overview-milestone="question"][data-overview-group="remaining"]').first();
+  await questionRow.click();
+  await page.locator('[data-timeline-bar]').waitFor();
+  assert.equal(await page.locator('[data-thread-view-tab="timeline"]').getAttribute('aria-selected'), 'true');
   await page.locator('[data-back-to-overview]').click();
   await overview.waitFor();
 
