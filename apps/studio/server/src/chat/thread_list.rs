@@ -16032,6 +16032,31 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     "replayed comment entry must not post twice"
                 );
 
+                // Dispatch receipts reach the original conversation once, even when
+                // the member's comment already came from that Slack conversation.
+                let receipt = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_record, "entryId": Uuid::new_v4(), "change": "comment",
+                        "by": { "memberId": owner, "name": "Edwin Chow" },
+                        "body": "The build received the comment from Edwin Chow.",
+                        "data": { "agent": "delivery-sandbox", "deliveryReceipt": true,
+                                  "replyTo": { "via": "slack", "entryId": Uuid::new_v4() } }
+                    }
+                }).to_string();
+                project(&state, &receipt).await?;
+                project(&state, &receipt).await?;
+                {
+                    let mut log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1);
+                    let (method, fields) = &log[0];
+                    assert_eq!(method, "chat.postMessage");
+                    assert_eq!(fields["channel"], "D_DM");
+                    assert_eq!(fields["thread_ts"], "1700.0001");
+                    assert_eq!(fields["text"], "The build received the comment from Edwin Chow.");
+                    log.clear();
+                }
+
                 // 4. Slack-originated comment (via="slack") never echoes back.
                 let slack_echo = json!({
                     "name": "thread.activity",

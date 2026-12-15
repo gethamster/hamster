@@ -39,6 +39,7 @@ pub(crate) enum Item {
     /// An answer to a Slack reply (`replyTo`): it goes back to the Slack thread the reply came
     /// from (decision "A member's own comments reach the agent working that thread", rule 5).
     Answer,
+    DeliveryReceipt,
 }
 
 /// The post-once key of an entry in an origin conversation. Distinct from the sync channel's own
@@ -131,6 +132,7 @@ pub(crate) fn item(data: &Value) -> Option<Item> {
         return None;
     }
     match data["change"].as_str()? {
+        "comment" if data["data"]["deliveryReceipt"] == true => Some(Item::DeliveryReceipt),
         "comment" | "media" if has_media(data) => Some(Item::Media),
         "comment" if has_body(data) && data["data"]["replyTo"]["via"] == "slack" => {
             Some(Item::Answer)
@@ -411,6 +413,19 @@ async fn post_full(
 ) -> AppResult<bool> {
     let public = super::public_origin(state);
     match item {
+        Item::DeliveryReceipt => {
+            let Some(body) = data["body"].as_str() else {
+                return Ok(false);
+            };
+            super::slack::api::post_in_thread_raw_mrkdwn(
+                &install.token,
+                &origin.channel,
+                &origin.thread,
+                &list::mrkdwn_escape_text(body),
+            )
+            .await?;
+            Ok(true)
+        }
         Item::Media => {
             let (mut images, mut videos, other) = list::activity_images(state, install, data).await;
             if !already_mirrored.is_empty() {

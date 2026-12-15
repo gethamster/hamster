@@ -232,7 +232,7 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
         "replyTo": input.reply_to,
     });
     // The connection the comment came over never hears it back.
-    crate::workspace::from_connection("comment", &mut payload, grant.id);
+    crate::workspace::from_agent("comment", &mut payload, Some(grant.id));
     if help {
         payload["kind"] = json!(super::help::KIND);
     }
@@ -1166,8 +1166,7 @@ async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -
         .check(grant.actor_id, grant.org_id, thread, "comment")
         .await?;
     let help = super::help::requested(input.kind.as_deref())?;
-    // The connection it came over never hears it back; the raiser's worker does
-    // (`super::own_comment_sql`).
+    // An agent's review is information even when it acts for the member who raised the change.
     let mut data =
         json!({"title": change["title"], "headSha": change["headSha"], "connection": grant.id});
     if help {
