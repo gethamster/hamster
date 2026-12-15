@@ -354,6 +354,24 @@ try {
   const closeWorkBtn = page.getByRole('button', { name: 'Close page', exact: true });
   if (await closeWorkBtn.isVisible()) await closeWorkBtn.click();
 
+  // Header column and Overview column share the same left axis on 1440px desktop.
+  const axisCheck = await page.evaluate(() => {
+    const header = document.querySelector('.conversation-header')?.getBoundingClientRect();
+    const overviewEl = document.querySelector('[data-thread-overview]')?.getBoundingClientRect();
+    if (!header || !overviewEl) return null;
+    return { headerLeft: Math.round(header.left), overviewLeft: Math.round(overviewEl.left) };
+  });
+  assert.ok(axisCheck, 'Header and Overview bounding rects exist');
+  assert.ok(
+    Math.abs(axisCheck.headerLeft - axisCheck.overviewLeft) <= 2,
+    `Header and Overview share left axis (${JSON.stringify(axisCheck)})`,
+  );
+
+  // Redundant CONTEXT / WHERE WE'RE AT eyebrows and desktop-only helper text are omitted.
+  assert.equal(await overview.locator('[data-overview-section="context"] h2').count(), 0);
+  assert.equal(await whereSection.locator('h2').count(), 0);
+  assert.equal(await overview.getByText(/drag split to compare/i).count(), 0);
+
   await setTheme(page, 'light');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'Active desktop: no horizontal overflow');
   await capture(page, 'overview-active-light.png');
@@ -373,26 +391,31 @@ try {
   assert.equal(await asBuiltCard.getAttribute('data-ba-mode'), 'split');
   await asBuiltCard.locator('[data-ba-slider]').fill('72');
 
-  // Inspect buttons sit in the top-right corner of each visual stage and are always visible (no hover-only hiding).
+  // Inspect buttons live in the thin card header bar above the preview stage and are always visible.
   for (const id of ['proposed', 'asbuilt']) {
     const pos = await whereSection.evaluate((root, inspectId) => {
       const card = root.querySelector(`[data-visual-card="${inspectId}"]`);
+      const header = root.querySelector(`[data-visual-card-header="${inspectId}"]`);
       const btn = root.querySelector(`[data-visual-inspect="${inspectId}"]`);
-      if (!card || !btn) return null;
+      if (!card || !header || !btn) return null;
       const cardRect = card.getBoundingClientRect();
+      const headerRect = header.getBoundingClientRect();
       const btnRect = btn.getBoundingClientRect();
       const style = getComputedStyle(btn);
       return {
         opacity: style.opacity,
+        insideHeader: header.contains(btn),
         topOffset: btnRect.top - cardRect.top,
         rightOffset: cardRect.right - btnRect.right,
+        headerHeight: headerRect.height,
         duplicateHtmlExpand: card.querySelectorAll('.html-frame-expand').length,
       };
     }, id);
-    assert.ok(pos, `Inspect button exists for ${id}`);
+    assert.ok(pos, `Inspect button and header bar exist for ${id}`);
+    assert.equal(pos.insideHeader, true, `${id} inspect button sits inside card header bar`);
     assert.equal(pos.opacity, '1', `${id} inspect button is always visible`);
-    assert.ok(pos.topOffset >= 0 && pos.topOffset <= 32, `${id} inspect button sits in top-right corner (topOffset=${pos.topOffset})`);
-    assert.ok(pos.rightOffset >= 0 && pos.rightOffset <= 32, `${id} inspect button sits in top-right corner (rightOffset=${pos.rightOffset})`);
+    assert.ok(pos.topOffset >= 0 && pos.topOffset <= 32, `${id} inspect button sits in top-right header (topOffset=${pos.topOffset})`);
+    assert.ok(pos.rightOffset >= 0 && pos.rightOffset <= 32, `${id} inspect button sits in top-right header (rightOffset=${pos.rightOffset})`);
     assert.equal(pos.duplicateHtmlExpand, 0, `${id} card does not render duplicate HtmlFrame expand buttons`);
   }
 
@@ -425,7 +448,7 @@ try {
   // Clicking inside the expanded drawer keeps it open; clicking outside closes it; Escape closes it.
   await drawer.click({ position: { x: 8, y: 8 } });
   assert.equal(await drawer.isVisible(), true, 'Clicking inside expanded drawer keeps it open');
-  await overview.locator('[data-overview-section="context"] h2').click();
+  await overview.locator('[data-overview-status]').click();
   await drawer.waitFor({ state: 'hidden' });
 
   await visualChangeRow.click();
@@ -459,9 +482,10 @@ try {
   await overview.waitFor();
   if (await closeWorkBtn.isVisible()) await closeWorkBtn.click();
 
-  // Done change row WITHOUT visual artifacts renders directly as <a href="#releases?..."> and navigates to the change.
+  // Done change row WITHOUT visual artifacts renders directly as <a href="#releases?..."> with consistent "Open" action label.
   const doneChange = overview.locator('a[data-overview-milestone-key="change:chg-1"][data-overview-group="done"]');
   assert.equal(await doneChange.getAttribute('href'), '#releases?project=proj-sys&change=chg-1');
+  assert.equal(await doneChange.getByText('Open', { exact: true }).count(), 1);
   await doneChange.click();
   await page.waitForFunction(() => window.location.hash === '#releases?project=proj-sys&change=chg-1');
   await page.goto(`${base}/#thread=${THREAD_ID}`);
@@ -504,7 +528,7 @@ try {
   await setTheme(page, 'light');
   await page.setViewportSize({ width: 1440, height: 1000 });
 
-  // 390px narrow mobile viewport check (0 horizontal overflow).
+  // 390px narrow mobile viewport check (0 horizontal overflow, light & dark).
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => document.documentElement.scrollWidth <= window.innerWidth, null, { timeout: 5000 });
   const narrowCheck = await page.evaluate(() => {
@@ -518,17 +542,21 @@ try {
     return { scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth, offenders };
   });
   assert.equal(narrowCheck.scrollWidth <= narrowCheck.innerWidth, true, `Active narrow 390px: no horizontal overflow (${JSON.stringify(narrowCheck)})`);
+  await setTheme(page, 'light');
   await capture(page, 'overview-active-narrow-light.png');
+  await setTheme(page, 'dark');
+  await capture(page, 'overview-active-narrow-dark.png');
+  await setTheme(page, 'light');
   await page.setViewportSize({ width: 1440, height: 1000 });
 
-  // 2. Heavy settled scenario — empty Remaining, >6 Done overflow, >6 Discussion earlier disclosure.
+  // 2. Heavy settled scenario — Needs attention collapses completely when remaining === 0, >6 Completed overflow, >6 Discussion earlier disclosure.
   currentThread = makeHeavySettledThread();
   await page.goto('about:blank');
   await page.goto(`${base}/#thread=${THREAD_ID}`);
   await overview.waitFor();
   if (await closeWorkBtn.isVisible()) await closeWorkBtn.click();
 
-  await overview.locator('[data-overview-empty-remaining]').waitFor();
+  assert.equal(await overview.locator('[data-overview-column="remaining"]').count(), 0, 'Needs attention collapses completely when remaining === 0');
   await overview.locator('[data-overview-overflow="done"]').waitFor();
   await overview.locator('[data-overview-overflow="done"]').click();
   assert.equal(await overview.locator('[data-overview-column="done"] [data-overview-milestone]').count(), 8);

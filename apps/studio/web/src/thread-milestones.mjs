@@ -212,6 +212,8 @@ function proposalTitle(proposal) {
   return title || String(proposal?.file?.path ?? '').split('/').pop() || 'Decision';
 }
 
+const mediaActorKey = item => item?.byId ?? item?.by ?? null;
+
 /**
  * Derive all high-signal milestones for a thread, ordered chronologically
  * (with undated open items at the end).
@@ -268,7 +270,9 @@ export function threadMilestones(thread) {
       group.kind === kind
       && (isWalkthrough
         ? group.walkthrough && group.generation === (item.generation ?? '')
-        : !group.walkthrough && group.byId === item.byId && time(item.at) - time(group.items[0].at) <= GROUP_WINDOW_MS),
+        : !group.walkthrough
+          && mediaActorKey(group) === mediaActorKey(item)
+          && time(item.at) - time(group.items[0].at) <= GROUP_WINDOW_MS),
     );
     if (prev) {
       prev.items.push(item);
@@ -414,10 +418,33 @@ export function threadMilestones(thread) {
     });
   }
 
-  return [
+  const ordered = [
     ...milestones.filter(item => valid(item.at)).sort((a, b) => time(a.at) - time(b.at)),
     ...milestones.filter(item => !valid(item.at)),
   ];
+
+  // Mark proposed_ux milestones as 'done' once superseded by a later proposed_ux,
+  // any as_built_ux capture, or any merged change on the thread.
+  const hasAsBuiltOrMergedChange = ordered.some(
+    item => item.kind === 'as_built_ux' || (item.kind === 'change' && item.status === 'done'),
+  );
+  let lastProposedIndex = -1;
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    if (ordered[i].kind === 'proposed_ux') {
+      lastProposedIndex = i;
+      break;
+    }
+  }
+  if (hasAsBuiltOrMergedChange || lastProposedIndex > 0) {
+    for (let i = 0; i < ordered.length; i++) {
+      const item = ordered[i];
+      if (item.kind === 'proposed_ux' && (hasAsBuiltOrMergedChange || i < lastProposedIndex)) {
+        item.status = 'done';
+      }
+    }
+  }
+
+  return ordered;
 }
 
 /**

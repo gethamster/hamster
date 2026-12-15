@@ -1,6 +1,5 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ExternalLink,
@@ -43,9 +42,8 @@ function statusToneDotClass(tone: WhereWereAtTone): string {
 }
 
 function milestoneActionLabel(item: ThreadMilestone): string {
-  if (item.status === "done") return "View";
-  if (item.kind === "change") return "Review";
-  if (item.kind === "question") return "Answer";
+  if (item.kind === "change") return item.status === "done" ? "Open" : "Review";
+  if (item.status !== "done" && item.kind === "question") return "Answer";
   return "View";
 }
 
@@ -61,26 +59,46 @@ function SingleAidCard({
   onInspect: (tile: MediaTileImage, group: MediaTileImage[]) => void;
 }) {
   const { tile } = aid;
+  const dateLabel = aid.at ? shortDate(aid.at) : "";
   return (
     <article
       data-visual-card={inspectId}
       className="flex min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-surface-panel transition-colors hover:border-stroke-hover"
     >
-      <div className="relative aspect-16/10 overflow-hidden border-b border-border bg-surface-subtle">
-        {tile.kind !== "video" && (
-          <Button
-            type="button"
+      <header
+        data-visual-card-header={inspectId}
+        className="flex items-center justify-between gap-2 border-b border-border bg-surface-panel px-3 py-2"
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className={cn("size-1.5 shrink-0 rounded-full", dotClass)} aria-hidden="true" />
+          <span className="truncate text-xs font-semibold tracking-tight text-foreground">
+            {aid.label}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Badge
             variant="outline"
-            size="icon-sm"
-            data-visual-inspect={inspectId}
-            aria-label={`Inspect ${aid.label}: ${tile.name}`}
-            title="Inspect full screen"
-            onClick={() => onInspect(tile, [tile])}
-            className="absolute top-2.5 right-2.5 z-20 size-7 rounded-control border-border bg-surface-panel/95 text-foreground shadow-sm backdrop-blur-xs hover:border-stroke-hover hover:bg-surface-panel"
+            className="h-5 rounded-pill border-border bg-surface-subtle px-2 text-xs font-medium text-muted-foreground"
           >
-            <Maximize2 className="size-3.5" aria-hidden="true" />
-          </Button>
-        )}
+            {aid.badge}
+          </Badge>
+          {tile.kind !== "video" && (
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              data-visual-inspect={inspectId}
+              aria-label={`Inspect ${aid.label}: ${tile.name}`}
+              title="Inspect full screen"
+              onClick={() => onInspect(tile, [tile])}
+              className="size-6 rounded-control border-border bg-surface-panel text-foreground hover:border-stroke-hover hover:bg-hover"
+            >
+              <Maximize2 className="size-3.5" aria-hidden="true" />
+            </Button>
+          )}
+        </div>
+      </header>
+      <div className="relative aspect-16/10 overflow-hidden bg-surface-subtle">
         {tile.kind === "html" ? (
           <HtmlFrame
             src={tile.src}
@@ -117,22 +135,11 @@ function SingleAidCard({
           </button>
         )}
       </div>
-      <footer className="flex flex-wrap items-center justify-between gap-2 bg-surface-panel px-3.5 py-2.5">
-        <div className="min-w-0 flex-1">
-          <div className="text-xs font-semibold tracking-tight text-foreground">{aid.label}</div>
-          <div className="truncate text-xs text-muted-foreground" title={aid.caption}>
-            {aid.caption}
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Badge
-            variant="outline"
-            className="h-5 gap-1.5 rounded-pill border-border bg-surface-subtle px-2 text-xs font-medium text-muted-foreground"
-          >
-            <span className={cn("size-1.5 shrink-0 rounded-full", dotClass)} aria-hidden="true" />
-            <span>{aid.badge}</span>
-          </Badge>
-        </div>
+      <footer className="flex items-center justify-between gap-2 border-t border-border bg-surface-panel px-3 py-2 text-xs text-muted-foreground">
+        <span className="min-w-0 truncate" title={aid.caption}>
+          {aid.caption}
+        </span>
+        {dateLabel && <span className="shrink-0 tabular-nums">{dateLabel}</span>}
       </footer>
     </article>
   );
@@ -149,6 +156,7 @@ function BeforeAfterCard({
   const [split, setSplit] = useState(50);
   const effectiveSplit = mode === "before" ? 100 : mode === "after" ? 0 : split;
   const pairImages = [aid.before, aid.after];
+  const dateLabel = aid.at ? shortDate(aid.at) : "";
 
   return (
     <article
@@ -156,12 +164,21 @@ function BeforeAfterCard({
       data-ba-mode={mode}
       className="flex min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-surface-panel transition-colors hover:border-stroke-hover"
     >
-      <div className="relative aspect-16/10 overflow-hidden border-b border-border bg-surface-subtle select-none">
-        <div className="absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
+      <header
+        data-visual-card-header="asbuilt"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-panel px-3 py-2"
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
+          <span className="truncate text-xs font-semibold tracking-tight text-foreground">
+            {aid.label}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
           <div
             role="group"
             aria-label="Compare before and after view"
-            className="inline-flex items-center gap-0.5 rounded-pill border border-border bg-surface-panel/95 p-0.5 shadow-sm backdrop-blur-xs"
+            className="inline-flex items-center gap-0.5 rounded-pill border border-border bg-surface-subtle p-0.5"
           >
             {(["before", "split", "after"] as const).map(option => (
               <button
@@ -173,7 +190,7 @@ function BeforeAfterCard({
                 className={cn(
                   "h-5 rounded-pill px-2 text-xs font-medium capitalize transition-colors",
                   mode === option
-                    ? "bg-surface-subtle text-foreground"
+                    ? "bg-surface-panel text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -189,12 +206,14 @@ function BeforeAfterCard({
             aria-label={`Inspect ${aid.label}`}
             title="Inspect full screen"
             onClick={() => onInspect(mode === "before" ? aid.before : aid.after, pairImages)}
-            className="size-7 rounded-control border-border bg-surface-panel/95 text-foreground shadow-sm backdrop-blur-xs hover:border-stroke-hover hover:bg-surface-panel"
+            className="size-6 rounded-control border-border bg-surface-panel text-foreground hover:border-stroke-hover hover:bg-hover"
           >
             <Maximize2 className="size-3.5" aria-hidden="true" />
           </Button>
         </div>
+      </header>
 
+      <div className="relative aspect-16/10 overflow-hidden bg-surface-subtle select-none">
         <img
           src={aid.after.src}
           alt={aid.after.name}
@@ -257,20 +276,17 @@ function BeforeAfterCard({
         )}
       </div>
 
-      <footer className="flex flex-wrap items-center justify-between gap-2 bg-surface-panel px-3.5 py-2.5">
-        <div className="min-w-0 flex-1">
-          <div className="text-xs font-semibold tracking-tight text-foreground">{aid.label}</div>
-          <div className="truncate text-xs text-muted-foreground" title={aid.caption}>
-            {aid.caption}
-          </div>
-        </div>
+      <footer className="flex items-center justify-between gap-2 border-t border-border bg-surface-panel px-3 py-2 text-xs text-muted-foreground">
+        <span className="min-w-0 truncate" title={aid.caption}>
+          {aid.caption}
+        </span>
         <div className="flex shrink-0 items-center gap-1.5">
+          {dateLabel && <span className="tabular-nums">{dateLabel}</span>}
           <Badge
             variant="outline"
-            className="h-5 gap-1.5 rounded-pill border-border bg-surface-subtle px-2 text-xs font-medium text-muted-foreground"
+            className="h-5 rounded-pill border-border bg-surface-subtle px-2 text-xs font-medium text-muted-foreground"
           >
-            <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
-            <span>{aid.badge}</span>
+            {aid.badge}
           </Badge>
         </div>
       </footer>
@@ -459,34 +475,33 @@ export function ThreadOverview({
     const hasArtifacts = artifacts.length > 0;
     const isExpanded = hasArtifacts && expandedMilestones.has(item.key);
     const changeHref = item.target?.type === "change" && item.target.href ? item.target.href : null;
+    const actionLabel = milestoneActionLabel(item);
     const rowBody = (
       <>
         <span
-          className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", milestoneDotClass(item.status))}
+          className={cn("mt-2 size-1.5 shrink-0 rounded-full", milestoneDotClass(item.status))}
           aria-hidden="true"
         />
+        <span className="mt-0.5 shrink-0 rounded-control border border-border bg-surface-subtle px-1.5 py-0.5 text-label font-medium text-muted-foreground">
+          {item.stageLabel}
+        </span>
         <span className="grid min-w-0 flex-1 gap-0.5">
-          <span className="flex min-w-0 items-baseline gap-1.5 text-sm leading-snug">
-            <span className="shrink-0 text-xs font-medium text-muted-foreground">
-              {item.stageLabel} →
-            </span>
-            <span
-              className={cn(
-                "min-w-0 truncate font-medium",
-                isDone ? "text-secondary-foreground group-hover/row:text-foreground" : "text-foreground",
-              )}
-            >
-              {item.title}
-            </span>
+          <span
+            className={cn(
+              "min-w-0 text-sm leading-snug font-medium break-words",
+              isDone ? "text-secondary-foreground group-hover/row:text-foreground" : "text-foreground",
+            )}
+          >
+            {item.title}
           </span>
           {item.meta && (
-            <span className="truncate text-xs text-muted-foreground">{item.meta}</span>
+            <span className="text-xs text-muted-foreground">{item.meta}</span>
           )}
         </span>
       </>
     );
     const rowClass =
-      "group/row flex w-full min-w-0 items-start gap-2.5 rounded-control px-2 py-2 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong";
+      "group/row flex w-full min-w-0 items-start gap-2.5 rounded-control px-2 py-2.5 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong";
 
     return (
       <li
@@ -506,12 +521,12 @@ export function ThreadOverview({
             className={cn(rowClass, "no-underline")}
           >
             {rowBody}
-            <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-control px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors group-hover/row:text-foreground">
-              <span>{milestoneActionLabel(item)}</span>
+            <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-control border border-border bg-surface-panel px-2 py-0.5 text-xs font-medium text-secondary-foreground transition-colors group-hover/row:border-stroke-hover group-hover/row:text-foreground">
+              <span>{actionLabel}</span>
             </span>
           </a>
         ) : changeHref && hasArtifacts ? (
-          <div className="group/row flex w-full min-w-0 items-start gap-1 rounded-control transition-colors hover:bg-hover">
+          <div className="group/row flex w-full min-w-0 flex-wrap items-start gap-1 rounded-control transition-colors hover:bg-hover sm:flex-nowrap">
             <button
               type="button"
               data-overview-milestone={item.kind}
@@ -519,10 +534,10 @@ export function ThreadOverview({
               data-overview-group={isDone ? "done" : "remaining"}
               aria-expanded={isExpanded}
               onClick={() => toggleMilestone(item.key)}
-              className="flex min-w-0 flex-1 items-start gap-2.5 rounded-control px-2 py-2 text-left focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+              className="flex min-w-0 flex-1 items-start gap-2.5 rounded-control px-2 py-2.5 text-left focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
             >
               {rowBody}
-              <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-control px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors group-hover/row:text-foreground">
+              <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-control border border-border bg-surface-panel px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors group-hover/row:border-stroke-hover group-hover/row:text-foreground">
                 <span className="tabular-nums">
                   {artifacts.length} {artifacts.length === 1 ? "visual" : "visuals"}
                 </span>
@@ -537,9 +552,9 @@ export function ThreadOverview({
               href={changeHref}
               data-overview-change-link={item.key}
               onClick={event => event.stopPropagation()}
-              className="mt-2.5 mr-2 inline-flex shrink-0 items-center gap-1 rounded-control px-1.5 py-0.5 text-xs font-medium text-muted-foreground no-underline transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+              className="mt-2.5 mr-2 inline-flex shrink-0 items-center gap-1 rounded-control border border-border bg-surface-panel px-2 py-0.5 text-xs font-medium text-secondary-foreground no-underline transition-colors hover:border-stroke-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
             >
-              <span>{isDone ? "Open change" : "Review"}</span>
+              <span>{actionLabel}</span>
             </a>
           </div>
         ) : (
@@ -553,7 +568,7 @@ export function ThreadOverview({
             className={rowClass}
           >
             {rowBody}
-            <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-control px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors group-hover/row:text-foreground">
+            <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-control border border-border bg-surface-panel px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors group-hover/row:border-stroke-hover group-hover/row:text-foreground">
               {hasArtifacts ? (
                 <>
                   <span className="tabular-nums">
@@ -566,7 +581,7 @@ export function ThreadOverview({
                   )}
                 </>
               ) : (
-                <span>{milestoneActionLabel(item)}</span>
+                <span>{actionLabel}</span>
               )}
             </span>
           </button>
@@ -575,7 +590,7 @@ export function ThreadOverview({
         {isExpanded && (
           <div
             data-milestone-drawer={item.key}
-            className="mt-1 mb-2 ml-4 flex flex-col gap-2.5 border-l border-border py-1.5 pl-3"
+            className="mt-1 mb-2.5 ml-4 flex flex-col gap-2.5 border-l border-border py-1.5 pl-3"
           >
             <ArtifactThumbnailStrip tiles={artifacts} onInspect={openLightbox} />
             <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -596,7 +611,7 @@ export function ThreadOverview({
                   href={changeHref}
                   className="inline-flex items-center gap-1 font-medium text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
                 >
-                  <span>Open change</span>
+                  <span>{actionLabel}</span>
                   <ExternalLink className="size-3" aria-hidden="true" />
                 </a>
               )}
@@ -608,61 +623,38 @@ export function ThreadOverview({
   };
 
   return (
-    <div data-thread-overview className="flex flex-col gap-7 pt-2 pb-6">
-      {/* 1. Context */}
-      <section aria-label="Context" data-overview-section="context" className="flex flex-col gap-2">
-        <h2 className="m-0 text-label font-semibold tracking-wide text-muted-foreground uppercase">
-          Context
-        </h2>
-        {context.summary && (
-          <p className="m-0 max-w-prose text-sm leading-relaxed text-foreground">
-            {context.summary}
-          </p>
-        )}
-        {(context.projectName || metaParts.length > 0) && (
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-            {context.projectName && (
-              <span className="inline-flex items-center rounded-pill bg-surface-subtle px-2 py-0.5 text-xs font-medium text-secondary-foreground">
-                {context.projectName}
-              </span>
-            )}
-            {metaParts.map((part, index) => (
-              <Fragment key={part}>
-                {(context.projectName || index > 0) && (
-                  <span className="text-muted-foreground" aria-hidden="true">
-                    ·
-                  </span>
-                )}
-                <span>{part}</span>
-              </Fragment>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* 2. Where we're at (1-sentence state + latest visual aids folded cohesively beneath) */}
-      <section aria-label="Where we’re at" data-overview-section="where-were-at" className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="m-0 text-label font-semibold tracking-wide text-muted-foreground uppercase">
-            Where we’re at
-          </h2>
-          {hasAnyVisual && (
-            <span className="text-xs text-muted-foreground">
-              {visualAids.asBuilt?.mode === "before_after"
-                ? "Click to inspect · drag split to compare"
-                : visualAids.totalMediaCount > (hasBothVisuals ? 2 : 1)
-                  ? `${hasBothVisuals ? 2 : 1} pinned · ${visualAids.totalMediaCount} total in Full timeline`
-                  : "Click to inspect"}
-            </span>
+    <div data-thread-overview className="flex flex-col gap-6 pt-1 pb-6">
+      {/* 1. Context (omits duplicate H1 summary; uses flex gap instead of middot spans) */}
+      {(context.summary || context.projectName || metaParts.length > 0) && (
+        <section aria-label="Context" data-overview-section="context" className="flex flex-col gap-2">
+          {context.summary && (
+            <p className="m-0 max-w-prose text-sm leading-relaxed text-secondary-foreground">
+              {context.summary}
+            </p>
           )}
-        </div>
+          {(context.projectName || metaParts.length > 0) && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              {context.projectName && (
+                <span className="inline-flex items-center rounded-pill border border-border bg-surface-subtle px-2 py-0.5 text-xs font-medium text-secondary-foreground">
+                  {context.projectName}
+                </span>
+              )}
+              {metaParts.map(part => (
+                <span key={part}>{part}</span>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
-        <div className="flex items-baseline gap-2.5 border-y border-border py-3">
+      {/* 2. Where we're at (crisp status banner + visual cards with header chrome) */}
+      <section aria-label="Where we’re at" data-overview-section="where-were-at" className="flex flex-col gap-3">
+        <div className="flex items-center gap-2.5 rounded-panel border border-border bg-surface-subtle px-3.5 py-2.5">
           <span
             className={cn("size-1.5 shrink-0 rounded-full", statusToneDotClass(whereWereAt.tone))}
             aria-hidden="true"
           />
-          <p data-overview-status className="m-0 text-sm font-medium leading-snug text-foreground">
+          <p data-overview-status className="m-0 text-sm leading-snug font-medium text-foreground">
             {whereWereAt.sentence}
           </p>
         </div>
@@ -695,93 +687,76 @@ export function ThreadOverview({
         )}
       </section>
 
-      {/* 3. Remaining / Done borderless two-column grid */}
+      {/* 3. Full-width stacked Needs attention -> Completed (Needs attention collapses when empty) */}
       {milestones.length > 0 && (
         <section
           aria-label="Milestones"
           data-overview-section="milestones"
-          className="border-t border-border pt-5"
+          className="flex flex-col gap-6"
         >
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-            {/* Remaining */}
+          {remaining.length > 0 && (
             <div data-overview-column="remaining" className="min-w-0">
-              <div className="mb-2 flex items-center justify-between px-2">
+              <div className="mb-2 flex items-center justify-between px-1">
                 <h2 className="m-0 text-label font-semibold tracking-wide text-muted-foreground uppercase">
-                  Remaining
+                  Needs attention
                 </h2>
                 <span className="text-xs font-medium text-muted-foreground tabular-nums">
                   {remaining.length}
                 </span>
               </div>
-              {remaining.length === 0 ? (
-                <div
-                  data-overview-empty-remaining
-                  className="flex items-center gap-2 px-2 py-2.5 text-sm text-secondary-foreground"
+              <ul
+                className="m-0 flex list-none flex-col divide-y divide-border border-y border-border p-0"
+                role="list"
+              >
+                {visibleRemaining.map(item => renderMilestoneRow(item, false))}
+              </ul>
+              {remaining.length > ROW_CAP && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  data-overview-overflow="remaining"
+                  aria-expanded={showAllRemaining}
+                  onClick={() => setShowAllRemaining(current => !current)}
+                  className="mt-1.5 h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
                 >
-                  <CheckCircle2 className="size-4 shrink-0 text-success" aria-hidden="true" />
-                  <span>
-                    Nothing remaining — all {milestones.length}{" "}
-                    {milestones.length === 1 ? "milestone" : "milestones"} settled.
-                  </span>
-                </div>
-              ) : (
-                <>
-                  <ul className="m-0 flex list-none flex-col gap-0.5 p-0" role="list">
-                    {visibleRemaining.map(item => renderMilestoneRow(item, false))}
-                  </ul>
-                  {remaining.length > ROW_CAP && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      data-overview-overflow="remaining"
-                      aria-expanded={showAllRemaining}
-                      onClick={() => setShowAllRemaining(current => !current)}
-                      className="mt-1 h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
-                    >
-                      {showAllRemaining ? "Show fewer" : `+${remaining.length - ROW_CAP} more`}
-                    </Button>
-                  )}
-                </>
+                  {showAllRemaining ? "Show fewer" : `+${remaining.length - ROW_CAP} more`}
+                </Button>
               )}
             </div>
+          )}
 
-            {/* Done */}
+          {done.length > 0 && (
             <div data-overview-column="done" className="min-w-0">
-              <div className="mb-2 flex items-center justify-between px-2">
+              <div className="mb-2 flex items-center justify-between px-1">
                 <h2 className="m-0 text-label font-semibold tracking-wide text-muted-foreground uppercase">
-                  Done
+                  Completed
                 </h2>
                 <span className="text-xs font-medium text-muted-foreground tabular-nums">
                   {done.length}
                 </span>
               </div>
-              {done.length === 0 ? (
-                <p className="m-0 px-2 py-2.5 text-sm text-muted-foreground">
-                  No settled milestones yet.
-                </p>
-              ) : (
-                <>
-                  <ul className="m-0 flex list-none flex-col gap-0.5 p-0" role="list">
-                    {visibleDone.map(item => renderMilestoneRow(item, true))}
-                  </ul>
-                  {done.length > ROW_CAP && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      data-overview-overflow="done"
-                      aria-expanded={showAllDone}
-                      onClick={() => setShowAllDone(current => !current)}
-                      className="mt-1 h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
-                    >
-                      {showAllDone ? "Show fewer" : `+${done.length - ROW_CAP} more`}
-                    </Button>
-                  )}
-                </>
+              <ul
+                className="m-0 flex list-none flex-col divide-y divide-border border-y border-border p-0"
+                role="list"
+              >
+                {visibleDone.map(item => renderMilestoneRow(item, true))}
+              </ul>
+              {done.length > ROW_CAP && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  data-overview-overflow="done"
+                  aria-expanded={showAllDone}
+                  onClick={() => setShowAllDone(current => !current)}
+                  className="mt-1.5 h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  {showAllDone ? "Show fewer" : `+${done.length - ROW_CAP} more`}
+                </Button>
               )}
             </div>
-          </div>
+          )}
         </section>
       )}
 
