@@ -1373,7 +1373,7 @@ mod tests {
                 let sink = sink.clone();
                 async move {
                     sink.lock().unwrap().push(body);
-                    Json(json!({"ok": true, "channel": "C_PLAT", "ts": "100.1"}))
+                    Json(json!({"ok": true, "channel": "C_PLAT", "ts": "100.1", "message": {"thread_ts": "1.1"}}))
                 }
             }),
         );

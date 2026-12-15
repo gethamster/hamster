@@ -1102,8 +1102,9 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_a_decision_from_chat_runs_as_the_member_and_is_shown_once() -> anyhow::Result<()>
 {
-    // SAFETY: database smokes run one at a time. No Slack here: an update fails fast.
-    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", "http://127.0.0.1:9") };
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
     studio_db::test_util::isolated("chat_prompt_decide", |pool| async move {
         let state = events::state_for(pool.clone()).await?;
         // Bob owns the project and may approve; Olga edits, so she proposes but decides nothing;
@@ -1154,9 +1155,10 @@ async fn postgres_a_decision_from_chat_runs_as_the_member_and_is_shown_once() ->
         assert_eq!(read("UANA").await?.state, "closed");
         // Each settled prompt's message is updated once, then nothing is left to show.
         for _ in 0..2 {
-            let _ = show_next(&state).await;
+            assert!(show_next(&state).await?);
         }
-        assert!(!show_next(&state).await.unwrap_or(true));
+        assert!(!show_next(&state).await?);
+        assert_eq!(calls.lock().await.iter().filter(|(method, _)| method == "chat.update").count(), 2);
         let shown: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE detail ? 'shown'").fetch_one(&pool).await?;
         assert_eq!(shown, 2);
         Ok(())

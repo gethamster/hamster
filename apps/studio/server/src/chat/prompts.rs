@@ -2028,7 +2028,12 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
         .await?;
     }
     let Some(row) = sqlx::query(&format!(
-        "UPDATE chat_prompts SET attempts=attempts+1,updated_at=now() WHERE id=(SELECT id FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) AND (p.kind NOT IN ('proposal','review') OR NOT EXISTS(SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id AND a.state='open' AND a.message_ts IS NULL)) AND (p.kind<>'discovery_input' OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='discovery_input' AND q.target_id=p.target_id AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.created_at, q.id) < (p.created_at, p.id))) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT}",
+        "UPDATE chat_prompts SET attempts=attempts+CASE WHEN due.covered THEN 0 ELSE 1 END, \
+         state=CASE WHEN due.covered THEN 'closed' ELSE state END,updated_at=now() \
+         FROM (SELECT p.id AS candidate, p.kind IN ('proposal','review') AND EXISTS( \
+             SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id \
+               AND a.state='open' AND a.message_ts IS NOT NULL) AS covered \
+         FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) AND (p.kind NOT IN ('proposal','review') OR NOT EXISTS(SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id AND a.state='open' AND a.message_ts IS NULL)) AND (p.kind<>'discovery_input' OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='discovery_input' AND q.target_id=p.target_id AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.created_at, q.id) < (p.created_at, p.id))) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) due WHERE id=due.candidate RETURNING {PROMPT}",
         *MESSAGE_DUE
     ))
     .fetch_optional(&state.pool)
@@ -2037,6 +2042,11 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
         return Ok(false);
     };
     let prompt = prompt(&row);
+    // An alignment card can go live between periodic cleanup passes.
+    // Close the queued DM without sending or charging an attempt.
+    if prompt.state == "closed" {
+        return Ok(false);
+    }
     if let Err(error) = post(state, &prompt).await {
         tracing::warn!(prompt = %prompt.id, %error, "chat prompt not posted; tried again later");
     }
