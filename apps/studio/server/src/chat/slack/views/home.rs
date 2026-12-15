@@ -52,6 +52,10 @@ pub(super) fn handles(key: &str) -> bool {
         || key.starts_with(&format!("{SUGGEST}:"))
 }
 
+/// Blocks Home can add after the list: the divider, the ask box with its suggestions and
+/// sent line, the team strip, the direct-message setting and the updated line.
+const LIST_FOOTER: usize = 12;
+
 /// A snoozed row stays off Home until this long after the click.
 const SNOOZE: Duration = Duration::from_secs(24 * 3600);
 /// Snoozed row keys and when each was snoozed, per install and Slack user.
@@ -399,12 +403,16 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     let now = chrono::Utc::now();
     let rows = tab.rows(snapshot);
     // Leave room for the fixed blocks around the list (Slack allows 100).
-    let mut list = blocks::list(rows, expanded, &pictures, now, tab, snapshot.complete);
-    let fixed = 12 + blocks.len();
-    if list.len() + fixed > 100 {
-        list.truncate(100 - fixed);
-    }
-    blocks.extend(list);
+    let room = 100usize.saturating_sub(LIST_FOOTER + blocks.len());
+    blocks.extend(blocks::list(
+        rows,
+        expanded,
+        &pictures,
+        now,
+        tab,
+        snapshot.complete,
+        room,
+    ));
     blocks.push(json!({"type":"divider"}));
     blocks.extend(blocks::ask(&project.name, question.as_deref()));
     blocks.extend(blocks::team(&snapshot.team, &pictures));

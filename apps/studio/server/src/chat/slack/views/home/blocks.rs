@@ -230,20 +230,29 @@ pub(super) fn list(
     now: chrono::DateTime<chrono::Utc>,
     tab: Tab,
     complete: bool,
+    room: usize,
 ) -> Vec<Value> {
     if rows.is_empty() {
         return vec![json!({"type":"context","elements":[mrkdwn(tab.empty(complete))]})];
     }
-    let shown = if expanded { MOST } else { FIRST }.min(rows.len());
+    let wanted = if expanded { MOST } else { FIRST }.min(rows.len());
+    // Whole rows only, keeping one block for the "Show more" or "more in Hamster" line, so a
+    // row is never cut from its button and the list never ends on a divider.
     let mut blocks = Vec::new();
-    for (i, r) in rows.iter().take(shown).enumerate() {
-        if i > 0 {
-            blocks.push(json!({"type":"divider"}));
+    let mut shown = 0;
+    for r in rows.iter().take(wanted) {
+        let mut next = row(r, art, now);
+        if shown > 0 {
+            next.insert(0, json!({"type":"divider"}));
         }
-        blocks.extend(row(r, art, now));
+        if shown > 0 && blocks.len() + next.len() + 1 > room {
+            break;
+        }
+        blocks.extend(next);
+        shown += 1;
     }
     let hidden = rows.len() - shown;
-    if !expanded && hidden > 0 {
+    if !expanded && shown == wanted && hidden > 0 {
         blocks.push(
             json!({"type":"actions","elements":[{"type":"button","action_id":MORE,
             "text":plain(&format!("Show {} more", hidden.min(MOST - FIRST))),"value":tab.key()}]}),
@@ -344,16 +353,43 @@ mod tests {
     fn a_tab_shows_a_few_rows_then_expands_in_place_within_slacks_limit() {
         let now = chrono::Utc::now();
         let art = Art::default();
-        let collapsed = list(&rows(30), false, &art, now, Tab::Building, true);
+        let collapsed = list(&rows(30), false, &art, now, Tab::Building, true, 100);
         let text = json!(collapsed).to_string();
         assert!(text.contains("Show 12 more"), "{text}");
         assert!(text.contains("&lt;0&gt;"), "titles are escaped");
         assert!(text.contains(":large_blue_circle: *Build*"));
-        let expanded = list(&rows(30), true, &art, now, Tab::Building, true);
+        let expanded = list(&rows(30), true, &art, now, Tab::Building, true, 100);
         assert!(expanded.len() < 90, "{}", expanded.len());
         assert!(json!(expanded).to_string().contains("14 more in Hamster."));
-        let empty = list(&[], false, &art, now, Tab::Needs, true);
+        let empty = list(&[], false, &art, now, Tab::Needs, true, 100);
         assert!(json!(empty).to_string().contains("caught up"));
+    }
+
+    #[test]
+    fn a_tight_list_drops_whole_rows_and_keeps_each_rows_button() {
+        let now = chrono::Utc::now();
+        let art = Art::default();
+        let per_row = row(&rows(1)[0], &art, now).len();
+        // Room for two rows, the divider between them and part of a third.
+        let room = 2 * per_row + 1 + 2;
+        let tight = list(&rows(30), true, &art, now, Tab::Building, true, room);
+        assert!(tight.len() <= room, "{} > {room}", tight.len());
+        let titles = tight
+            .iter()
+            .filter(|b| b["accessory"]["action_id"] == ROW)
+            .count();
+        let buttons = tight
+            .iter()
+            .filter(|b| b["elements"][0]["action_id"] == REVIEW)
+            .count();
+        assert_eq!(titles, 2);
+        assert_eq!(buttons, 2, "every shown row keeps its button");
+        let last = tight.last().unwrap();
+        assert_ne!(last["type"], "divider");
+        assert!(
+            json!(last).to_string().contains("28 more in Hamster."),
+            "{last}"
+        );
     }
 
     #[test]

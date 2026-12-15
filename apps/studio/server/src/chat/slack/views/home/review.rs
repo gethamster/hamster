@@ -98,19 +98,18 @@ pub(super) async fn evidence_files(
     }
     shown.retain(|m| matches!(m.kind, media::Kind::Image | media::Kind::Html));
     shown.reverse(); // the newest evidence first
-    let mut files = Vec::new();
-    for item in shown.into_iter().take(limit) {
+    first_usable(shown, limit, |item| async move {
         let streamed = match media::stream_slack_image(state, &item).await {
             Ok(s) if s.size <= IMAGE_BYTES => s,
-            Ok(_) => continue,
+            Ok(_) => return None,
             Err(error) => {
                 tracing::info!(%error, "Slack review skipped an evidence image");
-                continue;
+                return None;
             }
         };
         let content_type = streamed.media_type.as_str();
         let Ok(chunks) = streamed.stream.try_collect::<Vec<_>>().await else {
-            continue;
+            return None;
         };
         let bytes: Vec<u8> = chunks.concat();
         let caption = if item.caption.trim().is_empty() {
@@ -137,11 +136,34 @@ pub(super) async fn evidence_files(
         )
         .await
         {
-            Ok(file) => files.push((file, caption)),
-            Err(error) => tracing::warn!(%error, "Slack review evidence was not uploaded"),
+            Ok(file) => Some((file, caption)),
+            Err(error) => {
+                tracing::warn!(%error, "Slack review evidence was not uploaded");
+                None
+            }
+        }
+    })
+    .await
+}
+
+/// Loads `items` in order until `limit` of them load, skipping any that don't (an HTML page
+/// without a poster, an image over the size limit, a failed upload), so a skipped item never
+/// takes the place of a later usable one.
+async fn first_usable<T, O, F, Fut>(items: Vec<T>, limit: usize, mut load: F) -> Vec<O>
+where
+    F: FnMut(T) -> Fut,
+    Fut: std::future::Future<Output = Option<O>>,
+{
+    let mut loaded = Vec::new();
+    for item in items {
+        if loaded.len() >= limit {
+            break;
+        }
+        if let Some(found) = load(item).await {
+            loaded.push(found);
         }
     }
-    files
+    loaded
 }
 
 /// The thread's last few messages, newest last, as context lines.
@@ -349,6 +371,19 @@ pub(in crate::chat::slack::views) async fn form(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn skipped_evidence_does_not_use_up_the_limit() {
+        // Newest first: an HTML page and an oversized image Slack can't show, then a PNG.
+        let items = vec!["html", "huge", "png", "older"];
+        let shown = first_usable(items, 1, |item| async move {
+            (item == "png" || item == "older").then_some(item)
+        })
+        .await;
+        assert_eq!(shown, vec!["png"]);
+        let none = first_usable(vec!["html"], 1, |_| async { None::<&str> }).await;
+        assert!(none.is_empty());
+    }
 
     #[test]
     fn a_decision_body_drops_its_title_heading() {

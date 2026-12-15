@@ -116,21 +116,40 @@ async fn checks(state: &AppState, threads: &[Uuid]) -> AppResult<HashMap<Uuid, (
         .collect())
 }
 
-/// How many media items are attached to each thread or its changes (evidence).
-async fn evidence(state: &AppState, threads: &[Uuid]) -> AppResult<HashMap<Uuid, usize>> {
-    let ids: Vec<String> = threads.iter().map(Uuid::to_string).collect();
-    let rows: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT target_id, count(*) FROM media_attachments
-         WHERE target_kind='thread' AND target_id=ANY($1) AND removed_at IS NULL GROUP BY target_id",
+/// How many media items are attached to each thread or its changes (evidence): media on the
+/// thread itself, on its Our Git submissions, and on the other changes Home lists for it
+/// (`changes`, thread and change id, such as a GitHub pull request). An item on both the
+/// thread and a change counts once.
+async fn evidence(
+    pool: &sqlx::PgPool,
+    threads: &[Uuid],
+    changes: &[(Uuid, String)],
+) -> AppResult<HashMap<Uuid, usize>> {
+    let (change_threads, change_ids): (Vec<Uuid>, Vec<String>) = changes.iter().cloned().unzip();
+    let rows: Vec<(Uuid, i64)> = sqlx::query_as(
+        "WITH targets(thread, kind, target) AS (
+             SELECT t, 'thread', t::text FROM unnest($1::uuid[]) t
+             UNION ALL
+             SELECT s.thread_id, 'change', 'submission:' || s.id FROM source_submissions s
+              WHERE s.thread_id = ANY($1)
+             UNION ALL
+             SELECT c.thread, 'change', c.change FROM unnest($2::uuid[], $3::text[]) AS c(thread, change)
+         )
+         SELECT t.thread, count(DISTINCT a.media_id) FROM targets t
+           JOIN media_attachments a ON a.target_kind = t.kind AND a.target_id = t.target
+          WHERE a.removed_at IS NULL
+          GROUP BY t.thread",
     )
-    .bind(&ids)
-    .fetch_all(&state.pool)
+    .bind(threads)
+    .bind(&change_threads)
+    .bind(&change_ids)
+    .fetch_all(pool)
     .await
-    .unwrap_or_default();
-    Ok(rows
-        .into_iter()
-        .filter_map(|(t, n)| Some((t.parse().ok()?, n as usize)))
-        .collect())
+    .unwrap_or_else(|error| {
+        tracing::info!(%error, "Slack Home shows no evidence counts");
+        Vec::new()
+    });
+    Ok(rows.into_iter().map(|(t, n)| (t, n as usize)).collect())
 }
 
 fn owner(thread: &Value) -> Option<Person> {
@@ -244,8 +263,16 @@ pub(super) async fn read(
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    let (checks, evidence) =
-        tokio::try_join!(checks(state, &all_threads), evidence(state, &all_threads))?;
+    let listed: Vec<(Uuid, String)> = changes["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| Some((uuid(&c["threadId"])?, word(&c["id"])?.to_owned())))
+        .collect();
+    let (checks, evidence) = tokio::try_join!(
+        checks(state, &all_threads),
+        evidence(&state.pool, &all_threads, &listed)
+    )?;
     let by_id: HashMap<Uuid, &Value> = threads
         .iter()
         .chain(personal)
@@ -529,5 +556,57 @@ mod tests {
             &json!({"stage":"Shape the idea","state":"Open"})
         ));
         assert!(!in_flight(&json!({"stage":"Merged","state":"Done"})));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_evidence_counts_media_on_a_threads_changes() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("home_evidence", |pool| async move {
+            let owner = Uuid::new_v4();
+            let authz = crate::authz::Authorization::new(pool.clone()).await?;
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner')").bind(owner).execute(&mut *tx).await?;
+            let org = authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+            tx.commit().await?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Home','home')")
+                .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+                .bind(project).bind(org).bind(owner).execute(&pool).await?;
+            let thread = crate::media::tests::thread(&pool, org, project, owner).await;
+            let quiet = crate::media::tests::thread(&pool, org, project, owner).await;
+            let repo = Uuid::new_v4();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,$5,'active')")
+                .bind(repo).bind(format!("source-{repo}")).bind(org).bind(owner)
+                .bind(json!({"remote":"https://forge.example/org/repo.git"})).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'org/repo','main',true)")
+                .bind(repo).bind(project).execute(&pool).await?;
+            let submission = Uuid::new_v4();
+            sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,'a','b','c',$5)")
+                .bind(submission).bind(project).bind(thread).bind(repo).bind(owner).execute(&pool).await?;
+            let object = json!({"store":"s3","key":"k","version":"v","sha256":"a".repeat(64)});
+            let attach = |kind: &'static str, target: String| {
+                let (pool, object) = (pool.clone(), object.clone());
+                async move {
+                    let media = Uuid::new_v4();
+                    sqlx::query("INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) VALUES($1,$2,$3,$4,'image','image/png',1024,$5,'shot',$6,'ready',now())")
+                        .bind(media).bind(org).bind(project).bind(owner).bind("a".repeat(64)).bind(&object).execute(&pool).await?;
+                    sqlx::query("INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) VALUES($1,$2,$3,$4,'upload',$5)")
+                        .bind(Uuid::new_v4()).bind(media).bind(kind).bind(target).bind(owner).execute(&pool).await?;
+                    anyhow::Ok(())
+                }
+            };
+            // Media only on the change, none on the thread itself.
+            attach("change", format!("submission:{submission}")).await?;
+            attach("change", "github:7:12".to_owned()).await?;
+            let counts = evidence(&pool, &[thread, quiet], &[(thread, "github:7:12".to_owned())]).await?;
+            assert_eq!(counts.get(&thread), Some(&2));
+            assert_eq!(counts.get(&quiet), None);
+            attach("thread", thread.to_string()).await?;
+            let counts = evidence(&pool, &[thread], &[]).await?;
+            assert_eq!(counts.get(&thread), Some(&2), "the thread and its submission, not the unlisted pull request");
+            Ok(())
+        })
+        .await
     }
 }
