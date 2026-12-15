@@ -6224,7 +6224,7 @@ fn outcome_note_renders_on_proposal_card_and_already_returns_it() {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL"]
-async fn postgres_outdated_proposal_click_settles_and_chat_update_500_retries_via_show_next()
+async fn postgres_revised_proposal_stays_open_and_missing_prompt_settles_with_500_retry()
 -> anyhow::Result<()> {
     use axum::{
         Router,
@@ -6414,8 +6414,9 @@ async fn postgres_outdated_proposal_click_settles_and_chat_update_500_retries_vi
         )
         .await?;
 
-        // Simulate chat.update 500 during click(): prompt settles as closed, but shown stays unset!
-        fail_updates.store(true, Ordering::SeqCst);
+        // 1. Clicking a revised proposal (old wording, CHANGED) rejects the click and tells the
+        //    user, but keeps the prompt open so the same Slack message can be refreshed in place
+        //    with working buttons for the new text.
         let acted = click(
             &state,
             &loaded_install,
@@ -6426,7 +6427,7 @@ async fn postgres_outdated_proposal_click_settles_and_chat_update_500_retries_vi
                 prompt: prompt_id,
                 option: "accept".into(),
             },
-            "ev-stale-1",
+            "ev-revised-1",
         )
         .await?;
         assert!(acted);
@@ -6436,25 +6437,94 @@ async fn postgres_outdated_proposal_click_settles_and_chat_update_500_retries_vi
                 .bind(prompt_id)
                 .fetch_one(&pool)
                 .await?;
-        assert_eq!(st, "closed", "outdated proposal prompt must settle closed");
-        assert!(
-            detail["outcome"]["note"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("Proposal changed"),
-            "expected Proposal changed outcome note: {detail}"
+        assert_eq!(
+            st, "open",
+            "revised proposal prompt must stay open for in-place refresh"
         );
         assert!(
-            detail.get("shown").is_none(),
-            "shown must NOT be persisted when chat.update failed with 500: {detail}"
+            detail.get("outcome").is_none(),
+            "revised proposal must not record a closed outcome: {detail}"
+        );
+        assert!(
+            detail.get("pending").is_none(),
+            "revised proposal click must clear pending lock: {detail}"
+        );
+        {
+            let recorded = calls.lock().await;
+            assert!(
+                recorded.iter().any(|(m, b)| {
+                    m == "chat.postMessage"
+                        && (b.contains("proposal+changed") || b.contains("proposal changed"))
+                }),
+                "revised proposal click must tell the user the wording changed: {:?}",
+                *recorded
+            );
+        }
+
+        // 2. Missing proposal (NotFound) settles closed with outcome.note; simulate chat.update
+        //    500 during click() so detail.shown stays unset for show_next retry.
+        let missing_doc = Uuid::new_v4();
+        let missing_item = Item {
+            kind: "proposal",
+            target: missing_doc,
+            request: Uuid::new_v4().to_string(),
+            detail: json!({
+                "decide": true,
+                "card": {"kind": "proposal", "context": "Decision requested", "title": "Removed proposal"},
+                "link": "https://foundry.tryhamster.dev/knowledge/missing",
+                "options": [{"id": "accept", "label": "Accept"}, {"id": "reject", "label": "Reject"}]
+            }),
+        };
+        insert(&pool, install_id, "UBOB", &missing_item).await?;
+        let missing_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND external_user_id='UBOB'",
+        )
+        .bind(install_id)
+        .bind(missing_doc)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("UPDATE chat_prompts SET conversation_id='DBOB',message_ts='2.0' WHERE id=$1")
+            .bind(missing_id)
+            .execute(&pool)
+            .await?;
+
+        fail_updates.store(true, Ordering::SeqCst);
+        let acted = click(
+            &state,
+            &loaded_install,
+            Click {
+                user: "UBOB".into(),
+                conversation: "DBOB".into(),
+                message_ts: "2.0".into(),
+                prompt: missing_id,
+                option: "accept".into(),
+            },
+            "ev-missing-1",
+        )
+        .await?;
+        assert!(acted);
+
+        let (missing_state, missing_detail): (String, Value) =
+            sqlx::query_as("SELECT state, detail FROM chat_prompts WHERE id=$1")
+                .bind(missing_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(missing_state, "closed", "NotFound must close the stale prompt");
+        assert_eq!(
+            missing_detail["outcome"]["note"],
+            "This item is no longer available."
+        );
+        assert!(
+            missing_detail.get("shown").is_none(),
+            "shown must NOT be persisted when chat.update failed with 500: {missing_detail}"
         );
 
-        // 2. Recover chat.update -> show_next reconciles the card and sets shown: true.
+        // 3. Recover chat.update -> show_next reconciles the card and sets shown: true.
         fail_updates.store(false, Ordering::SeqCst);
         assert!(show_next(&state).await?, "show_next must retry unshown card");
         let detail_after: Value =
             sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE id=$1")
-                .bind(prompt_id)
+                .bind(missing_id)
                 .fetch_one(&pool)
                 .await?;
         assert_eq!(detail_after["shown"], true);
@@ -6466,8 +6536,8 @@ async fn postgres_outdated_proposal_click_settles_and_chat_update_500_retries_vi
                 .find(|(m, _)| m == "chat.update")
                 .expect("chat.update recorded");
             assert!(
-                last_update.1.contains("Proposal+changed")
-                    || last_update.1.contains("Proposal changed"),
+                last_update.1.contains("no+longer+available")
+                    || last_update.1.contains("no longer available"),
                 "reconciled card must show outcome note: {}",
                 last_update.1
             );
@@ -6479,10 +6549,10 @@ async fn postgres_outdated_proposal_click_settles_and_chat_update_500_retries_vi
             );
         }
 
-        // 3. Re-click on an already-settled prompt with shown == None (and !same_click_event)
+        // 4. Re-click on an already-settled prompt with shown == None (and !same_click_event)
         //    must call show_prompt_outcome immediately AND send tell.
         sqlx::query("UPDATE chat_prompts SET detail=detail-'shown' WHERE id=$1")
-            .bind(prompt_id)
+            .bind(missing_id)
             .execute(&pool)
             .await?;
         let before_updates = calls
@@ -6497,8 +6567,8 @@ async fn postgres_outdated_proposal_click_settles_and_chat_update_500_retries_vi
             Click {
                 user: "UBOB".into(),
                 conversation: "DBOB".into(),
-                message_ts: "1.0".into(),
-                prompt: prompt_id,
+                message_ts: "2.0".into(),
+                prompt: missing_id,
                 option: "reject".into(),
             },
             "ev-different-reclick",
@@ -6517,53 +6587,10 @@ async fn postgres_outdated_proposal_click_settles_and_chat_update_500_retries_vi
         );
         let detail_reclick: Value =
             sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE id=$1")
-                .bind(prompt_id)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(detail_reclick["shown"], true);
-
-        // 4. NotFound in answer() settles the prompt with outcome.note instead of leaving it open.
-        let missing_doc = Uuid::new_v4();
-        let missing_item = Item {
-            kind: "proposal",
-            target: missing_doc,
-            request: Uuid::new_v4().to_string(),
-            detail: json!({"decide": true, "link": "https://foundry.tryhamster.dev/knowledge/missing"}),
-        };
-        insert(&pool, install_id, "UBOB", &missing_item).await?;
-        let missing_id: Uuid = sqlx::query_scalar(
-            "SELECT id FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND external_user_id='UBOB'",
-        )
-        .bind(install_id)
-        .bind(missing_doc)
-        .fetch_one(&pool)
-        .await?;
-        let missing_row = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE id=$1"))
-            .bind(missing_id)
-            .fetch_one(&pool)
-            .await?;
-        let missing_msg = answer(
-            &state,
-            &bob,
-            &prompt(&missing_row),
-            Given::Option("accept".into()),
-            "chat:ev-missing",
-        )
-        .await?;
-        assert!(
-            missing_msg.contains("no longer available"),
-            "expected NotFound message, got: {missing_msg}"
-        );
-        let (missing_state, missing_detail): (String, Value) =
-            sqlx::query_as("SELECT state, detail FROM chat_prompts WHERE id=$1")
                 .bind(missing_id)
                 .fetch_one(&pool)
                 .await?;
-        assert_eq!(missing_state, "closed", "NotFound must close the stale prompt");
-        assert_eq!(
-            missing_detail["outcome"]["note"],
-            "This item is no longer available."
-        );
+        assert_eq!(detail_reclick["shown"], true);
 
         let _ = std::fs::remove_file(&fake_gcloud);
         Ok(())

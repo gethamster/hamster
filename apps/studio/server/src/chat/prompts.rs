@@ -3608,18 +3608,9 @@ pub(crate) async fn answer(
             "You cannot answer this as yourself. {}",
             in_supabuild("Open it", &link)
         )),
+        // A revised proposal stays open so the same Slack message can be refreshed in place with
+        // working buttons for the new text; only reject the click on the old wording.
         Err(AppError::Invalid(reason)) if prompt.kind == "proposal" && reason == CHANGED => {
-            settle(
-                &state.pool,
-                prompt.id,
-                "closed",
-                json!({
-                    "note": format!("Proposal changed — review latest in {PRODUCT_NAME}"),
-                    "at": chrono::Utc::now().timestamp(),
-                }),
-            )
-            .await?;
-            touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
             Ok(reason)
         }
         Err(AppError::Invalid(reason)) => Ok(format!("I could not record that answer. {reason}")),
