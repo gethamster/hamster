@@ -17,6 +17,7 @@ import { EvidenceDisclosure } from './components/EvidenceDisclosure';
 import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { runAction } from './run-action';
+import { GitHubIntake } from './GitHubIntake';
 import { SignalsHandoff } from './SignalsHandoff';
 
 type RecordRow = { id: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string };
@@ -141,6 +142,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
           await reload();
         }, 'telemetry:revoke')} onCancel={() => setRevoking(null)} />} />)}</DividedList>}
     {configured && <SignalsHandoff key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} />}
+    <GitHubIntake key={`github:${orgId}:${projectId}`} orgId={orgId} projectId={projectId} />
     </div>
   </section>;
 }

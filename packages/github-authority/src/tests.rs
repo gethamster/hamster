@@ -644,10 +644,13 @@ fn the_manifest_asks_least_privilege_and_returns_the_code_to_the_redirect() {
     );
     assert_eq!(multi["request_oauth_on_install"], false);
     assert_eq!(manifest["public"], false);
-    assert!(manifest.get("hook_attributes").is_none());
+    assert_eq!(
+        manifest["hook_attributes"]["url"],
+        "https://acme.tryhamster.dev/api/v1/github/webhook"
+    );
     assert_eq!(
         manifest["default_permissions"],
-        serde_json::json!({"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read"})
+        serde_json::json!({"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read", "issues": "read", "actions": "read"})
     );
     assert_eq!(
         new_app_url("https://github.com/", Some("acme corp"), "a.b"),

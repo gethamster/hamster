@@ -96,6 +96,10 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
     ("/incidents/{incident}", Parity::Mcp(&[INCIDENT])),
     ("/incidents/{incident}/work", Parity::Mcp(&[INCIDENT])),
     ("/incidents/{incident}/close", Parity::Mcp(&[CLOSE])),
+    (
+        "/github",
+        Parity::Excluded("a project manager enables GitHub intake in Settings under their own identity"),
+    ),
     ("/suggestions", Parity::Mcp(&[SUGGESTIONS])),
     ("/suggestions/{id}/start", Parity::Mcp(&[START])),
     (

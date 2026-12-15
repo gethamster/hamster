@@ -89,43 +89,15 @@ impl Options {
     }
 }
 
-fn public_webhook_url(origins: &[String]) -> Option<String> {
-    origins.iter().find_map(|origin| {
-        let parsed = url::Url::parse(origin).ok()?;
-        if parsed.scheme() != "https" {
-            return None;
-        }
-        let host = parsed.host_str()?;
-        if matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") {
-            return None;
-        }
-        Some(format!(
-            "{}/api/v1/github/webhook",
-            origin.trim_end_matches('/')
-        ))
-    })
-}
-
 /// The App System needs ([`system_github_authority::manifest`]), returning its
-/// code to this command's loopback listener. When a public HTTPS origin is
-/// present, enables the `pull_request` webhook so adopted external PRs stay in
-/// sync in real time; local-only Apps omit `hook_attributes` because GitHub
-/// rejects non-public hook URLs.
+/// code to this command's loopback listener.
 pub fn manifest(options: &Options) -> Value {
-    let mut manifest = system_github_authority::manifest(
+    system_github_authority::manifest(
         &options.name,
         &options.origins,
         &format!("http://127.0.0.1:{}/created", ports().github_callback),
         options.public,
-    );
-    if let Some(webhook_url) = public_webhook_url(&options.origins) {
-        manifest["hook_attributes"] = serde_json::json!({
-            "url": webhook_url,
-            "active": true,
-        });
-        manifest["default_events"] = serde_json::json!(["pull_request"]);
-    }
-    manifest
+    )
 }
 
 fn html_escape(value: &str) -> String {
@@ -308,7 +280,7 @@ mod tests {
         );
         assert_eq!(manifest["request_oauth_on_install"], false);
         assert!(manifest.get("setup_url").is_none());
-        // Hosted public HTTPS origin registers the pull_request webhook;
+        // Hosted public HTTPS origin registers the Studio webhook;
         // local-only Apps omit hook_attributes because GitHub refuses localhost URLs.
         assert_eq!(
             manifest["hook_attributes"],
@@ -317,7 +289,17 @@ mod tests {
                 "active": true
             })
         );
-        assert_eq!(manifest["default_events"], json!(["pull_request"]));
+        assert_eq!(
+            manifest["default_events"],
+            json!([
+                "pull_request",
+                "pull_request_review",
+                "issues",
+                "issue_comment",
+                "workflow_run",
+                "check_run"
+            ])
+        );
         let local_only = super::manifest(&Options::parse(&["--local"], local.clone()).unwrap());
         assert!(local_only.get("hook_attributes").is_none());
         assert_eq!(local_only["default_events"], json!([]));
@@ -325,7 +307,7 @@ mod tests {
         assert!(!local_only.to_string().contains("/webhook"));
         assert_eq!(
             manifest["default_permissions"],
-            json!({"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read"})
+            json!({"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read", "issues": "read", "actions": "read"})
         );
         assert!(Options::parse(&[], local.clone()).unwrap().includes(&local));
         assert_eq!(manifest["public"], false);
