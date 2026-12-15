@@ -243,6 +243,64 @@ const DARK_THEME_RE = /(?:^|[^a-z0-9])dark(?:[^a-z0-9]|$)/i;
 const LIGHT_THEME_RE = /(?:^|[^a-z0-9])light(?:[^a-z0-9]|$)/i;
 const LANDSCAPE_TEXT_RE = /(?:^|[^a-z0-9])(desktop|wide|landscape|1440|1280|1920)(?:[^a-z0-9]|$)/i;
 const PORTRAIT_TEXT_RE = /(?:^|[^a-z0-9])(mobile|phone|narrow|portrait|390|375|414)(?:[^a-z0-9]|$)/i;
+const SPLIT_MAX_ASPECT_RATIO_DELTA = 1.25;
+const WIDE_PAIR_BOTH_ASPECT_RATIO = 1.8;
+const WIDE_PAIR_SINGLE_ASPECT_RATIO = 2.0;
+
+function positiveDimensions(dims) {
+  const width = Number(dims?.width ?? 0);
+  const height = Number(dims?.height ?? 0);
+  if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+    return { width, height, ratio: width / height };
+  }
+  return null;
+}
+
+/**
+ * Whether a Before/After pair has matching enough aspect ratios for overlaid Split comparison.
+ * Both images must have known positive dimensions within 1.25x aspect ratio of each other.
+ */
+export function canSplitBeforeAfterPair(beforeDims, afterDims) {
+  const before = positiveDimensions(beforeDims);
+  const after = positiveDimensions(afterDims);
+  if (!before || !after) return false;
+  return Math.max(before.ratio / after.ratio, after.ratio / before.ratio) <= SPLIT_MAX_ASPECT_RATIO_DELTA;
+}
+
+/**
+ * Smart default comparison view mode for a Before/After pair.
+ * Wide horizontal landscape pairs default to `stacked` so each strip stays full-width;
+ * all other pairs default to `side-by-side`.
+ */
+export function defaultBeforeAfterMode(beforeDims, afterDims) {
+  const before = positiveDimensions(beforeDims);
+  const after = positiveDimensions(afterDims);
+  if (!before || !after) return 'side-by-side';
+  const bothLandscape = before.width > before.height && after.width > after.height;
+  if (!bothLandscape) return 'side-by-side';
+  if (
+    (before.ratio >= WIDE_PAIR_BOTH_ASPECT_RATIO && after.ratio >= WIDE_PAIR_BOTH_ASPECT_RATIO)
+    || before.ratio >= WIDE_PAIR_SINGLE_ASPECT_RATIO
+    || after.ratio >= WIDE_PAIR_SINGLE_ASPECT_RATIO
+  ) {
+    return 'stacked';
+  }
+  return 'side-by-side';
+}
+
+/**
+ * Resolve the effective Before/After view mode, falling back from `split` to the pair's
+ * non-split default whenever the active pair is not split-compatible.
+ */
+export function resolveBeforeAfterMode(currentMode, beforeDims, afterDims) {
+  if (currentMode === 'split' && !canSplitBeforeAfterPair(beforeDims, afterDims)) {
+    return defaultBeforeAfterMode(beforeDims, afterDims);
+  }
+  if (currentMode === 'side-by-side' || currentMode === 'stacked' || currentMode === 'split') {
+    return currentMode;
+  }
+  return defaultBeforeAfterMode(beforeDims, afterDims);
+}
 
 function inferPairOrientation(pair) {
   const afterW = Number(pair?.after?.width ?? 0);
