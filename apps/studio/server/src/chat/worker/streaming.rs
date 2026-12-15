@@ -101,18 +101,20 @@ pub(super) async fn begin(
         tracing::debug!(%error, "Slack stream unavailable");
         None
     });
+    // A failed start has no ask to own the draft. Leave retries and the
+    // single terminal failure reply to the event worker.
     if started.is_err()
         && let Some(ts) = &draft
     {
-        stop(
-            install,
-            &message.conversation,
-            &message.thread,
-            ts,
-            "Chief could not start",
-            "error",
-        )
-        .await;
+        // Slack rejects chat.delete while a stream is active. Close it without
+        // adding a failure message, even if this was the last attempt.
+        let body = json!({"channel":message.conversation,"ts":ts,"session_status":"active"});
+        if let Err(error) = api::call(&install.token, "chat.stopStream", body).await {
+            tracing::debug!(%error, "Slack stream already closed or unavailable");
+        }
+        if let Err(error) = api::delete_message(&install.token, &message.conversation, ts).await {
+            tracing::warn!(%error, "Could not remove the unclaimed Slack draft");
+        }
     }
     Ok((started?, draft))
 }
@@ -749,8 +751,56 @@ mod tests {
             log.clear();
         }
         check_terminal_edits(&state, &install, &calls).await?;
+        check_older_app(&state, install, &old_message, &calls).await?;
+        harness.run_until_cancelled.store(false, Ordering::SeqCst);
         check_warmup(&state, member.project, member.install).await?;
-        check_older_app(&state, install, &old_message, &calls).await
+        check_startup_retries(&state, member.project, &calls).await
+    }
+
+    // The workspace is still waking after check_warmup. Each failed start
+    // must remove its own draft and leave the recovered answer in place.
+    async fn check_startup_retries(
+        state: &AppState,
+        project: Uuid,
+        calls: &Calls,
+    ) -> anyhow::Result<()> {
+        calls.lock().unwrap().clear();
+        for attempt in 1..=2 {
+            let event = claim_event(&state.pool).await?.unwrap();
+            assert_eq!(event.get::<String, _>("event_id"), "b");
+            assert_eq!(event.get::<i64, _>("attempts"), attempt);
+            process_event(state, event).await?;
+            let queued = sqlx::query(
+                "UPDATE chat_events SET next_attempt_at=now() WHERE event_id='b' AND state='queued'",
+            )
+            .execute(&state.pool)
+            .await?;
+            assert_eq!(queued.rows_affected(), 1);
+        }
+        sqlx::query(
+            "UPDATE team_workspaces SET phase='active',wake_requested_at=NULL WHERE project_id=$1",
+        )
+        .bind(project)
+        .execute(&state.pool)
+        .await?;
+        process_event(state, claim_event(&state.pool).await?.unwrap()).await?;
+        let log = calls.lock().unwrap();
+        let mut replies = log
+            .iter()
+            .filter(|(method, _)| method.starts_with("/chat."));
+        for _ in 0..2 {
+            assert_eq!(replies.next().unwrap().0, "/chat.startStream");
+            for expected in ["/chat.stopStream", "/chat.delete"] {
+                let (method, fields) = replies.next().unwrap();
+                assert_eq!(method, expected);
+                assert_eq!(fields["channel"], "D_TEST");
+                assert_eq!(fields["ts"], "1700.2");
+                assert!(!fields.contains_key("chunks"));
+            }
+        }
+        assert_eq!(replies.next().unwrap().0, "/chat.startStream");
+        assert!(replies.next().is_none());
+        Ok(())
     }
 
     async fn check_terminal_edits(
