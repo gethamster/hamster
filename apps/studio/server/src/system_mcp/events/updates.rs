@@ -570,6 +570,11 @@ fn attach_settings_url(mut result: Value, origin: &str) -> Value {
     result["settingsUrl"] = json!(
         crate::system_mcp::links::SettingsPage::PersonalAgents.url(origin)
     );
+    if result["slack"].is_null() {
+        result["slackSetupUrl"] = json!(
+            crate::system_mcp::links::SettingsPage::OrganizationAgents.url(origin)
+        );
+    }
     result
 }
 
@@ -752,5 +757,14 @@ mod tests {
             enriched["settingsUrl"],
             "https://studio.example/#settings/agents"
         );
+        assert_eq!(
+            enriched["slackSetupUrl"],
+            "https://studio.example/#settings/organization-agents"
+        );
+        let with_slack = attach_settings_url(
+            json!({"slack": {"workspace": "Acme", "linked": false, "chosen": false}}),
+            "https://studio.example/",
+        );
+        assert!(with_slack.get("slackSetupUrl").is_none(), "{with_slack}");
     }
 }
