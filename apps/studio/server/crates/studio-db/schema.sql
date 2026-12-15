@@ -1053,6 +1053,8 @@ CREATE TABLE public.chat_asks (
     started_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     stopped_at timestamp with time zone,
+    slack_stream_ts text,
+    slack_stream_attached boolean DEFAULT false NOT NULL,
     CONSTRAINT chat_asks_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
     CONSTRAINT chat_asks_last_event_id_check CHECK (((char_length(last_event_id) >= 1) AND (char_length(last_event_id) <= 512))),
     CONSTRAINT chat_asks_state_check CHECK ((state = ANY (ARRAY['working'::text, 'waiting'::text, 'posting'::text, 'answered'::text, 'failed'::text]))),

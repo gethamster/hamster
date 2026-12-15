@@ -256,7 +256,9 @@ pub(crate) fn invalidate_install_caches(install_id: Uuid) {
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 13;
+pub(crate) const MANIFEST_VERSION: i64 = 14;
+/// The first app subscribed to the native Stop button.
+pub(crate) const MANIFEST_VERSION_STREAMS: i64 = 14;
 /// The first manifest that registers Slack Work Object rich preview types (`features.rich_previews`)
 /// alongside `entity_details_requested` so clicking an unfurled Hamster link opens Slack's Flexpane.
 pub(crate) const MANIFEST_VERSION_WORK_OBJECTS: i64 = 13;
@@ -341,6 +343,9 @@ pub(crate) fn update_notes(installed: i64, latest: i64) -> Vec<&'static str> {
     if installed < MANIFEST_VERSION_WORK_OBJECTS && latest >= MANIFEST_VERSION_WORK_OBJECTS {
         notes.push("Clicking an unfurled Hamster link in Slack can open full details in Slack's side panel.");
     }
+    if installed < MANIFEST_VERSION_STREAMS && latest >= MANIFEST_VERSION_STREAMS {
+        notes.push("Chief shows answers as they form. Use Stop to cancel your current question.");
+    }
     if notes.is_empty() {
         notes.push("Slack scopes and event settings stay in sync with Hamster.");
     }
@@ -378,6 +383,8 @@ fn manifest(app: &AppAddress) -> Value {
         "message.channels",
         "message.groups",
         "reaction_added",
+        "agent_session_stopped",
+        "app_home_opened",
     ];
     if let Some(host) = app.public_host.as_deref().filter(|h| !h.is_empty()) {
         features["unfurl_domains"] = json!([host]);
@@ -3337,7 +3344,7 @@ mod tests {
             "https://team.example.dev/api/v1/chat/slack/actions/x"
         );
         // Version 13 registers Work Object rich_previews entity types + entity_details_requested.
-        assert_eq!(MANIFEST_VERSION, 13);
+        assert_eq!(MANIFEST_VERSION, 14);
         assert_eq!(
             m["features"]["rich_previews"]["is_active"],
             json!(true)
@@ -3416,7 +3423,7 @@ mod tests {
         assert!(v7_to_v12.iter().any(|n| n.contains("Hamster links")));
         assert!(v7_to_v12.iter().any(|n| n.contains("side panel")));
         let v11_to_v12 = super::update_notes(11, MANIFEST_VERSION);
-        assert_eq!(v11_to_v12.len(), 1);
+        assert_eq!(v11_to_v12.len(), 2);
         assert!(v11_to_v12[0].contains("side panel"));
         assert!(super::update_notes(MANIFEST_VERSION, MANIFEST_VERSION).is_empty());
         // The `/hamster` command goes to its own route and needs the `commands` scope.

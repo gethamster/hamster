@@ -407,6 +407,19 @@ async fn handle(
         None => Ok(StatusCode::BAD_REQUEST.into_response()),
         Some(Inbound::Handshake(answer)) => Ok(Json(answer).into_response()),
         Some(Inbound::Event { event_id, envelope }) => {
+            let event = &envelope["event"];
+            if matches!(
+                event["type"].as_str(),
+                Some("app_home_opened" | "assistant_thread_started")
+            ) {
+                if let Some(user) = event["user"]
+                    .as_str()
+                    .or_else(|| event["assistant_thread"]["user_id"].as_str())
+                {
+                    super::worker::prewarm(state, install, user);
+                }
+                return Ok(StatusCode::OK.into_response());
+            }
             if !acted_on(state, provider, install, &app_user, &envelope).await? {
                 super::ambient::buffer(state, provider, install, &app_user, &event_id, &envelope)
                     .await?;
@@ -445,7 +458,8 @@ async fn acted_on(
     app_user: &str,
     envelope: &serde_json::Value,
 ) -> AppResult<bool> {
-    if is_calibration_reaction(envelope)
+    if envelope["event"]["type"] == "agent_session_stopped"
+        || is_calibration_reaction(envelope)
         || super::slack::link_shared(envelope).is_some()
         || super::slack::entity_details_requested(envelope).is_some()
     {
