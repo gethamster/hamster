@@ -1587,8 +1587,8 @@ fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
         "From local work on oss-system branch b"
     );
     assert_eq!(blocks[4]["type"], "actions");
+    assert_eq!(blocks[4]["elements"].as_array().unwrap().len(), 3);
     assert_eq!(blocks[4]["elements"][2]["action_id"], "hamster_review_card");
-    assert_eq!(blocks[4]["elements"][3]["action_id"], "open_decision");
     assert!(!statement_block.contains("Why:"));
     // The full title appears exactly once in the card (not truncated and restated).
     let all = texts(&blocks);
@@ -1812,16 +1812,31 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         ctx.contains("The OpenShell gateway never refuses work"),
         "{ctx}"
     );
-    let open_btn = pending_blocks
+    let action_els = pending_blocks
         .iter()
         .find(|b| b["type"] == "actions")
         .and_then(|b| b["elements"].as_array())
-        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_decision"))
-        .expect("Open in Hamster button");
-    assert_eq!(open_btn["url"], doc_in_thread_url);
-    assert_eq!(
-        open_btn["text"]["text"],
-        concat!("Open in ", studio_core::product_name!())
+        .expect("actions elements");
+    let review_btn = action_els
+        .iter()
+        .find(|e| e["action_id"] == "hamster_review_card")
+        .expect("single Review & decide modal button");
+    assert!(review_btn.get("url").is_none(), "in-Slack modal button must not open a browser tab");
+    assert_eq!(review_btn["text"]["text"], "Review & decide");
+    assert!(
+        !action_els.iter().any(|e| e["action_id"] == "open_decision"),
+        "pending DM decision cards must not duplicate Review & decide with a second Read proposal button"
+    );
+    let pending_footer = pending_blocks
+        .last()
+        .and_then(|b| b["elements"][0]["text"].as_str())
+        .expect("secondary footer link");
+    assert!(
+        pending_footer.contains(&format!(
+            "<{doc_in_thread_url}|Open in {}>",
+            studio_core::PRODUCT_NAME
+        )),
+        "secondary footer must keep Open in Hamster link: {pending_footer}"
     );
 
     // Resolved card (accepted): preserves clickable thread link and thread-context URL.
@@ -1877,13 +1892,48 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         fallback_blocks[1]["elements"][0]["text"],
         "Decision for you · proposed by Max"
     );
-    let fallback_btn = fallback_blocks
+    let fallback_els = fallback_blocks
         .iter()
         .find(|b| b["type"] == "actions")
         .and_then(|b| b["elements"].as_array())
-        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_decision"))
-        .expect("fallback button");
-    assert_eq!(fallback_btn["url"], standalone_url);
+        .expect("fallback actions elements");
+    let fallback_btn = fallback_els
+        .iter()
+        .find(|e| e["action_id"] == "hamster_review_card")
+        .expect("fallback Review & decide button");
+    assert!(fallback_btn.get("url").is_none());
+    assert_eq!(fallback_btn["text"]["text"], "Review & decide");
+    assert!(
+        !fallback_els.iter().any(|e| e["action_id"] == "open_decision"),
+        "no duplicate decision modal button on fallback pending card"
+    );
+    let fallback_footer = fallback_blocks
+        .last()
+        .and_then(|b| b["elements"][0]["text"].as_str())
+        .expect("fallback footer link");
+    assert!(
+        fallback_footer.contains(&format!(
+            "<{standalone_url}|Open in {}>",
+            studio_core::PRODUCT_NAME
+        )),
+        "{fallback_footer}"
+    );
+
+    // Non-decision knowledge cards keep the generalized in-Slack document reader button.
+    let doc_card = json!({
+        "kind": "note",
+        "context": "Shared note",
+        "title": "Telemetry notes",
+    });
+    let doc_blocks = prompt_card_blocks(&doc_card, Uuid::nil(), &[], &standalone_url);
+    let doc_btn = doc_blocks
+        .iter()
+        .find(|b| b["type"] == "actions")
+        .and_then(|b| b["elements"].as_array())
+        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_document"))
+        .expect("non-decision knowledge card keeps Read document button");
+    assert_eq!(doc_btn["text"]["text"], "Read document");
+    assert!(doc_btn.get("url").is_none());
 }
 
 fn submitted() -> Value {
@@ -4156,7 +4206,8 @@ fn participant_added_loop_in_aims_and_renders_targeted_dm_card_only() {
     let rendered = json!(blocks).to_string();
     assert!(rendered.contains("Edwin Chow looped you in"), "{rendered}");
     assert!(rendered.contains("Webhook dead-letter replay queue"), "{rendered}");
-    assert!(rendered.contains("Why: authored the Slack ambient spec"), "{rendered}");
+    assert!(rendered.contains("authored the Slack ambient spec"), "{rendered}");
+    assert!(!rendered.contains("Why:"), "{rendered}");
     assert!(rendered.contains(&format!("Open in {}", studio_core::PRODUCT_NAME)), "{rendered}");
 
     // Non-addressed bystander gets nothing.

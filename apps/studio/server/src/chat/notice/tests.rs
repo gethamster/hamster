@@ -281,6 +281,7 @@ fn a_merged_card_names_the_merge_commit_and_a_question_its_question() {
     let asked =
         serde_json::to_string(&question_prompt(Provider::Slack, &event("question"))).unwrap();
     assert!(asked.contains("Keep the old export?"));
+    assert!(!asked.contains("> Keep the old export?"));
     assert!(asked.contains("Reply in this thread to answer."));
 }
 
@@ -326,6 +327,7 @@ fn question_splits_compact_live_card_from_lightweight_thread_prompt() {
     );
     let short_json = serde_json::to_string(&short).unwrap();
     assert!(short_json.contains("Keep the old export?"), "{short_json}");
+    assert!(!short_json.contains("> Keep the old export?"), "{short_json}");
     assert!(
         short_json.contains("Reply in this thread to answer."),
         "{short_json}"
@@ -751,14 +753,16 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
         let filtered_card = crate::chat::worker::reply_card(&chief_result, false);
         assert!(filtered_card.is_none());
         let reply_text = chief_result["result"]["text"].as_str().unwrap();
-        let reply_blocks = crate::chat::slack::ask_reply_blocks(reply_text, &[], None, None);
-        assert!(reply_blocks.is_none(), "plain prose reply needs no extra action blocks");
+        let reply_blocks = crate::chat::slack::ask_reply_blocks(reply_text, &[], None, None, None)
+            .expect("plain prose reply renders as native markdown block");
+        assert_eq!(reply_blocks.len(), 1);
+        assert_eq!(reply_blocks[0]["type"], "markdown");
         crate::chat::slack::api::post_blocks(
             &installed.token,
             &dm_origin.conversation,
             Some(&dm_origin.thread),
             reply_text,
-            vec![json!({"type": "markdown", "text": reply_text})],
+            reply_blocks,
         )
         .await?;
 
@@ -995,6 +999,7 @@ async fn postgres_question_posts_lightweight_prompt_and_transitions_cleanly_to_d
 
         let prompt_blocks = serde_json::to_string(&captured[2]["payload"]["blocks"])?;
         assert!(prompt_blocks.contains("Keep the legacy JSON export alongside CSV?"));
+        assert!(!prompt_blocks.contains("> Keep the legacy JSON export alongside CSV?"));
         assert!(prompt_blocks.contains("Reply in this thread to answer."));
         assert!(!prompt_blocks.contains("Add CSV export"));
         assert!(!prompt_blocks.contains("🔵 *Question*"));

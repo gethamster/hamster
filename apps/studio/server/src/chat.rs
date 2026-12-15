@@ -57,6 +57,8 @@ pub mod card_render;
 pub mod channel_context;
 pub mod channels;
 pub mod command;
+pub mod decision_view;
+pub mod feedback;
 pub mod ingress;
 pub mod link;
 pub mod media;

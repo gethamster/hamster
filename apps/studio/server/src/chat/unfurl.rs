@@ -1471,7 +1471,7 @@ async fn unfurl_knowledge(
         vec![project_name]
     };
     let canonical_url = knowledge_url_for_origin(public_origin, project_id, doc_id);
-    let card = render_entity_unfurl(
+    let mut card = render_entity_unfurl(
         &title,
         &canonical_url,
         card_state,
@@ -1480,6 +1480,17 @@ async fn unfurl_knowledge(
         &meta_parts,
         excerpt.as_deref(),
     );
+    if let Some(blocks) = card["blocks"].as_array_mut() {
+        let target = super::decision_view::DecisionRef::ProjectDoc { project_id, doc_id };
+        blocks.push(json!({
+            "type": "actions",
+            "elements": [super::decision_view::read_document_button(
+                &target,
+                "Read in Slack",
+                super::decision_view::OPEN_DOCUMENT_ACTION_ID,
+            )],
+        }));
+    }
     let meta_refs: Vec<&str> = meta_parts.iter().map(String::as_str).collect();
     let display_summary = work_object_summary(card_state, &kind_label, &meta_refs);
     let _ = display_type;
@@ -3085,6 +3096,7 @@ async fn flexpane_knowledge(
         }));
     }
 
+    let clean_body = super::slack::markdown::strip_quote_indents(body);
     Ok(Some(build_flexpane_metadata(FlexpaneDetails {
         entity_type: "slack#/entities/content_item",
         external_ref_type: "knowledge",
@@ -3093,7 +3105,7 @@ async fn flexpane_knowledge(
         display_type: &display_type,
         title: &title,
         status_label: &status_label,
-        description: Some(body),
+        description: Some(&clean_body),
         date_updated: None,
         custom_fields,
         actions,

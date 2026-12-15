@@ -376,7 +376,7 @@ fn actor_name(data: &Value) -> String {
     }
 }
 
-/// The text over a media post: who shared what, the comment's own words quoted.
+/// The text over a media post: who shared what, followed by the comment's own words as plain text.
 pub(crate) fn media_text(data: &Value, images: usize, other: &str) -> String {
     let name = actor_name(data);
     let mut text = if images > 0 {
@@ -389,12 +389,12 @@ pub(crate) fn media_text(data: &Value, images: usize, other: &str) -> String {
         .map(str::trim)
         .filter(|body| !body.is_empty())
     {
-        let quoted: String = body
+        let plain: String = super::slack::markdown::strip_quote_indents(body)
             .lines()
-            .map(|line| format!("> {}", list::slack_safe(line)))
+            .map(list::slack_safe)
             .collect::<Vec<_>>()
             .join("\n");
-        text = format!("_{text}_\n{}", list::fit_slack(&quoted, list::SLACK_FIT));
+        text = format!("_{text}_\n{}", list::fit_slack(&plain, list::SLACK_FIT));
     }
     list::reply_text(&text, other)
 }
@@ -696,11 +696,11 @@ mod tests {
     }
 
     #[test]
-    fn media_text_quotes_the_comment() {
+    fn media_text_renders_comment_as_plain_text_without_quote_indent() {
         let data = json!({"by": {"name": "Max"}, "body": "Look at the header"});
         assert_eq!(
             media_text(&data, 2, ""),
-            "_Max shared 2 images_\n> Look at the header"
+            "_Max shared 2 images_\nLook at the header"
         );
         assert_eq!(
             media_text(&json!({"by": {"name": "Max"}}), 1, ""),

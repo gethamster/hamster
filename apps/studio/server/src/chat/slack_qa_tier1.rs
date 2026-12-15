@@ -124,6 +124,7 @@ fn main() {
         &[image],
         Some(&action),
         Some("System"),
+        None,
     )
     .expect("blocks should render within Slack markdown limit");
     assert_eq!(blocks.len(), 4);
@@ -136,7 +137,7 @@ fn main() {
 
     // Exceeding Slack's markdown block limit falls back to None (plain text path).
     let oversized = "x".repeat(slack::api::MARKDOWN_TEXT_MAX + 1);
-    assert!(slack::ask_reply_blocks(&oversized, &[], None, Some("System")).is_none());
+    assert!(slack::ask_reply_blocks(&oversized, &[], None, Some("System"), None).is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -468,6 +469,10 @@ fn invariant_5_compact_delivery_card_and_split_question_card() {
         .join("\n");
     assert!(
         short_text.starts_with("Should we keep the legacy route for one release?"),
+        "{short_text}"
+    );
+    assert!(
+        !short_text.contains("> Should we keep the legacy route for one release?"),
         "{short_text}"
     );
     assert!(
