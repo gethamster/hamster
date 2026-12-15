@@ -344,12 +344,7 @@ async fn record_tx(
     // Accepting a pending version writes it into the accepted document it revises: same id,
     // new version. The pending file itself ends superseded by that document.
     let revised = (status == Status::Accepted)
-        .then(|| {
-            graph
-                .outgoing(node.id)
-                .find(|e| e.rel == okf::REVISES && revisable(&graph, e.to))
-                .map(|e| e.to)
-        })
+        .then(|| revision_target(&graph, node.id))
         .flatten();
     if status == Status::Accepted && revised.is_none()
         && node.concept.as_ref().is_some_and(|c| c.links.iter().any(|link|link.rel==okf::REVISES)) {
@@ -563,6 +558,14 @@ fn changed_since_review(file: Uuid, decided: Option<Decided>) -> AppError {
             "Nothing changed. Tell the person {name} already {did} this document on {when}, so no decision is needed. Only if they want to change that decision, read knowledge/{file} for its current revision and decide again with a new key."
         ),
     }
+}
+
+/// Which document will carry the accepted content in the delivery snapshot.
+pub(super) fn revision_target(graph: &super::graph::Graph, file: Uuid) -> Option<Uuid> {
+    graph
+        .outgoing(file)
+        .find(|e| e.rel == okf::REVISES && revisable(graph, e.to))
+        .map(|e| e.to)
 }
 
 /// Whether a pending version folds into `target` when accepted: an accepted document, or a

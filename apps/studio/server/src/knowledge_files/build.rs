@@ -113,6 +113,7 @@ pub(crate) async fn accept(
     if graph.standing(file) != "proposed" {
         return Err(invalid("Only a pending proposal can start a build."));
     }
+    let accepted = acceptance::revision_target(&graph, file).unwrap_or(file);
     let mut tx = state.pool.begin().await?;
     for (resource, right) in [
         (project, "execute"),
@@ -170,7 +171,7 @@ pub(crate) async fn accept(
                 addressed: Vec::new(),
                 body: Some(brief),
                 data: json!({"via":"decision","forAgent":true,"buildReceiver":subscription,
-                    "documentId":file,"revision":revision}),
+                    "documentId":accepted,"revision":revision}),
                 operation: key.clone(),
             },
         )
@@ -184,8 +185,11 @@ pub(crate) async fn accept(
             authz: std::sync::Arc::new(state.authz.within_project(org, project, grant.id)),
             ..state.clone()
         };
+        // Sandbox knowledge reads take a path in the thread snapshot, not a
+        // document id or a project revision. Keep the path quoted as data.
+        let path = json!(graph.nodes[&accepted].path);
         let brief = format!(
-            "{brief} Read knowledge/{file} at revision {revision} and follow the accepted document if it replaced this proposal."
+            "{brief} Read the accepted decision in the knowledge snapshot at path {path}."
         );
         let outcome =
             team_work::start_in_thread(&scoped, grant, thread, &key, &title, &brief, None).await;

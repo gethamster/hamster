@@ -794,6 +794,10 @@ impl DecisionKey {
         }
     }
 
+    pub(super) fn edited_since(&self, old: &Self) -> bool {
+        self.content.is_some() && self.content != old.content
+    }
+
     pub(super) fn waiting(&self) -> bool {
         self.standing == "proposed" && self.decider
     }
@@ -808,8 +812,7 @@ impl DecisionKey {
     pub fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
         if now.waiting() {
             let newly_awaited = now.awaited && !previous.is_some_and(|p| p.awaited);
-            let edited = now.awaited && now.content.is_some()
-                && previous.is_some_and(|old| old.content != now.content);
+            let edited = now.awaited && previous.is_some_and(|old| now.edited_since(old));
             return if previous.is_some_and(Self::waiting) && !newly_awaited && !edited {
                 Vec::new()
             } else {

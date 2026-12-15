@@ -1462,7 +1462,7 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
     let all = texts(&blocks);
     assert!(all.contains("Andrew · on “Slack DMs both ways”"), "{all}");
     assert!(
-        all.contains(">one\\n>two\\n>\\n>three\\n>four &lt;\u{200b}!channel&gt;"),
+        all.contains("one\\ntwo\\n\\nthree\\nfour &lt;\u{200b}!channel&gt;"),
         "{all}"
     );
     assert!(
@@ -1579,7 +1579,7 @@ fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
     );
     let statement_block = blocks[2]["text"]["text"].as_str().expect("statement block");
     assert!(
-        statement_block.starts_with(&format!("*{}*\n>Why: Quiet DMs matter.", flat(&long))),
+        statement_block.starts_with(&format!("*{}*\nQuiet DMs matter.", flat(&long))),
         "{statement_block}"
     );
     assert_eq!(
@@ -1587,6 +1587,8 @@ fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
         "From local work on oss-system branch b"
     );
     assert_eq!(blocks[4]["type"], "actions");
+    assert_eq!(blocks[4]["elements"][2]["action_id"], "open_decision");
+    assert!(!statement_block.contains("Why:"));
     // The full title appears exactly once in the card (not truncated and restated).
     let all = texts(&blocks);
     assert_eq!(
@@ -1598,7 +1600,7 @@ fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
         "Accept",
         "Reject",
         concat!("Open in ", studio_core::product_name!()),
-        "Why: Quiet DMs matter.",
+        "Quiet DMs matter.",
     ] {
         assert!(all.contains(label), "{label}: {all}");
     }
@@ -1622,11 +1624,12 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     assert!(
         all.contains("Decision for you · proposed by Max")
             && all.contains("*Use one queue*")
-            && all.contains(">Why: Quiet DMs matter.")
+            && all.contains("Quiet DMs matter.")
             && all.contains("From local work on oss-system branch b")
             && all.contains("*Accepted* by Edwin"),
         "{all}"
     );
+    assert!(!text.contains("Why:"));
     // Block order mirrors the open card: divider, context header, bold title + why, source, outcome.
     assert_eq!(blocks[0]["type"], "divider");
     assert_eq!(
@@ -1635,7 +1638,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     );
     assert_eq!(
         blocks[2]["text"]["text"],
-        "*Use one queue*\n>Why: Quiet DMs matter."
+        "*Use one queue*\nQuiet DMs matter."
     );
     assert_eq!(
         blocks[3]["elements"][0]["text"],
@@ -1647,7 +1650,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
             .unwrap()
             .contains("*Accepted* by Edwin")
     );
-    assert!(text.contains("Why: Quiet DMs matter."), "{text}");
+    assert!(text.contains("Quiet DMs matter."), "{text}");
     assert!(!all.contains("\"actions\""), "{all}");
 
     // Rejected via Slack button/typed reply with a reason.
@@ -1658,12 +1661,12 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     assert!(
         all.contains("Decision for you · proposed by Max")
             && all.contains("*Use one queue*")
-            && all.contains(">Why: Quiet DMs matter.")
+            && all.contains("Quiet DMs matter.")
             && all.contains("*Rejected* by <@U1>")
             && all.contains("two queues are clearer"),
         "{all}"
     );
-    assert!(text.contains("Why: Quiet DMs matter."), "{text}");
+    assert!(text.contains("Quiet DMs matter."), "{text}");
     assert!(!all.contains("\"actions\""), "{all}");
 
     // Retired via event sync.
@@ -1672,7 +1675,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     let all = texts(&outcome_blocks(&lead(&detail), &detail).1);
     assert!(
         all.contains("Decision for you · proposed by Max")
-            && all.contains(">Why: Quiet DMs matter.")
+            && all.contains("Quiet DMs matter.")
             && all.contains("*Retired* by Edwin"),
         "{all}"
     );
@@ -1691,7 +1694,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
         all.contains("Decision for you · proposed by Max")
             && all.contains("reasons go on and on")
             && all.contains("&lt;!channel&gt;")
-            && all.contains(">Why: Keep context visible after resolving.")
+            && all.contains("Keep context visible after resolving.")
             && all.contains("*Accepted* by <@U2>"),
         "{all}"
     );
@@ -1703,7 +1706,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     assert!(!all.contains("<!channel>"), "must escape mrkdwn: {all}");
     assert!(
         text.contains("reasons go on and on")
-            && text.contains("Why: Keep context visible after resolving."),
+            && text.contains("Keep context visible after resolving."),
         "{text}"
     );
     assert_eq!(
@@ -1754,7 +1757,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
         "len={}",
         desc_text.chars().count()
     );
-    assert!(desc_text.contains("…*\n>Why: "), "{desc_text}");
+    assert!(desc_text.contains("…*\ny"), "{desc_text}");
     assert!(desc_text.ends_with('…'));
 }
 
@@ -1812,7 +1815,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         .iter()
         .find(|b| b["type"] == "actions")
         .and_then(|b| b["elements"].as_array())
-        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_link"))
+        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_decision"))
         .expect("Open in Hamster button");
     assert_eq!(open_btn["url"], doc_in_thread_url);
     assert_eq!(
@@ -1877,7 +1880,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         .iter()
         .find(|b| b["type"] == "actions")
         .and_then(|b| b["elements"].as_array())
-        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_link"))
+        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_decision"))
         .expect("fallback button");
     assert_eq!(fallback_btn["url"], standalone_url);
 }
@@ -3144,7 +3147,7 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
         "{wake_status}"
     );
 
-    // 2. proposal (decision) card keeps its statement + Why: and removes Accept/Reject buttons.
+    // 2. proposal (decision) card keeps its statement + summary and removes Accept/Reject buttons.
     let decision_detail = json!({
         "text": "Ana proposes: use one queue.",
         "link": "https://foundry.tryhamster.dev/#doc",
@@ -3171,7 +3174,7 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
         "{dec_json}"
     );
     assert!(
-        dec_json.contains("Why: Keeps interactive button clicks responsive."),
+        dec_json.contains("Keeps interactive button clicks responsive."),
         "{dec_json}"
     );
     assert!(dec_json.contains("Recording *Accept*…"), "{dec_json}");
@@ -3704,7 +3707,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     let all = texts(&blocks);
     assert_eq!(
         blocks[2]["text"]["text"],
-        ">Can you check the rollout logs?\n>Also verify the Slack DM cards."
+        "Can you check the rollout logs?\nAlso verify the Slack DM cards."
     );
     assert!(
         all.contains("Max Tuzzolino replied to your message")
@@ -3738,8 +3741,8 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     let (_, burst_blocks) = outcome_blocks("Max Tuzzolino sent you 10 messages.", &msg_detail);
     let burst_all = texts(&burst_blocks);
     assert!(
-        burst_all.contains(">Follow-up line 3")
-            && burst_all.contains(">Follow-up line 10")
+        burst_all.contains("Follow-up line 3")
+            && burst_all.contains("Follow-up line 10")
             && burst_all.contains("+2 more")
             && burst_all.contains("*Seen* — answered by <@UEDWIN>"),
         "{burst_all}"
@@ -3768,7 +3771,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     assert!(
         rev_all.contains("Review for you · asked by Ana")
             && rev_all.contains(long_review_title)
-            && rev_all.contains(">Please double-check the edge case on bursts &gt; 8 messages.")
+            && rev_all.contains("Please double-check the edge case on bursts &gt; 8 messages.")
             && rev_all.contains("*Looks good to me* — answered by <@UEDWIN>"),
         "{rev_all}"
     );
@@ -4010,13 +4013,13 @@ async fn postgres_render_outcome_rebuilds_teammate_message_card_and_falls_back_w
             .collect();
         assert_eq!(updates.len(), 3, "{updates:?}");
         assert!(
-            updates[0].contains(">Did the deploy finish?")
+            updates[0].contains("Did the deploy finish?")
                 && updates[0].contains("Answered in Hamster"),
             "{}",
             updates[0]
         );
         assert!(
-            updates[1].contains(">First burst line\\n>Second burst line")
+            updates[1].contains("First burst line\\nSecond burst line")
                 && updates[1].contains("*Seen* — answered by <@UBOB>"),
             "{}",
             updates[1]
@@ -4073,7 +4076,7 @@ fn thread_comment_mention_aims_and_renders_only_for_targeted_non_author() {
     assert!(rendered.contains("Ana mentioned you"), "{rendered}");
     assert!(rendered.contains("Tighten Slack DM routing"), "{rendered}");
     assert!(
-        rendered.contains(">@Edwin Chow can you take a look at this?"),
+        rendered.contains("@Edwin Chow can you take a look at this?"),
         "{rendered}"
     );
     assert!(
@@ -4091,7 +4094,7 @@ fn thread_comment_mention_aims_and_renders_only_for_targeted_non_author() {
     let (_, out_blocks) = outcome_blocks(&lead(&settled), &settled);
     let out_rendered = json!(out_blocks).to_string();
     assert!(
-        out_rendered.contains(">@Edwin Chow can you take a look at this?")
+        out_rendered.contains("@Edwin Chow can you take a look at this?")
             && out_rendered.contains("*On it!*"),
         "{out_rendered}"
     );
@@ -4153,7 +4156,7 @@ fn participant_added_loop_in_aims_and_renders_targeted_dm_card_only() {
     let rendered = json!(blocks).to_string();
     assert!(rendered.contains("Edwin Chow looped you in"), "{rendered}");
     assert!(rendered.contains("Webhook dead-letter replay queue"), "{rendered}");
-    assert!(rendered.contains(">Why: authored the Slack ambient spec"), "{rendered}");
+    assert!(rendered.contains("Why: authored the Slack ambient spec"), "{rendered}");
     assert!(rendered.contains(&format!("Open in {}", studio_core::PRODUCT_NAME)), "{rendered}");
 
     // Non-addressed bystander gets nothing.
@@ -5826,9 +5829,9 @@ fn teammate_relay_dm_converts_markdown_bold_to_slack_mrkdwn() {
     let card = message_card(&json!({"from": "Max Tuzzolino"}), &read);
     let blocks = super::super::slack::prompt_card_blocks(&card, Uuid::nil(), &[], "");
     let all = texts(&blocks);
-    assert!(all.contains(">*What was broken*"), "{all}");
-    assert!(all.contains(">1. *Long ask:* dropped timeout"), "{all}");
-    assert!(all.contains(">- *The bug:* raw stars in relay DMs"), "{all}");
+    assert!(all.contains("*What was broken*"), "{all}");
+    assert!(all.contains("1. *Long ask:* dropped timeout"), "{all}");
+    assert!(all.contains("- *The bug:* raw stars in relay DMs"), "{all}");
     assert!(
         !all.contains("**What was broken**")
             && !all.contains("**Long ask:**")
@@ -5861,7 +5864,7 @@ fn decision_card_truncation_is_span_aware_and_bold_title_never_leaves_trailing_s
     assert!(lead_line.contains("deletes sandbox threads/ branches"), "{lead_line}");
 
     // Why line: backs out cleanly before unclosed backtick span instead of `` `read… ``.
-    assert!(why_line.starts_with(">Why: "), "{why_line}");
+    assert!(why_line.starts_with("Keep the onboarding"), "{why_line}");
     assert!(!why_line.contains("`read"), "must not cut inside inline code span: {why_line}");
     assert_eq!(
         why_line.matches('`').count() % 2,
@@ -6263,7 +6266,11 @@ async fn check_edited_proposal(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .fetch_one(&pool)
     .await?;
     let mut revision = first.clone();
-    for version in ["Queue v2", "Queue v3"] {
+    for version in ["Queue v2", "Queue v3", "Queue with no named decider"] {
+        let mut next = content(version);
+        if version == "Queue with no named decider" {
+            next = next.replace(&format!("  deciders: [{}]\n", bob.actor_id), "");
+        }
         let edited = events::knowledge(
             &state,
             &olga,
@@ -6271,7 +6278,7 @@ async fn check_edited_proposal(pool: sqlx::PgPool) -> anyhow::Result<()> {
             json!({
                 "id": doc, "revision": revision,
                 "operationId": format!("edit-{}", version.replace(' ', "-")),
-                "content": content(version),
+                "content": next,
             }),
         ).await?;
         revision = edited["revision"].as_str().unwrap().to_owned();
@@ -6305,7 +6312,16 @@ async fn check_edited_proposal(pool: sqlx::PgPool) -> anyhow::Result<()> {
         prompt: id,
         option: format!("build:{rev}"),
     };
+    let before_click = calls.lock().await.len();
     click(&state, &install, click_at(&first), "old").await?;
+    let log = calls.lock().await;
+    assert!(log[before_click..].iter().any(|(method, body)| {
+        method == "chat.update"
+            && body.contains("Queue+with+no+named+decider")
+            && body.contains(&revision)
+            && !body.contains(&first)
+    }), "a delayed click restores the latest buttons on the same message");
+    drop(log);
     assert!(
         calls
             .lock()
@@ -6353,11 +6369,11 @@ async fn check_edited_proposal(pool: sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A pre-existing card can outlive the request to decide. Without a named decider there is
-/// no new request for the sweep to deliver, so the refusal itself must retire the buttons.
+/// A click can beat the sweep. If the revision no longer names a decider, the
+/// original approver may still decide, but only after reviewing the current text.
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL and knowledge storage"]
-async fn postgres_decision_stale_click_without_a_new_request_leaves_only_the_link()
+async fn postgres_decision_stale_click_without_a_new_request_shows_current_buttons()
 -> anyhow::Result<()> {
     let (slack_url, calls, _server) = mock_slack_server().await;
     // SAFETY: database smokes run one at a time.
@@ -6398,11 +6414,15 @@ async fn postgres_decision_stale_click_without_a_new_request_leaves_only_the_lin
         let fields: std::collections::HashMap<_,_> = url::form_urlencoded::parse(update.as_bytes()).collect();
         let blocks = &fields["blocks"];
         assert_eq!(fields["ts"], "1.0");
-        assert!(!blocks.contains("prompt_option_"), "{blocks}");
-        assert!(blocks.contains(link) && blocks.contains("proposal changed"), "{blocks}");
-        drop(log);
+        assert!(blocks.contains("New proposal") && blocks.contains("New terms."), "{blocks}");
+        assert!(!blocks.contains(rev) && !blocks.contains("Original proposal"), "{blocks}");
+        assert!(log.iter().any(|(_, body)| body.contains("proposal+changed")));
         let current = events::knowledge(&state, &bob, "knowledge.get", json!({"id":doc})).await?;
         assert_eq!(current["document"]["standing"], "proposed");
+        let latest = current["revision"].as_str().unwrap();
+        assert!(blocks.contains(&format!("{id}:accept:{latest}")), "{blocks}");
+        assert!(blocks.contains(&format!("{id}:reject:{latest}")), "{blocks}");
+        drop(log);
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM chat_prompts WHERE target_id=$1")
             .bind(doc).fetch_one(&pool).await?, 1);
         Ok(())
