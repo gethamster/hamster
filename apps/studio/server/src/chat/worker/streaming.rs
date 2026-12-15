@@ -142,6 +142,7 @@ pub(super) async fn stop(
         tracing::debug!(%error, "Slack stream already closed or unavailable");
         session(install, channel, thread, "active").await;
     }
+    clear_working_status(install, channel, thread).await;
 }
 
 /// The ordinary reply replaces the streaming draft. A long answer or an attachment
