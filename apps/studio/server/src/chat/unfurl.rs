@@ -4588,6 +4588,7 @@ mod tests {
                     token: "xoxb-test".into(),
                     project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION,
+                    managed: true,
                 };
 
                 let path_url = format!("{origin}/threads/{thread_id}");
@@ -5522,6 +5523,7 @@ mod tests {
                     token: "xoxb-test".into(),
                     project_id: Some(home_project),
                     app_version: super::super::slack::MANIFEST_VERSION,
+                    managed: true,
                 };
 
                 // Resolve owner's grant on `project` via `flexpane_grant_for_project` (cross-project!).
@@ -6242,6 +6244,7 @@ mod tests {
                     token: "xoxb-test".into(),
                     project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION,
+                    managed: true,
                 };
 
                 // ── Case 1: Enriched thread (brief == title, message, 2 changes, 2 participants,
@@ -6979,6 +6982,7 @@ mod tests {
                     token: "xoxb-test".into(),
                     project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_WORK_OBJECTS,
+                    managed: true,
                 };
 
                 let unfurl_calls = |calls: &Arc<Mutex<Vec<(String, Value)>>>| -> Vec<Value> {

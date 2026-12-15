@@ -301,7 +301,20 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
         || (switched_tab.is_none() && clicked != SWITCH && previous["expanded"] == true);
 
     let personal = personal_threads(state, &grant).await?;
-    let read = data::read(state, &grant, &personal, &snoozed(install.id, user)).await?;
+    let check_update_admin =
+        install.managed && install.app_version < super::super::MANIFEST_VERSION;
+    let snoozed_rows = snoozed(install.id, user);
+    let (read, show_update_notice) =
+        tokio::try_join!(data::read(state, &grant, &personal, &snoozed_rows), async {
+            if !check_update_admin {
+                return Ok(false);
+            }
+            Ok(state
+                .authz
+                .check(person.actor, person.org, person.org, "manage_org")
+                .await
+                .is_ok())
+        },)?;
     let snapshot = &read.snapshot;
 
     // An ask: typed, a suggestion, or "Ask about this" on a row.
@@ -372,6 +385,14 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     );
     controls.push(json!({"type":"overflow","action_id":MENU,"options":menu}));
     blocks.push(json!({"type":"actions","block_id":"hamster_home_tabs","elements":controls}));
+    // An org admin on an outdated managed install sees the update card under the tabs.
+    if show_update_notice {
+        blocks.extend(super::super::update_notice::home_blocks(
+            state.config.origin(),
+            install.app_version,
+            super::super::MANIFEST_VERSION,
+        ));
+    }
     blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn","text":subtitle(tab, snapshot, project.id == default_project)}]}));
     blocks.extend(chart);
     let now = chrono::Utc::now();
@@ -567,6 +588,7 @@ mod tests {
             app_user_id: "BOT".into(),
             project_id: Some(owner.project_id),
             app_version: crate::chat::slack::MANIFEST_VERSION,
+            managed: true,
         };
         let token = sealed::store(install.id, Uuid::new_v4(), "unused").await?;
         let secret = sealed::store(install.id, Uuid::new_v4(), "signing-test").await?;
@@ -737,9 +759,10 @@ mod tests {
             .unwrap()
             .iter()
             .flat_map(|b| b["elements"].as_array().cloned().unwrap_or_default())
-            .find(|e| e["action_id"] == REVIEW)
-            .and_then(|e| e["value"].as_str().map(str::to_owned))
-            .expect("new decision");
+            .filter(|e| e["action_id"] == REVIEW)
+            .filter_map(|e| e["value"].as_str().map(str::to_owned))
+            .find(|key| key.starts_with("d:"))
+            .unwrap_or_else(|| panic!("new decision: {current}"));
         let parts: Vec<&str> = key.split(':').collect();
         let raw = json!({"team":{"id":"T1"},"view":current,"actions":[{"action_id":decide,
             "value":format!("{}:{}:{}", owner.project_id, parts[1], parts[2])}]});
@@ -774,5 +797,111 @@ mod tests {
         assert!(build(&state, &install, "U1", &event).await.is_err());
         server.abort();
         Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_home_update_card_admin_only_and_managed_only() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("home_update_card", |pool| async move {
+            let state = events::state_for(pool.clone()).await?;
+            let (owner, editor) = events::decider_and_editor(&state).await?;
+            let install_id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,project_id,app_id,app_version) \
+                 VALUES($1,$2,'slack','T1','BOT','tok',$3,'A_HOME',13)",
+            )
+            .bind(install_id)
+            .bind(owner.org_id)
+            .bind(owner.project_id)
+            .execute(&pool)
+            .await?;
+            for (user, grant) in [("U1", &owner), ("U2", &editor)] {
+                sqlx::query(
+                    "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                     VALUES($1,$2,$3,$4,$5)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(install_id)
+                .bind(user)
+                .bind(grant.actor_id)
+                .bind(grant.id)
+                .execute(&pool)
+                .await?;
+            }
+
+            let event = json!({"team":"T1","action":OVERVIEW});
+            let outdated_managed = Install {
+                id: install_id,
+                provider: Provider::Slack,
+                token: "unused".into(),
+                app_user_id: "BOT".into(),
+                project_id: Some(owner.project_id),
+                app_version: 13,
+                managed: true,
+            };
+
+            // Org admin on outdated managed install sees compact update card right after top actions.
+            let admin_view = build(&state, &outdated_managed, "U1", &event).await?;
+            let admin_blocks = admin_view["blocks"].as_array().unwrap();
+            assert!(admin_blocks.len() < 100);
+            // The pulse image is absent when uploads fail, so find the card after the tabs.
+            let tabs = admin_blocks
+                .iter()
+                .position(|b| b["block_id"] == "hamster_home_tabs")
+                .expect("tabs");
+            let admin_blocks = &admin_blocks[tabs..];
+            assert_eq!(
+                crate::chat::slack::markdown::find_quote_indent(&admin_view),
+                None
+            );
+            assert!(
+                admin_blocks[1]["text"]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("Hamster Slack app update available"),
+                "{admin_view}"
+            );
+            assert_eq!(
+                admin_blocks[2]["elements"][0]["action_id"],
+                crate::chat::slack::update_notice::UPDATE_ACTION_ID
+            );
+            assert_eq!(admin_blocks[3]["type"], "divider");
+            assert!(!admin_view.to_string().contains("Chief"));
+
+            // Non-admin sees zero update blocks.
+            let member_view = build(&state, &outdated_managed, "U2", &event).await?;
+            assert!(
+                !member_view
+                    .to_string()
+                    .contains(crate::chat::slack::update_notice::UPDATE_ACTION_ID)
+            );
+
+            // Manual install (managed = false): org admin sees zero update blocks.
+            let outdated_manual = Install {
+                managed: false,
+                ..outdated_managed
+            };
+            let manual_view = build(&state, &outdated_manual, "U1", &event).await?;
+            assert!(
+                !manual_view
+                    .to_string()
+                    .contains(crate::chat::slack::update_notice::UPDATE_ACTION_ID)
+            );
+
+            // Up-to-date managed install: org admin sees zero update blocks.
+            let current_managed = Install {
+                app_version: crate::chat::slack::MANIFEST_VERSION,
+                managed: true,
+                ..outdated_manual
+            };
+            let current_view = build(&state, &current_managed, "U1", &event).await?;
+            assert!(
+                !current_view
+                    .to_string()
+                    .contains(crate::chat::slack::update_notice::UPDATE_ACTION_ID)
+            );
+            Ok(())
+        })
+        .await
     }
 }

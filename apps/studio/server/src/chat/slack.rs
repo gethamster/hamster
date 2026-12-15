@@ -4,6 +4,7 @@ pub mod api;
 pub mod assistant;
 pub mod files;
 pub mod markdown;
+pub mod update_notice;
 pub mod verify;
 pub(crate) mod views;
 

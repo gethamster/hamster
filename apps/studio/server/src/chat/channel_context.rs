@@ -306,6 +306,7 @@ mod tests {
             token: "xoxb-test".into(),
             project_id: None,
             app_version: slack::MANIFEST_VERSION,
+            managed: true,
         }
     }
 

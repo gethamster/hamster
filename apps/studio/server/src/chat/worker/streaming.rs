@@ -950,6 +950,47 @@ mod tests {
             assert!(posts[1].1["blocks"].contains("screenshot.png"));
             log.clear();
         }
+        // Short streamed reply with a shared-channel prototype link folds media directly
+        // into the single chat.update edit and posts ZERO duplicate follow-up messages.
+        sqlx::query(
+            "UPDATE chat_asks SET state='working',slack_stream_ts='1700.2' WHERE last_event_id='a'",
+        )
+        .execute(pool)
+        .await?;
+        let proto_media = crate::chat::media::Section {
+            text: "\n\n**Interactive prototypes** (sign in to Hamster to open):\n• [Thread page layout](https://example.org/api/v1/media/11111111-1111-1111-1111-111111111111)".into(),
+            images: Vec::new(),
+        };
+        ask.post_once_with(
+            state,
+            install,
+            "working",
+            "answered",
+            "Built the thread page layout prototype.",
+            Some(&proto_media),
+            None,
+            None,
+            None,
+        )
+        .await?;
+        {
+            let mut log = calls.lock().unwrap();
+            let update = &log.iter().find(|(m, _)| m == "/chat.update").unwrap().1;
+            assert_eq!(update["ts"], "1700.2");
+            assert!(
+                update["blocks"].contains("Built the thread page layout prototype.")
+                    && update["blocks"].contains(
+                        "[Thread page layout](https://example.org/api/v1/media/11111111-1111-1111-1111-111111111111)"
+                    ),
+                "single edited reply must carry both prose and clickable prototype link: {}",
+                update["blocks"]
+            );
+            assert!(
+                !log.iter().any(|(m, _)| m == "/chat.postMessage"),
+                "must not post a duplicate follow-up message when reply + prototype link fit in one edit"
+            );
+            log.clear();
+        }
         Ok(())
     }
 

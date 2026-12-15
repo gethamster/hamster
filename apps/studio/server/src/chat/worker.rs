@@ -60,6 +60,10 @@ impl EventOutcome {
 const ASK_LIMIT_HOURS: i32 = 24;
 /// How often finished rows are deleted.
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
+/// Delay after startup before the first Slack app update notice check.
+const UPDATE_NOTICE_INITIAL_DELAY: Duration = Duration::from_secs(10);
+/// How often managed Slack installs are checked for one-time org-admin update DMs.
+const UPDATE_NOTICE_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// Maximum concurrent interactive fast-lane actions (clicks, Flexpane details, unfurls).
 const FAST_ACTION_CONCURRENCY: usize = 4;
@@ -322,10 +326,12 @@ fn spawn_ambient_lane(state: AppState) -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// Lane 6: Unfurl refresh + hourly prune lane (panic-isolated, 5s fallback).
+/// Lane 6: Unfurl refresh + hourly prune + periodic Slack app update notice lane
+/// (panic-isolated, 5s fallback).
 fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut pruned = tokio::time::Instant::now() - PRUNE_EVERY;
+        let mut next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_INITIAL_DELAY;
         loop {
             let step = state.clone();
             let busy = match tokio::spawn(async move { super::unfurl::refresh_next(&step).await })
@@ -341,6 +347,23 @@ fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                     false
                 }
             };
+            if tokio::time::Instant::now() >= next_update_notice {
+                next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_EVERY;
+                let step = state.clone();
+                match tokio::spawn(async move {
+                    super::slack::update_notice::notify_pending(&step).await
+                })
+                .await
+                {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "slack app update notice pending");
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "slack app update notice stopped");
+                    }
+                }
+            }
             if pruned.elapsed() >= PRUNE_EVERY {
                 pruned = tokio::time::Instant::now();
                 let step = state.clone();
@@ -3673,6 +3696,11 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 None
             };
             let raw_text = answer(&result);
+            let raw_text = if !media.text.is_empty() && !super::media::created_items(&result).is_empty() {
+                super::media::strip_echoed_prototype_section(&raw_text)
+            } else {
+                raw_text
+            };
             let text = match (chief_card.as_ref(), card_for_reply) {
                 (Some(_), Some(card)) => super::card_render::compact_lead_for_card(&raw_text, card),
                 _ => raw_text,
@@ -5121,11 +5149,34 @@ impl Ask {
             let origin = state.config.origin();
             let mut images = media.map_or(&[][..], |m| m.images.as_slice());
             let mut overflow = Vec::new();
+            let mut continuation_media = media;
             let text = if stream.is_some() {
-                let (first, rest) = streaming::parts(text, origin);
-                overflow = rest;
-                images = &[];
-                first
+                let combined = media
+                    .filter(|m| !m.text.is_empty())
+                    .map(|m| format!("{text}{}", m.text));
+                if let Some(full) = combined {
+                    let (first, rest) = streaming::parts(&full, origin);
+                    if rest.is_empty() {
+                        // Answer + media text fit in one edited reply: keep it in a single
+                        // Slack message (no duplicate follow-up post).
+                        continuation_media = None;
+                        first
+                    } else {
+                        let (first, rest) = streaming::parts(text, origin);
+                        overflow = rest;
+                        images = &[];
+                        first
+                    }
+                } else {
+                    let (first, rest) = streaming::parts(text, origin);
+                    if rest.is_empty() {
+                        continuation_media = None;
+                    } else {
+                        overflow = rest;
+                        images = &[];
+                    }
+                    first
+                }
             } else {
                 let body = format!("{}{}", text, media.map_or("", |m| &m.text));
                 if to == "answered" {
@@ -5140,7 +5191,8 @@ impl Ask {
                 stream.as_deref().map(|ts| streaming::Edit {
                     ts,
                     conversation_url: (!overflow.is_empty()
-                        || media.is_some_and(|m| !m.text.is_empty() || !m.images.is_empty()))
+                        || continuation_media
+                            .is_some_and(|m| !m.text.is_empty() || !m.images.is_empty()))
                     .then(|| {
                         format!(
                             "{}/#system&conversation={invocation}",
@@ -5232,9 +5284,14 @@ impl Ask {
             if stream.is_some() {
                 // The first edit already succeeded. A refused continuation must never replay
                 // the answer or earlier parts. The first part links to the full conversation.
-                if let Err(error) =
-                    streaming::continue_reply(install, &self.conversation, &thread, overflow, media)
-                        .await
+                if let Err(error) = streaming::continue_reply(
+                    install,
+                    &self.conversation,
+                    &thread,
+                    overflow,
+                    continuation_media,
+                )
+                .await
                 {
                     tracing::warn!(%error, "Slack answer continuation unavailable");
                 }
@@ -5814,6 +5871,7 @@ pub(in crate::chat) mod tests {
                 token: "xoxb-test".into(),
                 project_id: None,
                 app_version: crate::chat::slack::MANIFEST_VERSION,
+                managed: true,
             };
             let mut results = Vec::new();
             for (user, ended) in [
@@ -5931,6 +5989,7 @@ pub(in crate::chat) mod tests {
                 token: "xoxb-test".into(),
                 project_id: None,
                 app_version: crate::chat::slack::MANIFEST_VERSION,
+                managed: true,
             };
             let message = crate::chat::Message {
                 user: "U1".into(),
@@ -6188,6 +6247,7 @@ pub(in crate::chat) mod tests {
             token: "xoxb-test".into(),
             project_id: Some(Uuid::new_v4()),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+            managed: true,
         };
         let plain_reply = json!({
             "type": "event_callback",
@@ -6421,6 +6481,7 @@ pub(in crate::chat) mod tests {
                 token: "xoxb-test".into(),
                 project_id: Some(project),
                 app_version: super::super::slack::MANIFEST_VERSION,
+                managed: true,
             };
             let grant = crate::agent_access::Grant {
                 id: conn_edwin,
@@ -6692,6 +6753,7 @@ pub(in crate::chat) mod tests {
                 token: "xoxb-test".into(),
                 project_id: Some(project),
                 app_version: super::super::slack::MANIFEST_VERSION,
+                managed: true,
             };
             let grant = crate::agent_access::Grant {
                 id: conn,
@@ -6892,6 +6954,7 @@ pub(in crate::chat) mod tests {
                 token: "xoxb-test".into(),
                 project_id: Some(owner.project_id),
                 app_version: 0,
+                managed: true,
             };
 
             // 1. narrow() writes external = false for an internal private channel
@@ -7469,6 +7532,7 @@ pub(in crate::chat) mod tests {
                 token: "xoxb-test".into(),
                 project_id: Some(owner.project_id),
                 app_version: 1,
+                managed: true,
             };
 
             // Case A: ChannelAccessDenied -> Stage 1 sets "is thinking…", early exit clears it with "".
@@ -7634,6 +7698,7 @@ pub(in crate::chat) mod tests {
                 token: "xoxb-test".into(),
                 project_id: Some(owner.project_id),
                 app_version: 1,
+                managed: true,
             };
 
             // Seed prior conversation so audience_moved_with_turn can compare against it.
