@@ -52,6 +52,7 @@ export const MILESTONE_STAGE_LABELS: Record<MilestoneKind, string>;
 export const MILESTONE_BADGE_LABELS: Record<MilestoneKind, string>;
 
 export function explicitMilestoneKind(value: unknown): MilestoneKind | null;
+export function isExcludedVisualArtifact(item: Partial<ThreadMedia> | null | undefined): boolean;
 export function classifyMediaMilestone(item: Partial<ThreadMedia> | null | undefined): 'proposed_ux' | 'as_built_ux' | null;
 export function classifyCommentMilestone(entry: Record<string, any> | null | undefined, mediaById?: Map<string, ThreadMedia>): MilestoneKind | null;
 export function shortDate(at: string | null | undefined, now?: Date): string;
