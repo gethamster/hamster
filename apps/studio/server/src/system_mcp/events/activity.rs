@@ -162,6 +162,15 @@ pub fn facts(
 /// reply, `via`). A comment their delivery sandbox or an agent
 /// connection posted as them (progress, "Ready for @Max") carries their name but is not.
 fn own_words(data: &Value, actor: uuid::Uuid) -> bool {
+    // Only the acceptance path writes this brief, addressed to one receiver.
+    // Its authority comes from the member's explicit local build request.
+    if data["data"]["via"] == "decision" {
+        return data["by"]["memberId"] == actor.to_string()
+            && data["data"]["agent"].is_null()
+            && data["data"]["forAgent"] == true
+            && data["data"]["documentId"].is_string()
+            && data["data"]["revision"].is_string();
+    }
     data["by"]["memberId"].as_str() == Some(actor.to_string().as_str())
         && data["data"]["agent"].is_null()
         && crate::workspace::by_person(&data["data"])
@@ -251,6 +260,17 @@ mod tests {
             json!({"threadId": "t", "entryId": "e", "line": "Max commented on the thread",
                 "by": {"memberId": me, "name": "Max"}, "body": "Wrap it.", "data": data})
         };
+        let mut build = by_me(json!({
+            "via": "decision", "forAgent": true, "documentId": "decision", "revision": "accepted",
+        }));
+        mark_writer("comment", &mut build, me);
+        assert_eq!(build["yours"], true);
+        mark_writer("comment", &mut build, uuid::Uuid::new_v4());
+        assert_eq!(build["yours"], false);
+        build["data"]["forAgent"] = json!(false);
+        mark_writer("comment", &mut build, me);
+        assert_eq!(build["yours"], false);
+
         let mut slack = by_me(json!({"via": "slack", "chatProven": true}));
         let (summary, _, _, act) = facts("comment", &slack, me);
         assert!(

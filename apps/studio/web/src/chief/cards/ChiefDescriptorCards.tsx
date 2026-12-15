@@ -9,7 +9,9 @@ import {
   MessageSquare,
   Scale,
 } from "lucide-react";
-import { ApiError, operationId, post } from "../../api";
+import { DecisionBuildActions } from "../../components/DecisionBuildActions";
+import type { BuildRequest, BuildChoices, DocumentView } from "../../knowledge-types";
+import { ApiError, operationId, post, request } from "../../api";
 import { userMessage } from "../../api-errors.mjs";
 import { Button } from "../../components/ui/button";
 import {
@@ -312,8 +314,6 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
     pendingOp.current = null;
   }, [targetKey]);
 
-  if (!card.title && !rationale && !standing) return <LinkCard card={card} />;
-
   const isProposed =
     standing?.toLowerCase() === "proposed" ||
     (!standing && card.status?.label?.toLowerCase() === "proposed");
@@ -327,6 +327,26 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
     !!effectiveProjectId &&
     (!!acceptTarget || !!rejectTarget);
 
+  const [buildStatus, setBuildStatus] = useState("");
+  const [choices, setChoices] = useState<BuildChoices | null>(null);
+  const documentId = acceptTarget?.documentId;
+  useEffect(() => {
+    setChoices(null);
+    if (!canAct || !documentId || !effectiveProjectId) return;
+    setBuildStatus("");
+    const controller = new AbortController();
+    void request<DocumentView>(
+      `/api/v1/projects/${encodeURIComponent(effectiveProjectId)}/knowledge/documents/${encodeURIComponent(documentId)}`,
+      { signal: controller.signal },
+    ).then(view => {
+      if (!controller.signal.aborted && view.document.standing === "proposed" && !view.pending)
+        setChoices(view.build ?? null);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [canAct, documentId, effectiveProjectId, targetKey]);
+
+  if (!card.title && !rationale && !standing) return <LinkCard card={card} />;
+
   const status: InlineCardStatus | undefined =
     settled === "accepted"
       ? { label: "Accepted", tone: "success" }
@@ -334,10 +354,10 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
         ? { label: "Rejected", tone: "danger" }
         : card.status ?? (standing ? { label: standing, tone: standing } : undefined);
 
-  async function submitDecision(action: "accept" | "reject") {
+  async function submitDecision(action: "accept" | "reject", build?: BuildRequest) {
     const target = action === "accept" ? acceptTarget : rejectTarget;
     if (!effectiveProjectId || !target || busyAction || settled || stale) return;
-    const opKey = `${target.documentId}:${target.revision}:${action}`;
+    const opKey = `${target.documentId}:${target.revision}:${action}:${build?.destination ?? ""}`;
     if (pendingOp.current?.key !== opKey) {
       pendingOp.current = { key: opKey, id: operationId() };
     }
@@ -345,7 +365,7 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
     setBusyAction(action);
     setError("");
     try {
-      const response = await post<{ revision: string | null; action?: string }>(
+      const response = await post<{ revision: string | null; action?: string; buildStatus?: string }>(
         `/api/v1/projects/${encodeURIComponent(effectiveProjectId)}/knowledge/decisions`,
         {
           operationId: opId,
@@ -353,11 +373,13 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
           revision: target.revision,
           action,
           rationale: "",
+          build,
         },
       );
       if (!mounted.current) return;
       pendingOp.current = null;
       setConfirmingReject(false);
+      setBuildStatus(response?.buildStatus ?? "");
       const recorded = response?.action?.toLowerCase();
       setSettled(recorded === "reject" || action === "reject" ? "rejected" : "accepted");
     } catch (failure) {
@@ -430,6 +452,9 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
           <div className="text-xs font-medium text-muted-foreground">[{projectName}]</div>
         )}
         {rationale && <p className="text-xs leading-relaxed text-muted-foreground">{rationale}</p>}
+        {canAct && choices && !confirmingReject &&
+          <DecisionBuildActions choices={choices} disabled={busyAction !== null} onBuild={build => void submitDecision("accept", build)} />}
+        {buildStatus && <p className="text-xs text-muted-foreground" role="status">{buildStatus}</p>}
         {confirmingReject && canAct && rejectTarget && (
           <form
             className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-muted/40 p-2"

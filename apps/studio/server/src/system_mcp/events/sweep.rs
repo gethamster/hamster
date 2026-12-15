@@ -170,6 +170,14 @@ impl Observed for DecisionKey {
         status: &Value,
         since: DateTime<Utc>,
     ) -> Vec<(&'static str, String, Value)> {
+        // A card needs a fresh set of buttons on edits, including cards from
+        // before we tracked content. Agent subscribers still get one request.
+        if previous.is_some_and(|old| old.waiting() && old.awaited)
+            && now.waiting()
+            && status["refreshCard"] != true
+        {
+            return Vec::new();
+        }
         Self::recent_changes(previous, now, status, since)
             .into_iter()
             .map(|change| {
@@ -849,7 +857,8 @@ pub(super) async fn observe<K: Observed>(
                     store::CHANGED_LIMIT as i64,
                     // The member's own comments meant for their agent reach an agent
                     // connection, never their chat direct messages.
-                    (subscription.origin != super::chat::ORIGIN).then_some(subscription.grant_id),
+                    (subscription.origin != super::chat::ORIGIN)
+                        .then_some((subscription.grant_id, subscription.id.as_str())),
                 )
                 .await?
             }
@@ -1062,46 +1071,15 @@ pub(super) async fn observe<K: Observed>(
                         public_origin.trim_end_matches('/')
                     ));
                 } else if offer.name == DECISION_REQUESTED && data["standing"] != GONE {
-                    let thread_info = match crate::thread_conversation::document_thread_summary(
-                        &scope.state,
-                        grant.actor_id,
-                        grant.org_id,
+                    decision_details(
+                        state,
+                        grant,
                         resource,
+                        &status,
+                        &mut data,
+                        subscription.origin == super::chat::ORIGIN && change == "requested",
                     )
-                    .await
-                    {
-                        Ok(info) => info,
-                        Err(error) => {
-                            tracing::debug!(%resource, %error, "decision thread lookup skipped");
-                            None
-                        }
-                    };
-                    if let Some((thread_id, thread_title)) = thread_info {
-                        let thread_id_str = thread_id.to_string();
-                        data["thread"] = json!({
-                            "threadId": thread_id_str,
-                            "title": thread_title,
-                            "studioUrl": links::thread(&origin, &thread_id_str),
-                        });
-                        if let Some(untrusted) = data["untrusted"].as_array_mut() {
-                            if !untrusted.iter().any(|field| field == "thread") {
-                                untrusted.push(json!("thread"));
-                            }
-                        } else {
-                            data["untrusted"] = json!(["thread"]);
-                        }
-                        data["studioUrl"] = json!(links::thread_document(
-                            &origin,
-                            &thread_id_str,
-                            &resource.to_string()
-                        ));
-                    } else {
-                        data["studioUrl"] = json!(links::document(
-                            &origin,
-                            grant.project_id,
-                            &resource.to_string()
-                        ));
-                    }
+                    .await?;
                 }
                 finish_summary(&mut data);
             }
@@ -1229,6 +1207,101 @@ pub(super) async fn observe<K: Observed>(
         deliveries,
         observed_through: complete.then_some(through),
     })
+}
+
+/// Read the current proposal as the person who received a previous card. A new
+/// notification requires a named decider, but refreshing their existing card only
+/// requires that the current proposal still lets them decide.
+pub(crate) async fn current_chat_proposal(
+    state: &AppState,
+    grant: &Grant,
+    resource: Uuid,
+) -> AppResult<Option<Value>> {
+    let mut status = document(state, grant, resource).await?;
+    if status["document"]["standing"] != "proposed"
+        || !named(&status, grant)
+        || acceptance::member_may(state, grant, "approve")
+            .await?
+            .is_none()
+    {
+        return Ok(None);
+    }
+    status["decider"] = json!(true);
+    status["awaited"] = json!(asks_by_name(&status, grant));
+    let mut data = decision_payload("requested", &status);
+    describe(DECISION_REQUESTED, "requested", &mut data, grant.actor_id);
+    decision_details(state, grant, resource, &status, &mut data, true).await?;
+    finish_summary(&mut data);
+    Ok(Some(data))
+}
+
+async fn decision_details(
+    state: &AppState,
+    grant: &Grant,
+    resource: Uuid,
+    status: &Value,
+    data: &mut Value,
+    chat_request: bool,
+) -> AppResult<()> {
+    let origin = state.config.origin();
+    if chat_request
+        && let Some(text) = super::observe::proposal_text(&status["document"])
+        && data["excerpt"] != text
+        && data["title"] != text
+    {
+        data["proposalText"] = json!(text.chars().take(750).collect::<String>());
+    }
+    let thread_info = match crate::thread_conversation::document_thread_summary(
+        state,
+        grant.actor_id,
+        grant.org_id,
+        resource,
+    )
+    .await
+    {
+        Ok(info) => info,
+        Err(error) => {
+            tracing::debug!(%resource, %error, "decision thread lookup skipped");
+            None
+        }
+    };
+    if let Some((thread_id, thread_title)) = thread_info {
+        if chat_request {
+            data["build"] = knowledge_files::build::choices(
+                &super::unscoped(state),
+                grant.actor_id,
+                grant.org_id,
+                grant.project_id,
+                thread_id,
+            )
+            .await?;
+        }
+        let thread_id_str = thread_id.to_string();
+        data["thread"] = json!({
+            "threadId": thread_id_str,
+            "title": thread_title,
+            "studioUrl": links::thread(origin, &thread_id_str),
+        });
+        if let Some(untrusted) = data["untrusted"].as_array_mut() {
+            if !untrusted.iter().any(|field| field == "thread") {
+                untrusted.push(json!("thread"));
+            }
+        } else {
+            data["untrusted"] = json!(["thread"]);
+        }
+        data["studioUrl"] = json!(links::thread_document(
+            origin,
+            &thread_id_str,
+            &resource.to_string()
+        ));
+    } else {
+        data["studioUrl"] = json!(links::document(
+            origin,
+            grant.project_id,
+            &resource.to_string()
+        ));
+    }
+    Ok(())
 }
 
 /// The projects a `decision.requested` subscription observes this sweep, once each one it has
@@ -1411,6 +1484,21 @@ async fn decision_statuses(
         if DecisionKey::of(status).waiting() && status.get("proposedBy").is_none() {
             let read = document(state, grant, *resource).await;
             read_in_full(status, read, *resource);
+        }
+        if subscription.origin == super::chat::ORIGIN {
+            status["refreshCard"] = json!(true);
+            // No new request is emitted for unnamed approvers. Keep any existing
+            // card current, including after the last named decider is removed.
+            let now = DecisionKey::of(status);
+            if now.waiting()
+                && !now.awaited
+                && keys
+                    .get(resource)
+                    .and_then(|key| serde_json::from_str::<DecisionKey>(key).ok())
+                    .is_some_and(|old| now.edited_since(&old))
+            {
+                crate::chat::prompts::refresh_unnamed(state, grant, *resource).await?;
+            }
         }
     }
     Ok(Some(statuses.into_iter().collect()))

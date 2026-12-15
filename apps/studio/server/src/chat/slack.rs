@@ -1193,6 +1193,8 @@ pub(crate) const SOURCE_REPOS_BLOCK_ID: &str = "source_repos_picker";
 pub(crate) const SOURCE_REPOS_CHECKBOXES_ACTION_ID: &str = "source_repos_select";
 /// Slack `action_id` for saving selected repositories on an inline `CardKind::Source` card.
 pub(crate) const SOURCE_REPOS_SAVE_ACTION_ID: &str = "source_repos_save";
+/// Open the decision from a DM card. Separate from generic link buttons.
+pub(crate) const OPEN_DECISION_ACTION_ID: &str = "open_decision";
 /// Slack `action_id` for accepting a proposed knowledge document from the Work Object Flexpane.
 pub(crate) const FLEXPANE_DECISION_ACCEPT_ACTION_ID: &str = "flexpane_decision_accept";
 /// Slack `action_id` for rejecting a proposed knowledge document from the Work Object Flexpane.
@@ -1523,7 +1525,13 @@ pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -
 fn option_elements(prompt: uuid::Uuid, options: &[Value]) -> Option<Vec<Value>> {
     let values: Vec<String> = options
         .iter()
-        .map(|o| format!("{prompt}:{}", o["id"].as_str().unwrap_or_default()))
+        .map(|o| {
+            let action = o["id"].as_str().unwrap_or_default();
+            match o["revision"].as_str() {
+                Some(revision) => format!("{prompt}:{action}:{revision}"),
+                None => format!("{prompt}:{action}"),
+            }
+        })
         .collect();
     if options.len() > SELECT_MAX || values.iter().any(|v| v.len() > VALUE_MAX) {
         return None;
@@ -1646,7 +1654,7 @@ fn format_bold_statement(statement: &str, cap: usize) -> Option<String> {
 /// Shared top blocks for any prompt card (pending, in-progress, and resolved): divider, context
 /// header (with clickable thread link and timestamp when present), full bold statement (preferring
 /// `body` over truncated `title` so it is shown once without truncation), optional quoted message
-/// or reviewer note (`>`), optional `>Why:` rationale, and optional grey source/stats line.
+/// or reviewer note, optional rationale, and optional grey source/stats line.
 fn card_top_blocks(card: &Value) -> Vec<Value> {
     let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
     let mut blocks: Vec<Value> = std::iter::once(json!({"type": "divider"}))
@@ -1655,6 +1663,7 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
     // Prefer `body` over `title` when both exist (e.g. `headline()` truncated `title` at 80 chars
     // and kept the full text in `body`), so the full statement is shown once and never duplicated.
     let statement = words("body").or_else(|| words("title"));
+    let decision = card["kind"] == "decision";
     let quote = words("quote");
     let why = words("why");
     let mut lines = Vec::new();
@@ -1669,23 +1678,22 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
         }
     }
     if let Some(quote) = quote {
-        let converted = markdown::gfm_to_slack_mrkdwn_untrusted(quote);
-        let quote_lines: Vec<String> = converted
-            .lines()
-            .map(|line| format!(">{line}"))
-            .collect();
+        let body = markdown::gfm_to_slack_mrkdwn_untrusted(quote);
         let used: usize = lines.iter().map(|l| l.chars().count() + 1).sum();
         let reserve = if why.is_some() { 470 } else { 0 };
         let remaining = 3000usize.saturating_sub(used).saturating_sub(reserve);
         if remaining > 0 {
-            lines.push(markdown::truncate_mrkdwn(&quote_lines.join("\n"), remaining));
+            lines.push(markdown::truncate_mrkdwn(&body, remaining));
         }
     }
     if let Some(why) = why {
         let why_text = why.split_whitespace().collect::<Vec<_>>().join(" ");
         let converted = markdown::gfm_to_slack_mrkdwn_untrusted(&why_text);
-        let why_cap = if card["kind"] == "decision" { 200 } else { 450 };
-        lines.push(format!(">Why: {}", markdown::truncate_mrkdwn(&converted, why_cap)));
+        lines.push(if decision {
+            markdown::truncate_mrkdwn(&converted, 200)
+        } else {
+            format!("Why: {}", markdown::truncate_mrkdwn(&converted, 450))
+        });
     }
     if !lines.is_empty() {
         blocks
@@ -1698,7 +1706,7 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
 }
 
 /// Prompt: one item as a card (`prompts::Card` as JSON): a grey context line, the full statement
-/// (or quoted message/note), a quoted reason, a grey source line, then the option buttons and a
+/// (or quoted message/note), a reason, a grey source line, then the option buttons and a
 /// button that opens `link`, and a grey hint on how to reply. Every word a person or an agent
 /// wrote is escaped.
 /// Empty when Slack cannot show the options, so the caller posts the text instead.
@@ -1721,8 +1729,13 @@ pub(crate) fn prompt_card_blocks(
     }
     if !link.is_empty() {
         let label = words("open").unwrap_or(concat!("Open in ", studio_core::product_name!()));
+        let action = if card["kind"] == "decision" {
+            OPEN_DECISION_ACTION_ID
+        } else {
+            "open_link"
+        };
         elements.push(json!({
-            "type": "button", "action_id": "open_link",
+            "type": "button", "action_id": action,
             "text": {"type": "plain_text", "text": label}, "url": link,
         }));
     }
@@ -2009,7 +2022,11 @@ fn card_fallback_text(question: &str, card: &Value) -> String {
     }
     if let Some(why) = words("why") {
         let why_text = why.replace('\n', " ");
-        lines.push(format!("Why: {}", cut(&why_text, 450)));
+        lines.push(if card["kind"] == "decision" {
+            cut(&why_text, 450)
+        } else {
+            format!("Why: {}", cut(&why_text, 450))
+        });
     }
     if lines.is_empty() {
         question.to_owned()
@@ -2414,7 +2431,11 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
         } else {
             format!(" — {}", escaped(&cut(reason, 300)))
         };
-        format!("{mark}*{done}*{who}{when}{reason}{open}")
+        let build = outcome["buildStatus"]
+            .as_str()
+            .map(|s| format!(" · {}", escaped(s)))
+            .unwrap_or_default();
+        format!("{mark}*{done}*{who}{when}{reason}{build}{open}")
     } else if detail["card"]["kind"] == "approval" {
         let done = said.unwrap_or("Settled");
         let mark = if done.starts_with("Approved") {

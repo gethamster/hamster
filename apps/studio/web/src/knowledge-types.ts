@@ -23,7 +23,10 @@ type Link = { rel: string; document: Summary };
 export type HistoryEntry = { maintenance?: boolean; revision: string; path: string; actor: string; actorId?: string; at: string; status?: "proposed" | "accepted" | "rejected" | "superseded" | "retired" | null;
   /** Why this version changed: its change note, on the version that wrote it. */ reason?: string | null };
 type Receipt = { id: string; action: "accept" | "reject" | "retire"; reviewedRevision: string; revision: string | null; rationale: string; actor: string; actorId?: string; at: string; superseded: string[]; channel: "studio" | "mcp-app" | "system" | null };
+export type BuildChoices = { threadId: string; local: boolean };
+export type BuildRequest = { threadId: string; destination: "cloud" | "local" };
 export type DocumentView = {
+  build?: BuildChoices | null;
   revision: string;
   head: string | null;
   canDecide: boolean;
