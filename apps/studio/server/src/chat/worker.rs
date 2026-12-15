@@ -72,6 +72,8 @@ static MESSAGE_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
 static ANSWER_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
 /// Wakes the prompts lane immediately when prompt cards or summaries change.
 static PROMPTS_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+/// Wakes the alignment card lane immediately when alignment cards change.
+static ALIGNMENT_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
 /// Wakes the unfurl refresh lane immediately when an unfurl is marked dirty.
 static UNFURL_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
 
@@ -89,6 +91,7 @@ pub(super) fn wake_answers() {
 
 pub(super) fn wake_prompts() {
     PROMPTS_WAKE.notify_one();
+    ALIGNMENT_WAKE.notify_one();
 }
 
 pub(super) fn wake_unfurls() {
@@ -114,6 +117,7 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
             spawn_message_lane(state.clone()),
             spawn_answer_lane(state.clone()),
             spawn_prompts_lane(state.clone()),
+            spawn_alignment_lane(state.clone()),
             spawn_ambient_lane(state.clone()),
             spawn_unfurl_prune_lane(state),
         ]);
@@ -216,8 +220,8 @@ fn spawn_conversations(state: AppState, answers: bool) -> tokio::task::JoinHandl
     })
 }
 
-/// Lane 4: Prompts lane (`post_next`, `show_next`, `summary_next`, `settle_messages_next`,
-/// panic-isolated, 1s fallback).
+/// Lane 4a: Prompts lane (`post_next`, `show_next`, `refresh_next`, `summary_next`,
+/// `settle_messages_next`, panic-isolated, 5s fallback).
 fn spawn_prompts_lane(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
@@ -254,6 +258,21 @@ fn spawn_prompts_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                 Ok(Err(error)) => tracing::warn!(%error, "chat message check pending"),
                 Err(error) => tracing::error!(%error, "chat message check stopped"),
             }
+            if !busy {
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(5), PROMPTS_WAKE.notified()).await;
+            }
+        }
+    })
+}
+
+/// Lane 4b: Alignment Channel card lane (`post_next`, `refresh_next`, `settle_next`,
+/// panic-isolated, 5s fallback). Kept separate from `spawn_prompts_lane` so a Slack 429 in one
+/// lane never head-of-line blocks the other.
+fn spawn_alignment_lane(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let mut busy = false;
             let step = state.clone();
             match tokio::spawn(async move { super::alignment::post_next(&step).await }).await {
                 Ok(Ok(found)) => busy |= found,
@@ -274,7 +293,7 @@ fn spawn_prompts_lane(state: AppState) -> tokio::task::JoinHandle<()> {
             }
             if !busy {
                 let _ =
-                    tokio::time::timeout(Duration::from_secs(1), PROMPTS_WAKE.notified()).await;
+                    tokio::time::timeout(Duration::from_secs(5), ALIGNMENT_WAKE.notified()).await;
             }
         }
     })
@@ -908,36 +927,47 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     .bind(decrement_attempt)
     .execute(&state.pool)
     .await?;
+    let mut click_notified = false;
     if next == "failed"
         && let Some(click) = AskClick::of(&envelope)
         && let Err(failure) = &outcome
-        && let Err(error) = fail_ask_click(state, install_id, &click, failure, starting).await
     {
-        tracing::warn!(%install_id, %event_id, %error, "chat ask click failure recovery not sent");
+        click_notified = true;
+        if let Err(error) = fail_ask_click(state, install_id, &click, failure, starting).await {
+            tracing::warn!(%install_id, %event_id, %error, "chat ask click failure recovery not sent");
+        }
     }
     if next == "failed"
         && let Some(click) = super::ambient::offer::OfferClick::of(&envelope)
         && let Err(failure) = &outcome
-        && let Err(error) = fail_offer_click(state, install_id, &click, failure).await
     {
-        tracing::warn!(%install_id, %event_id, %error, "chat offer click failure recovery not sent");
+        click_notified = true;
+        if let Err(error) = fail_offer_click(state, install_id, &click, failure).await {
+            tracing::warn!(%install_id, %event_id, %error, "chat offer click failure recovery not sent");
+        }
     }
     if next == "failed"
         && let Some(click) = super::prompts::Click::of(&envelope)
-        && let Err(error) = super::prompts::fail_click(state, install_id, &click, starting).await
     {
-        tracing::warn!(%install_id, %event_id, %error, "chat prompt click failure recovery not sent");
+        click_notified = true;
+        if let Err(error) = super::prompts::fail_click(state, install_id, &click, starting).await {
+            tracing::warn!(%install_id, %event_id, %error, "chat prompt click failure recovery not sent");
+        }
     }
     if next == "failed"
         && let Some(click) = super::prompts::SetClick::of(&envelope)
-        && let Err(error) =
-            super::prompts::fail_click_set(state, install_id, &click, starting).await
     {
-        tracing::warn!(%install_id, %event_id, %error, "chat prompt set click failure recovery not sent");
+        click_notified = true;
+        if let Err(error) =
+            super::prompts::fail_click_set(state, install_id, &click, starting).await
+        {
+            tracing::warn!(%install_id, %event_id, %error, "chat prompt set click failure recovery not sent");
+        }
     }
     if next == "failed"
         && let Err(failure) = &outcome
-        && let Err(error) = fail_message(state, install_id, &envelope, failure).await
+        && let Err(error) =
+            fail_message(state, install_id, &envelope, failure, click_notified).await
     {
         tracing::warn!(%install_id, %event_id, %error, "chat message failure reply not sent");
     }
@@ -1033,12 +1063,15 @@ async fn fail_offer_click(
 
 /// Tells the sender of a message that failed for good that nothing was done with it: in a
 /// direct message, at a mention, or in a thread that holds an ask. Other thread chatter the app
-/// was not asked about stays quiet.
+/// was not asked about stays quiet. For interactive `block_actions` events without a dedicated
+/// recovery handler, sends an ephemeral notice (or DM fallback for modal/Flexpane clicks) so
+/// button clicks never fail silently.
 async fn fail_message(
     state: &AppState,
     install_id: Uuid,
     envelope: &Value,
     failure: &AppError,
+    click_notified: bool,
 ) -> AppResult<()> {
     let Some(install) = install(state, install_id).await? else {
         return Ok(());
@@ -1054,21 +1087,111 @@ async fn fail_message(
         };
         return super::slack::post_direct(&install.token, user, text).await;
     }
-    let Some(message) = install.provider.message(envelope, &install.app_user_id) else {
+    if let Some(message) = install.provider.message(envelope, &install.app_user_id) {
+        let asked = message.direct
+            || message.mention
+            || sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3)")
+                .bind(install.id)
+                .bind(&message.conversation)
+                .bind(&message.thread)
+                .fetch_one(&state.pool)
+                .await?;
+        if asked {
+            say(&install, &message, &failed_message(failure)).await?;
+        }
         return Ok(());
-    };
-    let asked = message.direct
-        || message.mention
-        || sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3)")
-            .bind(install.id)
-            .bind(&message.conversation)
-            .bind(&message.thread)
-            .fetch_one(&state.pool)
-            .await?;
-    if asked {
-        say(&install, &message, &failed_message(failure)).await?;
+    }
+    if !click_notified
+        && let Some(target) = interactive_action_target(envelope)
+    {
+        let note = failed_action_message(failure);
+        if let Some((conversation, thread_ts)) = target.channel {
+            let message = Message {
+                user: target.user,
+                direct: install.provider.private_conversation(&conversation),
+                conversation,
+                in_thread: thread_ts.is_some(),
+                thread: thread_ts.unwrap_or_default(),
+                text: String::new(),
+                mention: false,
+                mentions_other: false,
+                files: Vec::new(),
+            };
+            tell(&install, &message, &note).await?;
+        } else if install.provider == super::Provider::Slack {
+            super::slack::post_direct(&install.token, &target.user, &note).await?;
+        }
     }
     Ok(())
+}
+
+/// Destination for a catch-all ephemeral error notice on a failed interactive Slack button click.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InteractiveActionTarget {
+    user: String,
+    channel: Option<(String, Option<String>)>,
+}
+
+/// Extracts the clicking user and optional `(conversation, thread_ts)` from any interactive
+/// `block_actions` envelope that does not have its own dedicated failure handler.
+fn interactive_action_target(envelope: &Value) -> Option<InteractiveActionTarget> {
+    let kind = envelope["kind"].as_str()?;
+    let non_empty = |v: &Value| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    if kind == super::notice::review::KIND {
+        let payload = envelope
+            .get("interaction")
+            .filter(|v| v.is_object())
+            .or_else(|| envelope.get("lifecycle").filter(|v| v.is_object()))?;
+        let user = non_empty(&payload["user"])?;
+        let channel = non_empty(&payload["channel"]).map(|conv| {
+            let thread = non_empty(&payload["thread_ts"]).or_else(|| non_empty(&payload["ts"]));
+            (conv, thread)
+        });
+        return Some(InteractiveActionTarget { user, channel });
+    }
+    if matches!(
+        kind,
+        super::alignment::AlignmentDecisionClick::KIND
+            | SourceSelectClick::KIND
+            | ChiefCardActionClick::KIND
+            | super::feedback::FeedbackClick::KIND
+            | super::decision_view::OpenDecisionClick::KIND
+            | super::decision_view::DecisionViewActionClick::KIND
+            | super::unfurl::FlexpaneDecisionClick::KIND
+    ) {
+        let user = non_empty(&envelope["user"])?;
+        let channel = non_empty(&envelope["conversation"]).map(|conv| {
+            let thread =
+                non_empty(&envelope["threadTs"]).or_else(|| non_empty(&envelope["messageTs"]));
+            (conv, thread)
+        });
+        return Some(InteractiveActionTarget { user, channel });
+    }
+    None
+}
+
+/// Ephemeral error notice for a permanently failed interactive button click.
+fn failed_action_message(failure: &AppError) -> String {
+    match failure {
+        AppError::Invalid(reason)
+        | AppError::Conflict(reason)
+        | AppError::ConflictWithRecovery { message: reason, .. } => reason.clone(),
+        AppError::Forbidden => {
+            format!("You do not have permission to do that in {PRODUCT_NAME}.")
+        }
+        AppError::NotFound => {
+            "That item is no longer available. Check the latest card before trying again."
+                .to_owned()
+        }
+        _ => format!(
+            "{PRODUCT_NAME} could not complete that button action. Try again in a moment."
+        ),
+    }
 }
 
 /// The reply to a message that failed for good: what happened and the one step to take.
@@ -1633,8 +1756,19 @@ async fn route(
             return Ok(EventOutcome::DeferredBusy);
         }
         if state_str == "waiting" && renamed_project.is_none() {
-            say(install, &message, &answer_in_studio(state)).await?;
-            return Ok(EventOutcome::Done);
+            let invocation: Uuid = row.get("invocation_id");
+            let ask_project_id: Option<Uuid> = row.get("ask_project_id");
+            return answer_waiting_ask(
+                state,
+                install,
+                event_id,
+                &message,
+                &active,
+                ask_project_id,
+                base_grant.as_ref(),
+                invocation,
+            )
+            .await;
         }
     }
     // Multi-pod concurrency guard: if another worker is already processing an event for this
@@ -1662,17 +1796,16 @@ async fn route(
     let mut turn_channel = super::audience::TurnChannel::new();
     let (shown_status, ()) = tokio::join!(
         async {
-            (!message.direct || install.app_version < super::slack::MANIFEST_VERSION_STREAMS)
-                && install
-                    .provider
-                    .show_working(
-                        install,
-                        &message.conversation,
-                        &message.thread,
-                        "is thinking…",
-                    )
-                    .await
-                    .is_ok()
+            install
+                .provider
+                .show_working(
+                    install,
+                    &message.conversation,
+                    &message.thread,
+                    "is thinking…",
+                )
+                .await
+                .is_ok()
         },
         async {
             if !message.direct && pinned_project.is_none() && renamed_project.is_none() {
@@ -2596,7 +2729,7 @@ async fn continue_ask(
     .await;
     // The ask still waits for answers in Studio (the thread stopped following it).
     if let Err(AppError::Conflict(_)) = continued {
-        say(install, message, &answer_in_studio(state)).await?;
+        say(install, message, &answer_in_studio(state, Some(earlier))).await?;
         return Ok(false);
     }
     let (_, stream) = continued?;
@@ -2615,11 +2748,163 @@ async fn continue_ask(
     Ok(true)
 }
 
-fn answer_in_studio(state: &AppState) -> String {
+/// Deep-link URL to a Chief conversation in Hamster.
+fn conversation_url(origin: &str, invocation: Uuid) -> String {
     format!(
-        "The agent is waiting for your answers in Hamster. Answer there to continue: {}",
-        state.config.origin().trim_end_matches('/')
+        "{}/#system&conversation={invocation}",
+        origin.trim_end_matches('/')
     )
+}
+
+fn answer_in_studio(state: &AppState, invocation: Option<Uuid>) -> String {
+    let url = match invocation {
+        Some(id) => conversation_url(state.config.origin(), id),
+        None => state.config.origin().trim_end_matches('/').to_owned(),
+    };
+    format!("The agent is waiting for your answers in Hamster. Answer there to continue: {url}")
+}
+
+/// Submits a proven, authorized member's plain Slack thread reply to open `discovery_input`
+/// requests on a `waiting` ask (e.g. multi-question or freeform `Asked::NotSingle`), resuming
+/// discovery cleanly in Slack while keeping the deep-linked Hamster URL as a fallback.
+#[allow(clippy::too_many_arguments)]
+async fn answer_waiting_ask(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    message: &Message,
+    active: &ActiveLink,
+    ask_project_id: Option<Uuid>,
+    base_grant: Option<&Grant>,
+    invocation: Uuid,
+) -> AppResult<EventOutcome> {
+    let url = conversation_url(state.config.origin(), invocation);
+    let reply_text = message.text.trim();
+    if reply_text.is_empty() {
+        say(
+            install,
+            message,
+            &format!(
+                "Reply with your answers in this thread, or answer in {PRODUCT_NAME}: {url}"
+            ),
+        )
+        .await?;
+        return Ok(EventOutcome::Done);
+    }
+    let grant = match ask_project_id {
+        Some(project) => grant_for_project(state, install, message, active, project).await?,
+        None => base_grant.cloned(),
+    };
+    let Some(grant) = grant else {
+        return Ok(EventOutcome::Done);
+    };
+    if !slack_member_proven(state, install, &grant).await? {
+        tell(
+            install,
+            message,
+            &format!(
+                "Only a workspace member can answer directly in Slack. Answer in {PRODUCT_NAME} to continue: {url}"
+            ),
+        )
+        .await?;
+        return Ok(EventOutcome::Done);
+    }
+    let current = match run(
+        state,
+        &grant,
+        "chief.get",
+        json!({"invocationId": invocation}),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(AppError::NotFound | AppError::Forbidden) => {
+            say(install, message, &answer_in_studio(state, Some(invocation))).await?;
+            return Ok(EventOutcome::Done);
+        }
+        Err(error) => return Err(error),
+    };
+    if current["status"].as_str() == Some("working") {
+        sqlx::query(
+            "UPDATE chat_asks SET state='working', next_check_at=now(), updated_at=now() \
+             WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state='waiting'",
+        )
+        .bind(install.id)
+        .bind(&message.conversation)
+        .bind(&message.thread)
+        .execute(&state.pool)
+        .await?;
+        wake_answers();
+        return Ok(EventOutcome::DeferredBusy);
+    }
+    let request_ids: Vec<&str> = current["inputRequests"]
+        .as_object()
+        .map(|map| {
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            keys
+        })
+        .unwrap_or_default();
+    if current["status"].as_str() != Some("input_required") || request_ids.is_empty() {
+        say(install, message, &answer_in_studio(state, Some(invocation))).await?;
+        return Ok(EventOutcome::Done);
+    }
+    let shown_status = install
+        .provider
+        .show_working(install, &message.conversation, &message.thread, "is thinking…")
+        .await
+        .is_ok();
+    let responses: Vec<Value> = request_ids
+        .into_iter()
+        .map(|req_id| json!({"requestId": req_id, "text": reply_text}))
+        .collect();
+    match run(
+        state,
+        &grant,
+        "chief.update",
+        json!({
+            "invocationId": invocation,
+            "responses": responses,
+            "skipSummary": true,
+        }),
+    )
+    .await
+    {
+        Ok(_) => {
+            sqlx::query(
+                "UPDATE chat_asks SET state='working', last_event_id=$4, next_check_at=now(), updated_at=now() \
+                 WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state='waiting'",
+            )
+            .bind(install.id)
+            .bind(&message.conversation)
+            .bind(&message.thread)
+            .bind(event_id)
+            .execute(&state.pool)
+            .await?;
+            wake_answers();
+            Ok(EventOutcome::Done)
+        }
+        Err(
+            AppError::NotFound
+            | AppError::Forbidden
+            | AppError::Invalid(_)
+            | AppError::Conflict(_)
+            | AppError::ConflictWithRecovery { .. }
+            | AppError::AnswerSessionEnded,
+        ) => {
+            if shown_status {
+                clear_working_status(install, &message.conversation, &message.thread).await;
+            }
+            say(install, message, &answer_in_studio(state, Some(invocation))).await?;
+            Ok(EventOutcome::Done)
+        }
+        Err(error) => {
+            if shown_status {
+                clear_working_status(install, &message.conversation, &message.thread).await;
+            }
+            Err(error)
+        }
+    }
 }
 
 /// Resolves a member's active chat link for a thread-list reply without moving or revoking
@@ -3259,7 +3544,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
         } else if ask.state == "waiting" {
             format!(
                 "I stopped following this ask after {ASK_LIMIT_HOURS} hours. {}",
-                answer_in_studio(state)
+                answer_in_studio(state, Some(invocation))
             )
         } else {
             format!(
@@ -3539,6 +3824,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 {
                     Ok(true) => {
                         ask.set(state, "posting", "waiting").await?;
+                        clear_working_status(&install, &ask.conversation, &ask.thread).await;
                         posted_set = true;
                     }
                     Ok(false) => {
@@ -3570,6 +3856,8 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                         {
                             Ok(super::prompts::Asked::Card) => {
                                 ask.set(state, "posting", "waiting").await?;
+                                clear_working_status(&install, &ask.conversation, &ask.thread)
+                                    .await;
                                 return Ok(true);
                             }
                             Ok(super::prompts::Asked::Settled) => {
@@ -3595,7 +3883,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                             .await?;
                     }
                     super::prompts::Asked::NotSingle => {
-                        let text = questions(&result, state.config.origin());
+                        let text = questions(&result, state.config.origin(), invocation);
                         ask.post_once(state, &install, "working", "waiting", &text)
                             .await?;
                     }
@@ -5210,9 +5498,9 @@ fn phase_notice(title: &str, phase: &str, url: &str) -> String {
     }
 }
 
-fn questions(result: &Value, origin: &str) -> String {
+fn questions(result: &Value, origin: &str, invocation: Uuid) -> String {
     let mut text = String::from(
-        "The agent has a question for you. Answer it in Hamster, and I will post the answer here.",
+        "The agent has a question for you. Reply in this thread with your answers, or answer in Hamster, and I will post the result here.",
     );
     for request in result["inputRequests"]
         .as_object()
@@ -5224,7 +5512,7 @@ fn questions(result: &Value, origin: &str) -> String {
         }
     }
     text.push('\n');
-    text.push_str(origin.trim_end_matches('/'));
+    text.push_str(&conversation_url(origin, invocation));
     text
 }
 
@@ -5845,11 +6133,17 @@ pub(in crate::chat) mod tests {
                 && delivery_asked.contains("• Which file?")
         );
         assert!(delivery_asked.ends_with("https://x/t/2"));
+        let inv = Uuid::nil();
         let asked = super::questions(
             &json!({"inputRequests":{"a":{"prompt":"Which repo?"}}}),
             "https://x/",
+            inv,
         );
-        assert!(asked.contains("• Which repo?") && asked.ends_with("https://x"));
+        assert!(
+            asked.contains("Reply in this thread")
+                && asked.contains("• Which repo?")
+                && asked.ends_with(&format!("https://x/#system&conversation={inv}"))
+        );
         assert_eq!(
             super::status_line(&json!({"stepsCompleted":0,"recentTools":[]})),
             "is thinking…"
@@ -8752,6 +9046,113 @@ pub(in crate::chat) mod tests {
             )
             .await
         })
+    }
+
+    #[test]
+    fn interactive_action_target_extracts_all_catchall_click_kinds() {
+        let alignment = super::interactive_action_target(&json!({
+            "kind": super::super::alignment::AlignmentDecisionClick::KIND,
+            "user": "U1",
+            "conversation": "C1",
+            "messageTs": "100.1",
+        }))
+        .expect("alignment target");
+        assert_eq!(alignment.user, "U1");
+        assert_eq!(alignment.channel, Some(("C1".into(), Some("100.1".into()))));
+
+        let source = super::interactive_action_target(&json!({
+            "kind": super::SourceSelectClick::KIND,
+            "user": "U2",
+            "conversation": "C2",
+            "messageTs": "200.2",
+        }))
+        .expect("source target");
+        assert_eq!(source.user, "U2");
+        assert_eq!(source.channel, Some(("C2".into(), Some("200.2".into()))));
+
+        let card = super::interactive_action_target(&json!({
+            "kind": super::ChiefCardActionClick::KIND,
+            "user": "U3",
+            "conversation": "D3",
+            "messageTs": "300.3",
+        }))
+        .expect("card target");
+        assert_eq!(card.user, "U3");
+        assert_eq!(card.channel, Some(("D3".into(), Some("300.3".into()))));
+
+        let feedback = super::interactive_action_target(&json!({
+            "kind": super::super::feedback::FeedbackClick::KIND,
+            "user": "U4",
+            "conversation": "C4",
+            "messageTs": "400.4",
+            "threadTs": "400.0",
+        }))
+        .expect("feedback target");
+        assert_eq!(feedback.channel, Some(("C4".into(), Some("400.0".into()))));
+
+        let review = super::interactive_action_target(&json!({
+            "kind": super::super::notice::review::KIND,
+            "interaction": {
+                "user": "U5",
+                "channel": "C5",
+                "ts": "500.5",
+                "thread_ts": "500.1",
+            }
+        }))
+        .expect("review interaction target");
+        assert_eq!(review.user, "U5");
+        assert_eq!(review.channel, Some(("C5".into(), Some("500.1".into()))));
+
+        let review_lifecycle = super::interactive_action_target(&json!({
+            "kind": super::super::notice::review::KIND,
+            "lifecycle": {
+                "user": "U6",
+                "channel": "C6",
+                "ts": "600.6",
+            }
+        }))
+        .expect("review lifecycle target");
+        assert_eq!(review_lifecycle.user, "U6");
+        assert_eq!(
+            review_lifecycle.channel,
+            Some(("C6".into(), Some("600.6".into())))
+        );
+
+        for kind in [
+            super::super::decision_view::OpenDecisionClick::KIND,
+            super::super::decision_view::DecisionViewActionClick::KIND,
+            super::super::unfurl::FlexpaneDecisionClick::KIND,
+        ] {
+            let modal = super::interactive_action_target(&json!({
+                "kind": kind,
+                "user": "U7",
+            }))
+            .expect(kind);
+            assert_eq!(modal.user, "U7");
+            assert_eq!(modal.channel, None);
+        }
+
+        assert!(super::interactive_action_target(&json!({"kind": "prompt_action", "user": "U8"})).is_none());
+        assert!(super::interactive_action_target(&json!({"type": "event_callback"})).is_none());
+    }
+
+    #[test]
+    fn failed_action_message_gives_clear_recovery() {
+        assert!(
+            super::failed_action_message(&super::AppError::Forbidden).contains("permission")
+        );
+        assert!(
+            super::failed_action_message(&super::AppError::NotFound)
+                .contains("no longer available")
+        );
+        assert_eq!(
+            super::failed_action_message(&super::AppError::Conflict("Already decided.".into())),
+            "Already decided."
+        );
+        assert!(
+            super::failed_action_message(&super::AppError::Internal(anyhow::anyhow!("boom")))
+                .contains("Try again")
+        );
     }
 }
 

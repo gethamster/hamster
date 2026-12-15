@@ -17,6 +17,7 @@ pub mod onboarding;
 pub mod operation_ids;
 pub mod project_bindings;
 pub mod turn_failure;
+pub mod verdict;
 
 /// The product name people and agents read, as a literal for `concat!`. Rename the product
 /// here only: identifiers, paths, wire keys and stored data keep their own names.
