@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { computeVirtualWindow } from "../virtual-window.mjs";
 
 export type VirtualWindow = {
@@ -7,6 +7,7 @@ export type VirtualWindow = {
   end: number;
   topPad: number;
   bottomPad: number;
+  scrollToIndex: (index: number) => void;
 };
 
 /** A virtualized chat row; its margins are set in lifecycle-panel.css next to the timestamp's. */
@@ -120,12 +121,15 @@ export function useVirtualWindow({
   };
 
   const [windowState, setWindowState] = useState<{ start: number; end: number; topPad: number; bottomPad: number }>(initialWindow);
+  const pendingScrollIndexRef = useRef<number | null>(null);
+  const [pendingScrollTick, setPendingScrollTick] = useState(0);
 
   // Reset cached row measurements when switching datasets (e.g. different diff file, trace, or conversation).
   useLayoutEffect(() => {
     measuredRef.current.clear();
     lastWidthRef.current = 0;
     anchorRef.current = null;
+    pendingScrollIndexRef.current = null;
     if (active && initialAnchor === "bottom") {
       setWindowState(initialWindow());
     }
@@ -284,8 +288,79 @@ export function useVirtualWindow({
     };
   }, [active, count, threshold, estimateRowHeight, overscan, containerRef, resetKey, anchoring]);
 
+  // Settle programmatic scrollToIndex once the target `[data-virtual-index]` row mounts.
+  useLayoutEffect(() => {
+    const targetIndex = pendingScrollIndexRef.current;
+    if (targetIndex == null) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const row = container.querySelector<HTMLElement>(`[data-virtual-index="${targetIndex}"]`);
+    if (!row) return;
+    pendingScrollIndexRef.current = null;
+    anchorRef.current = null;
+    row.scrollIntoView({ block: "center" });
+    if (anchoring) captureAnchor(container);
+  }, [active, anchoring, containerRef, windowState.start, windowState.end, pendingScrollTick]);
+
+  const scrollToIndex = useCallback((index: number) => {
+    if (count <= 0) return;
+    const clamped = Math.max(0, Math.min(count - 1, Math.floor(index)));
+    const container = containerRef.current;
+    if (!container) return;
+    anchorRef.current = null;
+
+    // If the target row is already mounted (non-virtualized or within the current window), settle directly.
+    const existing = container.querySelector<HTMLElement>(`[data-virtual-index="${clamped}"], [data-message-index="${clamped}"]`);
+    if (existing) {
+      pendingScrollIndexRef.current = null;
+      existing.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (active && anchoring) captureAnchor(container);
+      return;
+    }
+
+    if (!active) return;
+
+    // Estimate the target row's offset from measured heights + average measured height.
+    let measuredSum = 0;
+    for (const height of measuredRef.current.values()) measuredSum += height;
+    const averageRowHeight = measuredRef.current.size > 0 ? measuredSum / measuredRef.current.size : undefined;
+    const fallbackHeight = averageRowHeight && averageRowHeight > 0 ? averageRowHeight : estimateRowHeight;
+    let offset = 0;
+    for (let i = 0; i < clamped; i++) {
+      offset += measuredRef.current.get(i) ?? fallbackHeight;
+    }
+
+    const scrollParent = findScrollParent(container);
+    let viewportHeight = window.innerHeight || 800;
+    if (scrollParent instanceof HTMLElement) {
+      viewportHeight = scrollParent.clientHeight || viewportHeight;
+      const containerTop = scrollParent === container
+        ? 0
+        : container.getBoundingClientRect().top - scrollParent.getBoundingClientRect().top + scrollParent.scrollTop;
+      const centeredOffset = Math.max(0, offset - Math.round(viewportHeight / 3));
+      scrollParent.scrollTop = Math.max(0, containerTop + centeredOffset);
+    } else {
+      const containerTop = container.getBoundingClientRect().top + window.scrollY;
+      window.scrollTo({ top: Math.max(0, containerTop + offset - Math.round(viewportHeight / 3)) });
+    }
+
+    const next = computeVirtualWindow({
+      count,
+      threshold,
+      estimateRowHeight,
+      overscan,
+      scrollOffset: Math.max(0, offset - Math.round(viewportHeight / 3)),
+      viewportHeight,
+      measuredHeights: measuredRef.current,
+      averageRowHeight,
+    });
+    pendingScrollIndexRef.current = clamped;
+    setWindowState({ start: next.start, end: next.end, topPad: next.topPad, bottomPad: next.bottomPad });
+    setPendingScrollTick(tick => tick + 1);
+  }, [active, anchoring, containerRef, count, estimateRowHeight, overscan, threshold]);
+
   if (!active) {
-    return { virtualized: false, start: 0, end: count, topPad: 0, bottomPad: 0 };
+    return { virtualized: false, start: 0, end: count, topPad: 0, bottomPad: 0, scrollToIndex };
   }
   const start = Math.max(0, Math.min(count, windowState.start));
   const end = Math.max(start, Math.min(count, windowState.end));
@@ -295,5 +370,6 @@ export function useVirtualWindow({
     end,
     topPad: windowState.topPad,
     bottomPad: windowState.bottomPad,
+    scrollToIndex,
   };
 }

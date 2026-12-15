@@ -329,7 +329,7 @@ mod lineage_tests {
 }
 
 const TURN_CONTEXT_CACHE_MAX_ENTRIES: usize = 256;
-const TURN_CONTEXT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+const TURN_CONTEXT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct TurnContextKey {
@@ -799,6 +799,19 @@ impl StudioClient {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_test_scope(
+        mut self,
+        conversation: &str,
+        actor: &str,
+        external_grant: Option<&str>,
+    ) -> Self {
+        self.conversation = conversation.into();
+        self.actor = actor.into();
+        self.external_grant = external_grant.map(str::to_owned);
+        self
+    }
+
     /// Fetch a fresh `ExecutionContext` from Studio (never cached).
     pub async fn context(&self) -> anyhow::Result<ExecutionContext> {
         Ok(serde_json::from_value(
@@ -806,9 +819,17 @@ impl StudioClient {
         )?)
     }
 
-    /// Opt-in turn-scoped memoization of `ExecutionContext` for turn-bootstrap callers.
-    /// Concurrent callers for the same turn coalesce via `OnceCell`; errors are never cached.
+    /// Opt-in turn-scoped memoization of `ExecutionContext` for turn-bootstrap and
+    /// tool-dispatch callers. Concurrent callers for the same turn coalesce via `OnceCell`;
+    /// errors are never cached.
     pub async fn context_for_turn(&self) -> anyhow::Result<ExecutionContext> {
+        self.context_for_turn_with_ttl(TURN_CONTEXT_CACHE_TTL).await
+    }
+
+    async fn context_for_turn_with_ttl(
+        &self,
+        ttl: std::time::Duration,
+    ) -> anyhow::Result<ExecutionContext> {
         let Some(key) = self.turn_context_key() else {
             return self.context().await;
         };
@@ -816,7 +837,7 @@ impl StudioClient {
             let Ok(mut cache) = turn_context_cache().lock() else {
                 return self.context().await;
             };
-            cache.retain(|_, entry| entry.created.elapsed() < TURN_CONTEXT_CACHE_TTL);
+            cache.retain(|_, entry| entry.created.elapsed() < ttl);
             if let Some(entry) = cache.get(&key) {
                 entry.cell.clone()
             } else {
@@ -830,7 +851,7 @@ impl StudioClient {
                 }
                 let cell = std::sync::Arc::new(tokio::sync::OnceCell::new());
                 cache.insert(
-                    key,
+                    key.clone(),
                     CachedTurnContext {
                         cell: cell.clone(),
                         created: std::time::Instant::now(),
@@ -839,7 +860,27 @@ impl StudioClient {
                 cell
             }
         };
-        let context = cell.get_or_try_init(|| self.context()).await?;
+        let context = cell
+            .get_or_try_init(|| async {
+                match self.context().await {
+                    Ok(context) => Ok(context),
+                    Err(error) => {
+                        if error.chain().any(|cause| {
+                            cause.downcast_ref::<CapabilityError>().is_some_and(|cap| {
+                                matches!(
+                                    cap.status,
+                                    reqwest::StatusCode::UNAUTHORIZED
+                                        | reqwest::StatusCode::FORBIDDEN
+                                )
+                            })
+                        }) {
+                            evict_turn_context(&key.session, &key.turn);
+                        }
+                        Err(error)
+                    }
+                }
+            })
+            .await?;
         Ok(context.clone())
     }
 
@@ -1549,6 +1590,74 @@ mod turn_context_cache_tests {
         let ctx_grant = client_grant.context_for_turn().await.unwrap();
         assert_eq!(ctx_grant.policy_revision, 5);
         assert_eq!(hits.load(Ordering::Acquire), 5);
+
+        // Different conversation on the same turn_id triggers a fresh fetch.
+        Mock::given(method("POST"))
+            .and(path(
+                "/internal/agent/conversations/conversation-2/operations",
+            ))
+            .respond_with(Counter(hits.clone()))
+            .mount(&studio)
+            .await;
+        let client_other_conv = client_t1
+            .clone()
+            .with_test_scope("conversation-2", "actor", None);
+        let ctx_other_conv = client_other_conv.context_for_turn().await.unwrap();
+        assert_eq!(ctx_other_conv.policy_revision, 6);
+        assert_eq!(hits.load(Ordering::Acquire), 6);
+
+        // Restricted runtime_only() client never gets a turn cache key.
+        assert!(
+            client_t1
+                .clone()
+                .runtime_only()
+                .turn_context_key()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn turn_context_ttl_is_30s_and_expiry_refetches() {
+        assert_eq!(super::TURN_CONTEXT_CACHE_TTL, Duration::from_secs(30));
+
+        let studio = MockServer::start().await;
+        let _env =
+            crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        clear_turn_context_cache();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_ref = hits.clone();
+        struct Counter(Arc<AtomicUsize>);
+        impl Respond for Counter {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                let n = self.0.fetch_add(1, Ordering::AcqRel) + 1;
+                ResponseTemplate::new(200).set_body_json(context_body("actor", n as i64))
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path(OPS_PATH))
+            .respond_with(Counter(hits_ref))
+            .mount(&studio)
+            .await;
+
+        let base = format!("{}/", studio.uri());
+        let client = StudioClient::for_tests_at(&base).with_turn(Some("turn-ttl".into()));
+
+        let first = client
+            .context_for_turn_with_ttl(Duration::from_millis(25))
+            .await
+            .unwrap();
+        assert_eq!(first.policy_revision, 1);
+        assert_eq!(hits.load(Ordering::Acquire), 1);
+
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        let refreshed = client
+            .context_for_turn_with_ttl(Duration::from_millis(25))
+            .await
+            .unwrap();
+        assert_eq!(refreshed.policy_revision, 2);
+        assert_eq!(hits.load(Ordering::Acquire), 2);
     }
 
     #[tokio::test]
