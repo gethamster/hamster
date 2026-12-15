@@ -7578,7 +7578,8 @@ async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyho
     studio_db::test_util::isolated("chat_prompt_alignment_review_guard", |pool| async move {
         crate::variables::sealed::register(&pool);
         let state = events::state_for(pool.clone()).await?;
-        let bob = events::member(&state, "Bob").await?;
+        let alice = events::member(&state, "Alice").await?;
+        let bob = roleplay_eval::teammate(&state, &alice, "Bob").await?;
         let install_id = app(&pool, &bob).await?;
         let token_ref =
             crate::variables::secret_store::store(install_id, Uuid::new_v4(), "xoxb-test").await?;
@@ -7706,8 +7707,8 @@ async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyho
         assert!(closed_ts.is_none());
 
         // 3. If an unposted Alignment card fails closed, the held `kind == "review"` DM is released.
-        let doc_fallback = events::propose(&state, &bob, "alignment-fallback", "Alignment fallback review").await?;
-        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": doc_fallback})).await?;
+        let doc_fallback = events::propose(&state, &alice, "alignment-fallback", "Alignment fallback review").await?;
+        let read = events::knowledge(&state, &alice, "knowledge.get", json!({"id": doc_fallback})).await?;
         let rev_fallback = uuid(&read["revision"]).unwrap();
         let fallback_card_id = Uuid::new_v4();
         sqlx::query(
@@ -7724,12 +7725,8 @@ async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyho
         .execute(&pool)
         .await?;
 
-        record(
-            &state,
-            &subscription,
-            &review_event(doc_fallback, rev_fallback, "Fallback review"),
-        )
-        .await?;
+        let review = review_share(&state, &alice, &bob, doc_fallback, &read, "Fallback review").await?;
+        record(&state, &subscription, &review.to_string()).await?;
         assert!(
             !post_next(&state).await?,
             "fallback review DM must stay held while alignment card is unposted"
@@ -7757,15 +7754,10 @@ async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyho
         assert!(fallback_ts.is_some(), "released review DM must post to Slack");
 
         // 4. Targeted `kind == "review"` DM without an Alignment card sends normally.
-        let doc_targeted = events::propose(&state, &bob, "alignment-targeted", "Alignment targeted review").await?;
-        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": doc_targeted})).await?;
-        let rev_targeted = uuid(&read["revision"]).unwrap();
-        record(
-            &state,
-            &subscription,
-            &review_event(doc_targeted, rev_targeted, "Targeted doc review"),
-        )
-        .await?;
+        let doc_targeted = events::propose(&state, &alice, "alignment-targeted", "Alignment targeted review").await?;
+        let read = events::knowledge(&state, &alice, "knowledge.get", json!({"id": doc_targeted})).await?;
+        let review = review_share(&state, &alice, &bob, doc_targeted, &read, "Targeted doc review").await?;
+        record(&state, &subscription, &review.to_string()).await?;
         assert!(
             post_next(&state).await?,
             "targeted review DM without an alignment card must post normally"
