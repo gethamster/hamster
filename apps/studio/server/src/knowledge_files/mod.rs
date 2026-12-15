@@ -1981,19 +1981,19 @@ async fn read_manifest(storage: &Storage, project: Uuid, revision: Uuid, referen
     Ok(manifest)
 }
 
-pub(crate) async fn published_readable_ids(
+pub(crate) async fn published_readable_candidates(
     state: &AppState,
     org: Uuid,
     project: Uuid,
     member: Uuid,
     ids: Vec<Uuid>,
-) -> AppResult<Option<BTreeSet<Uuid>>> {
+) -> AppResult<Option<(Uuid, Vec<Uuid>)>> {
     let visible = readable_by_all(state, org, project, &[member], ids).await?;
     if visible.is_empty() {
-        return Ok(Some(visible));
+        return Ok(Some((Uuid::nil(), Vec::new())));
     }
     let Some(revision) = head(state, project).await? else {
-        return Ok(Some(BTreeSet::new()));
+        return Ok(Some((Uuid::nil(), Vec::new())));
     };
     let reference = manifest_reference(state, project, revision).await?;
     let load = async {
@@ -2004,7 +2004,7 @@ pub(crate) async fn published_readable_ids(
         Ok(manifest) => {
             let present = manifest.files.into_iter().map(|file| file.id)
                 .filter(|id| visible.contains(id)).collect();
-            readable_by_all(state, org, project, &[member], present).await.map(Some)
+            Ok(Some((revision, present)))
         }
         Err(error) => {
             tracing::warn!(%project, %revision, %error, "review manifest could not be read");

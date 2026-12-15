@@ -416,6 +416,8 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         ).await?;
         assert!(blair_link);
         let blair_link = link(&pool, install_id, "USHARED", &blair).await?;
+        sqlx::query("UPDATE chat_prompts SET created_at=now() WHERE kind='review' AND NOT detail ? 'firstRecipient'")
+            .execute(&pool).await?;
         assert_eq!(stale.text, REVIEWS_UNAVAILABLE);
         assert_eq!(stale.total, 0);
         assert!(stale.messages.is_empty());
@@ -460,6 +462,45 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         record(&state, &chat_subscription(&blair), &share.to_string()).await?;
         sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"quiet\":true}' WHERE kind='review' AND detail->>'firstRecipient'=$1")
             .bind(blair.actor_id.to_string()).execute(&pool).await?;
+        let mixed_targets = [document, healthy];
+        let original_revisions: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT project_id,revision FROM knowledge_file_heads WHERE project_id=ANY($1)")
+            .bind([sam.project_id, other]).fetch_all(&pool).await?;
+        sqlx::raw_sql("ALTER TABLE knowledge_file_publications RENAME TO test_publications;
+            CREATE SEQUENCE test_review_read_order;
+            CREATE TABLE test_review_read_projects(project_id uuid);
+            CREATE FUNCTION test_review_publication(project uuid, manifest jsonb) RETURNS jsonb LANGUAGE plpgsql VOLATILE AS $$
+            BEGIN INSERT INTO test_review_read_projects VALUES (project);
+                IF nextval('test_review_read_order')=2 THEN PERFORM pg_advisory_xact_lock(543210); END IF;
+                RETURN manifest;
+            END; $$;
+            CREATE VIEW knowledge_file_publications AS SELECT project_id,revision,test_review_publication(project_id,manifest_ref) AS manifest_ref FROM test_publications;")
+            .execute(&pool).await?;
+        let mut hold = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(543210)").execute(&mut *hold).await?;
+        let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *hold).await?;
+        let (drifted, moved_project) = tokio::try_join!(
+            async { Ok::<_, anyhow::Error>(readable_reviews(&state, install_id, blair.actor_id, &mixed_targets, true).await?) },
+            async {
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))")
+                        .bind(blocker).fetch_one(&pool).await? { tokio::task::yield_now().await; }
+                    Ok::<_, sqlx::Error>(())
+                }).await??;
+                let first: Uuid = sqlx::query_scalar("SELECT project_id FROM test_review_read_projects").fetch_one(&mut *hold).await?;
+                let revision = original_revisions.iter().find(|(project, _)| *project!=first).unwrap().1;
+                sqlx::query("UPDATE knowledge_file_heads SET revision=$2 WHERE project_id=$1").bind(first).bind(revision).execute(&mut *hold).await?;
+                hold.commit().await?;
+                Ok(first)
+            }
+        )?;
+        assert!(drifted.incomplete);
+        assert_eq!(drifted.projects.len(), 1);
+        assert!(!drifted.projects.values().any(|project| *project==moved_project));
+        for (project, revision) in original_revisions {
+            sqlx::query("UPDATE knowledge_file_heads SET revision=$2 WHERE project_id=$1").bind(project).bind(revision).execute(&pool).await?;
+        }
+        sqlx::raw_sql("DROP VIEW knowledge_file_publications; DROP FUNCTION test_review_publication(uuid,jsonb); DROP SEQUENCE test_review_read_order; DROP TABLE test_review_read_projects; ALTER TABLE test_publications RENAME TO knowledge_file_publications;")
+            .execute(&pool).await?;
         sqlx::raw_sql(&format!("ALTER TABLE knowledge_file_heads RENAME TO healthy_heads;
             CREATE FUNCTION test_review_head(project uuid, revision uuid) RETURNS uuid LANGUAGE plpgsql VOLATILE AS $$
             BEGIN IF project = '{}'::uuid THEN RAISE EXCEPTION 'fixture project head is unavailable'; END IF; RETURN revision; END; $$;
@@ -671,7 +712,7 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         assert!(show_next(&state).await?);
         assert_eq!(calls.lock().unwrap().len(), before);
         assert!(outcome_status().await?.1);
-        assert_eq!(waiting(&state, install_id, "USHARED", &alex).await?.total, 1);
+        assert_eq!(waiting(&state, install_id, "USHARED", &alex).await?.total, 0);
         assert!(set_dm(&pool, install_id, "USHARED", false).await?.is_some());
         sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE install_id=$1 AND revoked_at IS NULL")
             .bind(install_id).execute(&pool).await?;

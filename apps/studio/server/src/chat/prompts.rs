@@ -1009,8 +1009,18 @@ const SLACK_ALL: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHE
 /// An explicit Slack profile of `none` reaches nobody, even when the link still has prompts on.
 const SLACK_NONE: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile='none')";
 
-const REVIEW_RECIPIENT: &str = "(CASE WHEN p.kind='review' AND p.detail ? 'firstRecipient' \
-    THEN COALESCE(p.detail->>'firstRecipient'=$3::text,false) ELSE EXISTS(SELECT 1 FROM chat_links history \
+const REVIEW_RECIPIENT: &str = "(CASE WHEN p.kind='review' THEN CASE WHEN p.detail ? 'firstRecipient' \
+    THEN COALESCE(p.detail->>'firstRecipient'=$3::text,false) ELSE COALESCE(( \
+       SELECT count(DISTINCT share.addressed[1])=1 AND bool_and(share.addressed[1]=$3) \
+          AND count(DISTINCT share.project_id)=1 \
+       FROM thread_activity share JOIN chat_installs app ON app.id=p.install_id AND app.org_id=share.org_id \
+       WHERE share.kind='review_requested' AND share.subject_kind='document' AND share.subject_id=p.target_id::text \
+         AND share.data->>'revision'=p.request_id AND p.request_id<>'' AND share.project_id IS NOT NULL \
+         AND cardinality(share.addressed)=1 AND share.operation_id LIKE 'share:'||share.actor_id::text||':%' \
+         AND (NOT EXISTS(SELECT 1 FROM resources doc WHERE doc.id=p.target_id) OR EXISTS( \
+              SELECT 1 FROM resources doc WHERE doc.id=p.target_id AND doc.kind='document' \
+                AND doc.org_id=share.org_id AND doc.project_id=share.project_id)) \
+    ),false) END ELSE EXISTS(SELECT 1 FROM chat_links history \
     WHERE history.install_id=p.install_id AND history.external_user_id=p.external_user_id \
       AND history.actor_id=$3 AND history.created_at<=p.created_at \
       AND (history.revoked_at IS NULL OR p.created_at<history.revoked_at)) END)";
@@ -1150,8 +1160,6 @@ pub(crate) async fn record(
             .bind(subscription.grant_id)
             .fetch_optional(&state.pool)
             .await?;
-    let review_member: Option<Uuid> = sqlx::query_scalar("SELECT l.actor_id FROM chat_links l JOIN agent_connections c ON c.id=l.connection_id AND c.actor_id=l.actor_id JOIN chat_installs i ON i.id=l.install_id AND i.org_id=c.org_id WHERE l.install_id=$1 AND l.external_user_id=$2 AND c.id=$3 AND l.revoked_at IS NULL")
-        .bind(install).bind(&user).bind(subscription.grant_id).fetch_optional(&state.pool).await?;
     let viewer = recipient.map(|actor| actor.to_string());
     let mut closing: Vec<_> = settles(&event)
         .into_iter()
@@ -1354,6 +1362,8 @@ pub(crate) async fn record(
             continue;
         }
         if item.kind == "review" {
+            let review_member: Option<Uuid> = sqlx::query_scalar("SELECT l.actor_id FROM chat_links l JOIN agent_connections c ON c.id=l.connection_id AND c.actor_id=l.actor_id JOIN chat_installs i ON i.id=l.install_id AND i.org_id=c.org_id WHERE l.install_id=$1 AND l.external_user_id=$2 AND c.id=$3 AND l.revoked_at IS NULL")
+                .bind(install).bind(&user).bind(subscription.grant_id).fetch_optional(&state.pool).await?;
             let Some(member) = review_member else { continue };
             if decides(&state.pool, install, &user, member, item.target).await?
                 || legacy_review(&state.pool, install, &user, member, &item).await?
@@ -2236,12 +2246,32 @@ async fn readable_reviews(
          FROM candidate JOIN projects p ON p.id=candidate.project_id AND p.org_id=candidate.org_id
          GROUP BY candidate.org_id, candidate.project_id"
     ).bind(install).bind(targets).bind(member).fetch_all(&state.pool).await?;
+    let mut candidates = Vec::new();
     for (org, project, ids) in projects {
-        match crate::knowledge_files::published_readable_ids(state, org, project, member, ids).await {
-            Ok(Some(visible)) => readable.projects.extend(visible.into_iter().map(|id| (id, project))),
+        match crate::knowledge_files::published_readable_candidates(state, org, project, member, ids).await {
+            Ok(Some((revision, ids))) if !ids.is_empty() => candidates.push((org, project, revision, ids)),
+            Ok(Some(_)) => {}
             Ok(None) => readable.incomplete = true,
             Err(error) if allow_partial => {
                 tracing::warn!(%project, %error, "pending review project visibility check failed");
+                readable.incomplete = true;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    for (org, project, revision, ids) in candidates {
+        let checked = async {
+            let visible = crate::knowledge_files::readable_by_all(state, org, project, &[member], ids).await?;
+            if crate::knowledge_files::head(state, project).await? != Some(revision) {
+                return Ok(None);
+            }
+            Ok(Some(visible))
+        }.await;
+        match checked {
+            Ok(Some(visible)) => readable.projects.extend(visible.into_iter().map(|id| (id, project))),
+            Ok(None) => readable.incomplete = true,
+            Err(error) if allow_partial => {
+                tracing::warn!(%project, %error, "pending review project visibility recheck failed");
                 readable.incomplete = true;
             }
             Err(error) => return Err(error),
@@ -3778,7 +3808,7 @@ fn hashed(text: &str) -> String {
 pub(crate) async fn summary_next(state: &AppState) -> AppResult<bool> {
     let Some(row) = sqlx::query(&format!(
         "UPDATE chat_prompts c SET detail=detail-'dirty',attempts=attempts+1 WHERE id=(SELECT id FROM chat_prompts WHERE kind='overflow' AND detail @> '{{\"summary\":true}}' AND attempts<{MAX_POSTS} AND ((detail @> '{{\"dirty\":true}}' AND updated_at<=now()-make_interval(secs=>{SUMMARY_SETTLE_SECONDS})) OR (message_ts IS NOT NULL AND (detail->>'total')::int>0 AND updated_at<=now()-make_interval(mins=>{SUMMARY_REFRESH_MINUTES}))) ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1) \
-         RETURNING {PROMPT},conversation_id,message_ts, \
+         RETURNING {PROMPT},conversation_id,message_ts,attempts,updated_at, \
          (message_ts IS NOT NULL AND (to_timestamp(message_ts::float8)<now()-make_interval(hours=>{SUMMARY_HOURS}) OR (SELECT count(DISTINCT p.message_ts) FROM chat_prompts p WHERE p.install_id=c.install_id AND p.external_user_id=c.external_user_id AND p.id<>c.id AND p.message_ts IS NOT NULL AND p.conversation_id=c.conversation_id AND p.message_ts::float8>c.message_ts::float8)>{SUMMARY_POSTS})) AS stale"
     ))
     .fetch_optional(&state.pool)
@@ -3791,7 +3821,7 @@ pub(crate) async fn summary_next(state: &AppState) -> AppResult<bool> {
         .get::<Option<String>, _>("conversation_id")
         .zip(row.get::<Option<String>, _>("message_ts"));
     let stale: bool = row.get::<Option<bool>, _>("stale").unwrap_or(false);
-    if let Err(error) = render_summary(state, &prompt, at, stale).await {
+    if let Err(error) = render_summary(state, &prompt, at, stale, (row.get("attempts"), row.get("updated_at"))).await {
         tracing::warn!(prompt = %prompt.id, %error, "chat summary not shown; tried again later");
         sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"dirty\":true}',updated_at=now() WHERE id=$1")
             .bind(prompt.id)
@@ -3901,6 +3931,7 @@ async fn render_summary(
     prompt: &Prompt,
     at: Option<(String, String)>,
     stale: bool,
+    claim: (i32, chrono::DateTime<chrono::Utc>),
 ) -> AppResult<()> {
     let Some(install) = install(state, prompt.install).await? else {
         return Ok(());
@@ -3916,18 +3947,34 @@ async fn render_summary(
     };
     let enabled = review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await?;
     let allow = enabled == Some((link, connection));
-    let (mut waiting, mut incomplete, mut has_reviews) = waiting_items(state, install.id, &prompt.user, &grant, allow).await?;
-    if live_link(&state.pool, install.id, &prompt.user).await? != Some((link, connection)) {
-        return Ok(());
-    }
-    if allow && review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? != enabled {
-        (waiting, incomplete, has_reviews) = waiting_items(state, install.id, &prompt.user, &grant, false).await?;
+    let (mut waiting, mut incomplete, has_reviews) = waiting_items(state, install.id, &prompt.user, &grant, allow).await?;
+    let final_binding = async {
+        if has_reviews && !review_connection(state, connection).await? {
+            return Ok(None);
+        }
         if live_link(&state.pool, install.id, &prompt.user).await? != Some((link, connection)) {
+            return Ok(None);
+        }
+        Ok(Some(!allow || review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? == enabled))
+    }.await;
+    match final_binding {
+        Ok(None) => return Ok(()),
+        Ok(Some(true)) => {}
+        Ok(Some(false)) => {
+            (waiting, incomplete, _) = waiting_items(state, install.id, &prompt.user, &grant, false).await?;
+            if live_link(&state.pool, install.id, &prompt.user).await? != Some((link, connection)) {
+                return Ok(());
+            }
+        }
+        Err(error) if has_reviews => {
+            tracing::warn!(prompt = %prompt.id, %error, "review summary authority check failed");
+            sqlx::query(&format!("UPDATE chat_prompts SET attempts=GREATEST(attempts-1,0),detail=detail||'{{\"dirty\":true}}', \
+                updated_at=now()+make_interval(mins=>{SUMMARY_REFRESH_MINUTES},secs=>-{SUMMARY_SETTLE_SECONDS}) \
+                WHERE id=$1 AND attempts=$2 AND updated_at=$3 AND NOT detail ? 'dirty'"))
+                .bind(prompt.id).bind(claim.0).bind(claim.1).execute(&state.pool).await?;
             return Ok(());
         }
-    }
-    if has_reviews && !review_connection(state, connection).await? {
-        return Ok(());
+        Err(error) => return Err(error),
     }
     let Waiting { text, total, messages } = waiting;
     let open = summary_open(state.config.origin(), &messages);
