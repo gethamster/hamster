@@ -2642,6 +2642,17 @@ class CapyWorkspaceTest(Base):
         state = json.loads((self.app2 / ".hamster-oss" / "lessons-injected.json").read_text())
         self.assertEqual(state["injectedIds"], ["second"])
 
+    def test_budget_deferred_lesson_matches_on_a_later_edit(self):
+        for root, name, title in ((self.app, "first", "First"), (self.app2, "second", "X" * 700)):
+            self.join(root, joined="yes")
+            (root / ".hamster-oss" / "lesson-index.json").write_text(json.dumps({"lessons": [{
+                "id": name, "paths": ["src"], "title": title, "fix": "x" * 800}]}))
+        result = self.run_capy("pre", {"tool": "apply_patch", "input": {
+            "filePaths": ["app/src/a.txt", "app2/src/b.txt"]}})
+        self.assertIn("[Lesson first", result["context"])
+        self.assertNotIn("[Lesson second", result["context"])
+        self.assertIn("[Lesson second", self.edit("app2/src/b.txt")["context"])
+
     def test_start_skips_inaccessible_checkout(self):
         inaccessible = self.ws / "a-inaccessible" / ".git"
         inaccessible.parent.mkdir()

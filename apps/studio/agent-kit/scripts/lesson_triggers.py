@@ -443,7 +443,6 @@ def match_edit_blocks(root, edited_paths, *, limit=MAX_PER_TRIGGER, chars=None, 
         area = _area_of(rel)
         if area and area not in seen_areas:
             seen_areas.add(area)
-            state["seenAreas"].append(area)
             new_pairs.append((rel, area))
     if not new_pairs:
         return []
@@ -468,6 +467,8 @@ def match_edit_blocks(root, edited_paths, *, limit=MAX_PER_TRIGGER, chars=None, 
     before = len(state["events"])
     blocks = _select_and_record(state, "trigger:path", candidates, limit=limit,
                                 chars=chars, prefix=prefix)
+    if chars is None or len(blocks) == len(candidates):
+        state["seenAreas"].extend(area for _, area in new_pairs)
     _save_state(root, state)
     _log_fired(root, state, before, "path")
     return blocks
