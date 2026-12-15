@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
 import {
   ChevronDown,
   ChevronLeft,
@@ -21,11 +21,15 @@ import { videoPreviewSrc, type MediaTileImage } from "../media-card.mjs";
 import { shortDate, type MilestoneTarget, type ThreadMilestone } from "../thread-milestones.mjs";
 import { eventTime } from "../thread-timeline.mjs";
 import {
+  canSplitBeforeAfterPair,
+  defaultBeforeAfterMode,
   deriveHumanComments,
   deriveMilestoneArtifacts,
   deriveThreadContext,
   deriveVisualAids,
   deriveWhereWereAt,
+  resolveBeforeAfterMode,
+  type BeforeAfterViewMode,
   type BeforeAfterVisualAid,
   type SingleVisualAid,
   type WhereWereAtTone,
@@ -164,7 +168,11 @@ function BeforeAfterCard({
   aid: BeforeAfterVisualAid;
   onInspect: (tile: MediaTileImage, group: MediaTileImage[]) => void;
 }) {
-  const [mode, setMode] = useState<"side-by-side" | "split">("side-by-side");
+  const [userSelection, setUserSelection] = useState<{
+    pairId: string;
+    mode: BeforeAfterViewMode;
+  } | null>(null);
+  const [loadedDims, setLoadedDims] = useState<Record<string, { width: number; height: number }>>({});
   const [split, setSplit] = useState(50);
   const pairs = useMemo(
     () =>
@@ -188,6 +196,7 @@ function BeforeAfterCard({
 
   useEffect(() => {
     setPairIndex(0);
+    setUserSelection(null);
   }, [pairsKey]);
 
   const safeIndex = Math.min(pairIndex, pairs.length - 1);
@@ -196,10 +205,46 @@ function BeforeAfterCard({
   const pairImages = [activePair.before, activePair.after];
   const dateLabel = activePair.at ? shortDate(activePair.at) : "";
 
+  const beforeDims =
+    activePair.before.width && activePair.before.height
+      ? { width: activePair.before.width, height: activePair.before.height }
+      : loadedDims[activePair.before.key];
+  const afterDims =
+    activePair.after.width && activePair.after.height
+      ? { width: activePair.after.width, height: activePair.after.height }
+      : loadedDims[activePair.after.key];
+
+  const canSplit = canSplitBeforeAfterPair(beforeDims, afterDims);
+  const smartDefault = defaultBeforeAfterMode(beforeDims, afterDims);
+  const selectedMode =
+    userSelection && userSelection.pairId === activePair.id
+      ? userSelection.mode
+      : smartDefault;
+  const mode = resolveBeforeAfterMode(selectedMode, beforeDims, afterDims);
+
+  const modeOptions: { id: BeforeAfterViewMode; label: string }[] = [
+    { id: "side-by-side", label: "Side-by-side" },
+    { id: "stacked", label: "Stacked" },
+    ...(canSplit ? [{ id: "split" as const, label: "Split" }] : []),
+  ];
+
+  function handleImageLoad(tileKey: string, event: SyntheticEvent<HTMLImageElement>) {
+    const { naturalWidth, naturalHeight } = event.currentTarget;
+    if (naturalWidth <= 0 || naturalHeight <= 0) return;
+    setLoadedDims(current => {
+      const existing = current[tileKey];
+      if (existing && existing.width === naturalWidth && existing.height === naturalHeight) {
+        return current;
+      }
+      return { ...current, [tileKey]: { width: naturalWidth, height: naturalHeight } };
+    });
+  }
+
   return (
     <article
       data-visual-card="asbuilt"
       data-ba-mode={mode}
+      data-ba-can-split={canSplit ? "true" : "false"}
       data-ba-pair-id={activePair.id}
       data-ba-orientation={activePair.orientation}
       className="flex min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-surface-panel transition-colors hover:border-stroke-hover sm:col-span-2"
@@ -225,7 +270,10 @@ function BeforeAfterCard({
                 type="button"
                 data-ba-pair-prev
                 aria-label="Previous comparison pair"
-                onClick={() => setPairIndex(current => (current - 1 + pairs.length) % pairs.length)}
+                onClick={() => {
+                  setPairIndex(current => (current - 1 + pairs.length) % pairs.length);
+                  setUserSelection(null);
+                }}
                 className="inline-flex size-5 items-center justify-center rounded-pill text-muted-foreground transition-colors hover:bg-surface-panel hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
               >
                 <ChevronLeft className="size-3.5" aria-hidden="true" />
@@ -240,7 +288,10 @@ function BeforeAfterCard({
                 type="button"
                 data-ba-pair-next
                 aria-label="Next comparison pair"
-                onClick={() => setPairIndex(current => (current + 1) % pairs.length)}
+                onClick={() => {
+                  setPairIndex(current => (current + 1) % pairs.length);
+                  setUserSelection(null);
+                }}
                 className="inline-flex size-5 items-center justify-center rounded-pill text-muted-foreground transition-colors hover:bg-surface-panel hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
               >
                 <ChevronRight className="size-3.5" aria-hidden="true" />
@@ -252,18 +303,13 @@ function BeforeAfterCard({
             aria-label="Compare before and after view"
             className="inline-flex items-center gap-0.5 rounded-pill border border-border bg-surface-subtle p-0.5"
           >
-            {(
-              [
-                { id: "side-by-side", label: "Side-by-side" },
-                { id: "split", label: "Split" },
-              ] as const
-            ).map(option => (
+            {modeOptions.map(option => (
               <button
                 key={option.id}
                 type="button"
                 data-ba-toggle={option.id}
                 aria-pressed={mode === option.id}
-                onClick={() => setMode(option.id)}
+                onClick={() => setUserSelection({ pairId: activePair.id, mode: option.id })}
                 className={cn(
                   "h-5 rounded-pill px-2 text-xs font-medium transition-colors",
                   mode === option.id
@@ -318,7 +364,42 @@ function BeforeAfterCard({
                 width={pane.tile.width}
                 height={pane.tile.height}
                 loading="lazy"
+                onLoad={event => handleImageLoad(pane.tile.key, event)}
                 className="block h-full w-full object-contain"
+              />
+              <span className="pointer-events-none absolute bottom-2 left-2 z-10 rounded-control border border-border bg-surface-panel/95 px-1.5 py-0.5 text-label font-medium text-muted-foreground shadow-xs backdrop-blur-xs">
+                {pane.label}
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : mode === "stacked" ? (
+        <div
+          data-ba-stage="stacked"
+          className="grid grid-cols-1 divide-y divide-border bg-surface-subtle"
+        >
+          {(
+            [
+              { side: "before", label: "Before", tile: activePair.before },
+              { side: "after", label: "After", tile: activePair.after },
+            ] as const
+          ).map(pane => (
+            <button
+              key={pane.side}
+              type="button"
+              data-ba-pane={pane.side}
+              onClick={() => onInspect(pane.tile, pairImages)}
+              aria-label={`Inspect ${pane.label}: ${pane.tile.name}`}
+              className="group/stage relative flex min-h-20 max-h-80 w-full cursor-zoom-in items-center justify-center overflow-hidden bg-surface-subtle p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+            >
+              <img
+                src={pane.tile.src}
+                alt={pane.tile.name}
+                width={pane.tile.width}
+                height={pane.tile.height}
+                loading="lazy"
+                onLoad={event => handleImageLoad(pane.tile.key, event)}
+                className="block h-auto max-h-80 w-full object-contain"
               />
               <span className="pointer-events-none absolute bottom-2 left-2 z-10 rounded-control border border-border bg-surface-panel/95 px-1.5 py-0.5 text-label font-medium text-muted-foreground shadow-xs backdrop-blur-xs">
                 {pane.label}
@@ -340,11 +421,13 @@ function BeforeAfterCard({
             width={activePair.after.width}
             height={activePair.after.height}
             loading="lazy"
+            onLoad={event => handleImageLoad(activePair.after.key, event)}
             className="absolute inset-0 block h-full w-full object-contain"
           />
 
           <div
-            className="absolute inset-0 overflow-hidden"
+            data-ba-split-before
+            className="absolute inset-0 overflow-hidden bg-surface-subtle"
             style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}
           >
             <img
@@ -353,6 +436,7 @@ function BeforeAfterCard({
               width={activePair.before.width}
               height={activePair.before.height}
               loading="lazy"
+              onLoad={event => handleImageLoad(activePair.before.key, event)}
               className="block h-full w-full object-contain"
             />
           </div>
