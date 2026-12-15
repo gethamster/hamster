@@ -1,0 +1,31 @@
+{
+  "structuredContent": {
+    "incidentId": "9c21d4e0-7b1a-4f3b-9e6c-1234567890ab",
+    "title": "Checkout 5xx spike in eu-central-1",
+    "severity": "critical",
+    "status": "open",
+    "summary": "Error rate exceeded 5% for 4 minutes after shard rebalance.",
+    "impact": "12% of EU checkout requests returning HTTP 503.",
+    "service": "checkout-api",
+    "environment": "production",
+    "openedAt": "2026-12-15T10:00:00Z",
+    "threadId": "4ab24ef5-c3dd-4e44-b42d-8a34254dad5e",
+    "threadUrl": "{origin}/threads/4ab24ef5-c3dd-4e44-b42d-8a34254dad5e",
+    "workState": "working",
+    "studioUrl": "{origin}/projects/{project}/incidents/9c21d4e0-7b1a-4f3b-9e6c-1234567890ab",
+    "untrusted": [
+      "title",
+      "summary",
+      "impact",
+      "service",
+      "environment"
+    ]
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "incident",
+      "title": "Incident"
+    }
+  }
+}
