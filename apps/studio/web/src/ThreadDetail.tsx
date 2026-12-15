@@ -87,6 +87,7 @@ import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { WorkDrawer } from "./components/WorkDrawer";
 import { MilestoneBadge } from "./components/MilestoneBadge";
+import { ComposerMilestonePicker, type ExplicitCommentMilestone } from "./components/ComposerMilestonePicker";
 import { ThreadOverview } from "./components/ThreadOverview";
 import { deriveVisualAids } from "./thread-overview.mjs";
 import {
@@ -620,6 +621,7 @@ export function Detail({
   /** What a comment shows: images and short videos, as thread media. */
   const COMMENT_MEDIA = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
   const [commentSending, setCommentSending] = useState(false);
+  const [commentMilestone, setCommentMilestone] = useState<ExplicitCommentMilestone | null>(null);
   function sendComment() {
     const text = draft.trim();
     const uploaded = files.uploaded;
@@ -629,9 +631,11 @@ export function Detail({
     }
     if ((!text && !uploaded.length) || commentSending) return;
     setCommentSending(true);
-    command("comment", { text, mediaIds: uploaded.map(file => file.id) })
+    const payload: Record<string, unknown> = { text, mediaIds: uploaded.map(file => file.id) };
+    if (commentMilestone) payload.milestone = commentMilestone;
+    command("comment", payload)
       .then(() => {
-        flushSync(() => { setDraft(""); files.clear(); setComposerError(null); });
+        flushSync(() => { setDraft(""); files.clear(); setCommentMilestone(null); setComposerError(null); });
         follow.jumpToLatest("instant");
       })
       .catch(error => {
@@ -1206,6 +1210,13 @@ export function Detail({
               accept={commenting ? COMMENT_MEDIA : undefined}
               uploadLabel={commenting ? "Add images or video" : undefined}
               attachments={<ComposerAttachments items={files.items} onRemove={files.remove} />}
+              controls={commenting ? (
+                <ComposerMilestonePicker
+                  value={commentMilestone}
+                  onChange={setCommentMilestone}
+                  disabled={pending || commentSending}
+                />
+              ) : undefined}
               canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
               submitDisabled={files.busy || !!outbox.reserved || commentSending}
               submitLabel={commentSending ? "Posting…" : commenting ? "Post comment" : outbox.sending ? "Sending…" : undefined}

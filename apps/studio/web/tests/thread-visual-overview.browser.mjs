@@ -186,7 +186,7 @@ function makeHeavySettledThread() {
   }));
   return {
     ...base,
-    version: 2,
+    version: 10,
     title: 'Multi-change virtualized thread timeline & media strip',
     executionBrief: 'Eliminate scroll jank on long-running threads by keeping Overview compact and promoting only the latest verified visuals.',
     stage: 'Done',
@@ -210,6 +210,7 @@ function makeHeavySettledThread() {
 }
 
 let currentThread = makeActiveThread();
+const recordedCommands = [];
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
@@ -241,6 +242,8 @@ const server = createServer(async (req, res) => {
     const payload = JSON.parse(raw);
     const cmdType = payload.action ?? payload.type ?? payload.command;
     const cmdText = payload.payload?.text ?? payload.text ?? '';
+    const cmdMilestone = payload.payload?.milestone ?? null;
+    recordedCommands.push({ action: cmdType, payload: payload.payload ?? {} });
     if (cmdType === 'comment') {
       const nextEntry = {
         entryId: `e-posted-${Date.now()}`,
@@ -248,6 +251,7 @@ const server = createServer(async (req, res) => {
         at: t(90),
         by: { memberId: 'u-max', name: 'Max Tuzzolino' },
         body: cmdText,
+        data: cmdMilestone ? { milestone: cmdMilestone } : {},
       };
       currentThread = {
         ...currentThread,
@@ -403,6 +407,28 @@ try {
   await composer.fill('Ship this inline discussion view!');
   await page.getByRole('button', { name: 'Post comment' }).click();
   await overview.locator('[data-overview-section="discussion"]').getByText('Ship this inline discussion view!').waitFor();
+  assert.equal(recordedCommands.at(-1)?.payload?.milestone, undefined, 'Routine comment omits milestone');
+
+  // Optional composer milestone chip: select Decision, verify payload sends milestone, resets to None, and renders immediately in Overview.
+  const picker = page.locator('[data-milestone-picker]');
+  await picker.waitFor();
+  assert.equal(await picker.getAttribute('data-milestone-value'), 'none');
+  await picker.click();
+  await page.locator('[data-milestone-option="decision"]').click();
+  assert.equal(await picker.getAttribute('data-milestone-value'), 'decision');
+  await composer.fill('Adopt explicit milestone tags for key thread events');
+  await setTheme(page, 'light');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await capture(page, 'composer-milestone-selected-light.png');
+  await page.getByRole('button', { name: 'Post comment' }).click();
+  await overview.locator('[data-overview-milestone="decision"]').getByText('Adopt explicit milestone tags for key thread events').waitFor();
+  assert.equal(recordedCommands.at(-1)?.payload?.milestone, 'decision', 'Tagged comment sends milestone in payload');
+  assert.equal(await picker.getAttribute('data-milestone-value'), 'none', 'Milestone picker resets to none after send');
+  await capture(page, 'composer-milestone-posted-light.png');
+  await setTheme(page, 'dark');
+  await capture(page, 'composer-milestone-posted-dark.png');
+  await setTheme(page, 'light');
+  await page.setViewportSize({ width: 1440, height: 1000 });
 
   // 390px narrow mobile viewport check (0 horizontal overflow).
   await page.setViewportSize({ width: 390, height: 844 });

@@ -608,6 +608,8 @@ pub(super) static ROUTES: [Route; 157] = [
             Query::Int("item", "item"),
             // The comment this one answers: an answer to a Slack reply posts in that Slack thread.
             Query::Text("replyTo", "replyTo"),
+            // Optional explicit milestone tag (`proposed_ux`, `as_built_ux`, `review`, `decision`).
+            Query::Text("milestone", "milestone"),
         ],
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("comments")],
