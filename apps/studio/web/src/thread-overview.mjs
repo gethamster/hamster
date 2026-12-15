@@ -16,6 +16,7 @@ const CHANGE_MEDIA_WINDOW_AFTER_MS = 10 * 60 * 1000;
 
 const validTime = at => typeof at === 'string' && Number.isFinite(Date.parse(at));
 const timeMs = at => Date.parse(at);
+const mediaActorKey = item => item?.byId ?? item?.by ?? null;
 
 /** Strip `[media:<uuid>]` markers and collapse surrounding whitespace. */
 function stripMediaMarks(text) {
@@ -43,12 +44,14 @@ function entryMediaIds(entry) {
 /**
  * Derive inline context summary and metadata for the Overview header block.
  * Precedence for `summary`: `thread.executionBrief` -> first non-system human message
- * (stripped of `[media:<uuid>]`) -> `thread.title`.
+ * -> opening human comment in `conversation` (all stripped of `[media:<uuid>]`).
+ * Returns `summary: null` when nothing distinct from `thread.title` exists so the
+ * UI never repeats the H1 verbatim.
  */
 export function deriveThreadContext(thread, projects = []) {
   if (!thread || typeof thread !== 'object') {
     return {
-      summary: '',
+      summary: null,
       projectName: null,
       starter: null,
       originLabel: null,
@@ -60,11 +63,24 @@ export function deriveThreadContext(thread, projects = []) {
   const messages = Array.isArray(thread.messages) ? thread.messages : [];
   const firstHuman = messages.find(message => {
     if (!message || message.assistant || message.system) return false;
-    if (message.author === 'Chief' || message.author === 'System') return false;
+    if (isAutomatedAuthor(message.author)) return false;
     return stripMediaMarks(message.text).length > 0;
   });
   const firstHumanText = firstHuman ? stripMediaMarks(firstHuman.text) : '';
-  const summary = briefText || firstHumanText || stripMediaMarks(thread.title);
+
+  const conversationEntries = flatConversation(thread);
+  const firstHumanComment = conversationEntries.find(entry => {
+    if (!entry || entry.kind !== 'comment') return false;
+    if (entry.data?.agent || isAutomatedAuthor(entry.by?.name)) return false;
+    return stripMediaMarks(entry.body).length > 0;
+  });
+  const firstHumanCommentText = firstHumanComment ? stripMediaMarks(firstHumanComment.body) : '';
+
+  const rawSummary = briefText || firstHumanText || firstHumanCommentText || stripMediaMarks(thread.title);
+  const normalizedTitle = normalizeForCompare(thread.title);
+  const summary = rawSummary && (!normalizedTitle || normalizeForCompare(rawSummary) !== normalizedTitle)
+    ? rawSummary
+    : null;
 
   const projectList = Array.isArray(projects) ? projects : [];
   const matchedProject = thread.projectId
@@ -78,6 +94,7 @@ export function deriveThreadContext(thread, projects = []) {
     || (typeof thread.creator === 'string' && thread.creator.trim())
     || (typeof owner?.name === 'string' && owner.name.trim())
     || (typeof firstHuman?.author === 'string' && firstHuman.author.trim())
+    || (typeof firstHumanComment?.by?.name === 'string' && firstHumanComment.by.name.trim())
     || null;
 
   const originLabel = typeof thread.origin?.conversationId === 'string' && thread.origin.conversationId.trim()
@@ -88,7 +105,7 @@ export function deriveThreadContext(thread, projects = []) {
     thread.updatedAt,
     thread.teamWork?.updatedAt,
     ...messages.map(message => message?.at),
-    ...flatConversation(thread).map(entry => entry?.at),
+    ...conversationEntries.map(entry => entry?.at),
     ...(Array.isArray(thread.media) ? thread.media.map(item => item?.at) : []),
   ].filter(validTime);
 
@@ -292,13 +309,13 @@ export function deriveVisualAids(thread) {
       }
     : null;
 
-  let asBuilt = null;
+  let pairAid = null;
   const pair = findLatestBeforeAfterPair(usable);
   if (pair) {
     const beforeTile = mediaTile(pair.before)?.image;
     const afterTile = mediaTile(pair.after)?.image;
     if (beforeTile && afterTile) {
-      asBuilt = {
+      pairAid = {
         mode: 'before_after',
         label: 'As-built UX',
         badge: 'Verified',
@@ -310,21 +327,30 @@ export function deriveVisualAids(thread) {
     }
   }
 
-  if (!asBuilt) {
-    const asBuiltCandidates = usable
-      .filter(item => item.id !== latestProposed?.id && classifyMediaMilestone(item) === 'as_built_ux')
-      .sort(compareByTime);
-    const latestAsBuilt = asBuiltCandidates.at(-1) ?? null;
-    if (latestAsBuilt) {
-      asBuilt = {
-        mode: 'single',
-        label: 'As-built UX',
-        badge: latestAsBuilt.kind === 'video' ? 'Walkthrough' : 'Verified',
-        caption: latestAsBuilt.caption.trim(),
-        tile: mediaTile(latestAsBuilt).image,
-        at: latestAsBuilt.at ?? null,
-      };
-    }
+  let singleAsBuiltAid = null;
+  const asBuiltCandidates = usable
+    .filter(item => item.id !== latestProposed?.id && classifyMediaMilestone(item) === 'as_built_ux')
+    .sort(compareByTime);
+  const latestAsBuilt = asBuiltCandidates.at(-1) ?? null;
+  if (latestAsBuilt) {
+    singleAsBuiltAid = {
+      mode: 'single',
+      label: 'As-built UX',
+      badge: latestAsBuilt.kind === 'video' ? 'Walkthrough' : 'Verified',
+      caption: latestAsBuilt.caption.trim(),
+      tile: mediaTile(latestAsBuilt).image,
+      at: latestAsBuilt.at ?? null,
+    };
+  }
+
+  let asBuilt = null;
+  if (pairAid && singleAsBuiltAid) {
+    const pairMs = validTime(pairAid.at) ? timeMs(pairAid.at) : -Infinity;
+    const singleMs = validTime(singleAsBuiltAid.at) ? timeMs(singleAsBuiltAid.at) : -Infinity;
+    // Pick whichever is newer; prefer the before/after pair on tie or within the same upload burst.
+    asBuilt = singleMs > pairMs + GROUP_WINDOW_MS ? singleAsBuiltAid : pairAid;
+  } else {
+    asBuilt = pairAid ?? singleAsBuiltAid;
   }
 
   // Fallback: if non-excluded visual media exists but neither proposed nor as-built matched,
@@ -502,7 +528,8 @@ export function deriveMilestoneArtifacts(thread, milestones = []) {
             || (primary.pair && item.pair === primary.pair)
             || (primaryMs !== null
               && validTime(item.at)
-              && item.byId === primary.byId
+              && !mediaLinkedToComment.has(item.id)
+              && mediaActorKey(item) === mediaActorKey(primary)
               && item.source !== 'walkthrough'
               && classifyMediaMilestone(item) === kind
               && Math.abs(timeMs(item.at) - primaryMs) <= GROUP_WINDOW_MS),

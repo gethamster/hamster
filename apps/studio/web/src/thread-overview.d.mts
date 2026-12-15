@@ -4,7 +4,7 @@ import type { MediaTileImage, ThreadMedia } from './media-card.mjs';
 import type { MessageAbout } from './thread-timeline.mjs';
 
 export interface ThreadContextSummary {
-  summary: string;
+  summary: string | null;
   projectName: string | null;
   starter: string | null;
   originLabel: string | null;
