@@ -2,6 +2,7 @@
 //! are exchanged immediately, never stored or left waiting behind a Chief turn.
 mod decision;
 mod home;
+pub(in crate::chat) mod question;
 mod shortcut;
 
 use super::{api, cut};
@@ -81,6 +82,7 @@ struct Form {
 
 #[derive(Serialize, Deserialize)]
 enum Request {
+    Answer(question::Target),
     Start {
         source: Option<shortcut::Quote>,
     },
@@ -107,10 +109,17 @@ fn modal(form: Form, title: &str, submit: &str, blocks: Vec<Value>) -> AppResult
 }
 
 pub(super) fn handles(key: &str) -> bool {
-    matches!(
-        key,
-        CARD | REVIEW | GLOBAL | home::SWITCH | home::TASKS | home::OVERVIEW | home::PROFILE
-    )
+    question::index(key).is_some()
+        || matches!(
+            key,
+            CARD | REVIEW
+                | GLOBAL
+                | question::TYPE
+                | home::SWITCH
+                | home::TASKS
+                | home::OVERVIEW
+                | home::PROFILE
+        )
 }
 
 /// Slack sends shortcuts, views and buttons to one URL. Other actions continue
@@ -147,6 +156,35 @@ pub(crate) async fn receive(
     if event["action"] == FORM {
         return enqueue(state, install, user, &event["raw"]["view"]).await;
     }
+    if let Some(i) = word(&event["action"]).and_then(question::index) {
+        let raw = &event["raw"];
+        let clicked = word(&raw["actions"][0]["action_ts"]).ok_or(AppError::Forbidden)?;
+        let target = question::Target::from_click(raw)?;
+        let person = match member(state, install, user, workspace).await {
+            Ok(person) => person,
+            Err(AppError::Unauthorized) => {
+                let mut link = event;
+                link["action"] = json!(question::TYPE);
+                dispatch(state, install, link);
+                return Ok(StatusCode::OK.into_response());
+            }
+            Err(e) => return Err(e),
+        };
+        let form = Form {
+            user: user.to_owned(),
+            connection: person.connection,
+            request: Request::Answer(target),
+        };
+        queue(
+            state,
+            install,
+            &format!("choice:{clicked}:{user}"),
+            form,
+            json!({"index":i}),
+        )
+        .await?;
+        return Ok(StatusCode::OK.into_response());
+    }
     dispatch(state, install, event);
     Ok(StatusCode::OK.into_response())
 }
@@ -182,7 +220,7 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
     let user = word(&event["user"]).ok_or(AppError::Forbidden)?;
     let raw = &event["raw"];
     let action = word(&event["action"]).ok_or(AppError::Forbidden)?;
-    if !matches!(action, GLOBAL | MESSAGE | CARD | REVIEW) {
+    if !matches!(action, GLOBAL | MESSAGE | CARD | REVIEW | question::TYPE) {
         home::publish(state, &install, user, event).await?;
         tracing::info!(
             action,
@@ -207,6 +245,7 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
     let view = match load(state, &install, user, action, raw).await {
         Ok(view) => view,
         Err(AppError::Unauthorized) => notice(LINK),
+        Err(AppError::NotFound) if action == question::TYPE => notice(question::CLOSED),
         Err(AppError::Forbidden | AppError::NotFound) => {
             notice("You can't open this item. Check your access in Hamster.")
         }
@@ -290,7 +329,11 @@ async fn load(
             return Err(AppError::Unauthorized);
         }
     }
-    if matches!(action, GLOBAL | MESSAGE) {
+    if action == question::TYPE {
+        question::Target::from_click(raw)?
+            .form(state, install, user, person.connection)
+            .await
+    } else if matches!(action, GLOBAL | MESSAGE) {
         shortcut::form(state, install, user, &person, raw).await
     } else {
         decision::form(state, install, user, &person, action, raw).await
@@ -313,6 +356,11 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
     let view_id = word(&view["id"]).ok_or(AppError::Forbidden)?;
     let values = &view["state"]["values"];
     let fields = match &form.request {
+        Request::Answer(target) => {
+            target
+                .validate(state, install, user, form.connection, values)
+                .await?
+        }
         Request::Start { source } => shortcut::fields(values, source.is_some()),
         Request::Decide { cloud, local, .. } => decision::fields(values, *cloud, *local),
     };
@@ -324,17 +372,28 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
             );
         }
     };
-    let decision = matches!(form.request, Request::Decide { .. });
+    queue(state, install, &format!("view:{view_id}"), form, fields).await?;
+    Ok(Json(json!({"response_action":"clear"})).into_response())
+}
+
+async fn queue(
+    state: &AppState,
+    install: Uuid,
+    key: &str,
+    form: Form,
+    fields: Value,
+) -> AppResult<()> {
+    let decision = !matches!(form.request, Request::Start { .. });
     let kind = if decision { DECIDE } else { SUBMIT };
     let event = json!({"kind":kind,"form":form,"fields":fields});
     sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
-        .bind(install).bind(format!("view:{view_id}")).bind(event).execute(&state.pool).await?;
+        .bind(install).bind(key).bind(event).execute(&state.pool).await?;
     if decision {
         worker::wake_actions();
     } else {
         worker::wake_messages();
     }
-    Ok(Json(json!({"response_action":"clear"})).into_response())
+    Ok(())
 }
 
 type Fields = Result<Value, (&'static str, &'static str)>;
@@ -348,6 +407,18 @@ pub(crate) async fn submit(
     let form: Form = serde_json::from_value(event["form"].clone()).map_err(anyhow::Error::from)?;
     let fields = &event["fields"];
     let project = match &form.request {
+        Request::Answer(target) => {
+            return target
+                .submit(
+                    state,
+                    install,
+                    &form.user,
+                    form.connection,
+                    event_id,
+                    fields,
+                )
+                .await;
+        }
         Request::Start { .. } => id(&fields["project"]).ok_or(AppError::Forbidden)?,
         Request::Decide { project, .. } => *project,
     };
@@ -362,6 +433,7 @@ pub(crate) async fn submit(
         return Ok(true);
     }
     match form.request {
+        Request::Answer(_) => unreachable!(),
         Request::Start { source } => {
             shortcut::start(state, install, event_id, &grant, user, source, fields).await
         }

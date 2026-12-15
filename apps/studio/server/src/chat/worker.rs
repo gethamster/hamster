@@ -1041,7 +1041,7 @@ async fn fail_message(
         && let Some(user) = envelope["form"]["user"].as_str()
     {
         let text = if kind == super::slack::views::DECIDE {
-            "Hamster couldn't confirm your decision. Check the proposal before trying again."
+            "Hamster couldn't confirm your response. Check the latest card before trying again."
         } else {
             "Hamster couldn't confirm your request. Check your direct messages before trying again."
         };
