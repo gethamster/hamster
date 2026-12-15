@@ -7421,3 +7421,260 @@ async fn postgres_dm_prompt_redaction_and_button_removal_on_revoked_access() -> 
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        std::env::set_var(
+            "STUDIO_SECRETS_KEYS",
+            "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+    }
+    studio_db::test_util::isolated("chat_prompt_alignment_review_guard", |pool| async move {
+        crate::variables::sealed::register(&pool);
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install_id = app(&pool, &bob).await?;
+        let token_ref =
+            crate::variables::secret_store::store(install_id, Uuid::new_v4(), "xoxb-test").await?;
+        sqlx::query("UPDATE chat_installs SET token_reference=$2 WHERE id=$1")
+            .bind(install_id)
+            .bind(&token_ref)
+            .execute(&pool)
+            .await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let subscription = chat_subscription(&bob);
+        let thread = Uuid::new_v4();
+
+        let review_event = |doc_id: Uuid, rev: Uuid, title: &str| {
+            json!({
+                "name": "thread.activity",
+                "timestamp": "2026-12-15T20:00:00Z",
+                "data": {
+                    "change": "review_requested",
+                    "threadId": thread,
+                    "summary": format!("Alice asked you to review “{title}”."),
+                    "by": {"name": "Alice"},
+                    "about": {"kind": "document", "id": doc_id, "title": title},
+                    "reviewWith": {"tool": "read"},
+                    "data": {"revision": rev, "studioUrl": "https://studio.example/#doc"},
+                }
+            })
+            .to_string()
+        };
+
+        // 1. Posted open Alignment card suppresses `kind == "review"` DM at record time.
+        let doc_posted = Uuid::new_v4();
+        let rev_posted = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO slack_alignment_cards \
+                 (id, install_id, project_id, document_id, asked_revision, channel_id, message_ts, detail) \
+             VALUES ($1,$2,$3,$4,$5,'C_ALIGN','1700000001.000100',$6)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(install_id)
+        .bind(bob.project_id)
+        .bind(doc_posted)
+        .bind(rev_posted)
+        .bind(json!({"decide": true, "text": "Posted", "card": {"title": "Posted"}}))
+        .execute(&pool)
+        .await?;
+
+        record(
+            &state,
+            &subscription,
+            &review_event(doc_posted, rev_posted, "Team decision posted"),
+        )
+        .await?;
+        let posted_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM chat_prompts WHERE install_id=$1 AND target_id=$2",
+        )
+        .bind(install_id)
+        .bind(doc_posted)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            posted_count, 0,
+            "posted open alignment card must suppress review DM at record time"
+        );
+
+        // 2. Unposted open Alignment card holds `kind == "review"` DM in `post_next`, and
+        //    once the alignment card posts, `post_next` closes the queued review DM with zero leak.
+        let doc_held = Uuid::new_v4();
+        let rev_held = Uuid::new_v4();
+        let held_card_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO slack_alignment_cards \
+                 (id, install_id, project_id, document_id, asked_revision, channel_id, detail) \
+             VALUES ($1,$2,$3,$4,$5,'C_ALIGN',$6)",
+        )
+        .bind(held_card_id)
+        .bind(install_id)
+        .bind(bob.project_id)
+        .bind(doc_held)
+        .bind(rev_held)
+        .bind(json!({"decide": true, "text": "Held", "card": {"title": "Held"}}))
+        .execute(&pool)
+        .await?;
+
+        record(
+            &state,
+            &subscription,
+            &review_event(doc_held, rev_held, "Team decision unposted"),
+        )
+        .await?;
+        assert!(
+            !post_next(&state).await?,
+            "review DM must be held while alignment card is unposted"
+        );
+        let (held_state, held_attempts, held_ts): (String, i32, Option<String>) = sqlx::query_as(
+            "SELECT state, attempts, message_ts FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND kind='review'",
+        )
+        .bind(install_id)
+        .bind(doc_held)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(held_state, "open");
+        assert_eq!(held_attempts, 0);
+        assert!(held_ts.is_none());
+
+        sqlx::query(
+            "UPDATE slack_alignment_cards SET message_ts='1700000002.000100' WHERE id=$1",
+        )
+        .bind(held_card_id)
+        .execute(&pool)
+        .await?;
+        assert!(
+            !post_next(&state).await?,
+            "once alignment card posts, post_next must close queued review DM without posting"
+        );
+        let (closed_state, closed_attempts, closed_ts): (String, i32, Option<String>) =
+            sqlx::query_as(
+                "SELECT state, attempts, message_ts FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND kind='review'",
+            )
+            .bind(install_id)
+            .bind(doc_held)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(closed_state, "closed");
+        assert_eq!(closed_attempts, 0);
+        assert!(closed_ts.is_none());
+
+        // 3. If an unposted Alignment card fails closed, the held `kind == "review"` DM is released.
+        let doc_fallback = Uuid::new_v4();
+        let rev_fallback = Uuid::new_v4();
+        let fallback_card_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO slack_alignment_cards \
+                 (id, install_id, project_id, document_id, asked_revision, channel_id, detail) \
+             VALUES ($1,$2,$3,$4,$5,'C_ALIGN',$6)",
+        )
+        .bind(fallback_card_id)
+        .bind(install_id)
+        .bind(bob.project_id)
+        .bind(doc_fallback)
+        .bind(rev_fallback)
+        .bind(json!({"decide": true, "text": "Fallback", "card": {"title": "Fallback"}}))
+        .execute(&pool)
+        .await?;
+
+        record(
+            &state,
+            &subscription,
+            &review_event(doc_fallback, rev_fallback, "Fallback review"),
+        )
+        .await?;
+        assert!(
+            !post_next(&state).await?,
+            "fallback review DM must stay held while alignment card is unposted"
+        );
+        sqlx::query("UPDATE slack_alignment_cards SET state='closed' WHERE id=$1")
+            .bind(fallback_card_id)
+            .execute(&pool)
+            .await?;
+        assert!(
+            post_next(&state).await?,
+            "closing unposted alignment card must release held review DM"
+        );
+        let fallback_ts: Option<String> = sqlx::query_scalar(
+            "SELECT message_ts FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND kind='review'",
+        )
+        .bind(install_id)
+        .bind(doc_fallback)
+        .fetch_one(&pool)
+        .await?;
+        assert!(fallback_ts.is_some(), "released review DM must post to Slack");
+
+        // 4. Targeted `kind == "review"` DM without an Alignment card sends normally.
+        let doc_targeted = Uuid::new_v4();
+        let rev_targeted = Uuid::new_v4();
+        record(
+            &state,
+            &subscription,
+            &review_event(doc_targeted, rev_targeted, "Targeted doc review"),
+        )
+        .await?;
+        assert!(
+            post_next(&state).await?,
+            "targeted review DM without an alignment card must post normally"
+        );
+        let targeted_ts: Option<String> = sqlx::query_scalar(
+            "SELECT message_ts FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND kind='review'",
+        )
+        .bind(install_id)
+        .bind(doc_targeted)
+        .fetch_one(&pool)
+        .await?;
+        assert!(targeted_ts.is_some());
+
+        // 5. Change-review (`kind == "approval"`) DM is unaffected even when an alignment card exists.
+        let change_event = json!({
+            "name": "thread.activity",
+            "timestamp": "2026-12-15T20:05:00Z",
+            "data": {
+                "change": "review_requested",
+                "threadId": thread,
+                "summary": "Asked to review change.",
+                "about": {"kind": "change", "id": "submission:align-1"},
+                "reviewWith": {"tool": "read"},
+                "data": {
+                    "state": "pending",
+                    "headSha": "deadbeef",
+                    "title": "Change unaffected",
+                    "studioUrl": "https://studio.example/#change",
+                    "threadTitle": "Alignment thread"
+                }
+            }
+        })
+        .to_string();
+        record(&state, &subscription, &change_event).await?;
+        assert!(
+            post_next(&state).await?,
+            "change approval DM must remain unaffected"
+        );
+        let approval_ts: Option<String> = sqlx::query_scalar(
+            "SELECT message_ts FROM chat_prompts WHERE install_id=$1 AND kind='approval' AND request_id='submission:align-1'",
+        )
+        .bind(install_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(approval_ts.is_some());
+
+        let post_calls = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.postMessage")
+            .count();
+        assert_eq!(
+            post_calls, 3,
+            "only fallback review, targeted review, and change approval should post DMs"
+        );
+        Ok(())
+    })
+    .await
+}
