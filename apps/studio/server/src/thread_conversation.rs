@@ -19,10 +19,10 @@ use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 pub(crate) mod help;
-pub(crate) mod remaining;
 pub(crate) mod operations;
 pub(crate) mod pickups;
 pub(crate) mod quiet;
+pub(crate) mod remaining;
 pub(crate) mod runs;
 
 /// The event a member's connection subscribes to for the threads they follow.
@@ -1814,15 +1814,21 @@ mod tests {
             }))
         };
         assert_eq!(
-            told(json!({"state": "checked", "check": "failed", "step": "native install: first start", "deploymentTarget": "standalone-linux-x86_64", "runs": 1, "rerun": false})),
+            told(
+                json!({"state": "checked", "check": "failed", "step": "native install: first start", "deploymentTarget": "standalone-linux-x86_64", "runs": 1, "rerun": false})
+            ),
             "The change “Stronger keys” was checked on standalone-linux-x86_64: failed at “native install: first start”"
         );
         assert_eq!(
-            told(json!({"state": "checked", "check": "passed", "step": null, "deploymentTarget": "standalone-linux-x86_64", "runs": 2, "rerun": true})),
+            told(
+                json!({"state": "checked", "check": "passed", "step": null, "deploymentTarget": "standalone-linux-x86_64", "runs": 2, "rerun": true})
+            ),
             "The change “Stronger keys” was checked again (run 2) on standalone-linux-x86_64: passed"
         );
         assert_eq!(
-            told(json!({"state": "checked", "check": "held", "step": "waits for the Standalone result", "deploymentTarget": "kubernetes-hosted", "runs": 1, "rerun": false})),
+            told(
+                json!({"state": "checked", "check": "held", "step": "waits for the Standalone result", "deploymentTarget": "kubernetes-hosted", "runs": 1, "rerun": false})
+            ),
             "The change “Stronger keys” was checked on kubernetes-hosted: held at “waits for the Standalone result”"
         );
         // The other outcomes read as they did.
@@ -2138,18 +2144,23 @@ mod tests {
         );
 
         // Comments without and with body, using `entry["media"]` kinds.
-        let comment = |body: serde_json::Value, media: serde_json::Value, ids: serde_json::Value| {
-            summary(&json!({
-                "kind": "comment",
-                "by": by,
-                "about": null,
-                "body": body,
-                "data": {"mediaIds": ids},
-                "media": media,
-            }))
-        };
+        let comment =
+            |body: serde_json::Value, media: serde_json::Value, ids: serde_json::Value| {
+                summary(&json!({
+                    "kind": "comment",
+                    "by": by,
+                    "about": null,
+                    "body": body,
+                    "data": {"mediaIds": ids},
+                    "media": media,
+                }))
+            };
         assert_eq!(
-            comment(json!(null), json!([{"id": id1_s, "kind": "html"}]), json!([id1_s])),
+            comment(
+                json!(null),
+                json!([{"id": id1_s, "kind": "html"}]),
+                json!([id1_s])
+            ),
             "Edwin added a page to the thread"
         );
         assert_eq!(
@@ -2177,7 +2188,11 @@ mod tests {
             "Edwin commented on the thread with 2 pages"
         );
         assert_eq!(
-            comment(json!(null), json!([{"id": id1_s, "kind": "video"}]), json!([id1_s])),
+            comment(
+                json!(null),
+                json!([{"id": id1_s, "kind": "video"}]),
+                json!([id1_s])
+            ),
             "Edwin added a video to the thread"
         );
         assert_eq!(
@@ -2189,7 +2204,11 @@ mod tests {
             "Edwin commented on the thread with 2 videos"
         );
         assert_eq!(
-            comment(json!(null), json!([{"id": id1_s, "kind": "image"}]), json!([id1_s])),
+            comment(
+                json!(null),
+                json!([{"id": id1_s, "kind": "image"}]),
+                json!([id1_s])
+            ),
             "Edwin added an image to the thread"
         );
         assert_eq!(

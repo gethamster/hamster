@@ -248,7 +248,12 @@ async fn commit_tree_oid(dir: &FsPath, sha: &str) -> AppResult<String> {
 pub(super) async fn resolve_commit(dir: &FsPath, sha: &str) -> AppResult<Option<String>> {
     let out = local_git(
         dir,
-        &["rev-parse", "--verify", "--quiet", &format!("{sha}^{{commit}}")],
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{sha}^{{commit}}"),
+        ],
         &[],
     )
     .await?;
@@ -279,7 +284,8 @@ pub(super) async fn classify(
         let related = has_merge_base(cache_dir, our_sha, remote_sha).await?;
         return Ok(Classification::FirstPushNonEmpty { related });
     };
-    if !commit_exists(cache_dir, pushed).await? || !is_ancestor(cache_dir, pushed, remote_sha).await?
+    if !commit_exists(cache_dir, pushed).await?
+        || !is_ancestor(cache_dir, pushed, remote_sha).await?
     {
         if !has_merge_base(cache_dir, our_sha, remote_sha).await? {
             return Ok(Classification::Unrelated);
@@ -309,8 +315,8 @@ pub(super) async fn build_merge_commit(
     match landing::parse_merge_tree(merged.code, &merged.stdout)? {
         Landing::Conflict(paths) => Ok(MergeBuild::Conflict(paths)),
         Landing::Tree(tree_sha) => {
-            let date_out = local_git(cache_dir, &["show", "-s", "--format=%cI", remote_sha], &[])
-                .await?;
+            let date_out =
+                local_git(cache_dir, &["show", "-s", "--format=%cI", remote_sha], &[]).await?;
             if date_out.code != 0 {
                 return Err(AppError::Unavailable(
                     "Our Git revision could not be read. Try again in a moment.".into(),
@@ -377,7 +383,10 @@ async fn fetch_remote_base(
         cache_dir,
         &kind.authorization(token),
         TRANSFER,
-        &with_pin(pin, &["fetch", "--quiet", "--no-tags", remote.as_str(), &refspec]),
+        &with_pin(
+            pin,
+            &["fetch", "--quiet", "--no-tags", remote.as_str(), &refspec],
+        ),
     )
     .await?;
     if fetched.code != 0 {
@@ -472,7 +481,14 @@ pub(super) async fn delete_reconcile_branch(our_remote: &str, branch_name: &str)
         .is_ok_and(|out| out.code == 0)
     {
         let refspec = format!(":refs/heads/{branch_name}");
-        if let Err(error) = git(dir.path(), &auth, QUICK, &["push", "--quiet", our_remote, &refspec]).await {
+        if let Err(error) = git(
+            dir.path(),
+            &auth,
+            QUICK,
+            &["push", "--quiet", our_remote, &refspec],
+        )
+        .await
+        {
             tracing::warn!(%error, %branch_name, "Could not delete reconcile branch on Our Git");
         }
     }
@@ -634,8 +650,13 @@ async fn recover_intent(state: &AppState, target: &mut TargetRow) -> AppResult<(
     let branch_ref = format!("refs/heads/{}", target.base_branch);
     let cache = export_cache::lock(target.repository_id).await;
     let landed_tree = async {
-        export_cache::fetch_into_cache(&cache, &target.our_remote, &branch_ref, "refs/heads/export")
-            .await?;
+        export_cache::fetch_into_cache(
+            &cache,
+            &target.our_remote,
+            &branch_ref,
+            "refs/heads/export",
+        )
+        .await?;
         if our_tip == import_sha
             || (commit_exists(cache.path(), &import_sha).await?
                 && is_ancestor(cache.path(), &import_sha, &our_tip).await?)
@@ -651,7 +672,10 @@ async fn recover_intent(state: &AppState, target: &mut TargetRow) -> AppResult<(
 
     if let Some(tree_sha) = landed_tree {
         let mut tx = state.pool.begin().await?;
-        let approval_ref = format!("our_git:export-import:{}:{import_sha}", target.repository_id);
+        let approval_ref = format!(
+            "our_git:export-import:{}:{import_sha}",
+            target.repository_id
+        );
         sqlx::query(
             "INSERT INTO source_merged_revisions(project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at)
              VALUES($1,'our_git',$2,$3,$4,$5,$6,now())
@@ -748,9 +772,8 @@ async fn write_intent(
     .bind(target.lease)
     .fetch_optional(&state.pool)
     .await?;
-    renewed.ok_or_else(|| {
-        AppError::Conflict("The export target lease expired before import.".into())
-    })
+    renewed
+        .ok_or_else(|| AppError::Conflict("The export target lease expired before import.".into()))
 }
 
 /// Write a final target state (current, diverged, failed, pending) with lease check.
@@ -839,11 +862,7 @@ pub(super) async fn reconcile_target(
             .await?;
             return Ok(Outcome::Failed { detail });
         }
-        let remote_tip = listed
-            .stdout
-            .split_whitespace()
-            .next()
-            .map(str::to_owned);
+        let remote_tip = listed.stdout.split_whitespace().next().map(str::to_owned);
         let our_tip = merge_tip(&target.our_remote, &target.base_branch).await?;
 
         if remote_tip.as_deref() == Some(our_tip.as_str()) {
@@ -955,8 +974,7 @@ pub(super) async fn reconcile_target(
             Ok(sha) => sha,
             Err(error) => {
                 export_cache::finish_use(cache).await;
-                let detail =
-                    export_errors::classify_app_error(&error, export_errors::unreadable);
+                let detail = export_errors::classify_app_error(&error, export_errors::unreadable);
                 finalize_target(
                     state,
                     target,
@@ -1030,8 +1048,14 @@ pub(super) async fn reconcile_target(
                 .await;
                 export_cache::finish_use(cache).await;
                 let pushed = pushed?;
-                return finish_plain_push(state, target, &pushed, fetched_our_tip, Some(remote_sha))
-                    .await;
+                return finish_plain_push(
+                    state,
+                    target,
+                    &pushed,
+                    fetched_our_tip,
+                    Some(remote_sha),
+                )
+                .await;
             }
             Classification::Unrelated | Classification::FirstPushNonEmpty { related: false } => {
                 export_cache::finish_use(cache).await;
@@ -1399,10 +1423,8 @@ pub(super) async fn reconcile_target(
                     )
                     .await?;
                 }
-                let approval_ref = format!(
-                    "our_git:export-import:{}:{merge_sha}",
-                    target.repository_id
-                );
+                let approval_ref =
+                    format!("our_git:export-import:{}:{merge_sha}", target.repository_id);
                 sqlx::query(
                     "INSERT INTO source_merged_revisions(project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at)
                      VALUES($1,'our_git',$2,$3,$4,$5,$6,now())
@@ -1524,8 +1546,8 @@ pub(super) async fn reconcile_target(
                 }
 
                 let combined = format!("{}\n{}", pushed.stderr, pushed.stdout).to_ascii_lowercase();
-                let reason = export_errors::is_linear_history(&combined)
-                    .then_some(Reason::LinearHistory);
+                let reason =
+                    export_errors::is_linear_history(&combined).then_some(Reason::LinearHistory);
                 let detail = export_errors::classify_git_push(&pushed.stderr, &pushed.stdout);
                 finalize_target(
                     state,

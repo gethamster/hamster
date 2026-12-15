@@ -263,8 +263,7 @@ fn spawn_prompts_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                 Err(error) => tracing::error!(%error, "chat message check stopped"),
             }
             if !busy {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(5), PROMPTS_WAKE.notified()).await;
+                let _ = tokio::time::timeout(Duration::from_secs(5), PROMPTS_WAKE.notified()).await;
             }
         }
     })
@@ -334,19 +333,18 @@ fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
         let mut next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_INITIAL_DELAY;
         loop {
             let step = state.clone();
-            let busy = match tokio::spawn(async move { super::unfurl::refresh_next(&step).await })
-                .await
-            {
-                Ok(Ok(found)) => found,
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "chat unfurl refresh pending");
-                    false
-                }
-                Err(error) => {
-                    tracing::error!(%error, "chat unfurl refresh stopped");
-                    false
-                }
-            };
+            let busy =
+                match tokio::spawn(async move { super::unfurl::refresh_next(&step).await }).await {
+                    Ok(Ok(found)) => found,
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "chat unfurl refresh pending");
+                        false
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "chat unfurl refresh stopped");
+                        false
+                    }
+                };
             if tokio::time::Instant::now() >= next_update_notice {
                 next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_EVERY;
                 let step = state.clone();
@@ -374,8 +372,7 @@ fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                 }
             }
             if !busy {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(5), UNFURL_WAKE.notified()).await;
+                let _ = tokio::time::timeout(Duration::from_secs(5), UNFURL_WAKE.notified()).await;
             }
         }
     })
@@ -882,7 +879,11 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     let received_at: chrono::DateTime<chrono::Utc> = row.get("received_at");
     let is_click = matches!(
         envelope["kind"].as_str(),
-        Some(super::prompts::Click::KIND | super::prompts::SetClick::KIND | super::slack::views::DECIDE)
+        Some(
+            super::prompts::Click::KIND
+                | super::prompts::SetClick::KIND
+                | super::slack::views::DECIDE
+        )
     );
     let hard_limit = if is_click {
         MAX_STARTING_ATTEMPTS
@@ -1031,13 +1032,7 @@ async fn fail_ask_click(
         && install.provider.private_conversation(conversation)
         && let Err(error) = install
             .provider
-            .show_note_progress(
-                &install,
-                conversation,
-                ts,
-                "Did you mean to ask me?",
-                &note,
-            )
+            .show_note_progress(&install, conversation, ts, "Did you mean to ask me?", &note)
             .await
     {
         tracing::warn!(%error, "chat ask action failure status not shown");
@@ -1072,14 +1067,18 @@ async fn fail_offer_click(
     let note = match failure {
         AppError::Invalid(reason)
         | AppError::Conflict(reason)
-        | AppError::ConflictWithRecovery { message: reason, .. } => reason.clone(),
+        | AppError::ConflictWithRecovery {
+            message: reason, ..
+        } => reason.clone(),
         AppError::Forbidden => {
             format!("You do not have permission to act on this {PRODUCT_NAME} thread offer.")
         }
         AppError::NotFound => {
             format!("That {PRODUCT_NAME} thread offer is no longer available.")
         }
-        _ => format!("{PRODUCT_NAME} could not update this thread offer. Try clicking again in a moment."),
+        _ => format!(
+            "{PRODUCT_NAME} could not update this thread offer. Try clicking again in a moment."
+        ),
     };
     tell(&install, &message, &note).await
 }
@@ -1124,9 +1123,7 @@ async fn fail_message(
         }
         return Ok(());
     }
-    if !click_notified
-        && let Some(target) = interactive_action_target(envelope)
-    {
+    if !click_notified && let Some(target) = interactive_action_target(envelope) {
         let note = failed_action_message(failure);
         if let Some((conversation, thread_ts)) = target.channel {
             let message = Message {
@@ -1203,7 +1200,9 @@ fn failed_action_message(failure: &AppError) -> String {
     match failure {
         AppError::Invalid(reason)
         | AppError::Conflict(reason)
-        | AppError::ConflictWithRecovery { message: reason, .. } => reason.clone(),
+        | AppError::ConflictWithRecovery {
+            message: reason, ..
+        } => reason.clone(),
         AppError::Forbidden => {
             format!("You do not have permission to do that in {PRODUCT_NAME}.")
         }
@@ -1211,9 +1210,9 @@ fn failed_action_message(failure: &AppError) -> String {
             "That item is no longer available. Check the latest card before trying again."
                 .to_owned()
         }
-        _ => format!(
-            "{PRODUCT_NAME} could not complete that button action. Try again in a moment."
-        ),
+        _ => {
+            format!("{PRODUCT_NAME} could not complete that button action. Try again in a moment.")
+        }
     }
 }
 
@@ -1223,9 +1222,10 @@ fn failed_message(failure: &AppError) -> String {
         AppError::Invalid(reason) => {
             format!("{PRODUCT_NAME} could not take this message. {reason}")
         }
-        AppError::Conflict(reason) | AppError::ConflictWithRecovery { message: reason, .. } => {
-            reason.clone()
-        }
+        AppError::Conflict(reason)
+        | AppError::ConflictWithRecovery {
+            message: reason, ..
+        } => reason.clone(),
         AppError::Forbidden => {
             format!("You do not have permission to do that in {PRODUCT_NAME}.")
         }
@@ -2210,8 +2210,10 @@ pub(super) async fn route_chief_turn(
     };
     match ask {
         None => {
-            let PreparedChief::Send { mut text, media_ids } =
-                prepare_chief_message(state, install, message, &grant, event_id, false).await?
+            let PreparedChief::Send {
+                mut text,
+                media_ids,
+            } = prepare_chief_message(state, install, message, &grant, event_id, false).await?
             else {
                 return Ok(false);
             };
@@ -2287,8 +2289,10 @@ pub(super) async fn route_chief_turn(
                 || widened_or_narrowed
                 || renamed_project.is_some() =>
         {
-            let PreparedChief::Send { mut text, media_ids } =
-                prepare_chief_message(state, install, message, &grant, event_id, false).await?
+            let PreparedChief::Send {
+                mut text,
+                media_ids,
+            } = prepare_chief_message(state, install, message, &grant, event_id, false).await?
             else {
                 return Ok(false);
             };
@@ -2387,13 +2391,10 @@ async fn prepare_chief_message(
             return Ok(PreparedChief::NoteSent);
         }
         let user_words = message.text.trim();
-        if user_words.is_empty()
-            && ingested.media_ids.is_empty()
-            && ingested.text_files.is_empty()
+        if user_words.is_empty() && ingested.media_ids.is_empty() && ingested.text_files.is_empty()
         {
             if !ingested.unsupported_files.is_empty() {
-                let summary =
-                    super::slack::files::unsupported_summary(&ingested.unsupported_files);
+                let summary = super::slack::files::unsupported_summary(&ingested.unsupported_files);
                 tell(install, message, &summary).await?;
             } else {
                 tell(install, message, super::slack::files::NOTE_EMPTY).await?;
@@ -2507,11 +2508,8 @@ async fn prepare_chief_message(
     }
     if !text_files.is_empty() || !unsupported_files.is_empty() {
         let room = MESSAGE_MAX.saturating_sub(text.len().saturating_add(2));
-        let attachments = super::slack::files::format_chief_attachments(
-            &text_files,
-            &unsupported_files,
-            room,
-        );
+        let attachments =
+            super::slack::files::format_chief_attachments(&text_files, &unsupported_files, room);
         if !attachments.is_empty() {
             text.push_str("\n\n");
             text.push_str(&attachments);
@@ -2807,9 +2805,7 @@ async fn answer_waiting_ask(
         say(
             install,
             message,
-            &format!(
-                "Reply with your answers in this thread, or answer in {PRODUCT_NAME}: {url}"
-            ),
+            &format!("Reply with your answers in this thread, or answer in {PRODUCT_NAME}: {url}"),
         )
         .await?;
         return Ok(EventOutcome::Done);
@@ -2874,7 +2870,12 @@ async fn answer_waiting_ask(
     }
     let shown_status = install
         .provider
-        .show_working(install, &message.conversation, &message.thread, "is thinking…")
+        .show_working(
+            install,
+            &message.conversation,
+            &message.thread,
+            "is thinking…",
+        )
         .await
         .is_ok();
     let responses: Vec<Value> = request_ids
@@ -3377,7 +3378,11 @@ fn ask_click_message(install: &Install, click: &AskClick) -> Option<Message> {
 
 /// Acts on "Ask Hamster": only for the person who sent the message it names, and only while
 /// that message is still kept.
-async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppResult<EventOutcome> {
+async fn ask_click(
+    state: &AppState,
+    install: &Install,
+    click: AskClick,
+) -> AppResult<EventOutcome> {
     let envelope: Option<Value> =
         sqlx::query_scalar("SELECT envelope FROM chat_events WHERE install_id=$1 AND event_id=$2")
             .bind(install.id)
@@ -3640,28 +3645,26 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
         Err((_, error)) => return Err(error),
     };
     let turn_started_at: chrono::DateTime<chrono::Utc> = row.get("started_at");
-    let (project_cue, turn_prompt) = if matches!(
-        result["status"].as_str(),
-        Some("completed" | "failed")
-    ) {
-        let cue = super::project_routing::cited_project_cue_for_reply(
-            state,
-            grant.actor_id,
-            grant.org_id,
-            invocation,
-            grant.project_id,
-            turn_started_at,
-            &result,
-            state.config.origin(),
-        )
-        .await
-        .ok()
-        .unwrap_or_default();
-        let prompt = ask_prompt_text(state, &install, last_event_id).await;
-        (cue, prompt)
-    } else {
-        (super::project_routing::ProjectCue::default(), None)
-    };
+    let (project_cue, turn_prompt) =
+        if matches!(result["status"].as_str(), Some("completed" | "failed")) {
+            let cue = super::project_routing::cited_project_cue_for_reply(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                invocation,
+                grant.project_id,
+                turn_started_at,
+                &result,
+                state.config.origin(),
+            )
+            .await
+            .ok()
+            .unwrap_or_default();
+            let prompt = ask_prompt_text(state, &install, last_event_id).await;
+            (cue, prompt)
+        } else {
+            (super::project_routing::ProjectCue::default(), None)
+        };
     match result["status"].as_str() {
         Some("completed") => {
             remember_deliveries(state, &install, &ask, link, &result).await?;
@@ -3696,11 +3699,12 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 None
             };
             let raw_text = answer(&result);
-            let raw_text = if !media.text.is_empty() && !super::media::created_items(&result).is_empty() {
-                super::media::strip_echoed_prototype_section(&raw_text)
-            } else {
-                raw_text
-            };
+            let raw_text =
+                if !media.text.is_empty() && !super::media::created_items(&result).is_empty() {
+                    super::media::strip_echoed_prototype_section(&raw_text)
+                } else {
+                    raw_text
+                };
             let text = match (chief_card.as_ref(), card_for_reply) {
                 (Some(_), Some(card)) => super::card_render::compact_lead_for_card(&raw_text, card),
                 _ => raw_text,
@@ -4706,7 +4710,11 @@ async fn chief_card_action_click(
             } else {
                 "reject"
             };
-            let outcome_label = if verb == "accept" { "Accepted" } else { "Rejected" };
+            let outcome_label = if verb == "accept" {
+                "Accepted"
+            } else {
+                "Rejected"
+            };
             let operation = format!("chat:chief_card_decision:{event_id}");
             match super::prompts::decide_proposal(
                 state,
@@ -4808,8 +4816,7 @@ async fn chief_card_action_click(
             if !ensure_chief_card_member_proven(state, install, &grant, &reply_message).await? {
                 return Ok(true);
             }
-            let is_approve =
-                click.action_id == super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID;
+            let is_approve = click.action_id == super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID;
             let op_name = if is_approve {
                 "changes.approve"
             } else {
@@ -4887,9 +4894,14 @@ async fn chief_card_action_click(
             else {
                 return Ok(true);
             };
-            let Some(grant) =
-                grant_for_project(state, install, &reply_message, &active, active.home_project_id)
-                    .await?
+            let Some(grant) = grant_for_project(
+                state,
+                install,
+                &reply_message,
+                &active,
+                active.home_project_id,
+            )
+            .await?
             else {
                 return Ok(true);
             };
@@ -4911,11 +4923,8 @@ async fn chief_card_action_click(
                     } else {
                         &click.title
                     };
-                    let blocks = super::card_render::message_acked_blocks(
-                        title,
-                        &click.user,
-                        link_url,
-                    );
+                    let blocks =
+                        super::card_render::message_acked_blocks(title, &click.user, link_url);
                     let plain = format!("{title} — Seen.");
                     if let Err(error) = super::slack::api::update_blocks(
                         &install.token,
@@ -4951,9 +4960,9 @@ fn source_select_error_reason(error: AppError) -> String {
         AppError::Forbidden => {
             "You need Merge Git permission on this project to choose repositories.".to_owned()
         }
-        AppError::SourceGitHubReach(_) => format!(
-            "Refresh your GitHub access in {PRODUCT_NAME} Source settings, then try again."
-        ),
+        AppError::SourceGitHubReach(_) => {
+            format!("Refresh your GitHub access in {PRODUCT_NAME} Source settings, then try again.")
+        }
         AppError::Conflict(msg)
         | AppError::ConflictWithRecovery { message: msg, .. }
         | AppError::Invalid(msg) => msg,
@@ -5006,16 +5015,11 @@ async fn post_ask(
     let mut fallback = ask_reply_fallback(text, action, project_cue);
     let block_action = buttons(install).then_some(action).flatten();
     let block_feedback = buttons(install).then_some(feedback).flatten();
-    let mut blocks = super::slack::ask_reply_blocks(
-        text,
-        images,
-        block_action,
-        project_cue,
-        block_feedback,
-    )
-    // An app without interactivity keeps the action as a safe link in its text.
-    .filter(|_| action.is_none() || block_action.is_some())
-    .unwrap_or_default();
+    let mut blocks =
+        super::slack::ask_reply_blocks(text, images, block_action, project_cue, block_feedback)
+            // An app without interactivity keeps the action as a safe link in its text.
+            .filter(|_| action.is_none() || block_action.is_some())
+            .unwrap_or_default();
     if let Some(edit) = &stream {
         if blocks.is_empty() {
             blocks.push(json!({
@@ -5027,7 +5031,10 @@ async fn post_ask(
             let link_block = json!({"type":"context","elements":[
                 {"type":"mrkdwn","text":format!("<{url}|Full conversation>")}
             ]});
-            if blocks.last().is_some_and(|b| b["type"] == "context_actions") {
+            if blocks
+                .last()
+                .is_some_and(|b| b["type"] == "context_actions")
+            {
                 let idx = blocks.len() - 1;
                 blocks.insert(idx, link_block);
             } else {
@@ -7334,7 +7341,8 @@ pub(in crate::chat) mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn postgres_claim_action_and_claim_event_priority_and_disjointness() -> anyhow::Result<()> {
+    async fn postgres_claim_action_and_claim_event_priority_and_disjointness() -> anyhow::Result<()>
+    {
         studio_db::test_util::isolated("chat_claim_lanes", |pool| async move {
             let (_, install_id) = install(&pool).await?;
             let insert_ev = |event_id: &'static str, envelope: serde_json::Value, secs_ago: i64| {
@@ -7437,8 +7445,7 @@ pub(in crate::chat) mod tests {
         use std::sync::{Arc, Mutex};
 
         const CHILD: &str = "STUDIO_EARLY_THINKING_TEST_CHILD";
-        let test_name =
-            "chat::worker::tests::postgres_early_show_working_cleans_up_on_early_exit_and_skips_fast_reject";
+        let test_name = "chat::worker::tests::postgres_early_show_working_cleans_up_on_early_exit_and_skips_fast_reject";
         if std::env::var(CHILD).as_deref() != Ok(test_name) {
             let output = tokio::process::Command::new(std::env::current_exe()?)
                 .args([test_name, "--exact", "--ignored", "--nocapture"])
@@ -7464,8 +7471,7 @@ pub(in crate::chat) mod tests {
                 let statuses_c = statuses_c.clone();
                 let posts_c = posts_c.clone();
                 async move {
-                    let parsed: serde_json::Value =
-                        serde_json::from_str(&body).unwrap_or_default();
+                    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                     match method.as_str() {
                         "assistant.threads.setStatus" => {
                             let status = parsed["status"]
@@ -7606,8 +7612,7 @@ pub(in crate::chat) mod tests {
         };
 
         const CHILD: &str = "STUDIO_TURN_DEDUP_TEST_CHILD";
-        let test_name =
-            "chat::worker::tests::postgres_turn_channel_dedups_within_turn_and_catches_next_turn_membership_change";
+        let test_name = "chat::worker::tests::postgres_turn_channel_dedups_within_turn_and_catches_next_turn_membership_change";
         if std::env::var(CHILD).as_deref() != Ok(test_name) {
             let output = tokio::process::Command::new(std::env::current_exe()?)
                 .args([test_name, "--exact", "--ignored", "--nocapture"])
@@ -7937,10 +7942,17 @@ pub(in crate::chat) mod tests {
             None,
         )
         .expect("reply blocks with multi-project footer");
-        assert_eq!(blocks.len(), 2, "native table block + multi-project context footer");
+        assert_eq!(
+            blocks.len(),
+            2,
+            "native table block + multi-project context footer"
+        );
         assert_eq!(blocks[0]["type"], "table");
         assert_eq!(blocks[1]["type"], "context");
-        assert_eq!(blocks[1]["elements"][0]["text"], "Projects: System, Platform");
+        assert_eq!(
+            blocks[1]["elements"][0]["text"],
+            "Projects: System, Platform"
+        );
     }
 
     #[test]
@@ -7977,8 +7989,9 @@ pub(in crate::chat) mod tests {
         );
 
         // Block Kit markdown block carries the real clickable markdown hyperlink.
-        let blocks = super::super::slack::ask_reply_blocks(&bounded, &[], None, Some("System"), None)
-            .expect("markdown block with project cue");
+        let blocks =
+            super::super::slack::ask_reply_blocks(&bounded, &[], None, Some("System"), None)
+                .expect("markdown block with project cue");
         assert_eq!(blocks[0]["type"], "markdown");
         assert_eq!(blocks[0]["text"], bounded);
 
@@ -8022,24 +8035,38 @@ pub(in crate::chat) mod tests {
 
     /// Seeds an org whose owner is linked to Slack as `U_OWNER` on one install, with one thread
     /// in building, and returns the state, the thread and the install.
-    async fn seed_slack_owner(pool: &sqlx::PgPool) -> anyhow::Result<(crate::AppState, Uuid, Uuid)> {
+    async fn seed_slack_owner(
+        pool: &sqlx::PgPool,
+    ) -> anyhow::Result<(crate::AppState, Uuid, Uuid)> {
         crate::variables::sealed::register(pool);
         let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
         let owner = Uuid::new_v4();
         sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Owner')")
-            .bind(owner).bind(format!("{owner}@example.test")).execute(pool).await?;
+            .bind(owner)
+            .bind(format!("{owner}@example.test"))
+            .execute(pool)
+            .await?;
         let org = state.authz.bootstrap_org(owner).await?;
-        let (project, thread, install, connection) =
-            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (project, thread, install, connection) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
         sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'P',$3)")
-            .bind(project).bind(org).bind(format!("p-{project}")).execute(pool).await?;
+            .bind(project)
+            .bind(org)
+            .bind(format!("p-{project}"))
+            .execute(pool)
+            .await?;
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
             .bind(project).bind(org).bind(owner).execute(pool).await?;
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
             .bind(thread).bind(org).bind(project).bind(owner).execute(pool).await?;
         sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Retry timing','Brief','building')")
             .bind(thread).execute(pool).await?;
-        let token = crate::variables::secret_store::store(install, Uuid::new_v4(), "xoxb-test").await?;
+        let token =
+            crate::variables::secret_store::store(install, Uuid::new_v4(), "xoxb-test").await?;
         sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','UBOT',$3,$4,$5)")
             .bind(install).bind(org).bind(&token).bind(crate::chat::slack::MANIFEST_VERSION).bind(project).execute(pool).await?;
         sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',now()+interval '1 day')")
@@ -8322,7 +8349,14 @@ pub(in crate::chat) mod tests {
         })
     }
 
-    fn dm_event(event_id: &str, user: &str, channel: &str, ts: &str, thread_ts: Option<&str>, text: &str) -> serde_json::Value {
+    fn dm_event(
+        event_id: &str,
+        user: &str,
+        channel: &str,
+        ts: &str,
+        thread_ts: Option<&str>,
+        text: &str,
+    ) -> serde_json::Value {
         let mut ev = json!({
             "type": "message",
             "channel_type": "im",
@@ -8350,8 +8384,13 @@ pub(in crate::chat) mod tests {
     ) -> anyhow::Result<()> {
         for _ in 0..200 {
             for events in harness.sessions.lock().unwrap().values_mut() {
-                if events.last().is_some_and(|e| e["type"] == "message.completed") {
-                    events.push(json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
+                if events
+                    .last()
+                    .is_some_and(|e| e["type"] == "message.completed")
+                {
+                    events.push(
+                        json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+                    );
                 }
             }
             let open: bool = sqlx::query_scalar(
@@ -8627,7 +8666,9 @@ pub(in crate::chat) mod tests {
     #[test]
     fn retryable_rejects_conflict_with_recovery_and_4xx() {
         use super::AppError;
-        assert!(!super::retryable(&AppError::Conflict("already decided".into())));
+        assert!(!super::retryable(&AppError::Conflict(
+            "already decided".into()
+        )));
         assert!(!super::retryable(&AppError::ConflictWithRecovery {
             message: "Proposal was superseded.".into(),
             recovery: "Open the latest revision.".into(),
@@ -8635,7 +8676,9 @@ pub(in crate::chat) mod tests {
         assert!(!super::retryable(&AppError::Forbidden));
         assert!(!super::retryable(&AppError::NotFound));
         assert!(!super::retryable(&AppError::Invalid("bad input".into())));
-        assert!(super::retryable(&AppError::Unavailable("temporarily down".into())));
+        assert!(super::retryable(&AppError::Unavailable(
+            "temporarily down".into()
+        )));
         assert!(super::retryable(&AppError::SlackRateLimited {
             message: "rate limited".into(),
             seconds: 5,
@@ -8874,7 +8917,10 @@ pub(in crate::chat) mod tests {
         // Cross-org project must fail closed even if Slack membership would be proven.
         let cross_org = super::chief_card_action_gate(false, true)
             .expect_err("cross-org project must be refused");
-        assert!(cross_org.contains("not available in this workspace"), "{cross_org}");
+        assert!(
+            cross_org.contains("not available in this workspace"),
+            "{cross_org}"
+        );
 
         // Unproven Slack member (guest, Slack Connect external user, deactivated, or API error)
         // must fail closed even when project org matches install org.
@@ -8886,8 +8932,8 @@ pub(in crate::chat) mod tests {
         );
 
         // Both cross-org and unproven fails closed on org boundary first.
-        let both = super::chief_card_action_gate(false, false)
-            .expect_err("both failing must be refused");
+        let both =
+            super::chief_card_action_gate(false, false).expect_err("both failing must be refused");
         assert!(both.contains("not available in this workspace"), "{both}");
 
         // Only same-org AND proven full Slack member passes.
@@ -8898,7 +8944,10 @@ pub(in crate::chat) mod tests {
     #[ignore = "requires TEST_DATABASE_URL; local Slack HTTP fixture and isolated PostgreSQL"]
     fn postgres_chief_card_actions_fail_closed_when_unproven_or_cross_org() -> anyhow::Result<()> {
         super::slack_fixture::on_large_stack(|| async {
-            use axum::{Router, routing::{get, post}};
+            use axum::{
+                Router,
+                routing::{get, post},
+            };
             use std::sync::{Arc, Mutex};
 
             let calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -9197,15 +9246,16 @@ pub(in crate::chat) mod tests {
             assert_eq!(modal.channel, None);
         }
 
-        assert!(super::interactive_action_target(&json!({"kind": "prompt_action", "user": "U8"})).is_none());
+        assert!(
+            super::interactive_action_target(&json!({"kind": "prompt_action", "user": "U8"}))
+                .is_none()
+        );
         assert!(super::interactive_action_target(&json!({"type": "event_callback"})).is_none());
     }
 
     #[test]
     fn failed_action_message_gives_clear_recovery() {
-        assert!(
-            super::failed_action_message(&super::AppError::Forbidden).contains("permission")
-        );
+        assert!(super::failed_action_message(&super::AppError::Forbidden).contains("permission"));
         assert!(
             super::failed_action_message(&super::AppError::NotFound)
                 .contains("no longer available")

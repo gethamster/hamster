@@ -260,8 +260,14 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         lesson_uses::record_triggers(&state, *thread, None, &[rec.clone()], false).await?;
     }
     let measured_noisy = lesson_uses::measure(&state, project, noisy_lesson).await?;
-    assert_eq!(measured_noisy["threads"]["servedByTrigger"], 5, "{measured_noisy}");
-    assert_eq!(measured_noisy["threads"]["servedByTriggerError"], 5, "{measured_noisy}");
+    assert_eq!(
+        measured_noisy["threads"]["servedByTrigger"], 5,
+        "{measured_noisy}"
+    );
+    assert_eq!(
+        measured_noisy["threads"]["servedByTriggerError"], 5,
+        "{measured_noisy}"
+    );
     assert!(
         measured_noisy["worthALook"]
             .as_array()
@@ -282,7 +288,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )?;
     lesson_uses::record_triggers(&state, threads[0], None, &[recovered], false).await?;
     let after_recovery = lesson_uses::measure(&state, project, noisy_lesson).await?;
-    assert_eq!(after_recovery["threads"]["recovered"], 1, "{after_recovery}");
+    assert_eq!(
+        after_recovery["threads"]["recovered"], 1,
+        "{after_recovery}"
+    );
     assert!(
         lesson_uses::noisy_trigger_lessons(&mut conn, project)
             .await?

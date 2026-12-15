@@ -428,7 +428,8 @@ pub(super) fn projection(row: &sqlx::postgres::PgRow) -> Value {
     })
 }
 
-pub(super) const COLUMNS: &str = "repository_id,kind,remote,sync_mode,state,reason,reconcile,last_error,pushed_sha,updated_at,
+pub(super) const COLUMNS: &str =
+    "repository_id,kind,remote,sync_mode,state,reason,reconcile,last_error,pushed_sha,updated_at,
     (SELECT count(*) FROM source_export_pulls x
      WHERE x.repository_id=source_export_targets.repository_id AND x.failures>0) AS pulls_failing,
     (SELECT x.last_error FROM source_export_pulls x
@@ -554,15 +555,7 @@ pub(super) async fn save_in(
     repository(&mut *state.pool.acquire().await?, org, project, id).await?;
     let reference = secret_store::store(project, Uuid::new_v4(), token).await?;
     let stored = store(
-        state,
-        &user,
-        org,
-        project,
-        id,
-        kind,
-        &remote,
-        &reference,
-        sync_mode,
+        state, &user, org, project, id, kind, &remote, &reference, sync_mode,
     )
     .await;
     let revoke = match &stored {
@@ -825,11 +818,7 @@ async fn force_push_base(
             &listed.stderr,
         )));
     }
-    let remote_sha = listed
-        .stdout
-        .split_whitespace()
-        .next()
-        .map(str::to_owned);
+    let remote_sha = listed.stdout.split_whitespace().next().map(str::to_owned);
     let cache = export_cache::lock(repository_id).await;
     let tip =
         export_cache::fetch_into_cache(&cache, our_remote, &target, "refs/heads/export").await?;

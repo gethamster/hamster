@@ -42,7 +42,11 @@ fn each_host_has_its_api_address() {
     );
     // gitlab.com is never path-prefixed: only one candidate, keeping nested subgroups intact.
     assert_eq!(
-        candidates(Kind::Gitlab, &remote("https://gitlab.com/team/group/sub/app.git")).unwrap(),
+        candidates(
+            Kind::Gitlab,
+            &remote("https://gitlab.com/team/group/sub/app.git")
+        )
+        .unwrap(),
         vec![HostApi::Gitlab {
             base: "https://gitlab.com/api/v4/projects/team%2Fgroup%2Fsub%2Fapp".into(),
         }]
@@ -64,8 +68,7 @@ fn each_host_has_its_api_address() {
                     .into(),
             },
             HostApi::Gitlab {
-                base: "https://git.example.com/gitlab/group/api/v4/projects/subgroup%2Frepo"
-                    .into(),
+                base: "https://git.example.com/gitlab/group/api/v4/projects/subgroup%2Frepo".into(),
             },
         ]
     );
@@ -77,7 +80,10 @@ fn each_host_has_its_api_address() {
     );
     // Bitbucket Server / Data Center: /scm/<project>/<repo>.git and /projects/<project>/repos/<repo>.
     assert_eq!(
-        first_api(Kind::Bitbucket, "https://bitbucket.corp.example/scm/PROJ/app.git"),
+        first_api(
+            Kind::Bitbucket,
+            "https://bitbucket.corp.example/scm/PROJ/app.git"
+        ),
         HostApi::BitbucketServer {
             base: "https://bitbucket.corp.example/rest/api/1.0/projects/PROJ/repos/app".into(),
             project: "PROJ".into(),
@@ -306,7 +312,9 @@ fn only_a_link_on_the_repository_host_is_kept() {
         found(&bb_srv, &bb_srv_url, branch, &srv_values),
         Some(Pull {
             number: "11".into(),
-            url: Some("https://bitbucket.corp.example/projects/PROJ/repos/app/pull-requests/11".into())
+            url: Some(
+                "https://bitbucket.corp.example/projects/PROJ/repos/app/pull-requests/11".into()
+            )
         })
     );
 
@@ -356,10 +364,7 @@ async fn gitea_find_open_paginates_past_50_open_prs() {
             axum_get(
                 |State(st): State<Arc<Mutex<GiteaState>>>,
                  Query(params): Query<HashMap<String, String>>| async move {
-                    let page: usize = params
-                        .get("page")
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(1);
+                    let page: usize = params.get("page").and_then(|v| v.parse().ok()).unwrap_or(1);
                     let limit: usize = params
                         .get("limit")
                         .and_then(|v| v.parse().ok())
@@ -548,7 +553,13 @@ async fn gitlab_path_prefix_and_root_nested_subgroups() {
     // Fresh client (like a later reconciliation pass) finds, updates, and closes under /gitlab/api/v4.
     let mut fresh = Client::new(Kind::Gitlab, &prefixed_url, "gl-tok", true).unwrap();
     assert_eq!(
-        fresh.find_open("threads/1").await.unwrap().unwrap().unwrap().number,
+        fresh
+            .find_open("threads/1")
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .number,
         "1"
     );
     assert!(
@@ -560,7 +571,10 @@ async fn gitlab_path_prefix_and_root_nested_subgroups() {
             .is_success()
     );
     assert!(fresh.close_pull("1").await.unwrap().status.is_success());
-    assert_eq!(prefixed_state.lock().unwrap().updated_titles, vec!["Updated title"]);
+    assert_eq!(
+        prefixed_state.lock().unwrap().updated_titles,
+        vec!["Updated title"]
+    );
     assert_eq!(prefixed_state.lock().unwrap().closed_iids, vec!["1"]);
 
     // 2) Regression check: root-hosted GitLab with nested subgroups succeeds on candidate 0 with 0 fallback probes.
@@ -583,7 +597,10 @@ async fn gitlab_path_prefix_and_root_nested_subgroups() {
     let root_origin = spawn_mock(root_router).await;
     let root_url = remote(&format!("{root_origin}/group/sub1/sub2/repo.git"));
     let mut root_client = Client::new(Kind::Gitlab, &root_url, "gl-tok", true).unwrap();
-    assert_eq!(root_client.find_open("threads/2").await.unwrap().unwrap(), None);
+    assert_eq!(
+        root_client.find_open("threads/2").await.unwrap().unwrap(),
+        None
+    );
     assert_eq!(root_state.lock().unwrap().root_hits, 1);
 }
 

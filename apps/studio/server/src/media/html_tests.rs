@@ -126,11 +126,13 @@ async fn postgres_an_html_page_is_served_in_its_shell_with_its_picture() -> anyh
 
 const TEXT_PAGE: &[u8] = b"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>cargo gc test</title><style>body{margin:0;padding:12px;font:12px/1.5 monospace}</style></head><body><pre>running 2 tests\ntest alpha ... ok\ntest beta &lt;html&gt; ... ok\n\ntest result: ok. 2 passed; 0 failed</pre></body></html>\n";
 const STYLED_REPORT_PAGE: &[u8] = b"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Validation Report</title><style>body{font-family:system-ui}.card{padding:8px}</style></head><body><h1>Validation Report</h1><div class=\"card\">All 12 checks passed</div><table><tr><th>Check</th><th>Status</th></tr><tr><td>media::text_preview</td><td>PASS</td></tr></table><script>console.log('ignored')</script></body></html>\n";
-const EMPTY_PAGE: &[u8] = b"<!doctype html><html><body><canvas id=\"c\"></canvas><script>draw()</script></body></html>";
+const EMPTY_PAGE: &[u8] =
+    b"<!doctype html><html><body><canvas id=\"c\"></canvas><script>draw()</script></body></html>";
 
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL and S3 endpoint"]
-async fn postgres_text_html_generates_server_preview_and_respects_explicit_poster() -> anyhow::Result<()> {
+async fn postgres_text_html_generates_server_preview_and_respects_explicit_poster()
+-> anyhow::Result<()> {
     studio_db::test_util::isolated("media_html_text_preview", |pool| async move {
         let (owner, reader) = (Uuid::new_v4(), Uuid::new_v4());
         let authz = crate::authz::Authorization::new(pool.clone()).await?;

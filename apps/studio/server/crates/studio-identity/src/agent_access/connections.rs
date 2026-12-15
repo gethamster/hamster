@@ -770,10 +770,12 @@ mod tests {
             }
             let org = state.authz.bootstrap_org(owner).await?;
             let other_org = Uuid::new_v4();
-            sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Other Org','other-org')")
-                .bind(other_org)
-                .execute(&pool)
-                .await?;
+            sqlx::query(
+                "INSERT INTO organizations(id,name,slug) VALUES($1,'Other Org','other-org')",
+            )
+            .bind(other_org)
+            .execute(&pool)
+            .await?;
             sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true)")
                 .bind(other_org)
                 .bind(other_owner)

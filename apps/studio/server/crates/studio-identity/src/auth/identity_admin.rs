@@ -1040,10 +1040,7 @@ pub(crate) fn validate_display_name(raw: &str) -> AppResult<String> {
             "Display name must be 200 characters or fewer.".into(),
         ));
     }
-    if raw
-        .chars()
-        .any(|c| c.is_control() || c == '<' || c == '>')
-    {
+    if raw.chars().any(|c| c.is_control() || c == '<' || c == '>') {
         return Err(AppError::Invalid(
             "Display name cannot include control characters or angle brackets (< or >).".into(),
         ));

@@ -1112,7 +1112,10 @@ async fn compare_preflight(
         Ok(value) => value,
         Err(AppError::NotFound) => {
             return Err(AppError::ConflictWithRecovery {
-                message: format!("{} or {target_base} was not found in {full_name}.", adopt.branch),
+                message: format!(
+                    "{} or {target_base} was not found in {full_name}.",
+                    adopt.branch
+                ),
                 recovery: format!(
                     "Push {} to {full_name} and verify base branch {target_base} exists, then raise again.",
                     adopt.branch
@@ -1720,9 +1723,13 @@ async fn fetch_pr_details(
     let mut blockers = Vec::new();
     let mut blocks_approval = false;
     let check_result = match (checks, statuses) {
-        (Ok(checks), Ok(statuses)) => {
-            evaluate_checks(&files, &checks, &statuses, &mut blockers, &mut blocks_approval)
-        }
+        (Ok(checks), Ok(statuses)) => evaluate_checks(
+            &files,
+            &checks,
+            &statuses,
+            &mut blockers,
+            &mut blocks_approval,
+        ),
         _ => Err(AppError::Unavailable(
             "GitHub check results are unavailable.".into(),
         )),
@@ -1732,7 +1739,10 @@ async fn fetch_pr_details(
         Err(_) => {
             blocks_approval = true;
             blockers.push("GitHub checks could not be verified. Check the connection's Checks and Commit statuses read permissions, then refresh.".into());
-            (vec![json!({"name":"GitHub checks","state":"pending"})], true)
+            (
+                vec![json!({"name":"GitHub checks","state":"pending"})],
+                true,
+            )
         }
     };
     // GitHub's file endpoint follows the PR head. Never return it beside a stale identity.
@@ -2577,7 +2587,10 @@ mod tests {
     #[test]
     fn pr_body_with_thread_link_appends_once_and_handles_empty() {
         let url = "https://foundry.tryhamster.dev/threads/a76f7ac3-1025-4564-9897-2c12454433da";
-        assert_eq!(pr_body_with_thread_link(None, url), format!("Thread: {url}"));
+        assert_eq!(
+            pr_body_with_thread_link(None, url),
+            format!("Thread: {url}")
+        );
         assert_eq!(
             pr_body_with_thread_link(Some("   "), url),
             format!("Thread: {url}")
@@ -2636,68 +2649,71 @@ mod tests {
         }));
 
         // 1. Mock GitHub REST API server (real HTTP over loopback)
-        let gh_router = Router::new()
-            .route(
-                "/{*path}",
-                any({
-                    let state = state.clone();
-                    move |AxumPath(path): AxumPath<String>,
-                          AxumQuery(query): AxumQuery<HashMap<String, String>>| async move {
-                        let mut st = state.lock().unwrap();
-                        if path.contains("/compare/") {
-                            st.compare_calls += 1;
-                            st.last_compare_path = Some(path.clone());
-                            if st.compare_status == 404 {
-                                return StatusCode::NOT_FOUND.into_response();
-                            }
-                            let commits = if st.ahead_by > 0 {
-                                vec![json!({"sha": st.compare_head_sha})]
-                            } else {
-                                Vec::new()
-                            };
-                            return Json(json!({
-                                "ahead_by": st.ahead_by,
-                                "total_commits": st.ahead_by,
-                                "commits": commits,
-                                "files": st.compare_files,
-                            }))
-                            .into_response();
-                        }
-                        if path.ends_with("/pulls") {
-                            let base_filter = query.get("base").map(String::as_str);
-                            let matched: Vec<Value> = st
-                                .pulls
-                                .iter()
-                                .filter(|pr| {
-                                    base_filter.is_none_or(|b| pr["base"]["ref"].as_str() == Some(b))
-                                })
-                                .cloned()
-                                .collect();
-                            return Json(matched).into_response();
-                        }
-                        if path.ends_with("/files") {
-                            return Json(st.compare_files.clone()).into_response();
-                        }
-                        if let Some(num_str) = path.rsplit("/pulls/").next()
-                            && let Ok(num) = num_str.parse::<u64>()
-                        {
-                            if let Some(mut pr) =
-                                st.pulls.iter().find(|p| p["number"].as_u64() == Some(num)).cloned()
-                            {
-                                if let Some(override_sha) = &st.pr_head_override {
-                                    pr["head"]["sha"] = json!(override_sha);
-                                }
-                                return Json(pr).into_response();
-                            }
+        let gh_router = Router::new().route(
+            "/{*path}",
+            any({
+                let state = state.clone();
+                move |AxumPath(path): AxumPath<String>,
+                      AxumQuery(query): AxumQuery<HashMap<String, String>>| async move {
+                    let mut st = state.lock().unwrap();
+                    if path.contains("/compare/") {
+                        st.compare_calls += 1;
+                        st.last_compare_path = Some(path.clone());
+                        if st.compare_status == 404 {
                             return StatusCode::NOT_FOUND.into_response();
                         }
-                        StatusCode::NOT_FOUND.into_response()
+                        let commits = if st.ahead_by > 0 {
+                            vec![json!({"sha": st.compare_head_sha})]
+                        } else {
+                            Vec::new()
+                        };
+                        return Json(json!({
+                            "ahead_by": st.ahead_by,
+                            "total_commits": st.ahead_by,
+                            "commits": commits,
+                            "files": st.compare_files,
+                        }))
+                        .into_response();
                     }
-                }),
-            );
+                    if path.ends_with("/pulls") {
+                        let base_filter = query.get("base").map(String::as_str);
+                        let matched: Vec<Value> = st
+                            .pulls
+                            .iter()
+                            .filter(|pr| {
+                                base_filter.is_none_or(|b| pr["base"]["ref"].as_str() == Some(b))
+                            })
+                            .cloned()
+                            .collect();
+                        return Json(matched).into_response();
+                    }
+                    if path.ends_with("/files") {
+                        return Json(st.compare_files.clone()).into_response();
+                    }
+                    if let Some(num_str) = path.rsplit("/pulls/").next()
+                        && let Ok(num) = num_str.parse::<u64>()
+                    {
+                        if let Some(mut pr) = st
+                            .pulls
+                            .iter()
+                            .find(|p| p["number"].as_u64() == Some(num))
+                            .cloned()
+                        {
+                            if let Some(override_sha) = &st.pr_head_override {
+                                pr["head"]["sha"] = json!(override_sha);
+                            }
+                            return Json(pr).into_response();
+                        }
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }),
+        );
         let gh_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gh_api = format!("http://{}", gh_listener.local_addr().unwrap());
-        let gh_server = tokio::spawn(async move { axum::serve(gh_listener, gh_router).await.unwrap() });
+        let gh_server =
+            tokio::spawn(async move { axum::serve(gh_listener, gh_router).await.unwrap() });
 
         // 2. Mock sandbox-access server (real HTTP over loopback + real Zitadel bearer fixture)
         let identity = system_identity::test_util::IdentityFixture::start().await;
@@ -2782,16 +2798,16 @@ mod tests {
             );
         let sa_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let sa_endpoint = format!("http://{}", sa_listener.local_addr().unwrap());
-        let sa_server = tokio::spawn(async move { axum::serve(sa_listener, sa_router).await.unwrap() });
+        let sa_server =
+            tokio::spawn(async move { axum::serve(sa_listener, sa_router).await.unwrap() });
 
-        let sa_client = crate::github::access::Client::new(
-            crate::sandbox_access::SandboxAccess::new(
+        let sa_client =
+            crate::github::access::Client::new(crate::sandbox_access::SandboxAccess::new(
                 sa_endpoint,
                 "tenant-test".into(),
                 None,
                 identity.path.clone(),
-            ),
-        );
+            ));
         let app = GitHubApp::with_authority(
             &gh_api,
             crate::github::authority::Authority::Access(sa_client),
@@ -2839,8 +2855,7 @@ mod tests {
         )
         .await
         .expect("open ok")
-        .expect("not merged")
-        else {
+        .expect("not merged") else {
             panic!("expected Verified");
         };
         assert!(verified.opened, "should report opened=true");
@@ -2877,8 +2892,7 @@ mod tests {
         )
         .await
         .expect("stacked ok")
-        .expect("not merged")
-        else {
+        .expect("not merged") else {
             panic!("expected Verified");
         };
         assert!(verified_stacked.opened);
@@ -2909,11 +2923,13 @@ mod tests {
         )
         .await
         .expect("adopt existing ok")
-        .expect("not merged")
-        else {
+        .expect("not merged") else {
             panic!("expected Verified");
         };
-        assert!(!adopted_existing.opened, "existing PR must be adopted, not opened");
+        assert!(
+            !adopted_existing.opened,
+            "existing PR must be adopted, not opened"
+        );
         assert_eq!(state.lock().unwrap().open_calls, calls_before);
 
         // Scenario (b2): 422 race (PullRequestExists) -> re-lists and adopts existing PR #77 idempotently!
@@ -2936,8 +2952,7 @@ mod tests {
         )
         .await
         .expect("422 race adopted")
-        .expect("not merged")
-        else {
+        .expect("not merged") else {
             panic!("expected Verified");
         };
         assert!(!raced.opened);
@@ -2963,8 +2978,7 @@ mod tests {
         )
         .await
         .expect("503 re-list adopted")
-        .expect("not merged")
-        else {
+        .expect("not merged") else {
             panic!("expected Verified");
         };
         assert!(!recovered.opened);
@@ -3249,7 +3263,10 @@ mod tests {
         .await
         .expect("unsupported ok")
         .expect("not merged");
-        assert!(matches!(unsupported, AdoptionOutcome::OpenUnsupported { .. }));
+        assert!(matches!(
+            unsupported,
+            AdoptionOutcome::OpenUnsupported { .. }
+        ));
 
         gh_server.abort();
         sa_server.abort();

@@ -573,13 +573,11 @@ async fn send_tests(
 }
 
 fn attach_settings_url(mut result: Value, origin: &str) -> Value {
-    result["settingsUrl"] = json!(
-        crate::system_mcp::links::SettingsPage::PersonalAgents.url(origin)
-    );
+    result["settingsUrl"] =
+        json!(crate::system_mcp::links::SettingsPage::PersonalAgents.url(origin));
     if result["slack"].is_null() {
-        result["slackSetupUrl"] = json!(
-            crate::system_mcp::links::SettingsPage::OrganizationAgents.url(origin)
-        );
+        result["slackSetupUrl"] =
+            json!(crate::system_mcp::links::SettingsPage::OrganizationAgents.url(origin));
     }
     result
 }

@@ -92,11 +92,7 @@ pub(crate) fn reply_references_media(result: &Value, origin: &str) -> bool {
 /// - Includes threads linked in `result["result"]["text"]` only when the user's prompt
 ///   explicitly asked for media/visuals or Chief's reply itself links to Studio media.
 ///   Compact summaries and tables that merely cite existing threads stay uncluttered.
-pub(crate) fn threads_for_reply(
-    result: &Value,
-    origin: &str,
-    prompt: Option<&str>,
-) -> Vec<Uuid> {
+pub(crate) fn threads_for_reply(result: &Value, origin: &str, prompt: Option<&str>) -> Vec<Uuid> {
     if prompt.is_some_and(prompt_requests_media) || reply_references_media(result, origin) {
         return threads_named(result, origin);
     }
@@ -191,7 +187,10 @@ pub(crate) fn created_items(result: &Value) -> Vec<CreatedItem> {
         if out.len() >= MAX_CREATED_MEDIA {
             break;
         }
-        let Some(id) = entry["mediaId"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
+        let Some(id) = entry["mediaId"]
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
             continue;
         };
         if out.iter().any(|known: &CreatedItem| known.id == id) {
@@ -555,17 +554,14 @@ pub(crate) fn strip_echoed_prototype_section(text: &str) -> String {
         let rest = rest.trim().trim_matches('*').trim();
         matches!(
             rest,
-            "" | ":"
-                | "(sign in to hamster to open)"
-                | "(sign in to hamster to open):"
+            "" | ":" | "(sign in to hamster to open)" | "(sign in to hamster to open):"
         )
     }
 
     fn is_unlinked_bullet(line: &str) -> bool {
         let trimmed = line.trim();
-        let is_bullet = trimmed.starts_with('•')
-            || trimmed.starts_with("- ")
-            || trimmed.starts_with("* ");
+        let is_bullet =
+            trimmed.starts_with('•') || trimmed.starts_with("- ") || trimmed.starts_with("* ");
         is_bullet
             && !trimmed.contains("](http://")
             && !trimmed.contains("](https://")

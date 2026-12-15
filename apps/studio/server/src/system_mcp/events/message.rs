@@ -996,11 +996,13 @@ mod tests {
                     json!({"operationId": format!("delivery-{reach}-{key}"), "body": "Still waiting.", "memberId": bob.actor_id}),
                 )
                 .await?;
-                sqlx::query("UPDATE team_messages SET created_at=$1::timestamptz WHERE id=$2::uuid")
-                    .bind(created_at)
-                    .bind(waiting["messageId"].as_str().unwrap())
-                    .execute(&pool)
-                    .await?;
+                sqlx::query(
+                    "UPDATE team_messages SET created_at=$1::timestamptz WHERE id=$2::uuid",
+                )
+                .bind(created_at)
+                .bind(waiting["messageId"].as_str().unwrap())
+                .execute(&pool)
+                .await?;
             }
             let root = assert_delivery_root(&state, &ana, &bob, reach, reach, 2).await?;
             if reach != "receiving" {
@@ -1288,7 +1290,13 @@ mod tests {
         let send = |key: &'static str| {
             let (state, ana, bob) = (state.clone(), ana.clone(), bob.clone());
             async move {
-                let sent = run(&state, &ana, "messages.send", json!({"operationId": key, "body": key, "memberId": bob.actor_id})).await?;
+                let sent = run(
+                    &state,
+                    &ana,
+                    "messages.send",
+                    json!({"operationId": key, "body": key, "memberId": bob.actor_id}),
+                )
+                .await?;
                 anyhow::Ok(sent["messageId"].clone())
             }
         };
@@ -1316,7 +1324,10 @@ mod tests {
             .collect();
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(
-            (&events[0]["data"]["change"], &events[0]["data"]["messageId"]),
+            (
+                &events[0]["data"]["change"],
+                &events[0]["data"]["messageId"]
+            ),
             (&json!("received"), &fresh),
             "only the new message is sent"
         );
@@ -1332,7 +1343,11 @@ mod tests {
         assert_eq!(count, 0, "a webhook delivery counts as delivered");
         assert_eq!(team_messages::delivery::tell(&pool, &bob).await?.count, 0);
         let waiting = run(&state, &bob, "messages.list", json!({"state": "pending"})).await?;
-        assert_eq!(waiting["messages"].as_array().unwrap().len(), 2, "{waiting}");
+        assert_eq!(
+            waiting["messages"].as_array().unwrap().len(),
+            2,
+            "{waiting}"
+        );
         Ok(())
     }
 }

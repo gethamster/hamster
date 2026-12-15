@@ -209,7 +209,8 @@ fn contains_command(haystack: &str, needle: &str) -> bool {
     haystack.match_indices(needle).any(|(at, _)| {
         let before = haystack[..at].chars().next_back();
         let after = haystack[at + needle.len()..].chars().next();
-        let boundary = |c: Option<char>| c.is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
+        let boundary =
+            |c: Option<char>| c.is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
         boundary(before) && boundary(after)
     })
 }

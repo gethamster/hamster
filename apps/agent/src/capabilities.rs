@@ -215,10 +215,7 @@ where
                                     crate::prototype_poster::capture_base64(html).await
                                 && let Some(obj) = args.as_object_mut()
                             {
-                                obj.insert(
-                                    "posterBase64".into(),
-                                    JsonValue::String(poster_b64),
-                                );
+                                obj.insert("posterBase64".into(), JsonValue::String(poster_b64));
                             }
                         }
                         if name == "team_complete" {
@@ -1561,7 +1558,10 @@ mod chief_catalog_tests {
         let prop_desc = schema["properties"]["codingAgent"]["description"]
             .as_str()
             .expect("codingAgent property description");
-        assert!(prop_desc.contains("Strictly omit it otherwise"), "{prop_desc}");
+        assert!(
+            prop_desc.contains("Strictly omit it otherwise"),
+            "{prop_desc}"
+        );
         assert!(
             prop_desc.contains("Never ask the member which coding agent to use"),
             "{prop_desc}"

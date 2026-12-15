@@ -881,7 +881,10 @@ fn inline_card(turn: &[Value]) -> Option<Value> {
         };
         if parsed_kind == crate::cards::CardKind::Source {
             let mut card = serde_json::Map::new();
-            card.insert("kind".into(), json!(raw_kind.map(str::trim).unwrap_or("github")));
+            card.insert(
+                "kind".into(),
+                json!(raw_kind.map(str::trim).unwrap_or("github")),
+            );
             if let Some(project_id) = declared["projectId"]
                 .as_str()
                 .or_else(|| output["projectId"].as_str())
@@ -1011,7 +1014,10 @@ pub(crate) fn created_media(turn: &[Value], origin: &str) -> Vec<Value> {
         if !targets.is_empty() {
             entry["targets"] = json!(targets);
         }
-        match items.iter_mut().find(|known| known["mediaId"] == id.to_string()) {
+        match items
+            .iter_mut()
+            .find(|known| known["mediaId"] == id.to_string())
+        {
             Some(known) => *known = entry,
             None => items.push(entry),
         }
@@ -1634,13 +1640,9 @@ pub(super) async fn execute(
             } else {
                 const MEDIA_PREVIEW_BUDGET: usize = 1_500_000;
                 let mut budget = MEDIA_PREVIEW_BUDGET;
-                let files = crate::media::agent_parts(
-                    state,
-                    grant.actor_id,
-                    &media_ids,
-                    &mut budget,
-                )
-                .await?;
+                let files =
+                    crate::media::agent_parts(state, grant.actor_id, &media_ids, &mut budget)
+                        .await?;
                 super::super::conversations::send_with_provenance(
                     state,
                     grant.actor_id,
@@ -2020,7 +2022,10 @@ mod tests {
         assert_eq!(first["projectId"], project.to_string());
         assert_eq!(first["sourceReady"], false);
         assert_eq!(first["githubConnected"], false);
-        assert!(first.get("connectUrl").is_none(), "never forward OAuth URLs");
+        assert!(
+            first.get("connectUrl").is_none(),
+            "never forward OAuth URLs"
+        );
 
         let latest = inline_card(&[readiness, picker, other.clone()]).expect("latest card wins");
         assert_eq!(latest["openPicker"], true);
@@ -2060,7 +2065,10 @@ mod tests {
         });
         let projected = inline_card(&[decision]).expect("generic decision card");
         assert_eq!(projected["kind"], "decision");
-        assert_eq!(projected["link"]["url"], "https://foundry.tryhamster.dev/knowledge/doc-1");
+        assert_eq!(
+            projected["link"]["url"],
+            "https://foundry.tryhamster.dev/knowledge/doc-1"
+        );
         assert!(projected.get("supabuild/approval").is_none());
     }
 

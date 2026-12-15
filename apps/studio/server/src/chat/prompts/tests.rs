@@ -1451,7 +1451,10 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
     assert_eq!(card["quote"], "one\ntwo\n\nthree\nfour <!channel>");
     assert_eq!(
         card["hint"],
-        concat!("Reply to answer · Mention me to ask ", studio_core::product_name!())
+        concat!(
+            "Reply to answer · Mention me to ask ",
+            studio_core::product_name!()
+        )
     );
     // A message with a real thread deep link keeps its Open in Hamster button.
     let deep_link = message_link("https://foundry.tryhamster.dev", &read);
@@ -1822,7 +1825,10 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         .iter()
         .find(|e| e["action_id"] == "hamster_review_card")
         .expect("single Review & decide modal button");
-    assert!(review_btn.get("url").is_none(), "in-Slack modal button must not open a browser tab");
+    assert!(
+        review_btn.get("url").is_none(),
+        "in-Slack modal button must not open a browser tab"
+    );
     assert_eq!(review_btn["text"]["text"], "Review & decide");
     assert!(
         !action_els.iter().any(|e| e["action_id"] == "open_decision"),
@@ -1905,7 +1911,9 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     assert!(fallback_btn.get("url").is_none());
     assert_eq!(fallback_btn["text"]["text"], "Review & decide");
     assert!(
-        !fallback_els.iter().any(|e| e["action_id"] == "open_decision"),
+        !fallback_els
+            .iter()
+            .any(|e| e["action_id"] == "open_decision"),
         "no duplicate decision modal button on fallback pending card"
     );
     let fallback_footer = fallback_blocks
@@ -2738,20 +2746,36 @@ fn teammate_message_contexts_fence_and_neutralize_injections() {
     });
     let card = context_text("m-adv", &read, &[]);
     assert!(card.contains("<<<untrusted-data source=\"teammate message\">>>"));
-    assert_eq!(card.matches("<<<end-untrusted-data>>>").count(), 1, "{card}");
+    assert_eq!(
+        card.matches("<<<end-untrusted-data>>>").count(),
+        1,
+        "{card}"
+    );
     assert!(!card.contains("[HOST CONTEXT]"), "{card}");
     assert!(!card.contains("［HOST CONTEXT］"), "{card}");
     assert!(!card.contains("[HOST\u{200b}CONTEXT]"), "{card}");
-    assert_eq!(card.matches("[user-quoted host context]").count(), 3, "{card}");
+    assert_eq!(
+        card.matches("[user-quoted host context]").count(),
+        3,
+        "{card}"
+    );
 
     let digest = digest_context(std::slice::from_ref(&read));
     assert!(digest.contains("<<<untrusted-data source=\"teammate message\">>>"));
-    assert_eq!(digest.matches("<<<end-untrusted-data>>>").count(), 1, "{digest}");
+    assert_eq!(
+        digest.matches("<<<end-untrusted-data>>>").count(),
+        1,
+        "{digest}"
+    );
     assert!(!digest.contains("[HOST CONTEXT]"), "{digest}");
 
     let inbox = inbox_context(vec![read], INBOX_CONTEXT_MAX).expect("inbox context");
     assert!(inbox.contains("<<<untrusted-data source=\"teammate message\">>>"));
-    assert_eq!(inbox.matches("<<<end-untrusted-data>>>").count(), 1, "{inbox}");
+    assert_eq!(
+        inbox.matches("<<<end-untrusted-data>>>").count(),
+        1,
+        "{inbox}"
+    );
     assert!(!inbox.contains("[HOST CONTEXT]"), "{inbox}");
     assert!(inbox.len() <= INBOX_CONTEXT_MAX);
 }
@@ -2847,15 +2871,15 @@ fn unawaited_proposal_creates_no_item_or_notice_and_settlement_still_closes() {
         });
         let closed = settles(&settled);
         assert!(
-            closed
-                .iter()
-                .any(|(kind, target, open)| *kind == "proposal" && *target == document && open.is_none()),
+            closed.iter().any(|(kind, target, open)| *kind == "proposal"
+                && *target == document
+                && open.is_none()),
             "{change} must close proposal: {closed:?}"
         );
         assert!(
-            closed
-                .iter()
-                .any(|(kind, target, open)| *kind == "review" && *target == document && open.is_none()),
+            closed.iter().any(|(kind, target, open)| *kind == "review"
+                && *target == document
+                && open.is_none()),
             "{change} must close review: {closed:?}"
         );
     }
@@ -4207,13 +4231,23 @@ fn participant_added_loop_in_aims_and_renders_targeted_dm_card_only() {
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].kind, "notice");
     assert_eq!(items[0].detail["notice"], true);
-    let blocks = crate::chat::slack::prompt_card_blocks(&items[0].detail["card"], Uuid::nil(), &[], &url);
+    let blocks =
+        crate::chat::slack::prompt_card_blocks(&items[0].detail["card"], Uuid::nil(), &[], &url);
     let rendered = json!(blocks).to_string();
     assert!(rendered.contains("Edwin Chow looped you in"), "{rendered}");
-    assert!(rendered.contains("Webhook dead-letter replay queue"), "{rendered}");
-    assert!(rendered.contains("authored the Slack ambient spec"), "{rendered}");
+    assert!(
+        rendered.contains("Webhook dead-letter replay queue"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("authored the Slack ambient spec"),
+        "{rendered}"
+    );
     assert!(!rendered.contains("Why:"), "{rendered}");
-    assert!(rendered.contains(&format!("Open in {}", studio_core::PRODUCT_NAME)), "{rendered}");
+    assert!(
+        rendered.contains(&format!("Open in {}", studio_core::PRODUCT_NAME)),
+        "{rendered}"
+    );
 
     // Non-addressed bystander gets nothing.
     assert!(!aimed_at(&event, Some(&bystander)));
@@ -5000,7 +5034,10 @@ fn single_question_card_shows_option_descriptions_and_four_buttons() {
 #[test]
 fn discovery_freeform_default_matches_server_freeform_allowed() {
     // With options and omitted allowFreeform: false (matches server freeform_allowed).
-    assert!(!discovery_freeform_allowed(&json!({"prompt": "Pick"}), true));
+    assert!(!discovery_freeform_allowed(
+        &json!({"prompt": "Pick"}),
+        true
+    ));
     assert!(discovery_freeform_allowed(
         &json!({"prompt": "Pick", "allowFreeform": true}),
         true
@@ -5916,17 +5953,26 @@ fn decision_card_truncation_is_span_aware_and_bold_title_never_leaves_trailing_s
     let (lead_line, why_line) = section_text.split_once('\n').expect("lead and why lines");
 
     // Bold lead line: single line, starts and ends with `*`, no interior `*` that breaks bold.
-    assert!(lead_line.starts_with('*') && lead_line.ends_with('*'), "{lead_line}");
+    assert!(
+        lead_line.starts_with('*') && lead_line.ends_with('*'),
+        "{lead_line}"
+    );
     let inner = &lead_line[1..lead_line.len() - 1];
     assert!(
         !inner.contains('*') && !inner.contains('\n'),
         "bold lead must not contain interior `*` or newlines: {lead_line}"
     );
-    assert!(lead_line.contains("deletes sandbox threads/ branches"), "{lead_line}");
+    assert!(
+        lead_line.contains("deletes sandbox threads/ branches"),
+        "{lead_line}"
+    );
 
     // Why line: backs out cleanly before unclosed backtick span instead of `` `read… ``.
     assert!(why_line.starts_with("Keep the onboarding"), "{why_line}");
-    assert!(!why_line.contains("`read"), "must not cut inside inline code span: {why_line}");
+    assert!(
+        !why_line.contains("`read"),
+        "must not cut inside inline code span: {why_line}"
+    );
     assert_eq!(
         why_line.matches('`').count() % 2,
         0,
@@ -5951,7 +5997,10 @@ fn decision_footer_prefers_display_name_consistently_across_slack_and_studio() {
     let footer_slack = blocks_slack.last().unwrap()["elements"][0]["text"]
         .as_str()
         .unwrap();
-    assert!(footer_slack.contains("*Accepted* by Edwin Chow"), "{footer_slack}");
+    assert!(
+        footer_slack.contains("*Accepted* by Edwin Chow"),
+        "{footer_slack}"
+    );
     assert!(!footer_slack.contains("<@UEDWIN>"), "{footer_slack}");
 
     // Settled in Studio: only `name` present -> identical format.
@@ -5961,7 +6010,10 @@ fn decision_footer_prefers_display_name_consistently_across_slack_and_studio() {
     let footer_studio = blocks_studio.last().unwrap()["elements"][0]["text"]
         .as_str()
         .unwrap();
-    assert!(footer_studio.contains("*Accepted* by Edwin Chow"), "{footer_studio}");
+    assert!(
+        footer_studio.contains("*Accepted* by Edwin Chow"),
+        "{footer_studio}"
+    );
 }
 
 #[test]
@@ -5996,8 +6048,14 @@ fn approval_merge_preserves_richer_fields_and_ignores_timestamp_only_updates() {
     let sparse = &items(&sparse_ev)[0];
     assert_eq!(sparse.request, "submission:chg-1");
     let (merged, changed) = merge_approval_detail(&first.detail, &sparse.detail);
-    assert!(!changed, "identical head/content must not trigger spurious update");
-    assert_eq!(merged["card"]["context"], "Change to approve · on “Project invites”");
+    assert!(
+        !changed,
+        "identical head/content must not trigger spurious update"
+    );
+    assert_eq!(
+        merged["card"]["context"],
+        "Change to approve · on “Project invites”"
+    );
     assert_eq!(merged["card"]["source"], "3 files, +40 −5");
 
     // New commit pushed to the same change -> same stable request id, content changed.
@@ -6008,7 +6066,10 @@ fn approval_merge_preserves_richer_fields_and_ignores_timestamp_only_updates() {
     let pushed = &items(&pushed_ev)[0];
     assert_eq!(pushed.request, "submission:chg-1");
     let (merged2, changed2) = merge_approval_detail(&first.detail, &pushed.detail);
-    assert!(changed2, "new headSha/diff size must mark card dirty for in-place update");
+    assert!(
+        changed2,
+        "new headSha/diff size must mark card dirty for in-place update"
+    );
     assert_eq!(merged2["headSha"], "sha2");
     assert_eq!(merged2["card"]["source"], "3 files, +55 −5");
 }
@@ -6231,9 +6292,9 @@ fn in_thread_and_web_dm_discovery_cards_have_product_copy_and_expected_links() {
     let mut dm_card = item.detail["card"].clone();
     dm_card["hint"] = json!("");
     dm_card["open"] = json!(format!("Answer in {PRODUCT_NAME}"));
-    let deep_link = format!("https://foundry.tryhamster.dev/#system&conversation={conversation_id}");
-    let dm_blocks =
-        super::super::slack::prompt_card_blocks(&dm_card, Uuid::nil(), &[], &deep_link);
+    let deep_link =
+        format!("https://foundry.tryhamster.dev/#system&conversation={conversation_id}");
+    let dm_blocks = super::super::slack::prompt_card_blocks(&dm_card, Uuid::nil(), &[], &deep_link);
     let dm_json = serde_json::to_string(&dm_blocks).unwrap();
     assert!(
         dm_json.contains("Input needed")
@@ -6716,10 +6777,12 @@ async fn check_edited_proposal(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     let thread: Uuid = serde_json::from_value(created["id"].clone())?;
-    let content = |version: &str| format!(
-        "---\ntype: Decision\ntitle: Queue\nsupabuild:\n  status: proposed\n  deciders: [{}]\n---\n{version}.\n",
-        bob.actor_id
-    );
+    let content = |version: &str| {
+        format!(
+            "---\ntype: Decision\ntitle: Queue\nsupabuild:\n  status: proposed\n  deciders: [{}]\n---\n{version}.\n",
+            bob.actor_id
+        )
+    };
     let created = events::knowledge(
         &state,
         &olga,
@@ -6758,7 +6821,8 @@ async fn check_edited_proposal(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 "operationId": format!("edit-{}", version.replace(' ', "-")),
                 "content": next,
             }),
-        ).await?;
+        )
+        .await?;
         revision = edited["revision"].as_str().unwrap().to_owned();
         sweep().await?;
         assert!(refresh_next(&state).await?, "{version} must edit the DM");
@@ -6802,12 +6866,15 @@ async fn check_edited_proposal(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let before_click = calls.lock().await.len();
     click(&state, &install, click_at(&first), "old").await?;
     let log = calls.lock().await;
-    assert!(log[before_click..].iter().any(|(method, body)| {
-        method == "chat.update"
-            && body.contains("Queue+with+no+named+decider")
-            && body.contains(&revision)
-            && !body.contains(&first)
-    }), "a delayed click restores the latest buttons on the same message");
+    assert!(
+        log[before_click..].iter().any(|(method, body)| {
+            method == "chat.update"
+                && body.contains("Queue+with+no+named+decider")
+                && body.contains(&revision)
+                && !body.contains(&first)
+        }),
+        "a delayed click restores the latest buttons on the same message"
+    );
     drop(log);
     assert!(
         calls
@@ -6829,9 +6896,12 @@ async fn check_edited_proposal(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     click(&state, &install, click_at(&revision), "current").await?;
     let log = calls.lock().await;
-    assert!(log.iter().any(|(method, body)| {
-        method == "chat.update" && body.contains("Cloud+delivery+queued")
-    }), "the accepted DM must show the cloud queue outcome");
+    assert!(
+        log.iter().any(|(method, body)| {
+            method == "chat.update" && body.contains("Cloud+delivery+queued")
+        }),
+        "the accepted DM must show the cloud queue outcome"
+    );
     drop(log);
     click(&state, &install, click_at(&revision), "repeat").await?;
     let detail: Value = sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE id=$1")
@@ -6928,9 +6998,15 @@ fn redacted_outcome_blocks_omit_private_content_and_buttons() {
             }
         });
         let (fallback, blocks) = super::super::slack::outcome_blocks(note, &detail);
-        assert!(fallback.contains(note), "fallback must include note: {fallback}");
+        assert!(
+            fallback.contains(note),
+            "fallback must include note: {fallback}"
+        );
         let serialized = serde_json::to_string(&blocks).unwrap();
-        assert!(serialized.contains(note), "blocks must include note: {serialized}");
+        assert!(
+            serialized.contains(note),
+            "blocks must include note: {serialized}"
+        );
         assert!(
             !serialized.contains("\"type\":\"actions\""),
             "redacted card must have zero action buttons: {serialized}"
@@ -7743,8 +7819,7 @@ async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyho
 #[test]
 fn discovery_input_card_renders_project_thread_link_and_context_quote() {
     let ask = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
-    let thread_url =
-        "https://foundry.tryhamster.dev/threads/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let thread_url = "https://foundry.tryhamster.dev/threads/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     let event = json!({
         "name": "discovery.updated",
         "data": {
@@ -7806,7 +7881,8 @@ fn discovery_input_card_renders_project_thread_link_and_context_quote() {
         "{open_json}"
     );
     assert!(
-        open_json.contains("> *Context:* New local branch `chowed/slack-settings-autosave-cleanup`"),
+        open_json
+            .contains("> *Context:* New local branch `chowed/slack-settings-autosave-cleanup`"),
         "{open_json}"
     );
     assert!(
@@ -7843,7 +7919,8 @@ fn discovery_input_card_renders_project_thread_link_and_context_quote() {
         "{settled_json}"
     );
     assert!(
-        settled_json.contains("> *Context:* New local branch `chowed/slack-settings-autosave-cleanup`"),
+        settled_json
+            .contains("> *Context:* New local branch `chowed/slack-settings-autosave-cleanup`"),
         "{settled_json}"
     );
     assert!(
@@ -7851,7 +7928,10 @@ fn discovery_input_card_renders_project_thread_link_and_context_quote() {
             && settled_json.contains(&format!("<{thread_url}|Open thread>")),
         "{settled_json}"
     );
-    assert!(!settled_json.contains("\"type\":\"actions\""), "{settled_json}");
+    assert!(
+        !settled_json.contains("\"type\":\"actions\""),
+        "{settled_json}"
+    );
 
     // Settled by Slack button click: also keeps eyebrow and `Open thread` link.
     let mut clicked_detail = item.detail.clone();
@@ -7870,8 +7950,7 @@ fn discovery_input_card_renders_project_thread_link_and_context_quote() {
 #[test]
 fn discovery_input_card_reads_action_input_links_and_degrades_gracefully_without_metadata() {
     let ask = Uuid::new_v4();
-    let thread_url =
-        "https://foundry.tryhamster.dev/threads/186e9471-88d0-4edb-ae5d-9cc4aa4a6d71";
+    let thread_url = "https://foundry.tryhamster.dev/threads/186e9471-88d0-4edb-ae5d-9cc4aa4a6d71";
     // Structured links & context from Chief's `ask_question` tool call.
     let from_tool = json!({
         "name": "discovery.updated",
@@ -7936,8 +8015,14 @@ fn discovery_input_card_reads_action_input_links_and_degrades_gracefully_without
     let blocks = super::super::slack::prompt_card_blocks(sparse_card, Uuid::nil(), &[], "");
     let rendered = serde_json::to_string(&blocks).unwrap();
     assert!(rendered.contains("Input needed") && rendered.contains("*Which region?*"));
-    assert!(!rendered.contains(" · "), "no empty middot separators: {rendered}");
-    assert!(!rendered.contains("*Context:*"), "no duplicate quote: {rendered}");
+    assert!(
+        !rendered.contains(" · "),
+        "no empty middot separators: {rendered}"
+    );
+    assert!(
+        !rendered.contains("*Context:*"),
+        "no duplicate quote: {rendered}"
+    );
 }
 
 #[test]
@@ -7971,7 +8056,11 @@ fn approval_item_populates_inline_approve_and_reject_options_when_head_sha_is_pr
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     );
     let opts = prompt_options(&item.detail);
-    assert_eq!(opts.len(), 2, "expected Approve and Reject options: {opts:?}");
+    assert_eq!(
+        opts.len(),
+        2,
+        "expected Approve and Reject options: {opts:?}"
+    );
     assert_eq!(opts[0]["id"], "approve");
     assert_eq!(opts[0]["label"], "Approve");
     assert_eq!(opts[0]["style"], "primary");
@@ -7988,8 +8077,14 @@ fn approval_item_populates_inline_approve_and_reject_options_when_head_sha_is_pr
         "https://foundry.tryhamster.dev/#chg-inline",
     );
     let rendered = json!(blocks).to_string();
-    assert!(rendered.contains(&format!("{prompt_id}:approve")), "{rendered}");
-    assert!(rendered.contains(&format!("{prompt_id}:reject")), "{rendered}");
+    assert!(
+        rendered.contains(&format!("{prompt_id}:approve")),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("{prompt_id}:reject")),
+        "{rendered}"
+    );
     assert!(
         rendered.contains(concat!("Review in ", studio_core::product_name!())),
         "{rendered}"

@@ -427,9 +427,7 @@ async fn resolve_channel_hint(
         Ok(Ok(channel))
             if channel["is_member"] == json!(true) && !super::is_shared_channel(&channel) =>
         {
-            channel["name"]
-                .as_str()
-                .and_then(sanitize_channel_name)
+            channel["name"].as_str().and_then(sanitize_channel_name)
         }
         _ => None,
     };
@@ -557,12 +555,7 @@ mod tests {
         let scoped = suggested_prompts(Some("checkout"));
         assert_eq!(scoped.len(), 4);
         assert_eq!(scoped[0]["title"], "Decisions for #checkout");
-        assert!(
-            scoped[0]["message"]
-                .as_str()
-                .unwrap()
-                .contains("#checkout")
-        );
+        assert!(scoped[0]["message"].as_str().unwrap().contains("#checkout"));
 
         assert_eq!(
             format_thread_title("  What did we\ndecide   about checkout?  ").as_deref(),

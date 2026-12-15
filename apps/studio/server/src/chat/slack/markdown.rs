@@ -376,8 +376,8 @@ fn finalize_truncated_mrkdwn(
     mut open: Vec<(usize, char)>,
 ) -> String {
     loop {
-        let trimmed = text[..cut_byte]
-            .trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}');
+        let trimmed =
+            text[..cut_byte].trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}');
         cut_byte = trimmed.len();
         if let Some(&(open_pos, delim)) = open.last()
             && cut_byte <= open_pos + delim.len_utf8()
@@ -617,9 +617,8 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
     // closing fence (` ```… `).
     let mut cut_ends_with_fence = false;
 
-    let closing_utf16 = |stack: &[(usize, &'static str)]| -> usize {
-        stack.iter().map(|(_, d)| d.len()).sum()
-    };
+    let closing_utf16 =
+        |stack: &[(usize, &'static str)]| -> usize { stack.iter().map(|(_, d)| d.len()).sum() };
 
     while i < bytes.len() {
         let overhead = closing_utf16(&emphasis) + 1; // closing delims + `…`
@@ -745,8 +744,8 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
                 inner.push(ch);
                 used += w;
             }
-            let trimmed = inner
-                .trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}' || c == '`');
+            let trimmed =
+                inner.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}' || c == '`');
             return if trimmed.is_empty() || find_exact_backtick_run(trimmed, fence_len).is_some() {
                 "…".to_owned()
             } else {
@@ -955,8 +954,8 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
     }
 
     loop {
-        let trimmed = text[..cut_byte]
-            .trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}');
+        let trimmed =
+            text[..cut_byte].trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}');
         cut_byte = trimmed.len();
         if let Some(&(open_pos, delim)) = cut_emphasis.last()
             && cut_byte <= open_pos + delim.len()
@@ -1016,23 +1015,21 @@ pub(crate) fn render_native_markdown_and_table_blocks(
     let mut used_table_block = false;
     let mut total_md_utf16 = 0usize;
 
-    let flush_markdown = |blocks: &mut Vec<Value>,
-                          pending: &mut String,
-                          total_md_utf16: &mut usize|
-     -> bool {
-        let chunk = std::mem::take(pending);
-        let trimmed = chunk.trim_matches('\n');
-        if trimmed.trim().is_empty() {
-            return true;
-        }
-        let len = adam_channel_slack::limits::js_length(trimmed);
-        *total_md_utf16 += len;
-        if *total_md_utf16 > max_markdown_utf16 {
-            return false;
-        }
-        blocks.push(json!({"type": "markdown", "text": trimmed}));
-        true
-    };
+    let flush_markdown =
+        |blocks: &mut Vec<Value>, pending: &mut String, total_md_utf16: &mut usize| -> bool {
+            let chunk = std::mem::take(pending);
+            let trimmed = chunk.trim_matches('\n');
+            if trimmed.trim().is_empty() {
+                return true;
+            }
+            let len = adam_channel_slack::limits::js_length(trimmed);
+            *total_md_utf16 += len;
+            if *total_md_utf16 > max_markdown_utf16 {
+                return false;
+            }
+            blocks.push(json!({"type": "markdown", "text": trimmed}));
+            true
+        };
 
     for segment in &segments {
         match segment {
@@ -1101,12 +1098,12 @@ fn format_table_as_markdown_bullets(table: &GfmTable) -> String {
             }
         }
         if !first.is_empty() {
-            let lead = if first.starts_with("**") || first.starts_with('`') || first.starts_with('[')
-            {
-                first.to_owned()
-            } else {
-                format!("**{first}**")
-            };
+            let lead =
+                if first.starts_with("**") || first.starts_with('`') || first.starts_with('[') {
+                    first.to_owned()
+                } else {
+                    format!("**{first}**")
+                };
             if pairs.is_empty() {
                 lines.push(format!("- {lead}"));
             } else {
@@ -1568,7 +1565,10 @@ fn flush_prose(segments: &mut Vec<MdSegment>, prose_lines: &mut Vec<&str>) {
     segments.push(MdSegment::Prose(joined));
 }
 
-fn parse_table_header(header_line: &str, delim_line: &str) -> Option<(Vec<String>, Vec<ColumnAlign>)> {
+fn parse_table_header(
+    header_line: &str,
+    delim_line: &str,
+) -> Option<(Vec<String>, Vec<ColumnAlign>)> {
     if !header_line.contains('|') || !delim_line.contains('|') {
         return None;
     }
@@ -1875,8 +1875,15 @@ impl RichStyle {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RichElem {
-    Text { text: String, style: RichStyle },
-    Link { url: String, text: String, style: RichStyle },
+    Text {
+        text: String,
+        style: RichStyle,
+    },
+    Link {
+        url: String,
+        text: String,
+        style: RichStyle,
+    },
 }
 
 fn parse_rich_text_elements(input: &str) -> Vec<RichElem> {
@@ -2012,10 +2019,7 @@ fn strip_link_label_code(label: &str) -> (String, bool) {
     {
         return (inner.to_owned(), true);
     }
-    let cleaned = label
-        .replace('`', "")
-        .replace("**", "")
-        .replace("__", "");
+    let cleaned = label.replace('`', "").replace("**", "").replace("__", "");
     (cleaned, false)
 }
 
@@ -2079,10 +2083,7 @@ pub(crate) fn format_table_as_bullets(table: &GfmTable, sanitize_untrusted: bool
         }
 
         if !first.is_empty() {
-            let lead = if first.contains('`')
-                || first.contains('<')
-                || first.starts_with('*')
-            {
+            let lead = if first.contains('`') || first.contains('<') || first.starts_with('*') {
                 first.clone()
             } else {
                 format!("*{first}*")
@@ -2379,10 +2380,7 @@ fn parse_markdown_link_at(input: &str) -> Option<(String, String, usize)> {
 /// - Neutralizes broadcast mentions (`@channel`, `@here`, `@everyone`).
 fn format_slack_link_label(label: &str) -> String {
     let stripped = label.replace('`', "");
-    let collapsed = stripped
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
     let base = if collapsed.is_empty() {
         label.trim().to_owned()
     } else {
@@ -2527,9 +2525,7 @@ fn format_bold_inner(inner: &str) -> String {
             Part::NonCode(text) => {
                 let converted = convert_emphasis_and_strike(text);
                 let trimmed = converted.trim();
-                let has_words = trimmed
-                    .chars()
-                    .any(|c| c.is_alphanumeric() || c == '<');
+                let has_words = trimmed.chars().any(|c| c.is_alphanumeric() || c == '<');
                 if !has_words {
                     out.push_str(&converted);
                     continue;
@@ -2537,8 +2533,7 @@ fn format_bold_inner(inner: &str) -> String {
                 let lead_ws = &converted[..converted.len() - converted.trim_start().len()];
                 let trail_ws = &converted[converted.trim_end().len()..];
                 let prev_is_code = idx > 0 && matches!(parts[idx - 1], Part::Code(_));
-                let next_is_code =
-                    idx + 1 < parts.len() && matches!(parts[idx + 1], Part::Code(_));
+                let next_is_code = idx + 1 < parts.len() && matches!(parts[idx + 1], Part::Code(_));
                 // Only wrap in `*...*` if neither side directly hugs an adjacent backtick.
                 if (prev_is_code && lead_ws.is_empty()) || (next_is_code && trail_ws.is_empty()) {
                     out.push_str(&converted);
@@ -2704,7 +2699,8 @@ mod tests {
 
     #[test]
     fn converts_bold_wrapped_backtick_link() {
-        let input = "See **[`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce)**.";
+        let input =
+            "See **[`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce)**.";
         assert_eq!(
             gfm_to_slack_mrkdwn(input),
             "See *<https://foundry.tryhamster.dev/changes/e091ebce|submission:e091ebce>*."
@@ -2735,7 +2731,10 @@ mod tests {
         assert_eq!(gfm_to_slack_mrkdwn("*`48.2`*"), "`48.2`");
         assert_eq!(gfm_to_slack_mrkdwn("__`48.2`__"), "`48.2`");
         assert_eq!(gfm_to_slack_mrkdwn("**plain bold**"), "*plain bold*");
-        assert_eq!(gfm_to_slack_mrkdwn("keep_snake__case__here"), "keep_snake__case__here");
+        assert_eq!(
+            gfm_to_slack_mrkdwn("keep_snake__case__here"),
+            "keep_snake__case__here"
+        );
     }
 
     #[test]
@@ -2750,25 +2749,31 @@ Phase 4 Wave 2 landed in [`submission:e091ebce`](https://foundry.tryhamster.dev/
 
 Full trace in [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce).";
 
-        let rendered = format_comment_for_slack(
-            Some("Edwin Chow commented on the thread"),
-            comment,
-            &[],
-            "",
-        );
+        let rendered =
+            format_comment_for_slack(Some("Edwin Chow commented on the thread"), comment, &[], "");
 
         let blocks = rendered.blocks.expect("must emit blocks for native table");
-        assert_eq!(blocks.len(), 3, "section + table + trailing section: {blocks:?}");
+        assert_eq!(
+            blocks.len(),
+            3,
+            "section + table + trailing section: {blocks:?}"
+        );
 
         // Block 0: attribution + leading prose (plain text, no quote indent)
         assert_eq!(blocks[0]["type"], "section");
         let lead_text = blocks[0]["text"]["text"].as_str().unwrap();
         assert!(lead_text.starts_with("_Edwin Chow commented on the thread_\n"));
         assert!(!lead_text.contains("\n> "));
-        assert!(lead_text.contains("<https://foundry.tryhamster.dev/changes/e091ebce|submission:e091ebce>"));
+        assert!(
+            lead_text
+                .contains("<https://foundry.tryhamster.dev/changes/e091ebce|submission:e091ebce>")
+        );
         assert!(lead_text.contains("`48.2` / `37.5` ms (`-86%` / `-89%`)"));
         assert!(!lead_text.contains("**"), "no raw **: {lead_text}");
-        assert!(!lead_text.contains("[`"), "no raw markdown link: {lead_text}");
+        assert!(
+            !lead_text.contains("[`"),
+            "no raw markdown link: {lead_text}"
+        );
 
         // Block 1: native Slack `table` block
         assert_eq!(blocks[1]["type"], "table");
@@ -2805,7 +2810,11 @@ Full trace in [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e09
 
         // Fallback mrkdwn uses bulleted rows and has no raw pipes or stray asterisks.
         assert!(!rendered.fallback_mrkdwn.contains("| Metric |"));
-        assert!(rendered.fallback_mrkdwn.contains("• *P50 cold start* — Before: `340ms` · After: `48.2` · Delta: `-86%`"));
+        assert!(
+            rendered
+                .fallback_mrkdwn
+                .contains("• *P50 cold start* — Before: `340ms` · After: `48.2` · Delta: `-86%`")
+        );
         assert!(!rendered.fallback_mrkdwn.contains("**"));
     }
 
@@ -2827,9 +2836,15 @@ Second table:
         let rendered = format_comment_for_slack(Some("Ann commented"), comment, &[], "");
         let blocks = rendered.blocks.expect("blocks");
         let table_count = blocks.iter().filter(|b| b["type"] == "table").count();
-        assert_eq!(table_count, 1, "Slack allows at most 1 table block per message");
+        assert_eq!(
+            table_count, 1,
+            "Slack allows at most 1 table block per message"
+        );
         let last_text = blocks.last().unwrap()["text"]["text"].as_str().unwrap();
-        assert!(last_text.contains("• *3* — D: 4"), "second table must fall back to bullets: {last_text}");
+        assert!(
+            last_text.contains("• *3* — D: 4"),
+            "second table must fall back to bullets: {last_text}"
+        );
     }
 
     #[test]
@@ -2839,9 +2854,16 @@ Second table:
             comment.push_str(&format!("| row-{i} | val-{i} |\n"));
         }
         let rendered = format_comment_for_slack(Some("Ann commented"), &comment, &[], "");
-        assert!(rendered.blocks.is_none(), "over 100 rows cannot use native table block");
+        assert!(
+            rendered.blocks.is_none(),
+            "over 100 rows cannot use native table block"
+        );
         assert!(rendered.fallback_mrkdwn.contains("• *row-0* — H2: val-0"));
-        assert!(rendered.fallback_mrkdwn.contains("• *row-104* — H2: val-104"));
+        assert!(
+            rendered
+                .fallback_mrkdwn
+                .contains("• *row-104* — H2: val-104")
+        );
     }
 
     #[test]
@@ -2854,7 +2876,8 @@ Second table:
 
     #[test]
     fn sanitizes_mentions_and_html_in_comments_without_breaking_links() {
-        let comment = "Ping <!channel> @here <@U123> and see [`doc`](https://foundry.tryhamster.dev/d/1) <x>";
+        let comment =
+            "Ping <!channel> @here <@U123> and see [`doc`](https://foundry.tryhamster.dev/d/1) <x>";
         let rendered = format_comment_for_slack(Some("Ann commented"), comment, &[], "");
         assert!(rendered.blocks.is_none());
         let text = &rendered.fallback_mrkdwn;
@@ -2866,7 +2889,8 @@ Second table:
     }
 
     #[test]
-    fn gfm_to_slack_mrkdwn_untrusted_converts_bold_lists_and_does_not_duplicate_prose_before_fence() {
+    fn gfm_to_slack_mrkdwn_untrusted_converts_bold_lists_and_does_not_duplicate_prose_before_fence()
+    {
         let input = "**What was broken**\n1. **Long ask:** timed out\n- **The bug:** missed `<!channel>`\n```rust\nlet x = **raw**;\n```\nAfter **fence**";
         let out = gfm_to_slack_mrkdwn_untrusted(input);
         assert!(out.contains("*What was broken*"), "{out}");
@@ -2885,11 +2909,19 @@ Second table:
         let unclosed = "``` <!channel> <https://evil.example|click>";
         let safe_unclosed = gfm_to_slack_mrkdwn_untrusted(unclosed);
         assert!(!safe_unclosed.contains("<!channel>"), "{safe_unclosed}");
-        assert!(!safe_unclosed.contains("<https://evil.example|click>"), "{safe_unclosed}");
+        assert!(
+            !safe_unclosed.contains("<https://evil.example|click>"),
+            "{safe_unclosed}"
+        );
 
         // Leading code fence with tiny budget must still honor max_chars / max_utf16.
         assert!(truncate_mrkdwn("```abcdef```", 5).chars().count() <= 5);
-        assert!(truncate_markdown_utf16("```abcdef```", 5).encode_utf16().count() <= 5);
+        assert!(
+            truncate_markdown_utf16("```abcdef```", 5)
+                .encode_utf16()
+                .count()
+                <= 5
+        );
     }
 
     #[test]
@@ -2958,7 +2990,11 @@ Second table:
         // Reproduces live Slack DM QA (T6): ~360-char intro followed by an ~8 KB fenced diff block
         // exceeding `PREVIEW_MAX = 6_000` UTF-16 code units.
         let intro = "Here is the diff from the latest rollout pass. It updates the preview truncation path so oversized fenced code blocks emit a bounded, cleanly closed preview instead of backing out before the fence and leaving only the intro prose. All span-aware guarantees for links, inline code, emphasis, and UTF-16 surrogate pairs remain intact across Slack surfaces.";
-        assert!(intro.len() >= 340 && intro.len() <= 380, "intro len={}", intro.len());
+        assert!(
+            intro.len() >= 340 && intro.len() <= 380,
+            "intro len={}",
+            intro.len()
+        );
 
         let mut diff_lines = Vec::new();
         for idx in 0..160 {
@@ -3000,7 +3036,10 @@ Second table:
             "{preview}\n\n[Read the full answer in Hamster](https://foundry.tryhamster.dev/#system&conversation=00000000-0000-0000-0000-000000000001)"
         );
         let rendered = gfm_to_slack_mrkdwn(&with_footer);
-        assert!(rendered.contains("```diff\n-old line 000: **keep raw**"), "{rendered}");
+        assert!(
+            rendered.contains("```diff\n-old line 000: **keep raw**"),
+            "{rendered}"
+        );
         assert!(
             rendered.contains("<https://foundry.tryhamster.dev/#system&conversation=00000000-0000-0000-0000-000000000001|Read the full answer in Hamster>"),
             "footer link must render outside the closed code fence: {rendered}"
@@ -3017,21 +3056,31 @@ Second table:
         assert!(cut.ends_with("\n~~~\n…"), "{cut}");
         // `gfm_to_slack_mrkdwn` converts intro bold but leaves `~~~` body verbatim.
         let mrkdwn = gfm_to_slack_mrkdwn(&cut);
-        assert!(mrkdwn.starts_with("Intro *bold*\n\n~~~rust\nlet a = **raw**;"), "{mrkdwn}");
+        assert!(
+            mrkdwn.starts_with("Intro *bold*\n\n~~~rust\nlet a = **raw**;"),
+            "{mrkdwn}"
+        );
         assert!(mrkdwn.ends_with("\n~~~\n…"), "{mrkdwn}");
 
         // Unclosed `~~~` fence at EOF.
         let unclosed = "Intro\n~~~diff\n- line one\n+ line two\n+ line three\n+ line four";
         let cut_unclosed = truncate_markdown_utf16(unclosed, 45);
         assert!(cut_unclosed.encode_utf16().count() <= 45, "{cut_unclosed}");
-        assert!(cut_unclosed.contains("~~~diff\n- line one"), "{cut_unclosed}");
+        assert!(
+            cut_unclosed.contains("~~~diff\n- line one"),
+            "{cut_unclosed}"
+        );
         assert!(cut_unclosed.ends_with("\n~~~\n…"), "{cut_unclosed}");
 
         // 4-backtick fence containing inner 3-backtick lines must not close early.
-        let four = "Docs:\n````markdown\n```rust\nfn demo() {}\n```\nmore text that overflows\n````";
+        let four =
+            "Docs:\n````markdown\n```rust\nfn demo() {}\n```\nmore text that overflows\n````";
         let cut_four = truncate_markdown_utf16(four, 55);
         assert!(cut_four.encode_utf16().count() <= 55, "{cut_four}");
-        assert!(cut_four.contains("````markdown\n```rust\nfn demo() {}"), "{cut_four}");
+        assert!(
+            cut_four.contains("````markdown\n```rust\nfn demo() {}"),
+            "{cut_four}"
+        );
         assert!(cut_four.ends_with("\n````\n…"), "{cut_four}");
 
         // Unclosed `~~~` without any newline must not panic or fall through to `~~`.
@@ -3050,7 +3099,11 @@ Second table:
         // Prefix "Log:\n" (5) + "```" (3) + "\n" (1) + "\n" (1) + "```" (3) + "\n" (1) + "…" (1) = 15 fixed.
         // Budget 22 -> body_budget = 7 -> fits 3 emojis (6 UTF-16 units), must NOT split the 4th!
         let cut = truncate_markdown_utf16(&input, 22);
-        assert!(cut.encode_utf16().count() <= 22, "u16={}: {cut:?}", cut.encode_utf16().count());
+        assert!(
+            cut.encode_utf16().count() <= 22,
+            "u16={}: {cut:?}",
+            cut.encode_utf16().count()
+        );
         assert_eq!(cut, "Log:\n```\n🚀😀🧪\n```\n…");
 
         // Multi-line block with emoji: cuts cleanly on line boundary.
@@ -3069,7 +3122,10 @@ Second table:
             let cut = truncate_markdown_utf16(input, limit);
             assert_eq!(cut, "Short intro.…", "limit={limit}");
             assert!(cut.encode_utf16().count() <= limit, "limit={limit}");
-            assert!(!cut.contains("```"), "must not emit partial/empty fence at limit={limit}: {cut}");
+            assert!(
+                !cut.contains("```"),
+                "must not emit partial/empty fence at limit={limit}: {cut}"
+            );
         }
         // At limit 29, 1 char (`-`) fits inside the closed fence preview.
         let cut_29 = truncate_markdown_utf16(input, 29);
@@ -3091,9 +3147,13 @@ Second table:
         assert_eq!(cut_blanks, "Note:\n```\nvery_long_\n```\n…");
 
         // Fitting fence followed by a later overflowing link keeps closing fence on its own line.
-        let fitting_then_link = "```rust\nlet x = 1;\n```\n[very long link label](https://example.com/very/long/path)";
+        let fitting_then_link =
+            "```rust\nlet x = 1;\n```\n[very long link label](https://example.com/very/long/path)";
         let cut_after_fence = truncate_markdown_utf16(fitting_then_link, 30);
-        assert!(cut_after_fence.encode_utf16().count() <= 30, "{cut_after_fence:?}");
+        assert!(
+            cut_after_fence.encode_utf16().count() <= 30,
+            "{cut_after_fence:?}"
+        );
         assert_eq!(cut_after_fence, "```rust\nlet x = 1;\n```\n…");
 
         // Pathological char-boundary prefix that would form a closing fence backs out safely.
@@ -3201,7 +3261,12 @@ Summary:
         let blocks = render_native_markdown_and_table_blocks(input, 12_000).expect("blocks");
         assert_eq!(find_quote_indent(&json!({"blocks": blocks})), None);
         assert_eq!(blocks[0]["type"], "markdown");
-        assert!(blocks[0]["text"].as_str().unwrap().contains("Quoted requirement from teammate."));
+        assert!(
+            blocks[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Quoted requirement from teammate.")
+        );
         assert!(!blocks[0]["text"].as_str().unwrap().contains("\n> "));
         assert_eq!(blocks[1]["type"], "table");
     }
@@ -3213,7 +3278,8 @@ Summary:
 • [Thread \\[original\\] layout: 3-column view](https://s.example/api/v1/media/11111111-1111-1111-1111-111111111111)";
         let mrkdwn = gfm_to_slack_mrkdwn(input);
         assert!(
-            mrkdwn.contains("<https://s.example/api/v1/media/11111111-1111-1111-1111-111111111111|"),
+            mrkdwn
+                .contains("<https://s.example/api/v1/media/11111111-1111-1111-1111-111111111111|"),
             "escaped bracket caption must still render as clickable Slack link: {mrkdwn}"
         );
     }

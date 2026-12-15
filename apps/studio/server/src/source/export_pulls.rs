@@ -273,9 +273,8 @@ async fn attempt(
         // so squash/rebase merges close the change even if the API failed at import time.
         let imported_at: Option<chrono::DateTime<chrono::Utc>> = row.get("imported_at");
         let attempted_at: Option<chrono::DateTime<chrono::Utc>> = row.get("attempted_at");
-        let needs_import_check = imported_at.is_some_and(|imp| {
-            attempted_at.is_none_or(|att| att < imp)
-        });
+        let needs_import_check =
+            imported_at.is_some_and(|imp| attempted_at.is_none_or(|att| att < imp));
         if needs_import_check
             && row.get::<bool, _>("open")
             && let (Some(number), Some(pushed_head), Some(imported_tip)) = (
@@ -323,8 +322,11 @@ async fn attempt(
                 export_cache::finish_use(cache).await;
                 if recorded {
                     let stored_rb: Option<String> = row.get("remote_branch");
-                    let rb = stored_rb
-                        .or_else(|| source_branch.is_empty().then(|| format!("threads/{thread}")));
+                    let rb = stored_rb.or_else(|| {
+                        source_branch
+                            .is_empty()
+                            .then(|| format!("threads/{thread}"))
+                    });
                     if let Some(ref rb) = rb
                         && is_safe_mirrored_branch(rb, &base)
                     {
@@ -369,8 +371,8 @@ async fn attempt(
             closed_pr: false,
             pushed_branch: pushed_branch.clone(),
         };
-        let mut client = hosts::Client::new(kind, &remote, &token, development)
-            .map_err(with_branch)?;
+        let mut client =
+            hosts::Client::new(kind, &remote, &token, development).map_err(with_branch)?;
 
         let own = change_title::own_title(
             row.get::<Option<String>, _>("subject").as_deref(),
@@ -419,7 +421,11 @@ async fn attempt(
             }
         }
 
-        let found_pull = match client.find_open(&remote_branch).await.map_err(with_branch)? {
+        let found_pull = match client
+            .find_open(&remote_branch)
+            .await
+            .map_err(with_branch)?
+        {
             Ok(pull) => pull,
             Err(response) => return Err(with_branch(api_error(&response))),
         };

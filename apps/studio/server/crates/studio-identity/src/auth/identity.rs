@@ -4124,7 +4124,11 @@ mod recovery_email_tests {
 #[cfg(test)]
 mod active_role_cache_tests {
     use super::*;
-    use axum::{Json, Router, http::StatusCode, routing::{get, post}};
+    use axum::{
+        Json, Router,
+        http::StatusCode,
+        routing::{get, post},
+    };
     use std::io::Write;
     use std::sync::{
         Arc,

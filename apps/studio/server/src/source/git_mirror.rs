@@ -1188,7 +1188,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(!other_dir.exists(), "evictable mirror should be removed before fetch");
+        assert!(
+            !other_dir.exists(),
+            "evictable mirror should be removed before fetch"
+        );
 
         // Scenario B: free space remains below threshold even after eviction -> Unavailable.
         let err = ensure_disk_headroom_with(

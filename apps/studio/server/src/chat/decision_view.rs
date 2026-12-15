@@ -73,10 +73,7 @@ const MAX_RECEIPTS_SHOWN: usize = 5;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DecisionRef {
     /// Explicit `(project_id, doc_id)` pair (with optional revision hint).
-    ProjectDoc {
-        project_id: Uuid,
-        doc_id: Uuid,
-    },
+    ProjectDoc { project_id: Uuid, doc_id: Uuid },
     /// Bare UUID: may be a `chat_prompts.id` (proposal card prompt) or a `doc_id`.
     BareId(Uuid),
 }
@@ -175,9 +172,7 @@ fn parse_knowledge_url_ids(url: &str) -> Option<(Uuid, Uuid)> {
                 _ => {}
             }
         }
-        if is_knowledge
-            && let (Some(p), Some(d)) = (project, doc)
-        {
+        if is_knowledge && let (Some(p), Some(d)) = (project, doc) {
             return Some((p, d));
         }
     }
@@ -461,11 +456,7 @@ pub(crate) fn extract_knowledge_links(text: &str) -> Vec<(String, DecisionRef)> 
     found
 }
 
-fn push_unique_doc_link(
-    found: &mut Vec<(String, DecisionRef)>,
-    raw_label: &str,
-    url: &str,
-) {
+fn push_unique_doc_link(found: &mut Vec<(String, DecisionRef)>, raw_label: &str, url: &str) {
     if found.len() >= MAX_INLINE_DOC_BUTTONS {
         return;
     }
@@ -503,11 +494,7 @@ pub(crate) fn encode_target_value(target: &DecisionRef) -> String {
 
 /// Builds a Slack Block Kit button that opens any knowledge document inside Slack.
 #[must_use]
-pub(crate) fn read_document_button(
-    target: &DecisionRef,
-    label: &str,
-    action_id: &str,
-) -> Value {
+pub(crate) fn read_document_button(target: &DecisionRef, label: &str, action_id: &str) -> Value {
     let text = slack::cut(label.trim(), 75);
     json!({
         "type": "button",
@@ -705,7 +692,8 @@ pub(crate) fn render_decision_modal(data: &DecisionModalData) -> Value {
     let mut body_truncated = false;
     if !body_trimmed.is_empty() {
         blocks.push(json!({"type": "divider"}));
-        let budget = BODY_MARKDOWN_MAX_UTF16.min(api::MARKDOWN_TEXT_MAX.saturating_sub(used_md_utf16 + 2_000));
+        let budget = BODY_MARKDOWN_MAX_UTF16
+            .min(api::MARKDOWN_TEXT_MAX.saturating_sub(used_md_utf16 + 2_000));
         let body_blocks = if let Some(rendered) =
             markdown::render_native_markdown_and_table_blocks(&body_trimmed, budget)
         {
@@ -905,12 +893,11 @@ async fn resolve_open_view(
     install: &Install,
     click: &OpenDecisionClick,
 ) -> AppResult<Option<Value>> {
-    let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
-        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
-    )
-    .bind(install.id)
-    .fetch_optional(&state.pool)
-    .await?
+    let Some(install_org_id): Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+            .bind(install.id)
+            .fetch_optional(&state.pool)
+            .await?
     else {
         return Ok(None);
     };
@@ -998,12 +985,9 @@ pub(crate) async fn handle_open(
         Some(Ok(None)) => Ok(false),
         Some(Err(error)) => Err(error),
         None => {
-            let Some(opened) = api::views_open_response(
-                &install.token,
-                &click.trigger_id,
-                render_loading_modal(),
-            )
-            .await?
+            let Some(opened) =
+                api::views_open_response(&install.token, &click.trigger_id, render_loading_modal())
+                    .await?
             else {
                 return Ok(false);
             };
@@ -1031,8 +1015,7 @@ pub(crate) async fn handle_open(
                     return Err(error);
                 }
             };
-            let updated =
-                api::views_update_with_hash(&install.token, view_id, hash, view).await?;
+            let updated = api::views_update_with_hash(&install.token, view_id, hash, view).await?;
             tracing::info!(
                 install = %install.id,
                 elapsed_ms = started.elapsed().as_millis(),
@@ -1051,28 +1034,22 @@ pub(crate) async fn handle_action(
     click: DecisionViewActionClick,
     event_id: &str,
 ) -> AppResult<bool> {
-    let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
-        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
-    )
-    .bind(install.id)
-    .fetch_optional(&state.pool)
-    .await?
+    let Some(install_org_id): Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+            .bind(install.id)
+            .fetch_optional(&state.pool)
+            .await?
     else {
         return Ok(false);
     };
 
-    let project_org: Option<Uuid> =
-        sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
-            .bind(click.project_id)
-            .fetch_optional(&state.pool)
-            .await?;
+    let project_org: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
+        .bind(click.project_id)
+        .fetch_optional(&state.pool)
+        .await?;
     if project_org != Some(install_org_id) {
-        let _ = api::views_update(
-            &install.token,
-            &click.view_id,
-            render_unauthorized_modal(),
-        )
-        .await;
+        let _ =
+            api::views_update(&install.token, &click.view_id, render_unauthorized_modal()).await;
         return Ok(true);
     }
 
@@ -1094,12 +1071,8 @@ pub(crate) async fn handle_action(
             return Ok(true);
         }
         FlexpaneGrant::NoAccess => {
-            let _ = api::views_update(
-                &install.token,
-                &click.view_id,
-                render_unauthorized_modal(),
-            )
-            .await;
+            let _ = api::views_update(&install.token, &click.view_id, render_unauthorized_modal())
+                .await;
             return Ok(true);
         }
     };
@@ -1107,8 +1080,7 @@ pub(crate) async fn handle_action(
     let public_origin = super::public_origin(state);
 
     // Re-check pending-revision guard (`REVISES`): never blindly approve a diff from Slack.
-    if let Ok(graph) =
-        knowledge_files::current_graph(state, grant.actor_id, click.project_id).await
+    if let Ok(graph) = knowledge_files::current_graph(state, grant.actor_id, click.project_id).await
         && graph
             .outgoing(click.doc_id)
             .any(|edge| edge.rel == knowledge_files::okf::REVISES)
@@ -1245,21 +1217,21 @@ async fn verify_build_target(
     doc_id: Uuid,
     expected_thread: Option<Uuid>,
 ) -> Result<(Uuid, String), String> {
-    let Some((origin_thread, title)) = thread_conversation::document_thread_summary(
-        state,
-        grant.actor_id,
-        grant.org_id,
-        doc_id,
-    )
-    .await
-    .map_err(|_| "Could not verify the proposal thread. Try again in a moment.".to_owned())?
+    let Some((origin_thread, title)) =
+        thread_conversation::document_thread_summary(state, grant.actor_id, grant.org_id, doc_id)
+            .await
+            .map_err(|_| {
+                "Could not verify the proposal thread. Try again in a moment.".to_owned()
+            })?
     else {
         return Err("This proposal has no thread to build on. Use Accept instead.".to_owned());
     };
     if let Some(expected) = expected_thread
         && expected != origin_thread
     {
-        return Err("This proposal's thread changed. Reopen the proposal before building.".to_owned());
+        return Err(
+            "This proposal's thread changed. Reopen the proposal before building.".to_owned(),
+        );
     }
     let project_rights = state
         .authz
@@ -1288,7 +1260,9 @@ async fn verify_build_target(
         .await
         .map_err(|_| "Could not verify thread permissions. Try again in a moment.".to_owned())?;
     if !thread_rights.allows("execute") || !thread_rights.allows("comment") {
-        return Err("Cloud delivery needs thread permission. Ask a project admin for access.".to_owned());
+        return Err(
+            "Cloud delivery needs thread permission. Ask a project admin for access.".to_owned(),
+        );
     }
     Ok((origin_thread, title))
 }
@@ -1679,7 +1653,12 @@ async fn can_build_on_thread(
 ) -> bool {
     let Ok(project_rights) = state
         .authz
-        .permissions(actor_id, org_id, project_id, &["approve", "edit", "execute"])
+        .permissions(
+            actor_id,
+            org_id,
+            project_id,
+            &["approve", "edit", "execute"],
+        )
         .await
     else {
         return false;
@@ -1717,12 +1696,11 @@ async fn resolve_reviewer_names(pool: &sqlx::PgPool, decider_ids: &[String]) -> 
     if uuids.is_empty() {
         return Vec::new();
     }
-    let rows: Vec<(Uuid, String)> =
-        sqlx::query_as("SELECT id, name FROM users WHERE id = ANY($1)")
-            .bind(&uuids)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
+    let rows: Vec<(Uuid, String)> = sqlx::query_as("SELECT id, name FROM users WHERE id = ANY($1)")
+        .bind(&uuids)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
     let by_id: HashMap<Uuid, String> = rows.into_iter().collect();
     uuids
         .into_iter()
@@ -2022,7 +2000,10 @@ mod tests {
     #[test]
     fn unlinked_and_unauthorized_modals_leak_zero_metadata() {
         let unlinked = render_unlinked_modal(Some("https://studio.example/link/abc"));
-        assert_eq!(markdown::find_quote_indent(&json!({"view": unlinked})), None);
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"view": unlinked})),
+            None
+        );
         let unlinked_str = unlinked.to_string();
         assert!(unlinked_str.contains("Sign in and link"));
         assert!(unlinked_str.contains("https://studio.example/link/abc"));

@@ -1647,7 +1647,11 @@ fn broad_seed_key_requires_word_match_for_lessons() {
         "Improve SQLite lock queue retry under concurrent writes",
     );
     let ids: Vec<Uuid> = chosen.selected.lessons.iter().map(|(id, _)| *id).collect();
-    assert_eq!(ids, vec![matching], "broad seed key must not flood unrelated lessons");
+    assert_eq!(
+        ids,
+        vec![matching],
+        "broad seed key must not flood unrelated lessons"
+    );
 }
 
 /// A decision binds by a key the work names itself, never by the key of a note seeded only
@@ -1849,7 +1853,10 @@ fn filtered_graph_matches_rebuilt_graph_and_never_leaks_restricted_docs() {
     let rv = rebuilt.vocabulary();
     assert_eq!(fv.entries.len(), rv.entries.len());
     assert!(!fv.entries.contains_key(&restricted_term));
-    assert!(fv.scan("SecretCodename CONFIDENTIAL_ALIAS_TOKEN").is_empty());
+    assert!(
+        fv.scan("SecretCodename CONFIDENTIAL_ALIAS_TOKEN")
+            .is_empty()
+    );
 }
 
 #[tokio::test]

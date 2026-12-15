@@ -527,8 +527,9 @@ async fn post_assistant_json(token: &str, method: &str, mut body: Value) -> AppR
     let status = sent.status();
     if !status.is_success() {
         tracing::warn!(%status, method, "slack assistant call non-2xx HTTP response");
-        return Err(slack_rate_limited(method, &sent)
-            .unwrap_or_else(|| slack_refused(method, status)));
+        return Err(
+            slack_rate_limited(method, &sent).unwrap_or_else(|| slack_refused(method, status))
+        );
     }
     let answer: Value = sent.json().await.map_err(|error| {
         tracing::warn!(%error, method, "slack assistant call unreadable JSON response");
@@ -589,8 +590,9 @@ pub(crate) async fn post_stream_once(
     let status = sent.status();
     if !status.is_success() {
         tracing::warn!(%status, method, "slack stream call non-2xx HTTP response");
-        return Err(slack_rate_limited(method, &sent)
-            .unwrap_or_else(|| slack_refused(method, status)));
+        return Err(
+            slack_rate_limited(method, &sent).unwrap_or_else(|| slack_refused(method, status))
+        );
     }
     let answer: Value = sent.json().await.map_err(|error| {
         tracing::warn!(%error, method, "slack stream call unreadable JSON response");
@@ -606,7 +608,9 @@ pub(crate) async fn post_stream_once(
 /// Opens a Block Kit modal inside Slack (`views.open`) in response to a `block_actions` click.
 /// Returns `Ok(false)` on non-retryable Slack refusals (such as an expired `trigger_id`).
 pub(crate) async fn views_open(token: &str, trigger_id: &str, view: Value) -> AppResult<bool> {
-    Ok(views_open_response(token, trigger_id, view).await?.is_some())
+    Ok(views_open_response(token, trigger_id, view)
+        .await?
+        .is_some())
 }
 
 /// Opens a Block Kit modal inside Slack (`views.open`) using fast-fail JSON POST (no 30s 429
@@ -695,8 +699,9 @@ async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult
     let status = sent.status();
     if !status.is_success() {
         tracing::warn!(%status, method, "slack view call non-2xx HTTP response");
-        return Err(slack_rate_limited(method, &sent)
-            .unwrap_or_else(|| slack_refused(method, status)));
+        return Err(
+            slack_rate_limited(method, &sent).unwrap_or_else(|| slack_refused(method, status))
+        );
     }
     let answer: Value = sent.json().await.map_err(|error| {
         tracing::warn!(%error, method, "slack view call unreadable JSON response");
@@ -950,7 +955,9 @@ fn post_body(
     } else {
         body.insert(
             "text".to_owned(),
-            json!(bounded(&super::markdown::strip_quote_indents(&plain(&text)))),
+            json!(bounded(&super::markdown::strip_quote_indents(&plain(
+                &text
+            )))),
         );
         body.insert("blocks".to_owned(), Value::Array(blocks));
     }
@@ -1288,10 +1295,7 @@ pub(crate) async fn thread_replies(
         }),
     )
     .await?;
-    Ok(response["messages"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default())
+    Ok(response["messages"].as_array().cloned().unwrap_or_default())
 }
 
 /// Replaces the message `ts` in `channel` with `text` and `blocks` (`chat.update`; an edit does
@@ -3287,7 +3291,13 @@ mod tests {
         .unwrap_err();
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         assert_eq!(stream_hits.load(Ordering::SeqCst), 1);
-        assert!(err.to_string().contains("429") || err.to_string().contains("busy") || err.to_string().contains("rate") || err.to_string().contains("Slack"), "{err}");
+        assert!(
+            err.to_string().contains("429")
+                || err.to_string().contains("busy")
+                || err.to_string().contains("rate")
+                || err.to_string().contains("Slack"),
+            "{err}"
+        );
 
         // 2. views_open_response returns view id/hash, Ok(None) on expired_trigger_id, and fast-fails on 429.
         let opened = views_open_response("xoxb-cache-test", "trig_ok", json!({"type": "modal"}))
@@ -3297,9 +3307,14 @@ mod tests {
         assert_eq!(opened["view"]["id"], "V123");
         assert_eq!(opened["view"]["hash"], "H456");
         assert!(
-            views_update_with_hash("xoxb-cache-test", "V123", Some("H456"), json!({"type": "modal"}))
-                .await
-                .unwrap()
+            views_update_with_hash(
+                "xoxb-cache-test",
+                "V123",
+                Some("H456"),
+                json!({"type": "modal"})
+            )
+            .await
+            .unwrap()
         );
         assert!(
             views_open_response("xoxb-cache-test", "trig_expired", json!({"type": "modal"}))

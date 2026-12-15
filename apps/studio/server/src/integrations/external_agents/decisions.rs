@@ -218,7 +218,9 @@ pub(super) async fn overview(
     let threads: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT w.thread_id FROM team_work w JOIN team_questions q ON q.thread_id=w.thread_id WHERE w.org_id=$1 AND w.project_id=$2 AND q.answer IS NULL ORDER BY w.thread_id")
         .bind(org).bind(project).fetch_all(&state.pool).await?;
     let questions_by_thread = match &viewer {
-        Viewer::External(g) => crate::team_work::pending_questions_batch(state, g, &threads).await?,
+        Viewer::External(g) => {
+            crate::team_work::pending_questions_batch(state, g, &threads).await?
+        }
         Viewer::Native(c) => {
             crate::team_work::pending_questions_native_batch(state, c, &threads).await?
         }

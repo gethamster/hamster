@@ -754,8 +754,20 @@ mod lesson_tests {
             .await;
         assert!(passed.value.get("lessonHint").is_none());
         let (triggers, _, _) = crate::lesson_match::read_triggers(&state, 0, 0);
-        assert!(triggers.iter().any(|t| t["kind"] == "served" && t["via"] == "trigger:path"));
-        assert!(triggers.iter().any(|t| t["kind"] == "served" && t["via"] == "trigger:error"));
-        assert!(triggers.iter().any(|t| t["kind"] == "recovered" && t["via"] == "delivery"));
+        assert!(
+            triggers
+                .iter()
+                .any(|t| t["kind"] == "served" && t["via"] == "trigger:path")
+        );
+        assert!(
+            triggers
+                .iter()
+                .any(|t| t["kind"] == "served" && t["via"] == "trigger:error")
+        );
+        assert!(
+            triggers
+                .iter()
+                .any(|t| t["kind"] == "recovered" && t["via"] == "delivery")
+        );
     }
 }

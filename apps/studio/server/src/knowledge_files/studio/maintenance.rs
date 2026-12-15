@@ -120,8 +120,7 @@ pub(super) async fn run_now(
             .check(user.user_id, org, project, action)
             .await?;
     }
-    let result =
-        super::super::maintenance::request_run_now(&state, project, user.user_id).await?;
+    let result = super::super::maintenance::request_run_now(&state, project, user.user_id).await?;
     Ok(Json(json!(result)))
 }
 

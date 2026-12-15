@@ -461,7 +461,9 @@ mod tests {
                 .iter()
                 .find(|b| {
                     b["type"] == "section"
-                        && b["text"]["text"].as_str().is_some_and(|t| t.starts_with(title))
+                        && b["text"]["text"]
+                            .as_str()
+                            .is_some_and(|t| t.starts_with(title))
                 })
                 .expect(title)
         };

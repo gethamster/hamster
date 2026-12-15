@@ -215,7 +215,12 @@ struct Record {
 }
 
 impl Record {
-    fn to_share_link(&self, state: &AppState, org_enabled: bool, now: DateTime<Utc>) -> AppResult<ShareLink> {
+    fn to_share_link(
+        &self,
+        state: &AppState,
+        org_enabled: bool,
+        now: DateTime<Utc>,
+    ) -> AppResult<ShareLink> {
         let claims = Claims {
             id: self.id,
             media: self.media_id,
@@ -262,7 +267,10 @@ pub(crate) async fn mint(
     }
     if let Some(grant_id) = grant_id {
         let grant = agent_access::active_grant(state, grant_id, item.project).await?;
-        if grant.actor_id != actor_id || grant.org_id != item.org || grant.project_id != item.project {
+        if grant.actor_id != actor_id
+            || grant.org_id != item.org
+            || grant.project_id != item.project
+        {
             return Err(AppError::Forbidden);
         }
     }
@@ -416,7 +424,8 @@ pub(crate) async fn list_for_media(
         .check(actor_id, item.org, item.org, "manage_org")
         .await
         .is_ok();
-    let is_creator = item.uploader == actor_id && super::readable(state, actor_id, media_id).await.is_ok();
+    let is_creator =
+        item.uploader == actor_id && super::readable(state, actor_id, media_id).await.is_ok();
     if !is_creator && !is_org_admin {
         return Err(AppError::NotFound);
     }
@@ -493,7 +502,16 @@ async fn fetch(
     Query(query): Query<ThemeQuery>,
     request: HeaderMap,
 ) -> Response {
-    match serve(&state, &id, &expires, &signature, query.theme.as_deref(), &request).await {
+    match serve(
+        &state,
+        &id,
+        &expires,
+        &signature,
+        query.theme.as_deref(),
+        &request,
+    )
+    .await
+    {
         Ok(response) => response,
         Err(AppError::NotFound) => uniform_not_found(),
         Err(error) => {
@@ -621,11 +639,7 @@ async fn check_live(
     }
 }
 
-async fn audit_fetch(
-    state: &AppState,
-    record: &Record,
-    refusal: Option<Refusal>,
-) -> AppResult<()> {
+async fn audit_fetch(state: &AppState, record: &Record, refusal: Option<Refusal>) -> AppResult<()> {
     sqlx::query(
         "INSERT INTO audit_events(org_id, actor_id, resource_id, action, data) \
          VALUES ($1, $2, $3, 'media.share_link_fetch', $4)",

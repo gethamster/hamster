@@ -816,7 +816,10 @@ async fn postgres_a_refused_session_check_clears_the_shortcut() -> anyhow::Resul
 fn display_name_validation_trims_and_rejects_unsafe_input() {
     use identity_admin::{validate_display_name, zitadel_profile_for_update};
 
-    assert_eq!(validate_display_name("  Edwin Chow  ").unwrap(), "Edwin Chow");
+    assert_eq!(
+        validate_display_name("  Edwin Chow  ").unwrap(),
+        "Edwin Chow"
+    );
     let exact_max = "é".repeat(200);
     assert_eq!(validate_display_name(&exact_max).unwrap(), exact_max);
 
@@ -875,12 +878,7 @@ fn hosted_account_profile_url_reflects_hosted_mode_and_validates_origin() {
 
     // Local recovery accounts on a hosted instance are managed locally, not on the account site.
     assert_eq!(
-        hosted_account_profile_url(
-            &off,
-            true,
-            "recovery",
-            Some("https://account.example.test")
-        ),
+        hosted_account_profile_url(&off, true, "recovery", Some("https://account.example.test")),
         (false, None)
     );
 
@@ -901,10 +899,7 @@ fn hosted_account_profile_url_reflects_hosted_mode_and_validates_origin() {
     // Loopback HTTP origins are allowed for local eval stacks.
     assert_eq!(
         hosted_account_profile_url(&off, true, "oidc", Some("http://127.0.0.1:18400")),
-        (
-            true,
-            Some("http://127.0.0.1:18400/settings/profile".into())
-        )
+        (true, Some("http://127.0.0.1:18400/settings/profile".into()))
     );
 
     // Invalid or unsafe origins omit the link while still marking the session as hosted.

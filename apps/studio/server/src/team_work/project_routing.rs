@@ -54,13 +54,15 @@ pub(crate) async fn resolve(
         None => false,
     };
     let explicit_project = match args.get("projectId").and_then(Value::as_str) {
-        Some(raw) => Some(
-            Uuid::parse_str(raw)
-                .map_err(|_| AppError::Invalid("Invalid projectId.".into()))?,
-        ),
+        Some(raw) => {
+            Some(Uuid::parse_str(raw).map_err(|_| AppError::Invalid("Invalid projectId.".into()))?)
+        }
         None => None,
     };
-    let separate = args.get("separate").and_then(Value::as_bool).unwrap_or(false);
+    let separate = args
+        .get("separate")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let allowed = crate::intelligence::projects::AllowedProjects::load(state, context).await?;
     let rows = crate::chat::project_routing::readable_candidates(
         &broad,
@@ -128,9 +130,7 @@ pub(crate) async fn resolve(
         if !candidates.iter().any(|candidate| candidate.id == requested) {
             return Err(AppError::NotFound);
         }
-        if !separate
-            && let Some(thread) = existing.first()
-        {
+        if !separate && let Some(thread) = existing.first() {
             sqlx::query_scalar::<_, Uuid>(
                 "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2",
             )

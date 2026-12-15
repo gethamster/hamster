@@ -632,8 +632,12 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
     });
     match result {
         Ok(decision) => {
-            let verdict =
-                decide::combine_with_offer(&decision.answers, &candidates, &thresholds, offer_eligible);
+            let verdict = decide::combine_with_offer(
+                &decision.answers,
+                &candidates,
+                &thresholds,
+                offer_eligible,
+            );
             let mut detail = detail;
             detail["answers"] = decide::answers_json(&decision.answers);
             detail["engage_p"] = json!(verdict.engage_p);

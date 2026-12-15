@@ -3199,7 +3199,10 @@ async fn show_in_list_with_cache(
             activity_images(state, install, &event["data"]).await;
         let had_media = !images.is_empty() || !videos.is_empty() || !event_media.is_empty();
         if !already_mirrored.is_empty() {
-            images.retain(|img| img.media_id.is_none_or(|id| !already_mirrored.contains(&id)));
+            images.retain(|img| {
+                img.media_id
+                    .is_none_or(|id| !already_mirrored.contains(&id))
+            });
             videos.retain(|video| !already_mirrored.contains(&video.id));
             let has_body = event["data"]["body"]
                 .as_str()
@@ -3717,8 +3720,7 @@ async fn show_in_list_with_cache(
             }
         }
         remember_event(&state.pool, install.id, thread_id, &reply.key).await?;
-        let is_standalone_media =
-            is_activity && event["data"]["change"].as_str() == Some("media");
+        let is_standalone_media = is_activity && event["data"]["change"].as_str() == Some("media");
         for media_id in &reply.mirrored_media_ids {
             remember_event(
                 &state.pool,
@@ -5623,7 +5625,10 @@ pub(super) fn validate_channel_id(raw: Option<&str>) -> AppResult<Option<String>
     }
 }
 
-pub(super) async fn validate_slack_list_channel(install: &super::Install, channel_id: &str) -> AppResult<()> {
+pub(super) async fn validate_slack_list_channel(
+    install: &super::Install,
+    channel_id: &str,
+) -> AppResult<()> {
     let info = match super::slack::api::call(
         &install.token,
         "conversations.info",
@@ -14693,7 +14698,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
             0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x4C, 0x01, 0x00,
             0x3B,
         ];
-        const STATIC_JPEG_PREVIEW: &[u8] = b"\xFF\xD8\xFF\xE0static-first-frame-jpeg-preview\xFF\xD9";
+        const STATIC_JPEG_PREVIEW: &[u8] =
+            b"\xFF\xD8\xFF\xE0static-first-frame-jpeg-preview\xFF\xD9";
 
         type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
         type BinUploads = Arc<Mutex<Vec<(String, Option<String>, Vec<u8>)>>>;
@@ -15141,11 +15147,16 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                             let payload: Value = serde_json::from_str(&body).unwrap_or_else(|_| {
                                 let map: serde_json::Map<String, Value> =
                                     url::form_urlencoded::parse(body.as_bytes())
-                                        .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
+                                        .map(|(k, v)| {
+                                            (k.into_owned(), Value::String(v.into_owned()))
+                                        })
                                         .collect();
                                 Value::Object(map)
                             });
-                            calls.lock().unwrap().push((method.clone(), payload.clone()));
+                            calls
+                                .lock()
+                                .unwrap()
+                                .push((method.clone(), payload.clone()));
                             match method.as_str() {
                                 "conversations.info" => {
                                     let ch = payload["channel"].as_str().unwrap_or("");
