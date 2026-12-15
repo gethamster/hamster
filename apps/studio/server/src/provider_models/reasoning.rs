@@ -224,10 +224,9 @@ pub(crate) fn output_tokens(effort: &str) -> u64 {
     match effort {
         "none" | "minimal" => 8_192,
         "low" => 12_288,
-        "high" => 32_768,
-        "xhigh" => 49_152,
+        "high" | "xhigh" => 49_152,
         "max" => 64_000,
-        _ => 16_384,
+        _ => 24_576,
     }
 }
 
@@ -293,8 +292,10 @@ pub(crate) fn clamp_auto(tier: AutoEffort, advertised: &Advertised) -> Option<St
 ///
 /// Explicit Settings overrides (`saved == Some(...)`) always win for Discovery. Delivery always
 /// asks for `medium`. When Discovery has no saved override and `auto_tier` is `Some`, the tier
-/// is clamped to the model's advertised thinking-preserving levels; when `None`, the model stays
-/// on its own default.
+/// is clamped to the model's advertised thinking-preserving levels; when `None` (Jev skipped or
+/// unavailable), Discovery falls back to `medium` for reasoning-capable models (so models whose
+/// own default is `high`, like `particle-1`, do not over-reason on Auto), while non-reasoning
+/// models stay on their own default.
 pub(crate) fn resolve_with_tier(
     work: &str,
     saved: Option<String>,
@@ -305,7 +306,9 @@ pub(crate) fn resolve_with_tier(
     if explicit.is_some() || work != "discovery" {
         return applied(explicit.as_deref(), advertised);
     }
-    let auto = auto_tier.and_then(|tier| clamp_auto(tier, advertised));
+    let auto = auto_tier
+        .or_else(|| supports_auto(advertised).then_some(AutoEffort::Medium))
+        .and_then(|tier| clamp_auto(tier, advertised));
     applied(auto.as_deref(), advertised)
 }
 
@@ -402,11 +405,11 @@ pub(crate) fn classification_questions() -> Vec<Question> {
             ),
             (
                 "medium".into(),
-                "2-4 capabilities, or moderate synthesis, drafting, scoping, or focused debugging across workspace context.".into(),
+                "2-4 capabilities, interactive HTML prototypes, UI mockups, or single-file demos and games, or moderate synthesis, drafting, scoping, or focused debugging across workspace context.".into(),
             ),
             (
                 "high".into(),
-                "Multi-step investigation, research, or planning across many capabilities, complex debugging, root-cause analysis, or architecture and trade-off evaluation.".into(),
+                "Multi-step investigation, research, or planning across many capabilities, complex debugging, root-cause analysis, or architecture and trade-off evaluation (not standalone HTML prototypes or UI mockups).".into(),
             ),
         ],
     }]
@@ -689,14 +692,14 @@ mod tests {
             applied(Some("max"), &argon),
             Applied {
                 effort: None,
-                max_output_tokens: 16_384
+                max_output_tokens: 24_576
             }
         );
         assert_eq!(
             applied(Some("medium"), &Advertised::default()),
             Applied {
                 effort: None,
-                max_output_tokens: 16_384
+                max_output_tokens: 24_576
             }
         );
     }
@@ -705,7 +708,9 @@ mod tests {
     fn output_follows_the_level_in_effect() {
         let particle = model(&EFFORTS, Some("high"));
         // No setting: the model reasons at its own default, so the call needs that much room.
-        assert_eq!(applied(None, &particle).max_output_tokens, 32_768);
+        assert_eq!(applied(None, &particle).max_output_tokens, 49_152);
+        assert_eq!(output_tokens("medium"), 24_576);
+        assert_eq!(output_tokens("high"), 49_152);
         let tokens: Vec<u64> = EFFORTS.iter().map(|effort| output_tokens(effort)).collect();
         assert!(tokens.windows(2).all(|pair| pair[0] <= pair[1]));
         assert_eq!(tokens.last(), Some(&64_000));
@@ -746,6 +751,13 @@ mod tests {
                 assert_eq!(key, EFFORT_QUESTION);
                 let keys: Vec<&str> = options.iter().map(|(k, _)| k.as_str()).collect();
                 assert_eq!(keys, vec!["low", "medium", "high"]);
+                let medium_desc = &options[1].1;
+                assert!(
+                    medium_desc.contains("HTML prototypes")
+                        && medium_desc.contains("UI mockups")
+                        && medium_desc.contains("single-file demos"),
+                    "medium Jev option must guide prototypes/mockups/demos to medium: {medium_desc}"
+                );
             }
             other => panic!("expected Choice question, got {other:?}"),
         }
@@ -845,7 +857,7 @@ mod tests {
     fn resolve_preserves_explicit_overrides_delivery_invariance_and_auto_tiers() {
         let frontier = model(&EFFORTS, Some("high"));
 
-        // Explicit Settings override always wins over Auto.
+        // Explicit Settings override always wins over Auto (including explicit `high` -> 49,152).
         assert_eq!(
             resolve_with_tier(
                 "discovery",
@@ -855,7 +867,14 @@ mod tests {
             ),
             Applied {
                 effort: Some("high".into()),
-                max_output_tokens: 32_768,
+                max_output_tokens: 49_152,
+            }
+        );
+        assert_eq!(
+            resolve_with_tier("discovery", Some("high".into()), None, &frontier),
+            Applied {
+                effort: Some("high".into()),
+                max_output_tokens: 49_152,
             }
         );
         assert_eq!(
@@ -883,7 +902,7 @@ mod tests {
             ),
             Applied {
                 effort: None,
-                max_output_tokens: 16_384,
+                max_output_tokens: 24_576,
             }
         );
 
@@ -897,22 +916,22 @@ mod tests {
             ),
             Applied {
                 effort: Some("medium".into()),
-                max_output_tokens: 16_384,
+                max_output_tokens: 24_576,
             }
         );
         assert_eq!(
             resolve_with_tier("delivery", None, Some(AutoEffort::High), &frontier),
             Applied {
                 effort: Some("medium".into()),
-                max_output_tokens: 16_384,
+                max_output_tokens: 24_576,
             }
         );
 
         // Auto tiers scale `max_output_tokens` via `output_tokens`.
         for (tier, expected_effort, expected_tokens) in [
             (AutoEffort::Low, "low", 12_288),
-            (AutoEffort::Medium, "medium", 16_384),
-            (AutoEffort::High, "high", 32_768),
+            (AutoEffort::Medium, "medium", 24_576),
+            (AutoEffort::High, "high", 49_152),
         ] {
             assert_eq!(
                 resolve_with_tier("discovery", None, Some(tier), &frontier),
@@ -923,12 +942,14 @@ mod tests {
             );
         }
 
-        // Absent Auto tier (unconfigured / error / timeout) leaves the model on its own default.
+        // Absent Auto tier (Jev skipped / unconfigured / error / timeout) falls back to `medium`
+        // for reasoning-capable models (even when the model's own default is `high`, like
+        // `particle-1`).
         assert_eq!(
             resolve_with_tier("discovery", None, None, &frontier),
             Applied {
-                effort: None,
-                max_output_tokens: 32_768,
+                effort: Some("medium".into()),
+                max_output_tokens: 24_576,
             }
         );
 
@@ -937,7 +958,7 @@ mod tests {
             resolve_with_tier("system", None, Some(AutoEffort::Low), &frontier),
             Applied {
                 effort: None,
-                max_output_tokens: 32_768,
+                max_output_tokens: 49_152,
             }
         );
     }
@@ -1360,7 +1381,7 @@ mod tests {
             delivery,
             Applied {
                 effort: Some("medium".into()),
-                max_output_tokens: 16_384,
+                max_output_tokens: 24_576,
             }
         );
 
@@ -1376,7 +1397,45 @@ mod tests {
             plain,
             Applied {
                 effort: None,
-                max_output_tokens: 16_384,
+                max_output_tokens: 24_576,
+            }
+        );
+
+        // Discovery Auto without conversation_id skips Jev and falls back to `medium` (24,576)
+        // on `particle-1` (whose own default is `high`), while explicit `high` preserves 49,152.
+        let jc = jev_calls.clone();
+        let skipped = resolve_for_call("discovery", None, &frontier, None, move |_id| {
+            jc.fetch_add(1, Ordering::SeqCst);
+            async { Ok(Some(AutoEffort::High)) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            skipped,
+            Applied {
+                effort: Some("medium".into()),
+                max_output_tokens: 24_576,
+            }
+        );
+
+        let jc = jev_calls.clone();
+        let explicit_high = resolve_for_call(
+            "discovery",
+            Some("high".into()),
+            &frontier,
+            Some(conv),
+            move |_id| {
+                jc.fetch_add(1, Ordering::SeqCst);
+                async { Ok(Some(AutoEffort::Low)) }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            explicit_high,
+            Applied {
+                effort: Some("high".into()),
+                max_output_tokens: 49_152,
             }
         );
 

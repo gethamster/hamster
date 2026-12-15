@@ -390,6 +390,7 @@ const FAST_ACTION_KINDS: &[&str] = &[
     super::prompts::Click::KIND,
     super::prompts::SetClick::KIND,
     super::unfurl::FlexpaneDecisionClick::KIND,
+    super::notice::review::KIND,
     SourceSelectClick::KIND,
 ];
 
@@ -1109,6 +1110,11 @@ async fn act(
     // A button click on an ambient brainstorm-to-thread offer card.
     if let Some(click) = super::ambient::offer::OfferClick::of(envelope) {
         return super::ambient::offer::handle_click(state, &install, click, event_id)
+            .await
+            .map(EventOutcome::from_acted);
+    }
+    if envelope["kind"] == super::notice::review::KIND {
+        return super::notice::review::handle(state, &install, envelope)
             .await
             .map(EventOutcome::from_acted);
     }
@@ -3747,15 +3753,28 @@ async fn media_section(
     out
 }
 
-/// Clears the ephemeral working status in `thread` when a turn exits early or fails before
-/// `chat_asks` is written. Best-effort: never masks the caller's outcome.
-async fn clear_working_status(install: &Install, conversation: &str, thread: &str) {
+/// Clears the ephemeral working status in `thread` when a turn exits early, fails, or reaches a
+/// terminal or waiting state. Best-effort: never masks the caller's outcome.
+pub(super) async fn clear_working_status(install: &Install, conversation: &str, thread: &str) {
     if let Err(error) = install
         .provider
         .show_working(install, conversation, thread, "")
         .await
     {
         tracing::debug!(%error, "chat working status not cleared");
+    }
+}
+
+/// Clears the ephemeral working status whenever an ask transitions to a terminal or waiting state
+/// (`answered`, `failed`, `cancelled`, `waiting`). Best-effort: errors are swallowed.
+pub(super) async fn clear_working_status_for_transition(
+    install: &Install,
+    conversation: &str,
+    thread: &str,
+    to: &str,
+) {
+    if matches!(to, "answered" | "failed" | "cancelled" | "waiting") {
+        clear_working_status(install, conversation, thread).await;
     }
 }
 
@@ -4359,6 +4378,7 @@ impl Ask {
                                 == 1;
                             if !moved {
                                 self.set(state, "posting", "failed").await?;
+                                clear_working_status(install, &self.conversation, &thread).await;
                                 return Ok(());
                             }
                             thread = new_ts;
@@ -4389,6 +4409,7 @@ impl Ask {
                         }
                         Ok(None) => {
                             self.set(state, "posting", "failed").await?;
+                            clear_working_status(install, &self.conversation, &thread).await;
                             return Ok(());
                         }
                         Err(error) => {
@@ -4424,6 +4445,9 @@ impl Ask {
             .await?
             .rows_affected()
                 == 1;
+            if updated {
+                clear_working_status_for_transition(install, &self.conversation, &thread, to).await;
+            }
             if updated && matches!(to, "answered" | "failed" | "waiting") {
                 release_deferred_busy(&state.pool, self.install, &self.conversation, &thread).await;
             }
@@ -4457,6 +4481,7 @@ fn answer(result: &Value) -> String {
 /// One channel thread is one piece of work (`intelligence_channel_threads`, keyed
 /// `<channel>:<thread>`). A second delivery or record-only thread in that same Slack thread
 /// updates `resource_id` and `last_notice` so comments on the newer thread still mirror back.
+/// A new delivery gets a new card. Replaying the same ask keeps its message and buttons.
 /// The phase already on the thread is the baseline: the answer itself says it started.
 pub(super) async fn remember_deliveries(
     state: &AppState,
@@ -4493,7 +4518,10 @@ pub(super) async fn remember_deliveries(
         // The install id is the channel connection. The member who asked is the audience
         // this row records; a missing resource is not an origin yet, so the answer still posts.
         sqlx::query(
-            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread,external) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3,$7 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT (org_id, connection_id, provider_workspace, thread_key) DO UPDATE SET resource_id = EXCLUDED.resource_id, last_notice = EXCLUDED.last_notice",
+            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread,external) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3,$7 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT (org_id, connection_id, provider_workspace, thread_key) DO UPDATE SET
+               resource_id = EXCLUDED.resource_id, last_notice = EXCLUDED.last_notice,
+               notice_card = CASE WHEN intelligence_channel_threads.resource_id = EXCLUDED.resource_id
+                                  THEN intelligence_channel_threads.notice_card END",
         )
         .bind(ask.install)
         .bind(&ask.conversation)
@@ -4542,6 +4570,13 @@ pub(super) fn bridge_key(change: &str, data: &Value) -> String {
         .and_then(|questions| questions.first())
         .and_then(|question| question["id"].as_str())
         .unwrap_or("");
+    // The same submission follows a branch across pushes. A new head needs a
+    // fresh review, even if its previous version was already submitted.
+    if matches!(change, "submitted" | "held")
+        && let Some(head) = data["sourceChange"]["headSha"].as_str()
+    {
+        return format!("{change}:{source}:{head}");
+    }
     format!("{change}:{source}:{question}")
 }
 

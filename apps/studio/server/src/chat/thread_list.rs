@@ -15942,6 +15942,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     &json!({"startedThreads": [{"threadId": t_first}]}),
                 )
                 .await?;
+                sqlx::query("UPDATE intelligence_channel_threads SET notice_card=$1 WHERE resource_id=$2")
+                    .bind(json!({"ts":"1700.0042"})).bind(t_first).execute(&pool).await?;
                 crate::chat::worker::remember_deliveries(
                     &state,
                     &install,
@@ -15950,8 +15952,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     &json!({"startedThreads": [{"threadId": t_record}]}),
                 )
                 .await?;
-                let mapped: Uuid = sqlx::query_scalar(
-                    "SELECT resource_id FROM intelligence_channel_threads \
+                let (mapped, card): (Uuid, Option<Value>) = sqlx::query_as(
+                    "SELECT resource_id, notice_card FROM intelligence_channel_threads \
                      WHERE org_id=$1 AND connection_id=$2 AND provider_workspace='TCOMMENT' AND thread_key='D_DM:1700.0001'",
                 )
                 .bind(org)
@@ -15962,6 +15964,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     mapped, t_record,
                     "creating a second thread from the same Slack thread must update resource_id"
                 );
+                assert!(card.is_none(), "a different delivery cannot edit the previous card");
                 calls.lock().unwrap().clear();
 
                 // 2. Project thread.updated so #thread-updates (CSYNC) has its root card, then
