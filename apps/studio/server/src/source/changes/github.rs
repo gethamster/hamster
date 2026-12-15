@@ -359,11 +359,11 @@ async fn list_repository(
     let mut extra_links: Vec<(u64, Link)> = links
         .iter()
         .filter(|&((repo_id, number), link)| {
-            (*repo_id == repository.binder.repository_id
+            *repo_id == repository.binder.repository_id
                 && link.merged_at.is_none()
-                && !seen.contains(number))
+                && !seen.contains(number)
         })
-        .map(|((repo_id, number), link)| (*number, link.clone()))
+        .map(|((_, number), link)| (*number, link.clone()))
         .collect();
     extra_links.sort_by_key(|(number, _)| std::cmp::Reverse(*number));
     extra_links.truncate(20);
