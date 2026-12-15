@@ -206,6 +206,70 @@ Thread; otherwise the queued report waits and **Feedback** still lists it. Neith
 work: a member starts the Thread. A report can then be started twice, once from
 **Feedback** and once from its suggestion; both carry the same `feedbackId`.
 
+## GitHub intake
+
+In **Settings > Telemetry > GitHub intake**, each repository selected in
+Source starts off. A project member who can manage access and create Threads
+can turn it on. Studio records new Threads and comments as the member who
+turned it on. The GitHub author appears in the finding. Turning intake off
+stops new deliveries and keeps earlier findings and Threads. Removing the
+repository from Source pauses its rule. Selecting it again under the same
+installation resumes it. A different installation needs a new opt-in.
+
+**Routing** sets a rule for each event. **Open or update** uses the Thread
+with the matching GitHub Change, then the Thread for that issue or pull
+request in this project. If neither exists, it opens a Thread. **Update only**
+skips events without a matching Thread. **Ignore** skips the event. By
+default new issues, pull requests and CI failures can open Threads. Comments
+and reviews only update them. The optional bug filter applies to new issues.
+Checks without a pull request use the commit SHA. Intake never starts a
+Delivery sandbox or changes Incident hand-off or Start work.
+
+### Operator setup
+
+1. For a public HTTPS origin the GitHub App manifest subscribes to
+   `issues`, `issue_comment`, `pull_request`, `pull_request_review`,
+   `workflow_run` and `check_run`. It adds read access for Issues and
+   Actions. **Existing installations require operator re-approval of the
+   changed permissions.** Update the App subscriptions and permissions and
+   approve the change for each installation. The manifest alone does not
+   update installed Apps. Do not expect new live deliveries before approval.
+   Localhost-only Apps have no webhook.
+2. Keep the existing receiver at `POST /api/v1/github/webhook`. Standalone
+   uses the App's webhook secret in `STUDIO_GITHUB_WEBHOOK_SECRET_FILE` or
+   `STUDIO_GITHUB_WEBHOOK_SECRET`. Hosted Studio accepts only the configured
+   Dashboard's tenant-bound ES384 event tokens when there is no local secret.
+   The Dashboard must forward the new events with signed `event.delivery_id`
+   (the original GitHub delivery ID) and `event.finding` metadata. A fresh
+   token for a retry uses a new `jti` and the same delivery ID. Existing
+   PR synchronization tokens without finding metadata continue to work.
+3. In Signals, provision a distinct service bearer for each project. Add
+   its SHA-256 digest as `token_sha256` in `SERVICE_GRANTS_JSON` alongside
+   the existing grants. Give it a dedicated `caller_id`, the project's
+   Signals `tenant_id` and `project_id`, and only
+   `"allowed_operations":["findings:create"]`. Keep the bearer in Studio's
+   private configuration. Set `STUDIO_SIGNALS_GITHUB_GRANTS_JSON` to an
+   object keyed by Studio project UUID. Each value has `tenantId`,
+   `projectId` (the existing Signals scope) and `token` (the bearer).
+   Studio checks this binding against the project's Signals connection and
+   sends only the bearer for authorization. Signals derives the caller,
+   tenant and project from its grant. Keep GitHub credentials out of Signals.
+
+Studio keeps the repository, number, title, URL, author and state. A failed
+run adds the check name, conclusion, head SHA and run URL. The signed hosted
+`finding` contains `title`, `url`, `author` and `state`, optional `bug` for
+routing and, for CI, `ci` with `check`, `conclusion`, `head_sha` and
+`run_url`. Studio resolves the repository from the signed installation
+and repository IDs. Issue and comment bodies, review text and logs stay
+out of findings. Each project accepts up to 60 deliveries per repository
+in a rolling minute, including at most 10 CI failures. Excess deliveries
+are acknowledged and skipped.
+
+Studio commits each delivery and its Thread together before sending the
+finding. After a temporary failure, redeliver the same webhook. Studio
+reuses the saved Thread and request, including the project-specific
+idempotency key. A completed delivery produces no further comment or finding.
+
 ## Platform Operations in Foundry
 
 The platform receives aggregate reports from Hamster installations and stores

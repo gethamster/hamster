@@ -1037,6 +1037,36 @@ mod hosted_jwt_tests {
     }
 
     #[tokio::test]
+    async fn hosted_finding_requires_signed_metadata_and_delivery() {
+        let key = TestEcKey::generate("github");
+        let jwks = serde_json::to_vec(&json!({"keys":[key.jwk]})).unwrap();
+        let origin = spawn_jwks_server(
+            Arc::new(tokio::sync::RwLock::new((StatusCode::OK, jwks))),
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+        let hosted = HostedWebhookConfig { origin: origin.clone(), tenant_id: "team".into() };
+        let now = Utc::now().timestamp();
+        let mut claims = sample_event_claims(&origin, "team", now, "token-1");
+        claims["event"] = json!({
+            "type":"issues","action":"opened","installation_id":42,"repository_id":9,
+            "number":42,"delivery_id":"delivery-1","finding":{"title":"Parser",
+            "author":"octo","url":"https://github.com/owner/repo/issues/42","state":"open"}
+        });
+        let keys = JwksCache::new();
+        let replays = ReplayCache::new();
+        let token = key.sign_event(&claims);
+        let (_, verified) = verify_event_token(&hosted, &keys, &replays, now, token.as_bytes()).await.unwrap();
+        assert!(!verified.sync);
+        assert_eq!(verified.delivery.unwrap().id, "delivery-1");
+        claims["jti"] = json!("token-2");
+        claims["event"]["finding"]["body"] = json!("raw body");
+        let token = key.sign_event(&claims);
+        assert_eq!(verify_event_token(&hosted, &keys, &replays, now, token.as_bytes()).await.err(),
+            Some(EventTokenError::InvalidToken));
+    }
+
+    #[tokio::test]
     async fn verify_event_token_enforces_claims_typ_aud_exp_replay_and_jwks() {
         let key = TestEcKey::generate("kid-main");
         let wrong_key = TestEcKey::generate("kid-main");
@@ -1534,3 +1564,6 @@ mod hosted_jwt_tests {
         .await
     }
 }
+
+#[path = "webhook/intake_tests.rs"]
+mod intake_tests;

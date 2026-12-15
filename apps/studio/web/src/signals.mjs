@@ -37,6 +37,7 @@ export function inferenceReference(reference) {
 
 export function signalLabel(value = "") {
   const labels = {
+    "github": "GitHub",
     "inference.failed": "Inference failed", "openrouter.chat": "OpenRouter",
     "tuara.chat": "Tuara", "openai.responses": "OpenAI", "codex.responses": "Codex",
     "anthropic.messages": "Anthropic", "google.vertex.chat": "Vertex AI",

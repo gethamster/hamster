@@ -305,7 +305,7 @@ impl GitHub {
         self.lookup.as_ref().map(|lookup| lookup.web.as_str())
     }
 
-    fn held(&self) -> Option<Arc<GitHubApp>> {
+    pub(super) fn held(&self) -> Option<Arc<GitHubApp>> {
         self.app
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

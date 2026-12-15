@@ -1,4 +1,4 @@
-//! Real-time GitHub `pull_request` webhook synchronization for adopted external PRs.
+//! Adopted GitHub PR synchronization and opt-in Signals intake.
 //!
 //! Public route (`POST /api/v1/github/webhook`) with two configuration-selected
 //! authentication modes (never selected from request headers):
@@ -15,6 +15,8 @@
 //!
 //! Unmatched repositories, installations, or PRs return `200 OK` with no side effects and no
 //! information disclosure.
+mod intake;
+
 use crate::{
     AppState,
     auth::federation::config::{FederationConfig, identifier, origin as validate_origin},
@@ -23,6 +25,7 @@ use crate::{
         app::GitHub,
         jwks::{JwksCache, JwksError},
     },
+    signal_discovery::github::{self as findings, Delivery, Details, Event},
     source::changes::{
         cache,
         external::{self, Host},
@@ -268,19 +271,23 @@ struct EventTokenClaims {
     iat: i64,
     exp: i64,
     jti: String,
-    event: HostedPullRequestEvent,
+    event: HostedEvent,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct HostedPullRequestEvent {
+struct HostedEvent {
     #[serde(rename = "type")]
     kind: String,
     action: String,
     installation_id: i64,
     repository_id: i64,
+    #[serde(default)]
     number: u64,
+    #[serde(default)]
     head_sha: String,
+    delivery_id: Option<String>,
+    finding: Option<Details>,
     #[serde(default)]
     before: Option<String>,
     #[serde(default)]
@@ -291,8 +298,10 @@ struct HostedPullRequestEvent {
     closed_at: Option<DateTime<Utc>>,
 }
 
-/// Normalized pull request event ready for database synchronization.
-struct PullRequestSync {
+/// The PR synchronization fields stay separate from opt-in finding metadata.
+struct VerifiedEvent {
+    sync: bool,
+    delivery: Option<Delivery>,
     action: String,
     installation_id: i64,
     repository_id: i64,
@@ -352,7 +361,7 @@ async fn verify_event_token(
     replays: &ReplayCache,
     now_unix: i64,
     body: &[u8],
-) -> Result<(String, PullRequestSync), EventTokenError> {
+) -> Result<(String, VerifiedEvent), EventTokenError> {
     if body.len() > MAX_EVENT_TOKEN_BYTES {
         return Err(EventTokenError::TooLarge);
     }
@@ -401,22 +410,38 @@ async fn verify_event_token(
     if claims.jti.trim().is_empty() || claims.jti.len() > 256 {
         return Err(EventTokenError::InvalidJti);
     }
-    if claims.event.kind != "pull_request" {
-        return Err(EventTokenError::UnsupportedEventType);
-    }
-    if !matches!(
-        claims.event.action.as_str(),
-        "closed" | "reopened" | "synchronize"
-    ) {
-        return Err(EventTokenError::UnsupportedAction);
-    }
-    if !is_valid_head_sha(claims.event.head_sha.trim()) {
+    let sync = claims.event.kind == "pull_request"
+        && matches!(
+            claims.event.action.as_str(),
+            "closed" | "reopened" | "synchronize"
+        );
+    if claims.event.kind == "pull_request"
+        && (claims.event.number == 0 || !is_valid_head_sha(claims.event.head_sha.trim()))
+    {
         return Err(EventTokenError::InvalidHeadSha);
     }
+    let delivery = match (claims.event.finding, claims.event.delivery_id) {
+        (None, None) if sync => None,
+        (Some(details), Some(id)) => {
+            let event = Event::parse(&claims.event.kind, &claims.event.action)
+                .ok_or(EventTokenError::UnsupportedAction)?;
+            intake::bounded(Delivery {
+                event,
+                details,
+                id,
+                repository: claims.event.repository_id,
+                installation: claims.event.installation_id,
+                number: (claims.event.number != 0).then_some(claims.event.number),
+            })
+        }
+        _ => return Err(EventTokenError::UnsupportedEventType),
+    };
 
     replays.check_and_record(&claims.jti, claims.exp + CLOCK_LEEWAY_SECS, now_unix)?;
 
-    let sync = PullRequestSync {
+    let sync = VerifiedEvent {
+        sync,
+        delivery,
         action: claims.event.action,
         installation_id: claims.event.installation_id,
         repository_id: claims.event.repository_id,
@@ -451,7 +476,9 @@ pub(super) async fn receive(
         )
         .await;
     }
-    tracing::debug!("rejected GitHub webhook delivery: neither webhook secret nor hosted federation configured");
+    tracing::debug!(
+        "rejected GitHub webhook delivery: neither webhook secret nor hosted federation configured"
+    );
     StatusCode::UNAUTHORIZED.into_response()
 }
 
@@ -472,7 +499,17 @@ pub(crate) async fn handle_hosted(
         }
     };
 
-    match sync_pull_request(state, &sync).await {
+    let result: AppResult<()> = async {
+        if sync.sync {
+            sync_pull_request(state, &sync).await?;
+        }
+        if let Some(delivery) = &sync.delivery {
+            findings::receive(state, delivery).await?;
+        }
+        Ok(())
+    }
+    .await;
+    match result {
         Ok(()) => StatusCode::OK.into_response(),
         Err(error) => {
             replays.release(&jti);
@@ -482,7 +519,7 @@ pub(crate) async fn handle_hosted(
                 repository = sync.repository_id,
                 pr = sync.number,
                 %error,
-                "failed to synchronize adopted GitHub pull request from hosted event token"
+                "failed to process a hosted GitHub event"
             );
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
@@ -527,10 +564,27 @@ pub(crate) async fn handle_with_secret(
         }
         return StatusCode::OK.into_response();
     }
-    if event == "ping" || event != "pull_request" {
-        return StatusCode::OK.into_response();
+    // Preserve the existing PR path, including its fork checks and cache
+    // invalidation, even for bot events and while Signals is unavailable.
+    if event == "pull_request" {
+        let response = handle_pull_request(state, body).await;
+        if !response.status().is_success() {
+            return response;
+        }
     }
+    if let Some(id) = headers
+        .get("x-github-delivery")
+        .and_then(|v| v.to_str().ok())
+        && let Some(delivery) = intake::raw(event, id, body)
+        && let Err(error) = findings::receive(state, &delivery).await
+    {
+        tracing::warn!(%error,"failed to process a GitHub finding");
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    StatusCode::OK.into_response()
+}
 
+async fn handle_pull_request(state: &AppState, body: &[u8]) -> Response {
     let payload: PullRequestEvent = match serde_json::from_slice(body) {
         Ok(payload) => payload,
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
@@ -577,9 +631,11 @@ pub(crate) async fn handle_with_secret(
         return StatusCode::OK.into_response();
     }
 
-    let title = (!payload.pull_request.title.trim().is_empty())
-        .then_some(payload.pull_request.title);
-    let sync = PullRequestSync {
+    let title =
+        (!payload.pull_request.title.trim().is_empty()).then_some(payload.pull_request.title);
+    let sync = VerifiedEvent {
+        sync: true,
+        delivery: None,
         action: payload.action,
         installation_id,
         repository_id: repo_id,
@@ -636,7 +692,7 @@ async fn invalidate_projects_for_repository(
     Ok(())
 }
 
-async fn sync_pull_request(state: &AppState, event: &PullRequestSync) -> AppResult<()> {
+async fn sync_pull_request(state: &AppState, event: &VerifiedEvent) -> AppResult<()> {
     let repo_id = event.repository_id;
     let repo_str = repo_id.to_string();
     let pr_str = event.number.to_string();
