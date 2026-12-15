@@ -1,0 +1,378 @@
+//! The Review modal opened from a Home row: a summary, evidence images and the thread's last
+//! events, ending in a link to Hamster. It holds no Approve or Reject: deciding from Slack is
+//! not settled, so the decision itself stays in Hamster.
+use super::super::{AppState, Install, Member, cut, grant, id, plain, word};
+use super::blocks::{escape, strip};
+use super::images;
+use super::model::{age, stage_of};
+use crate::{
+    chat::worker,
+    error::{AppError, AppResult},
+    media::{self, TargetRef},
+    system_mcp::links,
+};
+use chrono::{DateTime, Utc};
+use futures::TryStreamExt;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+/// Evidence images shown at most, and the largest one uploaded.
+const IMAGES: usize = 3;
+const IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+const EVENTS: i64 = 5;
+
+fn mrkdwn(text: &str) -> Value {
+    json!({"type":"mrkdwn","text":system_secret_redact::redact_secrets(text),"verbatim":true})
+}
+
+fn modal(title: &str, mut blocks: Vec<Value>, url: &str) -> Value {
+    blocks.push(json!({"type":"divider"}));
+    blocks.push(json!({"type":"context","elements":[mrkdwn(
+        "Approving or rejecting from Slack isn't available yet. Decide in Hamster.")]}));
+    blocks.push(
+        json!({"type":"actions","elements":[{"type":"button","action_id":super::blocks::OPEN,
+        "style":"primary","text":plain("Open in Hamster"),"url":url,"value":"review"}]}),
+    );
+    blocks.truncate(100);
+    json!({"type":"modal","title":plain(&cut(title, 24)),"close":plain("Close"),"blocks":blocks})
+}
+
+async fn readable(
+    state: &AppState,
+    org: Uuid,
+    actor: Uuid,
+    project: Uuid,
+    thread: Uuid,
+) -> AppResult<()> {
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM resources r WHERE r.id=$3 AND r.org_id=$1 AND r.project_id=$4
+            AND r.id IN (SELECT id FROM authz_permitted_resources($1,$2,ARRAY[$3]::uuid[],'read') allowed(id)))",
+    )
+    .bind(org)
+    .bind(actor)
+    .bind(thread)
+    .bind(project)
+    .fetch_one(&state.pool)
+    .await?;
+    allowed.then_some(()).ok_or(AppError::NotFound)
+}
+
+/// Uploads up to [`IMAGES`] images attached to `targets`, as image blocks.
+async fn evidence(
+    state: &AppState,
+    install: &Install,
+    org: Uuid,
+    actor: Uuid,
+    project: Uuid,
+    targets: &[TargetRef],
+) -> Vec<Value> {
+    evidence_files(state, install, org, actor, project, targets, IMAGES)
+        .await
+        .into_iter()
+        .map(|(file, caption)| {
+            let mut block = images::block(&file, &caption);
+            block["title"] = plain(&cut(&caption, 200));
+            block
+        })
+        .collect()
+}
+
+/// Uploads the newest `limit` images attached to `targets` the member may see, as Slack
+/// file ids with their captions. Uploads are cached, so Home's previews make the Review
+/// form's images ready before it opens.
+pub(super) async fn evidence_files(
+    state: &AppState,
+    install: &Install,
+    org: Uuid,
+    actor: Uuid,
+    project: Uuid,
+    targets: &[TargetRef],
+    limit: usize,
+) -> Vec<(String, String)> {
+    let mut shown = Vec::new();
+    for target in targets {
+        match media::on_target(state, actor, org, project, target).await {
+            Ok(items) => shown.extend(items.into_iter().map(|s| s.media)),
+            Err(error) => tracing::info!(%error, "Slack review has no media for a target"),
+        }
+    }
+    shown.retain(|m| matches!(m.kind, media::Kind::Image | media::Kind::Html));
+    shown.reverse(); // the newest evidence first
+    let mut files = Vec::new();
+    for item in shown.into_iter().take(limit) {
+        let streamed = match media::stream_slack_image(state, &item).await {
+            Ok(s) if s.size <= IMAGE_BYTES => s,
+            Ok(_) => continue,
+            Err(error) => {
+                tracing::info!(%error, "Slack review skipped an evidence image");
+                continue;
+            }
+        };
+        let content_type = streamed.media_type.as_str();
+        let Ok(chunks) = streamed.stream.try_collect::<Vec<_>>().await else {
+            continue;
+        };
+        let bytes: Vec<u8> = chunks.concat();
+        let caption = if item.caption.trim().is_empty() {
+            "Evidence".to_owned()
+        } else {
+            item.caption.clone()
+        };
+        let name = format!(
+            "evidence-{}.{}",
+            item.id,
+            if content_type.contains("png") {
+                "png"
+            } else {
+                "jpg"
+            }
+        );
+        match images::file(
+            &install.token,
+            install.id,
+            bytes,
+            &name,
+            content_type,
+            &caption,
+        )
+        .await
+        {
+            Ok(file) => files.push((file, caption)),
+            Err(error) => tracing::warn!(%error, "Slack review evidence was not uploaded"),
+        }
+    }
+    files
+}
+
+/// The thread's last few messages, newest last, as context lines.
+async fn events(state: &AppState, thread: Uuid) -> AppResult<Vec<Value>> {
+    let rows: Vec<(String, String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT * FROM (SELECT u.name, m.text, m.created_at FROM workspace_messages m JOIN users u ON u.id=m.author_id
+          WHERE m.thread_id=$1 ORDER BY m.created_at DESC, m.id DESC LIMIT $2) recent ORDER BY created_at",
+    )
+    .bind(thread)
+    .bind(EVENTS)
+    .fetch_all(&state.pool)
+    .await?;
+    let now = Utc::now();
+    Ok(rows
+        .into_iter()
+        .map(|(name, text, at)| {
+            let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+            json!({"type":"context","elements":[mrkdwn(&format!(
+                "*{}*  ·  {} ago\n{}", escape(&name), age(at, now).replace("just now", "moments"), escape(&cut(line, 280))))]})
+        })
+        .collect())
+}
+
+async fn thread_review(
+    state: &AppState,
+    install: &Install,
+    org: Uuid,
+    actor: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    change: Option<&str>,
+) -> AppResult<Value> {
+    readable(state, org, actor, project, thread).await?;
+    let mut tx = state.pool.begin().await?;
+    let mut summaries = crate::workspace::summaries_in_tx(state, &mut tx, actor, &[thread]).await?;
+    tx.commit().await?;
+    crate::team_work::status::add_to_summaries(state, actor, &mut summaries).await;
+    let summary = summaries.into_iter().next().ok_or(AppError::NotFound)?;
+    let origin = state.config.origin();
+    let title = word(&summary["title"]).unwrap_or("Thread");
+    let stage_words = word(&summary["stage"]).unwrap_or("Open");
+    let (stage, stalled) = stage_of(stage_words, word(&summary["state"]).unwrap_or(""));
+    let mut blocks = vec![
+        json!({"type":"header","text":plain(&cut(title, 150))}),
+        json!({"type":"context","elements":[mrkdwn(&strip(stage, stalled))]}),
+    ];
+    let mut facts = vec![format!("*{}*", escape(stage_words))];
+    if let Some(owner) = word(&summary["creator"]) {
+        facts.push(format!("owner {}", escape(owner)));
+    }
+    if let Some(at) = word(&summary["updatedAt"]).and_then(|t| t.parse::<DateTime<Utc>>().ok()) {
+        facts.push(format!("updated {} ago", age(at, Utc::now())));
+    }
+    blocks.push(json!({"type":"context","elements":[mrkdwn(&facts.join("  ·  "))]}));
+    let brief = word(&summary["brief"])
+        .filter(|b| *b != title)
+        .unwrap_or("");
+    let mut targets = vec![TargetRef::Thread(thread)];
+    let url = if let Some(change) = change {
+        let detail = crate::source::change_for_actor(state, actor, org, project, change)
+            .await
+            .ok();
+        if let Some(detail) = &detail {
+            if let Some(description) = word(&detail["description"]) {
+                blocks.push(
+                    json!({"type":"section","text":mrkdwn(&escape(&cut(description, 2500)))}),
+                );
+            }
+            let files = detail["files"].as_array().map(Vec::len).unwrap_or(0);
+            let (adds, dels) =
+                detail["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .fold((0, 0), |(a, d), f| {
+                        (
+                            a + f["additions"].as_i64().unwrap_or(0),
+                            d + f["deletions"].as_i64().unwrap_or(0),
+                        )
+                    });
+            let checks = detail["checks"].as_array().map(Vec::len).unwrap_or(0);
+            let branch = word(&detail["branch"]).unwrap_or("");
+            let base = word(&detail["baseBranch"]).unwrap_or("main");
+            blocks.push(json!({"type":"section","fields":[
+                mrkdwn(&format!("*Branch*\n`{}` → `{}`", escape(branch), escape(base))),
+                mrkdwn(&format!("*Diff*\n{files} {}  +{adds} −{dels}", if files == 1 { "file" } else { "files" })),
+                mrkdwn(&format!("*Checks*\n{}", if checks == 0 { "none reported".to_owned() } else { format!("{checks} reported") })),
+                mrkdwn(&format!("*State*\n{}", escape(word(&detail["state"]).unwrap_or("open")))),
+            ]}));
+        }
+        targets.push(TargetRef::Change(change.to_owned()));
+        links::change(origin, project, change)
+    } else {
+        links::thread(origin, &thread.to_string())
+    };
+    if change.is_none() && !brief.is_empty() {
+        blocks.push(json!({"type":"section","text":mrkdwn(&escape(&cut(brief, 2500)))}));
+    }
+    let pictures = evidence(state, install, org, actor, project, &targets).await;
+    if !pictures.is_empty() {
+        blocks.push(json!({"type":"context","elements":[mrkdwn("*EVIDENCE*")]}));
+        blocks.extend(pictures);
+    }
+    let recent = events(state, thread).await?;
+    if !recent.is_empty() {
+        blocks.push(json!({"type":"context","elements":[mrkdwn("*LATEST ON THE THREAD*")]}));
+        blocks.extend(recent);
+    }
+    Ok(modal("Review", blocks, &url))
+}
+
+async fn decision_review(
+    state: &AppState,
+    grant: &crate::agent_access::Grant,
+    document: Uuid,
+    revision: Uuid,
+) -> AppResult<Value> {
+    let found = worker::run(
+        state,
+        grant,
+        "knowledge.get",
+        json!({"id":document,"revision":revision}),
+    )
+    .await?;
+    let doc = &found["document"];
+    let title = word(&doc["title"]).unwrap_or("Decision");
+    let content = word(&doc["content"]).unwrap_or("");
+    let body = crate::knowledge_files::okf::split(content)
+        .map(|(_, body)| body)
+        .unwrap_or_else(|_| content.to_owned());
+    let mut blocks = vec![json!({"type":"header","text":plain(&cut(title, 150))})];
+    let standing = word(&doc["standing"]).unwrap_or("proposed");
+    let by = word(&found["proposedBy"]["actor"])
+        .map(|name| format!("  ·  by {}", escape(name)))
+        .unwrap_or_default();
+    blocks.push(json!({"type":"context","elements":[mrkdwn(&format!("*Decision*  ·  {}{by}", escape(standing)))]}));
+    if let Some(rationale) = word(&doc["rationale"]) {
+        blocks.push(
+            json!({"type":"section","text":mrkdwn(&format!("_{}_", escape(&cut(rationale, 600))))}),
+        );
+    }
+    blocks.push(
+        json!({"type":"section","text":mrkdwn(&escape(&cut(&decision_text(&body, title), 2800)))}),
+    );
+    let url = links::document(
+        state.config.origin(),
+        grant.project_id,
+        &document.to_string(),
+    );
+    Ok(modal("Review decision", blocks, &url))
+}
+
+/// The decision body as Slack text: without the heading that repeats the title, and with
+/// other Markdown headings shown as bold lines.
+fn decision_text(body: &str, title: &str) -> String {
+    body.trim()
+        .lines()
+        .skip_while(|line| {
+            line.trim().trim_start_matches('#').trim() == title || line.trim().is_empty()
+        })
+        .map(|line| match line.trim_start().strip_prefix('#') {
+            Some(rest) => format!("*{}*", rest.trim_start_matches('#').trim()),
+            None => line.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Builds the modal for the row named by the clicked button.
+pub(in crate::chat::slack::views) async fn form(
+    state: &AppState,
+    install: &Install,
+    user: &str,
+    person: &Member,
+    raw: &Value,
+) -> AppResult<Value> {
+    let previous = word(&raw["view"]["private_metadata"])
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .unwrap_or_default();
+    let project = id(&previous["project"]).ok_or(AppError::Forbidden)?;
+    let grant = grant(state, install.id, user, project, person.connection).await?;
+    let key = word(&raw["actions"][0]["value"]).ok_or(AppError::Forbidden)?;
+    let (kind, rest) = key.split_once(':').ok_or(AppError::Forbidden)?;
+    let (org, actor) = (grant.org_id, grant.actor_id);
+    match kind {
+        "t" | "s" => {
+            let thread = rest.parse().map_err(|_| AppError::Forbidden)?;
+            thread_review(state, install, org, actor, project, thread, None).await
+        }
+        "c" => {
+            let detail = crate::source::change_for_actor(state, actor, org, project, rest).await?;
+            let thread = id(&detail["threadId"]).ok_or(AppError::NotFound)?;
+            thread_review(state, install, org, actor, project, thread, Some(rest)).await
+        }
+        "d" => {
+            let (doc, revision) = rest.split_once(':').ok_or(AppError::Forbidden)?;
+            let doc = doc.parse().map_err(|_| AppError::Forbidden)?;
+            let revision = revision.parse().map_err(|_| AppError::Forbidden)?;
+            decision_review(state, &grant, doc, revision).await
+        }
+        _ => Err(AppError::Forbidden),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_decision_body_drops_its_title_heading() {
+        let body = "# Ship it\n\nWhy we ship.\n\n## Consequences\nFaster.";
+        assert_eq!(
+            decision_text(body, "Ship it"),
+            "Why we ship.\n\n*Consequences*\nFaster."
+        );
+    }
+
+    #[test]
+    fn the_modal_ends_in_open_in_hamster_and_offers_no_decision() {
+        let view = modal(
+            "Review",
+            vec![json!({"type":"section","text":plain("x")})],
+            "https://h.test/t/1",
+        );
+        let text = view.to_string();
+        let last = view["blocks"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["elements"][0]["text"]["text"], "Open in Hamster");
+        assert_eq!(last["elements"][0]["url"], "https://h.test/t/1");
+        assert!(view.get("submit").is_none());
+        for word in ["Approve", "Reject", "Accept"] {
+            assert!(!text.contains(&format!("\"{word}")), "{word}");
+        }
+    }
+}
