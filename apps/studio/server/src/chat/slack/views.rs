@@ -1,0 +1,459 @@
+//! Private Slack surfaces. Only a signed interaction can open a view. Trigger IDs
+//! are exchanged immediately, never stored or left waiting behind a Chief turn.
+mod decision;
+mod home;
+mod shortcut;
+
+use super::{api, cut};
+use crate::{
+    AppState,
+    agent_access::Grant,
+    chat::{Install, project_routing, worker},
+    error::{AppError, AppResult},
+};
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+pub(crate) const GLOBAL: &str = "hamster_start";
+pub(crate) const MESSAGE: &str = "hamster_message";
+pub(crate) const CARD: &str = "hamster_review_card";
+pub(crate) const INTERACTION: &str = "slack_view";
+pub(crate) const SUBMIT: &str = "slack_view_submit";
+pub(crate) const DECIDE: &str = "slack_view_decide";
+const REVIEW: &str = "hamster_review";
+const FORM: &str = "hamster_submit";
+const LINK: &str = "Link your account first. Send /hamster updates in a direct message to Hamster.";
+const RETRY: &str = "Hamster couldn't load your work. Open Home and try again.";
+
+fn plain(text: &str) -> Value {
+    json!({"type":"plain_text","text":system_secret_redact::redact_secrets(text)})
+}
+
+fn section(text: &str) -> Value {
+    json!({"type":"section","text":plain(&cut(text, 2900))})
+}
+
+pub(super) fn button(label: &str, action: &str, value: &str) -> Value {
+    json!({"type":"button","action_id":action,"text":plain(label),"value":value})
+}
+
+fn option(label: &str, value: &str) -> Value {
+    json!({"text":plain(&cut(label,75)),"value":value})
+}
+
+fn select(id: &str, options: Vec<Value>, selected: Option<&str>) -> Value {
+    let mut menu = json!({"type":"static_select","action_id":id,"options":options});
+    if let Some(initial) = selected.and_then(|v| options.iter().find(|o| o["value"] == v)) {
+        menu["initial_option"] = initial.clone();
+    }
+    menu
+}
+
+fn input(label: &str, element: Value, optional: bool) -> Value {
+    json!({"type":"input","block_id":element["action_id"],"label":plain(label),
+        "optional":optional,"element":element})
+}
+
+fn word(value: &Value) -> Option<&str> {
+    value.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn id(value: &Value) -> Option<Uuid> {
+    word(value)?.parse().ok()
+}
+
+fn notice(message: &str) -> Value {
+    json!({"type":"modal","title":plain("Hamster"),"close":plain("Close"),"blocks":[section(message)]})
+}
+
+#[derive(Serialize, Deserialize)]
+struct Form {
+    user: String,
+    connection: Uuid,
+    request: Request,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Request {
+    Start {
+        source: Option<shortcut::Quote>,
+    },
+    Decide {
+        project: Uuid,
+        document: Uuid,
+        revision: Uuid,
+        cloud: Option<Uuid>,
+        local: bool,
+    },
+}
+
+fn modal(form: Form, title: &str, submit: &str, blocks: Vec<Value>) -> AppResult<Value> {
+    let metadata = serde_json::to_string(&form).map_err(anyhow::Error::from)?;
+    if metadata.chars().count() > 3000 {
+        return Ok(notice(
+            "This message is too long. Use Ask Hamster and include the relevant part.",
+        ));
+    }
+    Ok(
+        json!({"type":"modal","callback_id":FORM,"private_metadata":metadata,
+        "title":plain(title),"submit":plain(submit),"close":plain("Cancel"),"blocks":blocks}),
+    )
+}
+
+pub(super) fn handles(key: &str) -> bool {
+    matches!(
+        key,
+        CARD | REVIEW | GLOBAL | home::SWITCH | home::TASKS | home::OVERVIEW | home::PROFILE
+    )
+}
+
+/// Slack sends shortcuts, views and buttons to one URL. Other actions continue
+/// through the existing channel-bound click parser.
+pub(super) fn interaction(raw: Value) -> Option<(String, Value)> {
+    let action = match word(&raw["type"])? {
+        "message_action" if raw["callback_id"] == MESSAGE => MESSAGE,
+        "shortcut" if raw["callback_id"] == GLOBAL => GLOBAL,
+        "view_submission" if raw["view"]["callback_id"] == FORM => FORM,
+        "block_actions" => word(&raw["actions"][0]["action_id"]).filter(|key| handles(key))?,
+        _ => return None,
+    };
+    let team = word(&raw["team"]["id"])?;
+    if word(&raw["user"]["team_id"]).is_some_and(|other| other != team) {
+        return None;
+    }
+    Some((
+        INTERACTION.to_owned(),
+        json!({"kind":INTERACTION,"action":action,"team":team,"user":word(&raw["user"]["id"])?,
+        "raw":raw}),
+    ))
+}
+
+pub(crate) async fn receive(
+    state: &AppState,
+    install: Uuid,
+    workspace: &str,
+    event: Value,
+) -> AppResult<Response> {
+    if event["team"] != workspace {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    }
+    let user = word(&event["user"]).ok_or(AppError::Forbidden)?;
+    if event["action"] == FORM {
+        return enqueue(state, install, user, &event["raw"]["view"]).await;
+    }
+    dispatch(state, install, event);
+    Ok(StatusCode::OK.into_response())
+}
+
+pub(crate) fn opened(state: &AppState, install: Uuid, event: &Value) {
+    if event["event"]["tab"] == "home"
+        && let (Some(team), Some(user)) = (word(&event["team_id"]), word(&event["event"]["user"]))
+    {
+        dispatch(
+            state,
+            install,
+            json!({"team":team,"user":user,"action":home::OVERVIEW,
+                "raw":{"view":{"hash":event["event"]["view"]["hash"],
+                               "private_metadata":event["event"]["view"]["private_metadata"]}}}),
+        );
+    }
+}
+
+fn dispatch(state: &AppState, install_id: Uuid, event: Value) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        if let Err(error) = show(&state, install_id, &event).await {
+            tracing::warn!(%install_id,%error,"Slack view was not displayed");
+        }
+    });
+}
+
+async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()> {
+    let started = std::time::Instant::now();
+    let Some(install) = crate::chat::install(state, install_id).await? else {
+        return Ok(());
+    };
+    let user = word(&event["user"]).ok_or(AppError::Forbidden)?;
+    let raw = &event["raw"];
+    let action = word(&event["action"]).ok_or(AppError::Forbidden)?;
+    if !matches!(action, GLOBAL | MESSAGE | CARD | REVIEW) {
+        home::publish(state, &install, user, event).await?;
+        tracing::info!(
+            action,
+            elapsed_ms = started.elapsed().as_millis(),
+            "Slack Home published"
+        );
+        return Ok(());
+    }
+    let trigger = word(&raw["trigger_id"]).ok_or(AppError::Forbidden)?;
+    let opened = api::call(
+        &install.token,
+        "views.open",
+        json!({"trigger_id":trigger,
+        "view":notice("Checking your access…")}),
+    )
+    .await?;
+    tracing::info!(
+        action,
+        elapsed_ms = started.elapsed().as_millis(),
+        "Slack form opened"
+    );
+    let view = match load(state, &install, user, action, raw).await {
+        Ok(view) => view,
+        Err(AppError::Unauthorized) => notice(LINK),
+        Err(AppError::Forbidden | AppError::NotFound) => {
+            notice("You can't open this item. Check your access in Hamster.")
+        }
+        Err(error) => {
+            tracing::warn!(%error,"Slack form unavailable");
+            notice(RETRY)
+        }
+    };
+    api::call(
+        &install.token,
+        "views.update",
+        json!({"view_id":opened["view"]["id"],
+        "hash":opened["view"]["hash"],"view":view}),
+    )
+    .await?;
+    tracing::info!(
+        action,
+        elapsed_ms = started.elapsed().as_millis(),
+        "Slack form ready"
+    );
+    Ok(())
+}
+
+struct Member {
+    actor: Uuid,
+    org: Uuid,
+    connection: Uuid,
+    project: Uuid,
+    dm: bool,
+}
+
+async fn member(state: &AppState, install: Uuid, user: &str, team: &str) -> AppResult<Member> {
+    let (actor,org,connection,project,dm) = sqlx::query_as(
+        "SELECT l.actor_id,c.org_id,c.id,c.project_id,l.dm_prompts FROM chat_links l
+         JOIN chat_installs i ON i.id=l.install_id AND i.revoked_at IS NULL AND i.workspace_id=$3
+         JOIN agent_connections c ON c.id=l.connection_id AND c.actor_id=l.actor_id AND c.org_id=i.org_id
+         WHERE i.id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL
+           AND c.revoked_at IS NULL AND c.expires_at>now()")
+        .bind(install).bind(user).bind(team).fetch_optional(&state.pool).await?.ok_or(AppError::Unauthorized)?;
+    Ok(Member {
+        actor,
+        org,
+        connection,
+        project,
+        dm,
+    })
+}
+
+async fn grant(
+    state: &AppState,
+    install: Uuid,
+    user: &str,
+    project: Uuid,
+    connection: Uuid,
+) -> AppResult<Grant> {
+    match worker::flexpane_grant_for_project(state, install, user, project).await? {
+        worker::FlexpaneGrant::Granted(g) if g.id == connection => Ok(g),
+        _ => Err(AppError::Forbidden),
+    }
+}
+
+async fn load(
+    state: &AppState,
+    install: &Install,
+    user: &str,
+    action: &str,
+    raw: &Value,
+) -> AppResult<Value> {
+    let person = member(
+        state,
+        install.id,
+        user,
+        word(&raw["team"]["id"]).ok_or(AppError::Forbidden)?,
+    )
+    .await?;
+    if raw["view"]["type"] == "home" {
+        let previous = word(&raw["view"]["private_metadata"])
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .unwrap_or_default();
+        if id(&previous["connection"]) != Some(person.connection) {
+            return Err(AppError::Unauthorized);
+        }
+    }
+    if matches!(action, GLOBAL | MESSAGE) {
+        shortcut::form(state, install, user, &person, raw).await
+    } else {
+        decision::form(state, install, user, &person, action, raw).await
+    }
+}
+
+fn selection<'a>(values: &'a Value, key: &str) -> Option<&'a str> {
+    word(&values[key][key]["selected_option"]["value"])
+}
+
+/// The response goes straight to Slack for inline errors. Only the submitted
+/// fields and binding enter the queue, never a trigger, token or response URL.
+async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> AppResult<Response> {
+    let form: Form =
+        serde_json::from_str(word(&view["private_metadata"]).ok_or(AppError::Forbidden)?)
+            .map_err(|_| AppError::Forbidden)?;
+    if form.user != user {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    }
+    let view_id = word(&view["id"]).ok_or(AppError::Forbidden)?;
+    let values = &view["state"]["values"];
+    let fields = match &form.request {
+        Request::Start { source } => shortcut::fields(values, source.is_some()),
+        Request::Decide { cloud, local, .. } => decision::fields(values, *cloud, *local),
+    };
+    let fields = match fields {
+        Ok(fields) => fields,
+        Err((key, reason)) => {
+            return Ok(
+                Json(json!({"response_action":"errors","errors":{(key):reason}})).into_response(),
+            );
+        }
+    };
+    let decision = matches!(form.request, Request::Decide { .. });
+    let kind = if decision { DECIDE } else { SUBMIT };
+    let event = json!({"kind":kind,"form":form,"fields":fields});
+    sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
+        .bind(install).bind(format!("view:{view_id}")).bind(event).execute(&state.pool).await?;
+    if decision {
+        worker::wake_actions();
+    } else {
+        worker::wake_messages();
+    }
+    Ok(Json(json!({"response_action":"clear"})).into_response())
+}
+
+type Fields = Result<Value, (&'static str, &'static str)>;
+
+pub(crate) async fn submit(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    event: &Value,
+) -> AppResult<bool> {
+    let form: Form = serde_json::from_value(event["form"].clone()).map_err(anyhow::Error::from)?;
+    let fields = &event["fields"];
+    let project = match &form.request {
+        Request::Start { .. } => id(&fields["project"]).ok_or(AppError::Forbidden)?,
+        Request::Decide { project, .. } => *project,
+    };
+    let user = &form.user;
+    let grant = match grant(state, install.id, user, project, form.connection).await {
+        Ok(grant) => grant,
+        Err(AppError::Forbidden | AppError::Unauthorized | AppError::NotFound) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if let Some(message) = word(&event["receipt"]) {
+        super::post_direct(&install.token, user, message).await?;
+        return Ok(true);
+    }
+    match form.request {
+        Request::Start { source } => {
+            shortcut::start(state, install, event_id, &grant, user, source, fields).await
+        }
+        Request::Decide {
+            document,
+            revision,
+            cloud,
+            ..
+        } => {
+            decision::submit(
+                state, install, event_id, &grant, user, document, revision, cloud, fields,
+            )
+            .await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::slack;
+
+    #[test]
+    fn shortcut_and_card_clicks_stay_in_the_originating_workspace() {
+        let parse = |payload: Value| {
+            let body = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("payload", &payload.to_string())
+                .finish();
+            slack::action(body.as_bytes()).map(|(_, v)| v)
+        };
+        for (kind, callback) in [("shortcut", GLOBAL), ("message_action", MESSAGE)] {
+            let mut raw =
+                json!({"type":kind,"callback_id":callback,"user":{"id":"U1"},"team":{"id":"T1"}});
+            assert_eq!(parse(raw.clone()).unwrap()["action"], callback);
+            raw["user"]["team_id"] = json!("T2");
+            assert!(parse(raw).is_none());
+        }
+        let click = json!({"type":"block_actions","user":{"id":"U1"},"team":{"id":"T1"},
+            "view":{"type":"home"},"actions":[{"action_id":home::TASKS,"value":"view"}]});
+        assert_eq!(parse(click).unwrap()["action"], home::TASKS);
+        let submission = json!({"type":"view_submission","user":{"id":"U1"},"team":{"id":"T1"},
+            "view":{"callback_id":FORM,"id":"V1","state":{"values":{}}}});
+        assert_eq!(parse(submission).unwrap()["raw"]["view"]["id"], "V1");
+        let prompt = Uuid::new_v4();
+        let revision = Uuid::new_v4();
+        let options = [
+            ("accept", "Accept"),
+            ("reject", "Reject"),
+            ("build", "Accept & build"),
+            ("local", "Accept & build locally"),
+        ]
+        .map(|(id, label)| json!({"id":id,"label":label,"revision":revision}));
+        let card = slack::prompt_card_blocks(
+            &json!({"kind":"decision","title":"Release"}),
+            prompt,
+            &options,
+            "",
+        );
+        let buttons = card.iter().find(|b| b["type"] == "actions").unwrap()["elements"]
+            .as_array()
+            .unwrap();
+        assert_eq!(buttons.len(), 5);
+        assert!(
+            buttons
+                .iter()
+                .any(|b| b["action_id"] == CARD && b["value"] == format!("{prompt}:{revision}"))
+        );
+        assert!(
+            buttons
+                .iter()
+                .any(|b| b["value"] == format!("{prompt}:local:{revision}"))
+        );
+    }
+
+    #[test]
+    fn decision_requires_offered_build_and_a_reason_to_reject() {
+        let mut values = json!({"choice":{"choice":{"selected_option":{"value":"reject"}}},"reason":{"reason":{"value":"  "}}});
+        assert_eq!(
+            decision::fields(&values, None, false).unwrap_err().0,
+            "reason"
+        );
+        values["reason"]["reason"]["value"] = json!("Missing a cost estimate.");
+        assert_eq!(
+            decision::fields(&values, None, false).unwrap()["reason"],
+            "Missing a cost estimate."
+        );
+        values["choice"]["choice"]["selected_option"]["value"] = json!("local");
+        assert!(decision::fields(&values, None, true).is_err());
+        assert!(decision::fields(&values, Some(Uuid::nil()), false).is_err());
+        assert_eq!(
+            decision::fields(&values, Some(Uuid::nil()), true).unwrap()["action"],
+            "local"
+        );
+    }
+}

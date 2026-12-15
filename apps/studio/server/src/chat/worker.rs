@@ -386,6 +386,7 @@ async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
 /// Envelope kinds claimed by the interactive action fast-lane worker so Slack clicks run well
 /// inside Slack's 3-second `trigger_id` window.
 const FAST_ACTION_KINDS: &[&str] = &[
+    super::slack::views::DECIDE,
     super::prompts::Click::KIND,
     super::prompts::SetClick::KIND,
     super::unfurl::FlexpaneDecisionClick::KIND,
@@ -832,7 +833,7 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     let received_at: chrono::DateTime<chrono::Utc> = row.get("received_at");
     let is_click = matches!(
         envelope["kind"].as_str(),
-        Some(super::prompts::Click::KIND | super::prompts::SetClick::KIND)
+        Some(super::prompts::Click::KIND | super::prompts::SetClick::KIND | super::slack::views::DECIDE)
     );
     let hard_limit = if is_click {
         MAX_STARTING_ATTEMPTS
@@ -1035,6 +1036,17 @@ async fn fail_message(
     let Some(install) = install(state, install_id).await? else {
         return Ok(());
     };
+    if let Some(kind @ (super::slack::views::SUBMIT | super::slack::views::DECIDE)) =
+        envelope["kind"].as_str()
+        && let Some(user) = envelope["form"]["user"].as_str()
+    {
+        let text = if kind == super::slack::views::DECIDE {
+            "Hamster couldn't confirm your decision. Check the proposal before trying again."
+        } else {
+            "Hamster couldn't confirm your request. Check your direct messages before trying again."
+        };
+        return super::slack::post_direct(&install.token, user, text).await;
+    }
     let Some(message) = install.provider.message(envelope, &install.app_user_id) else {
         return Ok(());
     };
@@ -1081,6 +1093,14 @@ async fn act(
     };
     if let Some(outcome) = streaming::event(state, &install, envelope).await? {
         return Ok(outcome);
+    }
+    if matches!(
+        envelope["kind"].as_str(),
+        Some(super::slack::views::SUBMIT | super::slack::views::DECIDE)
+    ) {
+        return super::slack::views::submit(state, &install, event_id, envelope)
+            .await
+            .map(EventOutcome::from_acted);
     }
     // A click on "Ask this as my own question" or "Ask Supabuild" names the message it is for.
     if let Some(click) = AskClick::of(envelope) {
@@ -1899,7 +1919,7 @@ async fn release_deferred_busy(
 /// Stage 1's ephemeral status is shown. Returns `Ok(true)` once `chat_asks` is written, or
 /// `Ok(false)` on any early exit before `chat_asks` is written (triggering status cleanup).
 #[allow(clippy::too_many_arguments)]
-async fn route_chief_turn(
+pub(super) async fn route_chief_turn(
     state: &AppState,
     install: &Install,
     event_id: &str,

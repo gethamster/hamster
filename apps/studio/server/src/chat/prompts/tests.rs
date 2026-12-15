@@ -1587,7 +1587,8 @@ fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
         "From local work on oss-system branch b"
     );
     assert_eq!(blocks[4]["type"], "actions");
-    assert_eq!(blocks[4]["elements"][2]["action_id"], "open_decision");
+    assert_eq!(blocks[4]["elements"][2]["action_id"], "hamster_review_card");
+    assert_eq!(blocks[4]["elements"][3]["action_id"], "open_decision");
     assert!(!statement_block.contains("Why:"));
     // The full title appears exactly once in the card (not truncated and restated).
     let all = texts(&blocks);

@@ -3680,7 +3680,7 @@ pub(super) async fn decide_proposal(
     .await
 }
 
-async fn decide_reviewed(
+pub(super) async fn decide_reviewed(
     state: &AppState,
     grant: &Grant,
     operation: &str,

@@ -178,7 +178,7 @@ pub(crate) async fn readable_candidates(
 }
 
 /// The non-archived projects `actor_id` can read, without repositories or threads.
-async fn readable_rows(
+pub(super) async fn readable_rows(
     state: &AppState,
     actor_id: Uuid,
     org_id: Uuid,
