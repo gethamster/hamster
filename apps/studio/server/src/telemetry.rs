@@ -446,7 +446,7 @@ pub(crate) async fn close(
     client
         .signals_read(&backend, &tenant, &["v1", "incidents", &id])
         .await?;
-    client
+    let result = client
         .signals(
             &backend,
             &tenant,
@@ -454,7 +454,9 @@ pub(crate) async fn close(
             &operation.to_string(),
             &json!({"reason":reason}),
         )
-        .await
+        .await?;
+    crate::chat::unfurl::mark_dirty(&state.pool, "incident", incident).await;
+    Ok(result)
 }
 
 #[derive(Deserialize)]
