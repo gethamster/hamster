@@ -27,8 +27,9 @@ pub(super) struct Profile {
     pub(super) offset: i32,
 }
 
-static PROFILES: LazyLock<Mutex<HashMap<(Uuid, String), (Profile, Instant)>>> =
-    LazyLock::new(Mutex::default);
+/// Slack profiles read, and when, per install and Slack user.
+type Profiles = HashMap<(Uuid, String), (Profile, Instant)>;
+static PROFILES: LazyLock<Mutex<Profiles>> = LazyLock::new(Mutex::default);
 
 /// A Slack member's photo and time zone offset (seconds), from `users.info`.
 pub(super) async fn profile(install: &Install, user: &str) -> Profile {

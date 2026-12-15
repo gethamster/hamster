@@ -54,8 +54,9 @@ pub(super) fn handles(key: &str) -> bool {
 
 /// A snoozed row stays off Home until this long after the click.
 const SNOOZE: Duration = Duration::from_secs(24 * 3600);
-static SNOOZED: LazyLock<Mutex<HashMap<(Uuid, String), HashMap<String, Instant>>>> =
-    LazyLock::new(Mutex::default);
+/// Snoozed row keys and when each was snoozed, per install and Slack user.
+type Snoozes = HashMap<(Uuid, String), HashMap<String, Instant>>;
+static SNOOZED: LazyLock<Mutex<Snoozes>> = LazyLock::new(Mutex::default);
 
 fn snoozed(install: Uuid, user: &str) -> HashSet<String> {
     let mut all = SNOOZED.lock().unwrap_or_else(|p| p.into_inner());
