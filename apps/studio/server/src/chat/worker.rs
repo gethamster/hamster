@@ -3803,17 +3803,25 @@ async fn post_working_fallback(
         .await
 }
 
-/// The working status from an ask's progress, as Studio shows it, short enough for a status line.
+/// The working status from an ask's progress in plain words, as Studio shows it, short enough
+/// for a status line: "is searching your team's records (3 steps)…". The step count goes first
+/// when the line would be too long for Slack.
 fn status_line(progress: &Value) -> String {
     let steps = progress["stepsCompleted"].as_u64().unwrap_or(0);
-    let last = progress["recentTools"]
-        .as_array()
-        .and_then(|t| t.last())
-        .and_then(Value::as_str);
-    let line = match last {
+    let activity = progress["activity"].as_str().filter(|a| !a.is_empty());
+    let line = match activity {
         None if steps == 0 => "is thinking…".to_owned(),
         None => format!("is working ({steps} steps done)…"),
-        Some(tool) => format!("is working: {tool} ({steps} steps done)…"),
+        Some(activity) if steps == 0 => format!("is {activity}…"),
+        Some(activity) => {
+            let counted = format!("is {activity} ({steps} steps)…");
+            if counted.chars().count() <= adam_channel_slack::limits::SLACK_TYPING_STATUS_MAX_LENGTH
+            {
+                counted
+            } else {
+                format!("is {activity}…")
+            }
+        }
     };
     // Slack's assistant status is short; adam applies its limit and Markdown stripping.
     adam_channel_slack::limits::truncate_typing_status(&line)
@@ -5336,12 +5344,30 @@ pub(in crate::chat) mod tests {
             "is thinking…"
         );
         assert_eq!(
-            super::status_line(&json!({"stepsCompleted":3,"recentTools":["read","search"]})),
-            "is working: search (3 steps done)…"
+            super::status_line(&json!({"stepsCompleted":3,"recentTools":["read","search"],
+                "activity":"searching your team's records"})),
+            "is searching your team's records (3 steps)…"
         );
-        let long = super::status_line(
-            &json!({"stepsCompleted":12,"recentTools":["a_very_long_tool_name_that_overflows_the_status"]}),
+        let long_activity = super::status_line(&json!({"stepsCompleted":12,
+            "activity":"reading and publishing your project's knowledge"}));
+        assert!(
+            long_activity.starts_with("is reading and publishing")
+                && !long_activity.contains("steps")
+                && long_activity.chars().count()
+                    <= adam_channel_slack::limits::SLACK_TYPING_STATUS_MAX_LENGTH,
+            "{long_activity}"
         );
+        assert_eq!(
+            super::status_line(&json!({"stepsCompleted":0,"activity":"checking the current time"})),
+            "is checking the current time…"
+        );
+        // A Studio from before `activity` still answers with a working line.
+        assert_eq!(
+            super::status_line(&json!({"stepsCompleted":2,"recentTools":["search"]})),
+            "is working (2 steps done)…"
+        );
+        let long = super::status_line(&json!({"stepsCompleted":12,
+            "activity":"reading and publishing your project's knowledge with a very long description"}));
         assert!(
             long.chars().count() <= adam_channel_slack::limits::SLACK_TYPING_STATUS_MAX_LENGTH,
             "{long}"
