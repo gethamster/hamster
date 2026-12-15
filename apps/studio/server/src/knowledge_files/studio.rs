@@ -484,6 +484,19 @@ async fn document(
     {
         found["thread"] = json!({"id": thread_id, "title": thread_title});
     }
+    if current
+        && found["canDecide"] == true
+        && (pending_uuid.is_some() || found["document"]["standing"] == "proposed")
+        && let Some((thread, _)) = crate::thread_conversation::document_thread_summary(
+            &state,
+            user.user_id,
+            org,
+            pending_uuid.unwrap_or(id),
+        )
+        .await?
+    {
+        found["build"] = build::choices(&state, user.user_id, org, project, thread).await?;
+    }
     let (bytes, etag) = crate::http_etag::serialize_and_etag(user.user_id, &found)?;
     Ok(crate::http_etag::conditional_bytes_response(
         &headers, bytes, etag,
@@ -761,6 +774,7 @@ fn changes(publications: Vec<Option<Value>>, full: bool) -> Vec<Value> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DecideRequest {
+    build: Option<build::Request>,
     operation_id: String,
     file_id: Uuid,
     revision: Uuid,
@@ -775,6 +789,29 @@ async fn decide(
     Path(project): Path<Uuid>,
     Json(input): Json<DecideRequest>,
 ) -> AppResult<Json<Value>> {
+    if let Some(request) = input.build {
+        let org = authority(&state, &user, project).await?;
+        let grant_id = crate::team_work::web_grant_id(&state, user.user_id, org, project).await?;
+        let grant = agent_access::active_grant(&state, grant_id, project).await?;
+        if grant.actor_id != user.user_id || grant.org_id != org {
+            return Err(AppError::Forbidden);
+        }
+        return build::accept(
+            &state,
+            &grant,
+            &input.operation_id,
+            acceptance::Decide {
+                file_id: input.file_id,
+                revision: input.revision,
+                action: input.action,
+                rationale: input.rationale,
+            },
+            acceptance::Channel::Studio,
+            request,
+        )
+        .await
+        .map(Json);
+    }
     let org = authority(&state, &user, project).await?;
     let mut tx = state.pool.begin().await?;
     let result = acceptance::decide_tx(

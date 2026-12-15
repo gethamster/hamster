@@ -5,7 +5,7 @@ import { StatusRegion } from "./StatusRegion";
 import { liftToastsAbove } from "./toast-lift";
 
 /** Review once from the fixed footer, with an optional reason beside the actions. */
-export function DocumentReviewActions({ status, canDecide = true, disabled, pending, accepted = false, reason, error, onDecide, actions, label }: {
+export function DocumentReviewActions({ status, canDecide = true, disabled, pending, accepted = false, reason, error, onDecide, actions, extra, label }: {
   disabled: boolean; pending: boolean; reason: ReactNode; error: string;
   status: ReactNode;
   canDecide?: boolean;
@@ -14,6 +14,7 @@ export function DocumentReviewActions({ status, canDecide = true, disabled, pend
   onDecide: (action: "accept" | "reject") => void;
   /** Other reviews keep the same fixed footer while retaining their own action semantics. */
   actions?: ReactNode;
+  extra?: ReactNode;
   label?: string;
 }) {
   const [reasonOpen, setReasonOpen] = useState(false);
@@ -43,6 +44,7 @@ export function DocumentReviewActions({ status, canDecide = true, disabled, pend
           {actions ?? (canDecide && decisions)}
         </div>
       </div>
+      {extra && <div className="mt-2">{extra}</div>}
     </Collapsible>
   </footer>;
 }

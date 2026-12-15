@@ -4489,3 +4489,130 @@ async fn postgres_standalone_webhooks_end_to_end() -> anyhow::Result<()> {
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL and knowledge storage"]
+async fn postgres_decision_build_routes_one_brief_to_the_deciders_receiver() -> anyhow::Result<()> {
+    use crate::knowledge_files::{acceptance, build};
+    studio_db::test_util::isolated("decision_local_build", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let (owner, editor) = decider_and_editor(&state).await?;
+        let created = crate::workspace::create_thread_in_context(
+            &state,
+            owner.actor_id,
+            crate::workspace::CreateThread {
+                org_id: owner.org_id,
+                project_id: Some(owner.project_id),
+                idea: "Record project handoffs".into(),
+                operation_id: "local-build-thread".into(),
+                attachment_ids: vec![],
+            },
+            Some(owner.project_id),
+        )
+        .await?;
+        let thread: Uuid = serde_json::from_value(created["id"].clone())?;
+        let doc = propose(&state, &editor, "local-build", "Record handoffs").await?;
+        let attached = knowledge(
+            &state,
+            &owner,
+            "knowledge.attach",
+            json!({"threadId":thread,"documentId":doc}),
+        )
+        .await?;
+        let request = || build::Request {
+            thread_id: thread,
+            destination: build::Destination::Local,
+        };
+        let decision = || acceptance::Decide {
+            file_id: doc,
+            revision: serde_json::from_value(attached["revision"].clone()).unwrap(),
+            action: "accept".into(),
+            rationale: String::new(),
+        };
+        let accept = || {
+            build::accept(
+                &state,
+                &owner,
+                "build-once",
+                decision(),
+                acceptance::Channel::Studio,
+                request(),
+            )
+        };
+        assert!(matches!(accept().await, Err(crate::error::AppError::Invalid(message)) if message == build::DISCONNECTED));
+        let reviewer = reviewer(&state, &owner).await?;
+        assert!(build::choices(&state, reviewer.actor_id, owner.org_id, owner.project_id, thread)
+            .await?.is_null());
+        let cloud = build::Request { thread_id: thread, destination: build::Destination::Cloud };
+        assert!(build::accept(&state, &reviewer, "denied-spend", decision(), acceptance::Channel::Studio, cloud)
+            .await.is_err());
+        assert!(
+            build::accept(
+                &state,
+                &editor,
+                "denied",
+                decision(),
+                acceptance::Channel::Studio,
+                request()
+            )
+            .await
+            .is_err()
+        );
+        let (url, callback) = listen(true).await;
+        settings::configure(
+            &state,
+            &owner,
+            settings::Webhook {
+                url: Some(url),
+                authorization: None,
+                clear_authorization: false,
+                label: None,
+                events: vec![THREAD_ACTIVITY.into()],
+                batch: Some(false),
+            },
+            &Sender::loopback(),
+        )
+        .await?;
+        assert_eq!(
+            build::choices(
+                &state,
+                owner.actor_id,
+                owner.org_id,
+                owner.project_id,
+                thread
+            )
+            .await?["local"],
+            true
+        );
+        assert_eq!(
+            accept().await?["buildStatus"],
+            "Build queued for your local agent."
+        );
+        assert_eq!(accept().await?["replayed"], true);
+        for _ in 0..2 {
+            sweep::sweep(&state, &Sender::loopback()).await?;
+        }
+        let seen = received(&callback, 1).await;
+        let briefs: Vec<_> = seen
+            .iter()
+            .filter(|(_, body, _)| body["data"]["data"]["via"] == "decision")
+            .collect();
+        assert_eq!(briefs.len(), 1, "{seen:?}");
+        let data = &briefs[0].1["data"];
+        assert_eq!(data["yours"], true);
+        assert_eq!(data["threadId"], thread.to_string());
+        assert!(data["body"].as_str().unwrap().contains("Implement the decision"));
+        assert_eq!(data["data"]["documentId"], doc.to_string());
+        assert!(data["data"]["revision"].is_string());
+        assert!(data["data"]["buildReceiver"].is_null());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM team_work WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(&pool)
+                .await?,
+            0
+        );
+        Ok(())
+    })
+    .await
+}

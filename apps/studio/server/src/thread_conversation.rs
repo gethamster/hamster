@@ -910,11 +910,14 @@ pub async fn changed(
     only: Option<Uuid>,
     since: DateTime<Utc>,
     limit: i64,
-    connection: Option<Uuid>,
+    connection: Option<(Uuid, &str)>,
 ) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
+    // A local build is addressed to one receiver, even when the member has
+    // several listening sessions or does not follow this thread.
+    let build = "(e.actor_id=$4 AND e.kind='comment' AND e.data->>'via'='decision' AND e.data->>'buildReceiver'=$10)";
     Ok(sqlx::query_as(&format!("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
         CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
-        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8)) OR (e.kind='comment' AND e.data->>'agent'='delivery-sandbox') OR {own}) \
+        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8)) OR (e.kind='comment' AND e.data->>'agent'='delivery-sandbox') OR {own} OR {build}) \
         AND (CASE WHEN e.kind='change' AND e.data->>'state'='raised' \
             THEN e.created_at>$2-make_interval(secs=>$7*2) AND e.created_at<=now()-make_interval(secs=>$7) \
             ELSE e.created_at>$2 END) \
@@ -923,9 +926,9 @@ pub async fn changed(
         AND NOT (e.kind='message' AND $4=ANY(e.addressed)) \
         AND (e.kind<>'picked_up' OR $4=ANY(e.addressed)) \
         AND ($5::uuid IS NULL OR t.thread=$5) \
-        AND ($4=ANY(e.addressed) OR EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=t.thread AND s.member_id=$4 AND s.subscribed AND s.updated_at<=e.created_at)) \
+        AND ({build} OR $4=ANY(e.addressed) OR EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=t.thread AND s.member_id=$4 AND s.subscribed AND s.updated_at<=e.created_at)) \
         ORDER BY e.created_at,e.id LIMIT $6", own = own_comment_sql()))
-        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64).bind(&OUTCOMES[..]).bind(connection)
+        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64).bind(&OUTCOMES[..]).bind(connection.map(|c| c.0)).bind(connection.map(|c| c.1))
         .fetch_all(pool).await?)
 }
 
@@ -1329,6 +1332,7 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
                 fields.remove("deciders");
             }
             fields.remove("connection");
+            fields.remove("buildReceiver");
         }
         let mut body: Option<String> = row.get("body");
         if kind == "message"
