@@ -1,9 +1,11 @@
 //! Turns queued chat events into Discovery asks and posts each answer back in its thread, for
 //! every provider. The provider only reads its event into a `Message` and posts text.
 //!
-//! Two short steps, so no claim is held while Chief works: `next_event` starts or continues an
-//! ask as the linked member and records the thread in `chat_asks`; `next_answer` reads each
-//! open ask and posts its answer once.
+//! Ingress starts an ask as the linked member and records the thread in `chat_asks`.
+//! Answer workers follow the live session and publish the finished reply once.
+mod streaming;
+pub(super) use streaming::prewarm;
+
 use super::{Install, Message, channels, install};
 use crate::{
     AppState, agent_access,
@@ -160,49 +162,55 @@ fn spawn_action_lane(state: AppState) -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// Lane 2: Regular message / Chief ingress lane (sequential, panic-isolated, 1s fallback).
+/// Different conversations can wait on Slack or Chief independently. Claim one row at a
+/// time so an idle installation does not need a connection per slot. A completed message
+/// unblocks its successor even when the queue notification was already consumed.
+const CONVERSATION_LIMIT: usize = 16;
+
 fn spawn_message_lane(state: AppState) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            let step = state.clone();
-            let busy = match tokio::spawn(async move { next_event(&step).await }).await {
-                Ok(Ok(found)) => found,
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "chat event processing pending");
-                    false
-                }
-                Err(error) => {
-                    tracing::error!(%error, "chat event processing stopped");
-                    false
-                }
-            };
-            if !busy {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(1), MESSAGE_WAKE.notified()).await;
-            }
-        }
-    })
+    spawn_conversations(state, false)
 }
 
-/// Lane 3: Chief answer delivery lane (dedicated to `next_answer`, panic-isolated, 1s fallback).
 fn spawn_answer_lane(state: AppState) -> tokio::task::JoinHandle<()> {
+    spawn_conversations(state, true)
+}
+
+fn spawn_conversations(state: AppState, answers: bool) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let wake = if answers { &ANSWER_WAKE } else { &MESSAGE_WAKE };
+        let mut tasks = JoinSet::new();
         loop {
-            let step = state.clone();
-            let busy = match tokio::spawn(async move { next_answer(&step).await }).await {
-                Ok(Ok(found)) => found,
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "chat answer check pending");
-                    false
+            if tasks.len() < CONVERSATION_LIMIT {
+                let claimed = if answers {
+                    claim_answer(&state).await
+                } else {
+                    claim_event(&state.pool).await
+                };
+                match claimed {
+                    Ok(Some(row)) => {
+                        let step = state.clone();
+                        tasks.spawn(async move {
+                            if answers {
+                                process_answer(&step, row).await
+                            } else {
+                                process_event(&step, row).await
+                            }
+                        });
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(%error, answers, "chat claim pending"),
                 }
-                Err(error) => {
-                    tracing::error!(%error, "chat answer check stopped");
-                    false
-                }
-            };
-            if !busy {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(1), ANSWER_WAKE.notified()).await;
+            }
+            tokio::select! {
+                result = tasks.join_next(), if !tasks.is_empty() => match result {
+                    Some(Ok(Err(error))) => tracing::warn!(%error, answers, "chat processing pending"),
+                    Some(Err(error)) => tracing::error!(%error, answers, "chat processing stopped"),
+                    _ => {}
+                },
+                _ = wake.notified(), if tasks.len() < CONVERSATION_LIMIT => {},
+                // Recover missed notifications, retries and claims abandoned by another process.
+                _ = tokio::time::sleep(Duration::from_secs(if answers { 5 } else { 1 })) => {}
             }
         }
     })
@@ -386,7 +394,11 @@ const FAST_ACTION_KINDS: &[&str] = &[
 
 /// Slack event types claimed by the interactive action fast-lane worker (`entity_details_requested`
 /// has a tight `trigger_id` window; `link_shared` unfurls stay snappy without blocking messages).
-const FAST_EVENT_TYPES: &[&str] = &["entity_details_requested", "link_shared"];
+const FAST_EVENT_TYPES: &[&str] = &[
+    "entity_details_requested",
+    "link_shared",
+    "agent_session_stopped",
+];
 
 /// Whether an inbound `chat_events` envelope belongs to the interactive fast lane.
 pub(super) fn is_fast_event(envelope: &Value) -> bool {
@@ -405,13 +417,26 @@ pub(super) async fn claim_event(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::p
     Ok(sqlx::query(
         "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() \
          WHERE (install_id,event_id)=(\
-             SELECT install_id,event_id FROM chat_events \
-             WHERE NOT (coalesce(envelope->>'kind','') = ANY($1) \
-                        OR coalesce(envelope->'event'->>'type','') = ANY($2)) \
-               AND ((state='queued' AND next_attempt_at<=now()) \
-                    OR (state='processing' AND updated_at<now()-interval '5 minutes')) \
-             ORDER BY received_at ASC \
-             FOR UPDATE SKIP LOCKED LIMIT 1\
+             SELECT e.install_id,e.event_id FROM chat_events e
+             WHERE NOT (coalesce(e.envelope->>'kind','') = ANY($1)
+                        OR coalesce(e.envelope->'event'->>'type','') = ANY($2))
+               AND ((e.state='queued' AND e.next_attempt_at<=now())
+                    OR (e.state='processing' AND e.updated_at<now()-interval '5 minutes'))
+               AND NOT EXISTS (
+                   SELECT 1 FROM chat_events prior
+                   WHERE prior.install_id=e.install_id
+                     AND (prior.state='processing' OR (prior.state='queued' AND
+                         (prior.next_attempt_at<=now() OR prior.failure_code IS DISTINCT FROM 'deferred_busy')))
+                     AND prior.event_id<>e.event_id
+                     AND prior.envelope->'event'->>'channel'=e.envelope->'event'->>'channel'
+                     AND coalesce(prior.envelope->'event'->>'thread_ts',prior.envelope->'event'->>'ts')
+                         =coalesce(e.envelope->'event'->>'thread_ts',e.envelope->'event'->>'ts')
+                     AND NOT (coalesce(prior.envelope->'event'->>'type','') = ANY($2))
+                     AND ((prior.received_at,prior.event_id)<(e.received_at,e.event_id)
+                          OR (prior.state='processing' AND prior.updated_at>=now()-interval '5 minutes'))
+               )
+             ORDER BY e.received_at,e.event_id
+             FOR UPDATE OF e SKIP LOCKED LIMIT 1
          ) \
          RETURNING install_id,event_id,envelope,attempts,received_at",
     )
@@ -792,6 +817,7 @@ pub(super) async fn say(install: &Install, message: &Message, text: &str) -> App
 }
 
 /// Takes one due event and acts on it. Returns whether there was one.
+#[cfg(test)]
 async fn next_event(state: &AppState) -> AppResult<bool> {
     let Some(row) = claim_event(&state.pool).await? else {
         return Ok(false);
@@ -1053,6 +1079,9 @@ async fn act(
     let Some(install) = install(state, install_id).await? else {
         return Ok(EventOutcome::Ignored);
     };
+    if let Some(outcome) = streaming::event(state, &install, envelope).await? {
+        return Ok(outcome);
+    }
     // A click on "Ask this as my own question" or "Ask Supabuild" names the message it is for.
     if let Some(click) = AskClick::of(envelope) {
         return ask_click(state, &install, click).await;
@@ -1565,14 +1594,31 @@ async fn route(
     } else {
         Vec::new()
     };
-    // Stage 1 (ephemeral only, no public fallback): show Slack's shimmer status immediately before
-    // project routing and audience checks so the user gets instant feedback. Cleared on any early
-    // exit or error before `chat_asks` is written.
-    let shown_status = install
-        .provider
-        .show_working(install, &message.conversation, &message.thread, "is thinking…")
-        .await
-        .is_ok();
+    // Resolve the channel for routing while Slack shows the ephemeral status. Keep this
+    // lookup local to the turn. The draft still waits for the grant and audience checks.
+    let mut turn_channel = super::audience::TurnChannel::new();
+    let (shown_status, ()) = tokio::join!(
+        async {
+            (!message.direct || install.app_version < super::slack::MANIFEST_VERSION_STREAMS)
+                && install
+                    .provider
+                    .show_working(
+                        install,
+                        &message.conversation,
+                        &message.thread,
+                        "is thinking…",
+                    )
+                    .await
+                    .is_ok()
+        },
+        async {
+            if !message.direct && pinned_project.is_none() && renamed_project.is_none() {
+                turn_channel
+                    .is_external(install, &message.conversation)
+                    .await;
+            }
+        }
+    );
     match route_chief_turn(
         state,
         install,
@@ -1583,6 +1629,7 @@ async fn route(
         pinned_project,
         renamed_project,
         shown_status,
+        turn_channel,
     )
     .await
     {
@@ -1862,9 +1909,9 @@ async fn route_chief_turn(
     pinned_project: Option<Uuid>,
     renamed_project: Option<Uuid>,
     shown_status: bool,
+    mut turn_channel: super::audience::TurnChannel,
 ) -> AppResult<bool> {
     let link = active.link;
-    let mut turn_channel = super::audience::TurnChannel::new();
     let project = if let Some(pinned) = renamed_project.or(pinned_project) {
         pinned
     } else {
@@ -1955,7 +2002,8 @@ async fn route_chief_turn(
                 args["mediaIds"] = json!(media_ids);
             }
             let turn_started = chrono::Utc::now();
-            let started = run(state, &grant, "chief.start", args).await?;
+            let (started, stream) =
+                streaming::begin(state, install, message, &grant, args, &mut turn_channel).await?;
             let invocation = started["invocationId"]
                 .as_str()
                 .and_then(|v| Uuid::parse_str(v).ok())
@@ -1964,11 +2012,11 @@ async fn route_chief_turn(
                 install,
                 &message.conversation,
                 &message.thread,
-                shown_status,
+                shown_status || stream.is_some(),
             )
             .await;
-            let added = sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,started_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING")
-                .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id).bind(turn_started)
+            let added = sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,started_at,slack_stream_ts) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING")
+                .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id).bind(turn_started).bind(&stream)
                 .execute(&state.pool).await?.rows_affected();
             if added == 1 {
                 wake_answers();
@@ -2017,7 +2065,8 @@ async fn route_chief_turn(
                 args["mediaIds"] = json!(media_ids);
             }
             let turn_started = chrono::Utc::now();
-            let started = run(state, &grant, "chief.start", args).await?;
+            let (started, stream) =
+                streaming::begin(state, install, message, &grant, args, &mut turn_channel).await?;
             let invocation = started["invocationId"]
                 .as_str()
                 .and_then(|v| Uuid::parse_str(v).ok())
@@ -2026,11 +2075,11 @@ async fn route_chief_turn(
                 install,
                 &message.conversation,
                 &message.thread,
-                shown_status,
+                shown_status || stream.is_some(),
             )
             .await;
-            sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,invocation_id=$5,last_event_id=$6,next_check_at=now(),started_at=$7,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
-                .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id).bind(turn_started)
+            sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,invocation_id=$5,last_event_id=$6,next_check_at=now(),started_at=$7,slack_stream_ts=$8,slack_stream_attached=false,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
+                .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id).bind(turn_started).bind(&stream)
                 .execute(&state.pool).await?;
             wake_answers();
             working?;
@@ -2436,22 +2485,30 @@ async fn continue_ask(
         args["mediaIds"] = json!(media_ids);
     }
     let turn_started = chrono::Utc::now();
-    let continued = run(state, grant, "chief.start", args).await;
+    let continued = streaming::begin(
+        state,
+        install,
+        message,
+        grant,
+        args,
+        &mut super::audience::TurnChannel::new(),
+    )
+    .await;
     // The ask still waits for answers in Studio (the thread stopped following it).
     if let Err(AppError::Conflict(_)) = continued {
         say(install, message, &answer_in_studio(state)).await?;
         return Ok(false);
     }
-    continued?;
+    let (_, stream) = continued?;
     let working = post_working_fallback(
         install,
         &message.conversation,
         &message.thread,
-        shown_status,
+        shown_status || stream.is_some(),
     )
     .await;
-    sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,last_event_id=$5,next_check_at=now(),started_at=$6,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
-        .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(event_id).bind(turn_started)
+    sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,last_event_id=$5,next_check_at=now(),started_at=$6,slack_stream_ts=$7,slack_stream_attached=false,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
+        .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(event_id).bind(turn_started).bind(&stream)
         .execute(&state.pool).await?;
     wake_answers();
     working?;
@@ -2977,9 +3034,8 @@ async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppR
     route(state, install, &click.event, message).await
 }
 
-/// How long starting an ask waits for Chief before it returns `working`; the answer is posted
-/// later by `next_answer`, so the worker is never held by a long turn.
-const ASK_HOLD: Duration = Duration::from_secs(2);
+// Delivery confirmation is independent of the optional MCP wait. Slack follows the live session.
+const ASK_HOLD: Duration = Duration::ZERO;
 
 /// Runs one Discovery operation as the grant, exactly as `create` and `read discovery` do over
 /// MCP: an ask sent while Chief's workspace starts is queued and sent once it is up.
@@ -3005,17 +3061,20 @@ pub(super) async fn run(
 /// A failed ask as the Slack thread reads it: what failed and what to do, from the ask's typed
 /// failure (`TurnFailure`), the step (a reply when one can help), and the error id an operator
 /// can find.
-fn failed_ask(error: &Value) -> String {
+fn failed_ask(error: &Value, streamed: bool) -> String {
     let failure = &error["failure"];
     let sentence = |field: &str| failure[field].as_str().filter(|text| !text.is_empty());
     let Some(reason) = sentence("reason") else {
         let reason = error["message"].as_str().unwrap_or("It stopped.");
-        return format!(
-            "{PRODUCT_NAME} could not finish this ask. {reason} Reply in this thread to continue it."
-        );
+        let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason}");
+        if !streamed {
+            text.push_str(" Reply in this thread to continue it.");
+        }
+        return text;
     };
     // A reply in the thread is the next message, so it is the step when one can help.
     let next = match sentence("next") {
+        _ if streamed && failure["retryable"] == true => "",
         _ if failure["code"] == "workflow_execution_failed" && failure["retryable"] == true => {
             "Reply in this thread to continue from the saved conversation."
         }
@@ -3023,7 +3082,11 @@ fn failed_ask(error: &Value) -> String {
         Some(next) => next,
         None => "Replying again will not help until that is fixed.",
     };
-    let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason} {next}");
+    let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason}");
+    if !next.is_empty() {
+        text.push(' ');
+        text.push_str(next);
+    }
     if let Some(id) = failure["errorId"].as_str() {
         text.push_str(&format!(" Error `{id}`."));
     }
@@ -3051,17 +3114,26 @@ async fn answer_link(
 }
 
 /// Reads one due open ask and posts its answer once it has one. Returns whether there was one.
+#[cfg(test)]
 async fn next_answer(state: &AppState) -> AppResult<bool> {
-    let Some(row) = sqlx::query(
-        "UPDATE chat_asks SET next_check_at=now()+CASE WHEN state='waiting' THEN interval '30 seconds' ELSE interval '2 seconds' END WHERE (install_id,conversation_id,thread_id)=(SELECT install_id,conversation_id,thread_id FROM chat_asks WHERE state IN ('working','waiting') AND next_check_at<=now() ORDER BY next_check_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state,started_at,updated_at<now()-interval '60 seconds' AS stale_status,started_at<now()-make_interval(hours=>$1) AS expired",
+    let Some(row) = claim_answer(state).await? else {
+        return Ok(false);
+    };
+    process_answer(state, row).await
+}
+
+async fn claim_answer(state: &AppState) -> AppResult<Option<sqlx::postgres::PgRow>> {
+    Ok(sqlx::query(
+        "UPDATE chat_asks SET next_check_at=now()+interval '30 seconds' WHERE (install_id,conversation_id,thread_id)=(SELECT install_id,conversation_id,thread_id FROM chat_asks WHERE state IN ('working','waiting') AND next_check_at<=now() ORDER BY next_check_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state,slack_stream_ts,started_at,updated_at<now()-interval '20 seconds' AS stale_status,started_at<now()-make_interval(hours=>$1) AS expired",
     )
     .bind(ASK_LIMIT_HOURS)
     .fetch_optional(&state.pool)
-    .await?
-    else {
-        return Ok(false);
-    };
+    .await?)
+}
+
+async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResult<bool> {
     let ask = Ask {
+        event_id: row.get("last_event_id"),
         install: row.get("install_id"),
         conversation: row.get("conversation_id"),
         thread: row.get("thread_id"),
@@ -3072,14 +3144,19 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         },
     };
     let (link, invocation): (Uuid, Uuid) = (row.get("link_id"), row.get("invocation_id"));
-    let last_event_id: String = row.get("last_event_id");
+    let last_event_id = &ask.event_id;
     let stale_status: bool = row.get("stale_status");
+    let streamed = row.get::<Option<String>, _>("slack_stream_ts").is_some();
     let Some(install) = install(state, ask.install).await? else {
         ask.set(state, ask.state, "failed").await?;
         return Ok(true);
     };
     if row.get::<bool, _>("expired") {
-        let text = if ask.state == "waiting" {
+        let text = if streamed {
+            format!(
+                "**Answer incomplete**\nI stopped following this ask after {ASK_LIMIT_HOURS} hours."
+            )
+        } else if ask.state == "waiting" {
             format!(
                 "I stopped following this ask after {ASK_LIMIT_HOURS} hours. {}",
                 answer_in_studio(state)
@@ -3172,7 +3249,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         .await
         .ok()
         .unwrap_or_default();
-        let prompt = ask_prompt_text(state, &install, &last_event_id).await;
+        let prompt = ask_prompt_text(state, &install, last_event_id).await;
         (cue, prompt)
     } else {
         (super::project_routing::ProjectCue::default(), None)
@@ -3208,11 +3285,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             } else {
                 None
             };
-            let text = bounded_answer(
-                &format!("{}{}", answer(&result), media.text),
-                state.config.origin(),
-                invocation,
-            );
+            let text = answer(&result);
             let reply_action = if picker.is_some() || read_card.is_some() {
                 None
             } else {
@@ -3224,7 +3297,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                 ask.state,
                 "answered",
                 &text,
-                &media.images,
+                Some(&media),
                 reply_action,
                 project_cue.label.as_deref(),
             )
@@ -3281,14 +3354,14 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                 turn_prompt.as_deref(),
             )
             .await;
-            let text = format!("{}{}", failed_ask(&result["error"]), media.text);
+            let text = failed_ask(&result["error"], streamed);
             ask.post_once_with(
                 state,
                 &install,
                 ask.state,
                 "failed",
                 &text,
-                &media.images,
+                Some(&media),
                 None,
                 project_cue.label.as_deref(),
             )
@@ -3301,11 +3374,15 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                 &install,
                 ask.state,
                 "failed",
-                concat!(
-                    "This ask was cancelled. What ",
-                    studio_core::product_name!(),
-                    " already saved and any threads it started stay. Reply in this thread to continue it.",
-                ),
+                if streamed {
+                    "**Answer cancelled**\nSaved work and any threads Chief started are still available."
+                } else {
+                    concat!(
+                        "This ask was cancelled. What ",
+                        studio_core::product_name!(),
+                        " already saved and any threads it started stay. Reply in this thread to continue it.",
+                    )
+                },
             )
             .await?;
         }
@@ -3313,6 +3390,19 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         // starter's reply answers it (`prompts`); 2–5 radio-capable requests post an interactive
         // set card when the app supports actions; otherwise numbered/bulleted text + link.
         Some("input_required") if ask.state == "working" => {
+            if let Some(ts) = row.get::<Option<String>, _>("slack_stream_ts") {
+                streaming::stop(
+                    &install,
+                    &ask.conversation,
+                    &ask.thread,
+                    &ts,
+                    "Waiting for your reply",
+                    "complete",
+                )
+                .await;
+                sqlx::query("UPDATE chat_asks SET slack_stream_ts=NULL WHERE install_id=$1 AND invocation_id=$2 AND slack_stream_ts=$3")
+                    .bind(ask.install).bind(invocation).bind(ts).execute(&state.pool).await?;
+            }
             let starter: Option<String> =
                 sqlx::query_scalar("SELECT external_user_id FROM chat_links WHERE id=$1")
                     .bind(link)
@@ -3408,7 +3498,11 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             ask.set(state, "waiting", "working").await?;
         }
         // Still working: refresh the status before the provider drops it.
-        Some("working") if ask.state == "working" && stale_status => {
+        Some("working")
+            if ask.state == "working"
+                && stale_status
+                && row.get::<Option<String>, _>("slack_stream_ts").is_none() =>
+        {
             let status = status_line(&result["progress"]);
             if let Err(error) = install
                 .provider
@@ -3420,6 +3514,9 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             ask.set(state, "working", "working").await?;
         }
         _ => {}
+    }
+    if result["status"] == "working" && ask.state == "working" {
+        streaming::follow(state, &install, &ask, &grant, &row).await?;
     }
     Ok(true)
 }
@@ -4040,8 +4137,10 @@ fn ask_reply_fallback(
 }
 
 /// Posts an ask's answer into `thread`. A missing parent does not stay as a channel root.
+#[allow(clippy::too_many_arguments)]
 async fn post_ask(
     install: &Install,
+    stream: Option<streaming::Edit<'_>>,
     conversation: &str,
     thread: &str,
     text: &str,
@@ -4049,13 +4148,49 @@ async fn post_ask(
     action: Option<&super::slack::AskActionButton>,
     project_cue: Option<&str>,
 ) -> AppResult<()> {
-    let fallback = ask_reply_fallback(text, action, project_cue);
+    let mut fallback = ask_reply_fallback(text, action, project_cue);
     let block_action = buttons(install).then_some(action).flatten();
-    let blocks = super::slack::ask_reply_blocks(text, images, block_action, project_cue)
+    let mut blocks = super::slack::ask_reply_blocks(text, images, block_action, project_cue)
         // An app without interactivity keeps the action as a safe link in its text.
         .filter(|_| action.is_none() || block_action.is_some())
         .unwrap_or_default();
+    if let Some(edit) = &stream {
+        if blocks.is_empty() {
+            blocks.push(json!({"type":"markdown","text":text}));
+        }
+        if let Some(url) = &edit.conversation_url {
+            blocks.push(json!({"type":"context","elements":[
+                {"type":"mrkdwn","text":format!("<{url}|Full conversation>")}
+            ]}));
+            fallback.push_str(&format!("\n\n[Full conversation]({url})"));
+        }
+    }
     let body = if blocks.is_empty() { &fallback } else { text };
+    if let Some(streaming::Edit { ts, .. }) = stream {
+        // The final projection owns links, images, project cues and actions, even when
+        // the model revised its draft or Slack stopped accepting live updates.
+        match super::slack::api::update_blocks(
+            &install.token,
+            conversation,
+            ts,
+            body,
+            blocks.clone(),
+        )
+        .await
+        {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) if super::slack::refused_blocks(&error) => {
+                let plain = super::slack::markdown::gfm_to_slack_mrkdwn(&fallback);
+                if super::slack::api::update_mrkdwn(&install.token, conversation, ts, &plain)
+                    .await?
+                {
+                    return Ok(());
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
     match super::slack::api::post_in_thread(&install.token, conversation, thread, body, blocks)
         .await
     {
@@ -4078,6 +4213,7 @@ async fn post_ask(
 
 /// An open ask, as `next_answer` read it.
 pub(super) struct Ask {
+    pub(super) event_id: String,
     pub(super) install: Uuid,
     pub(super) conversation: String,
     pub(super) thread: String,
@@ -4086,8 +4222,8 @@ pub(super) struct Ask {
 
 impl Ask {
     async fn set(&self, state: &AppState, from: &str, to: &str) -> AppResult<bool> {
-        let updated = sqlx::query("UPDATE chat_asks SET state=$5,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4")
-            .bind(self.install).bind(&self.conversation).bind(&self.thread).bind(from).bind(to)
+        let updated = sqlx::query("UPDATE chat_asks SET state=$5,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4 AND last_event_id=$6")
+            .bind(self.install).bind(&self.conversation).bind(&self.thread).bind(from).bind(to).bind(&self.event_id)
             .execute(&state.pool).await?.rows_affected() == 1;
         if updated && matches!(to, "answered" | "failed" | "waiting") {
             release_deferred_busy(&state.pool, self.install, &self.conversation, &self.thread)
@@ -4106,11 +4242,11 @@ impl Ask {
         to: &str,
         text: &str,
     ) -> AppResult<()> {
-        self.post_once_with(state, install, from, to, text, &[], None, None)
+        self.post_once_with(state, install, from, to, text, None, None, None)
             .await
     }
 
-    /// [`Ask::post_once`] with `images` shown inline below the text, an optional primary URL
+    /// [`Ask::post_once`] with the authorized media section, an optional primary URL
     /// `action` button (e.g. GitHub Source setup), and an optional subtle `project_cue` footer
     /// in multi-project organizations.
     #[allow(clippy::too_many_arguments)]
@@ -4121,16 +4257,53 @@ impl Ask {
         from: &str,
         to: &str,
         text: &str,
-        images: &[super::media::Image],
+        media: Option<&super::media::Section>,
         action: Option<&super::slack::AskActionButton>,
         project_cue: Option<&str>,
     ) -> AppResult<()> {
-        if self.set(state, from, "posting").await? {
+        let owned: Option<(Option<String>, Uuid)> = sqlx::query_as(
+            "UPDATE chat_asks SET state='posting',updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4 AND last_event_id=$5 RETURNING slack_stream_ts,invocation_id"
+        ).bind(self.install).bind(&self.conversation).bind(&self.thread).bind(from).bind(&self.event_id).fetch_optional(&state.pool).await?;
+        if let Some((stream, invocation)) = owned {
+            if let Some(ts) = &stream {
+                let (title, status) = if to == "answered" {
+                    ("Answer ready", "complete")
+                } else {
+                    ("Chief stopped", "error")
+                };
+                streaming::stop(install, &self.conversation, &self.thread, ts, title, status).await;
+            }
             // A post the provider refused leaves the ask as it was, to post at the next check.
-            let text = crate::system_mcp::links::linkify_settings(text, state.config.origin());
+            let origin = state.config.origin();
+            let mut images = media.map_or(&[][..], |m| m.images.as_slice());
+            let mut overflow = Vec::new();
+            let text = if stream.is_some() {
+                let (first, rest) = streaming::parts(text, origin);
+                overflow = rest;
+                images = &[];
+                first
+            } else {
+                let body = format!("{}{}", text, media.map_or("", |m| &m.text));
+                if to == "answered" {
+                    bounded_answer(&body, origin, invocation)
+                } else {
+                    crate::system_mcp::links::linkify_settings(&body, origin)
+                }
+            };
             let mut thread = self.thread.clone();
             let posted = post_ask(
                 install,
+                stream.as_deref().map(|ts| streaming::Edit {
+                    ts,
+                    conversation_url: (!overflow.is_empty()
+                        || media.is_some_and(|m| !m.text.is_empty() || !m.images.is_empty()))
+                    .then(|| {
+                        format!(
+                            "{}/#system&conversation={invocation}",
+                            origin.trim_end_matches('/')
+                        )
+                    }),
+                }),
                 &self.conversation,
                 &thread,
                 &text,
@@ -4171,6 +4344,7 @@ impl Ask {
                             thread = new_ts;
                             if let Err(error) = post_ask(
                                 install,
+                                None,
                                 &self.conversation,
                                 &thread,
                                 &text,
@@ -4207,8 +4381,18 @@ impl Ask {
                     return Err(error);
                 }
             }
+            if stream.is_some() {
+                // The first edit already succeeded. A refused continuation must never replay
+                // the answer or earlier parts. The first part links to the full conversation.
+                if let Err(error) =
+                    streaming::continue_reply(install, &self.conversation, &thread, overflow, media)
+                        .await
+                {
+                    tracing::warn!(%error, "Slack answer continuation unavailable");
+                }
+            }
             let updated = sqlx::query(
-                "UPDATE chat_asks SET state=$5, updated_at=now() \
+                "UPDATE chat_asks SET state=$5, slack_stream_ts=NULL, updated_at=now() \
                  WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4",
             )
             .bind(self.install)
@@ -4483,7 +4667,7 @@ pub(in crate::chat) mod tests {
             }
         }))
         .unwrap();
-        let text = super::failed_ask(&serde_json::json!({"failure":failure.to_json()}));
+        let text = super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false);
         println!("Slack unconfirmed effect replay: {text}");
         assert_eq!(
             text,
@@ -4502,7 +4686,7 @@ pub(in crate::chat) mod tests {
             }
         }))
         .unwrap();
-        let text = super::failed_ask(&serde_json::json!({"failure":failure.to_json()}));
+        let text = super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false);
         println!("Slack restart failure replay: {text}");
         assert_eq!(
             text,
@@ -4520,19 +4704,19 @@ pub(in crate::chat) mod tests {
             "next":"Ask the people who run this Hamster installation to check Hamster, then send your message again.",
             "retryable":false,"errorId":"01JDXV"}});
         assert_eq!(
-            super::failed_ask(&not_started),
+            super::failed_ask(&not_started, false),
             "Hamster could not finish this ask. Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. Error `01JDXV`."
         );
         let empty = serde_json::json!({"failure":{"code":"model_reply_empty",
             "reason":"The model gave an empty reply.","next":"Send a message to continue.",
             "retryable":true,"errorId":null}});
         assert_eq!(
-            super::failed_ask(&empty),
+            super::failed_ask(&empty, false),
             "Hamster could not finish this ask. The model gave an empty reply. Reply in this thread to continue it."
         );
         let liveness = serde_json::json!({"message":"Chief stopped responding."});
         assert_eq!(
-            super::failed_ask(&liveness),
+            super::failed_ask(&liveness, false),
             "Hamster could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
         );
     }
@@ -5877,6 +6061,7 @@ pub(in crate::chat) mod tests {
                     .bind(t).execute(&pool).await?;
             }
             let ask_int = super::Ask {
+                event_id: String::new(),
                 install: install_id,
                 conversation: "C_INTERNAL".into(),
                 thread: "100.1".into(),
@@ -5897,6 +6082,7 @@ pub(in crate::chat) mod tests {
             assert!(!saved_int, "internal Slack delivery origin must record external = false");
 
             let ask_ext = super::Ask {
+                event_id: String::new(),
                 install: install_id,
                 conversation: "C_EXTERNAL".into(),
                 thread: "200.1".into(),
