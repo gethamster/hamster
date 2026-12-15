@@ -275,6 +275,18 @@ class RegistryReaderTests(unittest.TestCase):
         self.assertTrue(all(url.startswith(('https://registry-1.docker.io/v2/fixture/', 'https://auth.docker.io/'))
                             for url in registry.requests))
 
+    def test_ecr_publication_and_track_agree_on_registry_region(self):
+        source = Path(__file__).resolve().parents[1] / '.dagger/src/system_build/registry.py'
+        spec = importlib.util.spec_from_file_location('registry', source)
+        registry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(registry)
+        host = '123456789012.dkr.ecr.us-west-2.amazonaws.com'
+        self.assertEqual(registry.username(host + '/app/agent', 'agent'), 'AWS')
+        for invalid in (host.replace('us-west-2', 'invalid'), host + '.invalid', host + ':443'):
+            self.assertIsNone(producer.ECR_HOST.fullmatch(invalid))
+            with self.assertRaises(ValueError):
+                registry.username(invalid + '/app/agent', 'agent')
+
     def test_ecr_pins_use_only_matching_registry_credentials(self):
         host = '123456789012.dkr.ecr.us-west-2.amazonaws.com'
         registry = FixtureRegistry(FixtureDocker(self.path, self.path / 'agent'), self.path / 'agent')

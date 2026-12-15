@@ -5,7 +5,7 @@ import re
 def username(destination, component=None):
     path = r"[a-z0-9][a-z0-9._/-]*"
     google = r"[a-z0-9-]+-docker\.pkg\.dev/[a-z][a-z0-9-]+/" + path
-    amazon = r"[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/" + path
+    amazon = r"[0-9]{12}\.dkr\.ecr\.[a-z]{2}(?:-[a-z]+)+-[0-9]+\.amazonaws\.com/" + path
     if not isinstance(destination, str) or any(part in ("", ".", "..") for part in destination.split("/")):
         raise ValueError("Invalid image publication destination")
     if component is not None and destination.rsplit("/", 1)[-1] != component:
