@@ -211,21 +211,23 @@ try {
     // ReleaseDiff mounted hidden under Overview; switch to Diff tab and scroll past initial window.
     await page.getByRole('button', { name: 'Diff', exact: true }).click();
     const diffPre = page.locator('pre[aria-label="Diff for src/large.rs"]');
+    const diffScroller = page.locator('[data-diff-scroller]');
     await diffPre.waitFor();
     await settle(page);
 
-    await diffPre.evaluate(el => {
+    await diffScroller.evaluate(el => {
       el.scrollTop = 7000;
     });
     await settle(page);
 
-    const diffState = await diffPre.evaluate(el => {
-      const preRect = el.getBoundingClientRect();
-      const realLines = [...el.querySelectorAll('code > span')].filter(s => s.getAttribute('aria-hidden') !== 'true');
+    const diffState = await diffScroller.evaluate(scroller => {
+      const scrollerRect = scroller.getBoundingClientRect();
+      const pre = scroller.querySelector('pre[aria-label="Diff for src/large.rs"]');
+      const realLines = [...pre.querySelectorAll('code > span')].filter(s => s.getAttribute('aria-hidden') !== 'true');
       const visible = realLines
         .filter(s => {
           const r = s.getBoundingClientRect();
-          return r.bottom > preRect.top && r.top < preRect.bottom;
+          return r.bottom > scrollerRect.top && r.top < scrollerRect.bottom;
         })
         .map(s => s.textContent?.trim());
       return { renderedLineCount: realLines.length, visibleCount: visible.length, firstVisible: visible[0] || '' };
