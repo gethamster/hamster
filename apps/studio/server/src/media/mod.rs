@@ -100,6 +100,9 @@ mod listing;
 mod member_link;
 mod read;
 mod session;
+pub(crate) mod share_link;
+#[cfg(test)]
+mod share_link_tests;
 pub(crate) mod store;
 mod sweep;
 mod text_preview;
@@ -145,6 +148,7 @@ pub fn router() -> axum::Router<AppState> {
     read::routes()
         .merge(upload::routes())
         .merge(member_link::routes())
+        .merge(share_link::routes())
         .merge(composer::routes())
         .merge(session::routes())
 }
