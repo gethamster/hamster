@@ -1103,9 +1103,14 @@ async fn admit_external(
                     .then(|| entries.first().map(|entry| entry["at"].clone()))
                     .flatten()
             );
-            status["conversation"] = json!(crate::thread_conversation::quiet::quieter(
-                entries, &results
+            let quiet = crate::thread_conversation::quiet::quieter(entries, &results);
+            status["milestones"] = json!(crate::thread_conversation::quiet::milestones(
+                &quiet,
+                &status["sourceChanges"],
+                &status["knowledge"],
+                &status["questions"],
             ));
+            status["conversation"] = json!(quiet);
             // When and from whose conversation with Chief it started; never which conversation.
             status["origin"] = json!(
                 crate::workspace::thread_origin(&mut conn, grant.org_id, thread)
