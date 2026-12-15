@@ -323,6 +323,28 @@ mod tests {
     #[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*"]
     async fn postgres_home_filters_by_member_and_only_the_owner_can_submit_once()
     -> anyhow::Result<()> {
+        // The Slack endpoint and sealed credentials are process-wide.
+        const CHILD: &str = "STUDIO_SLACK_HOME_CHILD";
+        let name = "chat::slack::views::home::tests::postgres_home_filters_by_member_and_only_the_owner_can_submit_once";
+        if std::env::var(CHILD).as_deref() != Ok(name) {
+            let result = tokio::process::Command::new(std::env::current_exe()?)
+                .args([name, "--exact", "--ignored", "--nocapture"])
+                .env(CHILD, name)
+                .env(
+                    "STUDIO_SECRETS_KEYS",
+                    "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                )
+                .output()
+                .await?;
+            anyhow::ensure!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return Ok(());
+        }
         studio_db::test_util::isolated("home_views", check_home).await
     }
 
@@ -335,14 +357,27 @@ mod tests {
                 format!("http://{}", listener.local_addr()?),
             )
         };
-        let stub = axum::Router::new().route(
-            "/chat.postMessage",
-            axum::routing::post(|| async { Json(json!({"ok":true,"channel":"D1","ts":"1.0"})) }),
-        );
+        let (published, mut views) = tokio::sync::mpsc::unbounded_channel();
+        let stub = axum::Router::new()
+            .route(
+                "/chat.postMessage",
+                axum::routing::post(|| async {
+                    Json(json!({"ok":true,"channel":"D1","ts":"1.0"}))
+                }),
+            )
+            .route(
+                "/views.publish",
+                axum::routing::post(move |Json(body): Json<Value>| async move {
+                    published.send(body).unwrap();
+                    Json(json!({"ok":true}))
+                }),
+            );
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, stub).await;
         });
 
+        use crate::variables::sealed;
+        sealed::register(&pool);
         let state = events::state_for(pool.clone()).await?;
         let (owner, editor) = events::decider_and_editor(&state).await?;
         let install = Install {
@@ -351,10 +386,13 @@ mod tests {
             token: "unused".into(),
             app_user_id: "BOT".into(),
             project_id: Some(owner.project_id),
-            app_version: 14,
+            app_version: crate::chat::slack::MANIFEST_VERSION,
         };
-        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,project_id)
-                VALUES($1,$2,'slack','T1','BOT','unused',$3)").bind(install.id).bind(owner.org_id).bind(owner.project_id).execute(&pool).await?;
+        let token = sealed::store(install.id, Uuid::new_v4(), "unused").await?;
+        let secret = sealed::store(install.id, Uuid::new_v4(), "signing-test").await?;
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,project_id,verification_reference,app_version)
+                VALUES($1,$2,'slack','T1','BOT',$4,$3,$5,$6)").bind(install.id).bind(owner.org_id).bind(owner.project_id)
+                .bind(token).bind(secret).bind(install.app_version).execute(&pool).await?;
         for (user, grant) in [("U1", &owner), ("U2", &editor)] {
             sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
                     .bind(Uuid::new_v4()).bind(install.id).bind(user).bind(grant.actor_id).bind(grant.id).execute(&pool).await?;
@@ -393,8 +431,32 @@ mod tests {
             json!({"threadId":thread,"documentId":doc}),
         )
         .await?;
+        // Acknowledge the signed event, warm Chief and publish the personal view.
+        // A 200 response alone would miss a premature return after prewarming.
+        use tower::ServiceExt;
+        let body = json!({"type":"event_callback","team_id":"T1","event_id":"EvHome",
+            "event":{"type":"app_home_opened","user":"U1","tab":"home","view":{"hash":"old"}}})
+        .to_string();
+        let at = chrono::Utc::now().timestamp().to_string();
+        let signature =
+            crate::chat::slack::verify::sign(b"signing-test", &at, body.as_bytes()).unwrap();
+        let request =
+            axum::http::Request::post(format!("/api/v1/chat/slack/events/{}", owner.org_id))
+                .header("x-slack-request-timestamp", at)
+                .header("x-slack-signature", signature)
+                .body(axum::body::Body::from(body))?;
+        let response = crate::chat::ingress::router()
+            .with_state(state.clone())
+            .oneshot(request)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let published = tokio::time::timeout(std::time::Duration::from_secs(5), views.recv())
+            .await?
+            .expect("published Home");
+        assert_eq!(published["user_id"], "U1");
+        assert_eq!(published["hash"], "old");
+        let home = published["view"].clone();
         let event = json!({"team":"T1","action":OVERVIEW});
-        let home = build(&state, &install, "U1", &event).await?;
         let other = build(&state, &install, "U2", &event).await?;
         assert!(home.to_string().contains("Personal work"), "{home}");
         assert!(!other.to_string().contains("Personal work"));
