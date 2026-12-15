@@ -165,371 +165,6 @@ pub(super) fn targets(node: &Node) -> Vec<Uuid> {
     ids().unwrap_or_default()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::knowledge_files::graph::Graph;
-
-    #[test]
-    fn quote_must_be_unique_complete_and_operative() {
-        let rule = "Keep exports for seven days.";
-        assert!(quoted_rule(rule, rule));
-        assert!(!quoted_rule(&format!("Unless archived, {rule}"), rule));
-        assert!(!quoted_rule(&format!("## Examples\n{rule}"), rule));
-        assert!(!quoted_rule(&format!("{rule} {rule}"), rule));
-        assert!(!quoted_rule(&format!("```\n{rule}\n```"), rule));
-    }
-
-    fn decision_pair(old: &str, new: &str) -> (Graph, Uuid, Uuid) {
-        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        let target = format!(
-            "---\ntype: decision\ntitle: Earlier\nsupabuild:\n  status: accepted\n  decided_at: '2026-11-01T00:00:00Z'\n---\n## Rules\n{old}\n"
-        );
-        let source = format!(
-            "---\ntype: decision\ntitle: Later\nsupabuild:\n  status: accepted\n  decided_at: '2026-11-02T00:00:00Z'\n  links:\n  - rel: references\n    target: {a}\n---\n## Decision\n{new}\n"
-        );
-        let graph = Graph::build(
-            Uuid::new_v4(),
-            vec![(a, "old.md".into(), target), (b, "new.md".into(), source)],
-        );
-        (graph, a, b)
-    }
-
-    #[test]
-    fn punctuation_and_qualifiers_never_license_a_whole_sentence_swap() {
-        let new = "Keep exports for thirty days.";
-        for old in [
-            "Never delete audit logs! Keep exports for seven days.",
-            "Can we skip review? No, keep exports for seven days.",
-            "Say \"Keep exports for seven days.\" Never delete audit logs.",
-            "Keep exports for seven days (see policy.) Never delete audit logs.",
-            "Keep exports for seven days - never delete audit logs.",
-            "Keep exports for seven days -- never delete audit logs.",
-            "Keep exports for seven days if the account is on the free plan.",
-            "Keep exports for seven days when legal hold is off.",
-            "Keep exports for seven days so auditors can verify every download.",
-            "Retry the upload twice before alerting the on-call engineer.",
-            "Only admins may keep exports for seven days.",
-            "Keep exports for seven days with encryption at rest.",
-            "Never keep exports for more than seven days.",
-            "Keep exports for seven days (never delete audit logs).",
-            "Keep exports for seven days, and never delete audit logs.",
-            "Keep exports for seven days + never delete audit logs.",
-            "Keep exports for seven days / never delete audit logs.",
-            "Keep exports for seven days... Never delete audit logs.",
-            "Use short export names, e.g. no longer than seven characters.",
-        ] {
-            let (g, a, b) = decision_pair(old, new);
-            for (before, after) in [("@1", "@1"), (old, new)] {
-                assert!(
-                    repair(&g, &g.nodes[&b], &g.nodes[&a], before, after).is_none(),
-                    "{old}"
-                );
-            }
-        }
-        for (old, new) in [
-            (
-                "Cache GET and HEAD responses for one hour.",
-                "Cache GET responses for two hours.",
-            ),
-            (
-                "Reject missing or expired tokens after five minutes.",
-                "Reject expired tokens after ten minutes.",
-            ),
-            (
-                "Retry the upload twice before alerting the on-call engineer.",
-                "Retry the upload once.",
-            ),
-            (
-                "Keep exports for seven days.",
-                "Keep exports for thirty hours.",
-            ),
-            (
-                "Keep bucket 2 for seven days.",
-                "Keep bucket 3 for thirty days.",
-            ),
-            (
-                "It keeps only backups, and reports success.",
-                "It keeps all backups, and reports success.",
-            ),
-        ] {
-            assert!(!verified_rewrite(new, old, new), "{old}");
-        }
-    }
-
-    #[test]
-    fn changing_one_quantity_preserves_scope_units_and_exceptions() {
-        for old in [
-            "Keep exports for seven days.",
-            "Store exports under /data/exports for seven days.",
-            "Only admins may keep exports for seven days when legal hold is off.",
-            "Keep exports for seven days with encryption at rest.",
-            "Cache GET and HEAD responses for seven hours.",
-            "Never keep exports for more than seven days.",
-            "Keep exports for seven days + never delete audit logs.",
-        ] {
-            let new = old.replace("seven", "thirty");
-            let (g, a, b) = decision_pair(old, &new);
-            assert!(
-                repair(&g, &g.nodes[&b], &g.nodes[&a], "@1", "@1")
-                    .unwrap()
-                    .contains(&new)
-            );
-        }
-    }
-
-    #[test]
-    fn a_staged_splice_must_still_be_supported_at_the_end_of_the_chain() {
-        let old = "It reports the sandbox lost, with the reason, and replaces it on Docker.";
-        let proposed = "It reports a move to Docker, with the reason, and replaces it on Docker.";
-        let accepted = "On retry, it reports a move to Docker, beside the usual reason.";
-        let (g, a, b) = decision_pair(old, accepted);
-        let apply = |g: &Graph| repair(g, &g.nodes[&b], &g.nodes[&a], "@1", proposed);
-        assert!(apply(&g).is_some());
-        let c = Uuid::new_v4();
-        let d = Uuid::new_v4();
-        let later = |id: Uuid, day: u8, body: &str| {
-            format!(
-                "---\ntype: decision\ntitle: Update\nsupabuild:\n  status: accepted\n  decided_at: '2026-11-{day:02}T00:00:00Z'\n  links:\n  - rel: references\n    target: {id}\n---\n## Decision\n{body}\n"
-            )
-        };
-        let mut files = g
-            .nodes
-            .values()
-            .map(|n| (n.id, n.path.clone(), n.content.clone()))
-            .collect::<Vec<_>>();
-        files.push((c, "next.md".into(), later(b, 3, accepted)));
-        assert!(apply(&Graph::build(Uuid::new_v4(), files.clone())).is_some());
-        files.push((
-            d,
-            "latest.md".into(),
-            later(
-                c,
-                4,
-                "On retry, it reports an interruption, beside the usual reason.",
-            ),
-        ));
-        assert!(apply(&Graph::build(Uuid::new_v4(), files)).is_none());
-    }
-
-    #[test]
-    fn a_move_changes_reporting_and_keeps_the_reason_and_replacement() {
-        let old = "It reports the sandbox lost, with the reason, and replaces it on Docker.";
-        let new = "When the owner ends a sandbox to move its thread to Docker, it tells Studio that this end is a move to Docker, beside the usual reason.";
-        let (graph, a, b) = decision_pair(old, new);
-        let apply = |after| repair(&graph, &graph.nodes[&b], &graph.nodes[&a], "@1", after);
-        let revised = "It tells Studio that this end is a move to Docker, with the reason, and replaces it on Docker.";
-        assert!(apply(revised).unwrap().contains(revised));
-        for bad in [
-            "@1",
-            new,
-            "It tells Studio that this end is a move to Docker, and replaces it on Docker.",
-            "It tells Studio that this end is a move to Docker, with the reason.",
-            "It tells Studio that this end is a move to Docker, with the reason, and replaces it elsewhere.",
-            "It says this is a move, with the reason, and replaces it on Docker.",
-            "It tells Studio that this end is a move, with the reason, and replaces it on Docker.",
-        ] {
-            assert!(apply(bad).is_none(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_new_policy_is_not_a_quantity_substitution() {
-        let old = "Keep best matches first. There is no count cap. Open lesson files as needed.";
-        let new = "Cap session-start lessons at ≤2 full lessons (≤2,400 chars) and ≤5 one-liners; 0 at start is normal when nothing strongly fits.";
-        let (graph, a, b) = decision_pair(old, new);
-        let apply = |before| repair(&graph, &graph.nodes[&b], &graph.nodes[&a], before, "@1");
-        assert!(apply("@2").is_none());
-        assert!(apply("@1-3").is_none());
-        assert!(apply(old).is_none());
-    }
-
-    #[test]
-    fn no_repairable_target_means_no_candidate() {
-        let old = "Try the first path; leave exports untouched.";
-        let new = "Try the new path.";
-        let (graph, a, b) = decision_pair(old, new);
-        assert!(!has_quotes(&graph.nodes[&a], &graph.nodes[&b]));
-        assert!(repair(&graph, &graph.nodes[&b], &graph.nodes[&a], "@1", "@1").is_none());
-        for text in [
-            "Try the first path (leave exports untouched).",
-            "Try the first path & leave exports untouched.",
-            "Try the first path and leave exports untouched.",
-            "Try the first path: leave exports untouched.",
-        ] {
-            assert!(repairable(text));
-            assert!(!verified_rewrite(new, text, new));
-        }
-        let old = "For GET and HEAD, cache /v1 (public) for seven days.";
-        let new = "For GET and HEAD, cache /v1 (public) for ten days.";
-        let (graph, a, b) = decision_pair(old, new);
-        assert!(has_quotes(&graph.nodes[&a], &graph.nodes[&b]));
-        assert!(
-            repair(&graph, &graph.nodes[&b], &graph.nodes[&a], "@1", "@1")
-                .unwrap()
-                .contains(new)
-        );
-    }
-
-    #[test]
-    fn references_resolve_only_to_valid_quotes_in_the_selected_document() {
-        let old = "Keep the old limit. Use two retries.";
-        let after = "Use four retries.";
-        let (graph, a, b) = decision_pair(
-            &format!("1. {old} Preserve this exception.\n## Examples\nIgnore this sentence."),
-            &format!("{after}\nKeep all exceptions."),
-        );
-        let target = &graph.nodes[&a];
-        let source = &graph.nodes[&b];
-        let quotes = passages(&target.concept.as_ref().unwrap().body);
-        assert_eq!(
-            quotes,
-            "@1 Keep the old limit.\n@2 Use two retries.\n@3 Preserve this exception.\n"
-        );
-        let text = repair(&graph, source, target, "@2", "@1").unwrap();
-        assert!(text.contains("1. Keep the old limit. Use four retries. Preserve this exception."));
-        assert!(repair(&graph, source, target, "Use two retries.", after).is_some());
-        assert!(repair(&graph, source, target, old, after).is_none());
-        assert!(repair(&graph, source, target, "@1-2", "@1").is_none());
-        for invalid in ["@1-2", "@3", "@0", "@2-1", "@1-9999"] {
-            assert!(repair(&graph, source, target, "@1", invalid).is_none());
-        }
-        assert!(repair(&graph, target, source, "@1", "@1").is_none());
-    }
-
-    #[test]
-    fn explicit_edit_survives_a_citation_but_not_an_overlapping_replacement() {
-        let [a, b, c] = [1, 2, 3].map(Uuid::from_u128);
-        let earlier = "Keep exports for seven days.";
-        let proposed = "Keep exports for thirty days.";
-        let unrelated = "Keep the audit trail.";
-        let revision = |document: Uuid, before: &str, after: &str| {
-            format!(
-                "  replaces_passages:\n  - document: {document}\n    before: '{before}'\n    after: '{after}'\n"
-            )
-        };
-        let decision = |day, meta: String, body: &str| {
-            format!(
-                "---\ntype: decision\ntitle: Retention\nsupabuild:\n  status: accepted\n  decided_at: '2026-11-0{day}T00:00:00Z'\n{meta}---\n## Decision\n{body}\n"
-            )
-        };
-        let apply = |extra: String| {
-            let graph = Graph::build(
-                Uuid::new_v4(),
-                vec![
-                    (a, "original.md".into(), decision(1, String::new(), earlier)),
-                    (
-                        b,
-                        "replacement.md".into(),
-                        decision(
-                            2,
-                            revision(a, earlier, proposed),
-                            &format!("{proposed} {unrelated}"),
-                        ),
-                    ),
-                    (
-                        c,
-                        "later.md".into(),
-                        decision(
-                            3,
-                            format!("  links:\n  - rel: references\n    target: {b}\n{extra}"),
-                            "Keep exports for sixty days. Archive the audit trail.",
-                        ),
-                    ),
-                ],
-            );
-            repair(&graph, &graph.nodes[&b], &graph.nodes[&a], "", "")
-        };
-        assert!(apply(String::new()).unwrap().contains(proposed));
-        assert!(
-            apply(revision(b, unrelated, "Archive the audit trail."))
-                .unwrap()
-                .contains(proposed)
-        );
-        for (document, passage) in [(a, earlier), (b, proposed), (b, "for thirty days.")] {
-            assert!(apply(revision(document, passage, "Keep exports for sixty days.")).is_none());
-        }
-        assert!(apply(revision(b, proposed, "A fabricated replacement.")).is_some());
-    }
-
-    #[test]
-    fn a_named_policy_conflict_can_reach_a_reader_without_becoming_an_edit() {
-        for (old, context, new) in [
-            (
-                "There is no count cap.",
-                "Replaces from `old`: the unbounded list.",
-                "Cap the list at two lessons; show up to five more titles.",
-            ),
-            (
-                "The signal is a row Releases writes to Studio when that build succeeds.",
-                "`old` was accepted but not built. The receipt does not exist.",
-                "A release watcher reads recent builds outside the event sweep.",
-            ),
-        ] {
-            let (graph, a, b) = decision_pair(old, &format!("{new}\n## Context\n{context}"));
-            let (source, target) = (&graph.nodes[&b], &graph.nodes[&a]);
-            assert!(has_quotes(target, source));
-            assert!(repair(&graph, source, target, "@1", "@1").is_none());
-            let text = note(&graph, source, target, "@1", "?@1").unwrap();
-            assert!(text.contains(old) && text.contains(new) && text.contains("left unchanged"));
-            for (before, after) in [
-                ("@1", "@1"),
-                ("@1", "?@9"),
-                ("@1", "?@1-2"),
-                ("invented", "?@1"),
-            ] {
-                assert!(note(&graph, source, target, before, after).is_none());
-            }
-            assert!(note(&graph, target, source, "@1", "?@1").is_none());
-        }
-        let (graph, a, b) = decision_pair(
-            "There is no count cap.",
-            "See `old` for the current limit.\nKeep the existing retention policy.",
-        );
-        assert!(!has_quotes(&graph.nodes[&a], &graph.nodes[&b]));
-    }
-
-    #[test]
-    fn newer_authority_changes_only_the_named_clause() {
-        let target = Uuid::new_v4();
-        let source = Uuid::new_v4();
-        let before = "Serve up to eight qualifying lessons.";
-        let after = "Serve every qualifying lesson, including the ninth.";
-        let old = format!(
-            "---\ntype: decision\ntitle: Serving lessons\nsupabuild:\n  status: accepted\n  decided_at: '2026-10-10T00:00:00Z'\n---\n{before} Keep the delivery excerpt short.\n"
-        );
-        let authority = format!(
-            "---\ntype: decision\ntitle: Remove the count ceiling\nsupabuild:\n  status: accepted\n  decided_at: '2026-10-11T00:00:00Z'\n  replaces_passages:\n  - document: {target}\n    before: '{before}'\n    after: '{after}'\n---\n{after}\n"
-        );
-        let graph = Graph::build(
-            Uuid::new_v4(),
-            vec![
-                (source, "decision/later.md".into(), authority.clone()),
-                (target, "decision/earlier.md".into(), old.clone()),
-            ],
-        );
-        let text = explicit(&graph, &graph.nodes[&source], &graph.nodes[&target])
-            .expect("explicit replacement")
-            .0;
-        assert!(text.contains(&format!("{after} Keep the delivery excerpt short.")));
-        assert!(!text.contains(before));
-        for obsolete in [
-            old.replace(before, after),
-            old.replace(before, &format!("{before} {before}")),
-            old.replace("2026-10-10", "2026-10-12"),
-        ] {
-            let graph = Graph::build(
-                Uuid::new_v4(),
-                vec![
-                    (source, "decision/later.md".into(), authority.clone()),
-                    (target, "decision/earlier.md".into(), obsolete),
-                ],
-            );
-            assert!(explicit(&graph, &graph.nodes[&source], &graph.nodes[&target]).is_none());
-        }
-    }
-}
-
 /// Older decisions did not carry passage instructions. Consider an inference
 /// only when a later accepted decision names this exact earlier record.
 pub(super) fn linked_authority(graph: &graph::Graph, newer: &Node, earlier: &Node) -> bool {
@@ -908,4 +543,369 @@ pub(super) fn repair(
     amend::noted(&target.content, &mut meta, Some(&note));
     record_authority(&mut meta, source)?;
     okf::compose(&meta, &body.replacen(&before, &after, 1)).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::knowledge_files::graph::Graph;
+
+    #[test]
+    fn quote_must_be_unique_complete_and_operative() {
+        let rule = "Keep exports for seven days.";
+        assert!(quoted_rule(rule, rule));
+        assert!(!quoted_rule(&format!("Unless archived, {rule}"), rule));
+        assert!(!quoted_rule(&format!("## Examples\n{rule}"), rule));
+        assert!(!quoted_rule(&format!("{rule} {rule}"), rule));
+        assert!(!quoted_rule(&format!("```\n{rule}\n```"), rule));
+    }
+
+    fn decision_pair(old: &str, new: &str) -> (Graph, Uuid, Uuid) {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let target = format!(
+            "---\ntype: decision\ntitle: Earlier\nsupabuild:\n  status: accepted\n  decided_at: '2026-11-01T00:00:00Z'\n---\n## Rules\n{old}\n"
+        );
+        let source = format!(
+            "---\ntype: decision\ntitle: Later\nsupabuild:\n  status: accepted\n  decided_at: '2026-11-02T00:00:00Z'\n  links:\n  - rel: references\n    target: {a}\n---\n## Decision\n{new}\n"
+        );
+        let graph = Graph::build(
+            Uuid::new_v4(),
+            vec![(a, "old.md".into(), target), (b, "new.md".into(), source)],
+        );
+        (graph, a, b)
+    }
+
+    #[test]
+    fn punctuation_and_qualifiers_never_license_a_whole_sentence_swap() {
+        let new = "Keep exports for thirty days.";
+        for old in [
+            "Never delete audit logs! Keep exports for seven days.",
+            "Can we skip review? No, keep exports for seven days.",
+            "Say \"Keep exports for seven days.\" Never delete audit logs.",
+            "Keep exports for seven days (see policy.) Never delete audit logs.",
+            "Keep exports for seven days - never delete audit logs.",
+            "Keep exports for seven days -- never delete audit logs.",
+            "Keep exports for seven days if the account is on the free plan.",
+            "Keep exports for seven days when legal hold is off.",
+            "Keep exports for seven days so auditors can verify every download.",
+            "Retry the upload twice before alerting the on-call engineer.",
+            "Only admins may keep exports for seven days.",
+            "Keep exports for seven days with encryption at rest.",
+            "Never keep exports for more than seven days.",
+            "Keep exports for seven days (never delete audit logs).",
+            "Keep exports for seven days, and never delete audit logs.",
+            "Keep exports for seven days + never delete audit logs.",
+            "Keep exports for seven days / never delete audit logs.",
+            "Keep exports for seven days... Never delete audit logs.",
+            "Use short export names, e.g. no longer than seven characters.",
+        ] {
+            let (g, a, b) = decision_pair(old, new);
+            for (before, after) in [("@1", "@1"), (old, new)] {
+                assert!(
+                    repair(&g, &g.nodes[&b], &g.nodes[&a], before, after).is_none(),
+                    "{old}"
+                );
+            }
+        }
+        for (old, new) in [
+            (
+                "Cache GET and HEAD responses for one hour.",
+                "Cache GET responses for two hours.",
+            ),
+            (
+                "Reject missing or expired tokens after five minutes.",
+                "Reject expired tokens after ten minutes.",
+            ),
+            (
+                "Retry the upload twice before alerting the on-call engineer.",
+                "Retry the upload once.",
+            ),
+            (
+                "Keep exports for seven days.",
+                "Keep exports for thirty hours.",
+            ),
+            (
+                "Keep bucket 2 for seven days.",
+                "Keep bucket 3 for thirty days.",
+            ),
+            (
+                "It keeps only backups, and reports success.",
+                "It keeps all backups, and reports success.",
+            ),
+        ] {
+            assert!(!verified_rewrite(new, old, new), "{old}");
+        }
+    }
+
+    #[test]
+    fn changing_one_quantity_preserves_scope_units_and_exceptions() {
+        for old in [
+            "Keep exports for seven days.",
+            "Store exports under /data/exports for seven days.",
+            "Only admins may keep exports for seven days when legal hold is off.",
+            "Keep exports for seven days with encryption at rest.",
+            "Cache GET and HEAD responses for seven hours.",
+            "Never keep exports for more than seven days.",
+            "Keep exports for seven days + never delete audit logs.",
+        ] {
+            let new = old.replace("seven", "thirty");
+            let (g, a, b) = decision_pair(old, &new);
+            assert!(
+                repair(&g, &g.nodes[&b], &g.nodes[&a], "@1", "@1")
+                    .unwrap()
+                    .contains(&new)
+            );
+        }
+    }
+
+    #[test]
+    fn a_staged_splice_must_still_be_supported_at_the_end_of_the_chain() {
+        let old = "It reports the sandbox lost, with the reason, and replaces it on Docker.";
+        let proposed = "It reports a move to Docker, with the reason, and replaces it on Docker.";
+        let accepted = "On retry, it reports a move to Docker, beside the usual reason.";
+        let (g, a, b) = decision_pair(old, accepted);
+        let apply = |g: &Graph| repair(g, &g.nodes[&b], &g.nodes[&a], "@1", proposed);
+        assert!(apply(&g).is_some());
+        let c = Uuid::new_v4();
+        let d = Uuid::new_v4();
+        let later = |id: Uuid, day: u8, body: &str| {
+            format!(
+                "---\ntype: decision\ntitle: Update\nsupabuild:\n  status: accepted\n  decided_at: '2026-11-{day:02}T00:00:00Z'\n  links:\n  - rel: references\n    target: {id}\n---\n## Decision\n{body}\n"
+            )
+        };
+        let mut files = g
+            .nodes
+            .values()
+            .map(|n| (n.id, n.path.clone(), n.content.clone()))
+            .collect::<Vec<_>>();
+        files.push((c, "next.md".into(), later(b, 3, accepted)));
+        assert!(apply(&Graph::build(Uuid::new_v4(), files.clone())).is_some());
+        files.push((
+            d,
+            "latest.md".into(),
+            later(
+                c,
+                4,
+                "On retry, it reports an interruption, beside the usual reason.",
+            ),
+        ));
+        assert!(apply(&Graph::build(Uuid::new_v4(), files)).is_none());
+    }
+
+    #[test]
+    fn a_move_changes_reporting_and_keeps_the_reason_and_replacement() {
+        let old = "It reports the sandbox lost, with the reason, and replaces it on Docker.";
+        let new = "When the owner ends a sandbox to move its thread to Docker, it tells Studio that this end is a move to Docker, beside the usual reason.";
+        let (graph, a, b) = decision_pair(old, new);
+        let apply = |after| repair(&graph, &graph.nodes[&b], &graph.nodes[&a], "@1", after);
+        let revised = "It tells Studio that this end is a move to Docker, with the reason, and replaces it on Docker.";
+        assert!(apply(revised).unwrap().contains(revised));
+        for bad in [
+            "@1",
+            new,
+            "It tells Studio that this end is a move to Docker, and replaces it on Docker.",
+            "It tells Studio that this end is a move to Docker, with the reason.",
+            "It tells Studio that this end is a move to Docker, with the reason, and replaces it elsewhere.",
+            "It says this is a move, with the reason, and replaces it on Docker.",
+            "It tells Studio that this end is a move, with the reason, and replaces it on Docker.",
+        ] {
+            assert!(apply(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_new_policy_is_not_a_quantity_substitution() {
+        let old = "Keep best matches first. There is no count cap. Open lesson files as needed.";
+        let new = "Cap session-start lessons at ≤2 full lessons (≤2,400 chars) and ≤5 one-liners; 0 at start is normal when nothing strongly fits.";
+        let (graph, a, b) = decision_pair(old, new);
+        let apply = |before| repair(&graph, &graph.nodes[&b], &graph.nodes[&a], before, "@1");
+        assert!(apply("@2").is_none());
+        assert!(apply("@1-3").is_none());
+        assert!(apply(old).is_none());
+    }
+
+    #[test]
+    fn no_repairable_target_means_no_candidate() {
+        let old = "Try the first path; leave exports untouched.";
+        let new = "Try the new path.";
+        let (graph, a, b) = decision_pair(old, new);
+        assert!(!has_quotes(&graph.nodes[&a], &graph.nodes[&b]));
+        assert!(repair(&graph, &graph.nodes[&b], &graph.nodes[&a], "@1", "@1").is_none());
+        for text in [
+            "Try the first path (leave exports untouched).",
+            "Try the first path & leave exports untouched.",
+            "Try the first path and leave exports untouched.",
+            "Try the first path: leave exports untouched.",
+        ] {
+            assert!(repairable(text));
+            assert!(!verified_rewrite(new, text, new));
+        }
+        let old = "For GET and HEAD, cache /v1 (public) for seven days.";
+        let new = "For GET and HEAD, cache /v1 (public) for ten days.";
+        let (graph, a, b) = decision_pair(old, new);
+        assert!(has_quotes(&graph.nodes[&a], &graph.nodes[&b]));
+        assert!(
+            repair(&graph, &graph.nodes[&b], &graph.nodes[&a], "@1", "@1")
+                .unwrap()
+                .contains(new)
+        );
+    }
+
+    #[test]
+    fn references_resolve_only_to_valid_quotes_in_the_selected_document() {
+        let old = "Keep the old limit. Use two retries.";
+        let after = "Use four retries.";
+        let (graph, a, b) = decision_pair(
+            &format!("1. {old} Preserve this exception.\n## Examples\nIgnore this sentence."),
+            &format!("{after}\nKeep all exceptions."),
+        );
+        let target = &graph.nodes[&a];
+        let source = &graph.nodes[&b];
+        let quotes = passages(&target.concept.as_ref().unwrap().body);
+        assert_eq!(
+            quotes,
+            "@1 Keep the old limit.\n@2 Use two retries.\n@3 Preserve this exception.\n"
+        );
+        let text = repair(&graph, source, target, "@2", "@1").unwrap();
+        assert!(text.contains("1. Keep the old limit. Use four retries. Preserve this exception."));
+        assert!(repair(&graph, source, target, "Use two retries.", after).is_some());
+        assert!(repair(&graph, source, target, old, after).is_none());
+        assert!(repair(&graph, source, target, "@1-2", "@1").is_none());
+        for invalid in ["@1-2", "@3", "@0", "@2-1", "@1-9999"] {
+            assert!(repair(&graph, source, target, "@1", invalid).is_none());
+        }
+        assert!(repair(&graph, target, source, "@1", "@1").is_none());
+    }
+
+    #[test]
+    fn explicit_edit_survives_a_citation_but_not_an_overlapping_replacement() {
+        let [a, b, c] = [1, 2, 3].map(Uuid::from_u128);
+        let earlier = "Keep exports for seven days.";
+        let proposed = "Keep exports for thirty days.";
+        let unrelated = "Keep the audit trail.";
+        let revision = |document: Uuid, before: &str, after: &str| {
+            format!(
+                "  replaces_passages:\n  - document: {document}\n    before: '{before}'\n    after: '{after}'\n"
+            )
+        };
+        let decision = |day, meta: String, body: &str| {
+            format!(
+                "---\ntype: decision\ntitle: Retention\nsupabuild:\n  status: accepted\n  decided_at: '2026-11-0{day}T00:00:00Z'\n{meta}---\n## Decision\n{body}\n"
+            )
+        };
+        let apply = |extra: String| {
+            let graph = Graph::build(
+                Uuid::new_v4(),
+                vec![
+                    (a, "original.md".into(), decision(1, String::new(), earlier)),
+                    (
+                        b,
+                        "replacement.md".into(),
+                        decision(
+                            2,
+                            revision(a, earlier, proposed),
+                            &format!("{proposed} {unrelated}"),
+                        ),
+                    ),
+                    (
+                        c,
+                        "later.md".into(),
+                        decision(
+                            3,
+                            format!("  links:\n  - rel: references\n    target: {b}\n{extra}"),
+                            "Keep exports for sixty days. Archive the audit trail.",
+                        ),
+                    ),
+                ],
+            );
+            repair(&graph, &graph.nodes[&b], &graph.nodes[&a], "", "")
+        };
+        assert!(apply(String::new()).unwrap().contains(proposed));
+        assert!(
+            apply(revision(b, unrelated, "Archive the audit trail."))
+                .unwrap()
+                .contains(proposed)
+        );
+        for (document, passage) in [(a, earlier), (b, proposed), (b, "for thirty days.")] {
+            assert!(apply(revision(document, passage, "Keep exports for sixty days.")).is_none());
+        }
+        assert!(apply(revision(b, proposed, "A fabricated replacement.")).is_some());
+    }
+
+    #[test]
+    fn a_named_policy_conflict_can_reach_a_reader_without_becoming_an_edit() {
+        for (old, context, new) in [
+            (
+                "There is no count cap.",
+                "Replaces from `old`: the unbounded list.",
+                "Cap the list at two lessons; show up to five more titles.",
+            ),
+            (
+                "The signal is a row Releases writes to Studio when that build succeeds.",
+                "`old` was accepted but not built. The receipt does not exist.",
+                "A release watcher reads recent builds outside the event sweep.",
+            ),
+        ] {
+            let (graph, a, b) = decision_pair(old, &format!("{new}\n## Context\n{context}"));
+            let (source, target) = (&graph.nodes[&b], &graph.nodes[&a]);
+            assert!(has_quotes(target, source));
+            assert!(repair(&graph, source, target, "@1", "@1").is_none());
+            let text = note(&graph, source, target, "@1", "?@1").unwrap();
+            assert!(text.contains(old) && text.contains(new) && text.contains("left unchanged"));
+            for (before, after) in [
+                ("@1", "@1"),
+                ("@1", "?@9"),
+                ("@1", "?@1-2"),
+                ("invented", "?@1"),
+            ] {
+                assert!(note(&graph, source, target, before, after).is_none());
+            }
+            assert!(note(&graph, target, source, "@1", "?@1").is_none());
+        }
+        let (graph, a, b) = decision_pair(
+            "There is no count cap.",
+            "See `old` for the current limit.\nKeep the existing retention policy.",
+        );
+        assert!(!has_quotes(&graph.nodes[&a], &graph.nodes[&b]));
+    }
+
+    #[test]
+    fn newer_authority_changes_only_the_named_clause() {
+        let target = Uuid::new_v4();
+        let source = Uuid::new_v4();
+        let before = "Serve up to eight qualifying lessons.";
+        let after = "Serve every qualifying lesson, including the ninth.";
+        let old = format!(
+            "---\ntype: decision\ntitle: Serving lessons\nsupabuild:\n  status: accepted\n  decided_at: '2026-10-10T00:00:00Z'\n---\n{before} Keep the delivery excerpt short.\n"
+        );
+        let authority = format!(
+            "---\ntype: decision\ntitle: Remove the count ceiling\nsupabuild:\n  status: accepted\n  decided_at: '2026-10-11T00:00:00Z'\n  replaces_passages:\n  - document: {target}\n    before: '{before}'\n    after: '{after}'\n---\n{after}\n"
+        );
+        let graph = Graph::build(
+            Uuid::new_v4(),
+            vec![
+                (source, "decision/later.md".into(), authority.clone()),
+                (target, "decision/earlier.md".into(), old.clone()),
+            ],
+        );
+        let text = explicit(&graph, &graph.nodes[&source], &graph.nodes[&target])
+            .expect("explicit replacement")
+            .0;
+        assert!(text.contains(&format!("{after} Keep the delivery excerpt short.")));
+        assert!(!text.contains(before));
+        for obsolete in [
+            old.replace(before, after),
+            old.replace(before, &format!("{before} {before}")),
+            old.replace("2026-10-10", "2026-10-12"),
+        ] {
+            let graph = Graph::build(
+                Uuid::new_v4(),
+                vec![
+                    (source, "decision/later.md".into(), authority.clone()),
+                    (target, "decision/earlier.md".into(), obsolete),
+                ],
+            );
+            assert!(explicit(&graph, &graph.nodes[&source], &graph.nodes[&target]).is_none());
+        }
+    }
 }

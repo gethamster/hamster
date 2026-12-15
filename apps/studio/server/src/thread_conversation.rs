@@ -412,7 +412,17 @@ pub async fn record_change_moved(
     previous: &str,
     rewritten: bool,
 ) -> AppResult<()> {
-    let row: Option<(Uuid, Uuid, Uuid, String, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(&format!("SELECT p.org_id,s.project_id,s.thread_id,s.head_sha,s.description,{} FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1", crate::source::change_title::PARTS))
+    type SubmissionRow = (
+        Uuid,
+        Uuid,
+        Uuid,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<SubmissionRow> = sqlx::query_as(&format!("SELECT p.org_id,s.project_id,s.thread_id,s.head_sha,s.description,{} FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1", crate::source::change_title::PARTS))
         .bind(submission)
         .fetch_optional(&mut *conn)
         .await?;

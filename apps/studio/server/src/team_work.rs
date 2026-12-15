@@ -895,9 +895,7 @@ fn mark_named_reviewer(
             return;
         };
         let own = change["requestedById"].as_str() == Some(actor_id.as_str());
-        let asked = named
-            .get(id)
-            .is_some_and(|ids| ids.iter().any(|member| *member == actor));
+        let asked = named.get(id).is_some_and(|ids| ids.contains(&actor));
         if asked && !own {
             change["forReviewer"] = json!(true);
         }

@@ -304,7 +304,7 @@ fn choose(
         .iter()
         .find(|candidate| Some(candidate.id) == named)
         .or_else(|| eligible.iter().find(|candidate| candidate.id == home))
-        .or_else(|| match eligible.as_slice() {
+        .or(match eligible.as_slice() {
             [only] => Some(only),
             _ => None,
         })

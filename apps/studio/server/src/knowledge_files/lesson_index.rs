@@ -312,10 +312,10 @@ fn extract_error_signatures(text: &str) -> Vec<String> {
     let mut rest = text;
     while let Some(start) = rest.find('`') {
         let after = &rest[start + 1..];
-        if after.starts_with("``") {
+        if let Some(fence) = after.strip_prefix("``") {
             // Skip fenced code blocks here; quoted/inline tokens carry the clean signatures.
-            if let Some(end_fence) = after[2..].find("```") {
-                rest = &after[2 + end_fence + 3..];
+            if let Some(end_fence) = fence.find("```") {
+                rest = &fence[end_fence + 3..];
                 continue;
             }
             break;

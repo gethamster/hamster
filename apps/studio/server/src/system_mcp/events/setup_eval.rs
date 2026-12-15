@@ -320,7 +320,7 @@ async fn hears(
 /// `setup::notify`'s request, posted to the member's loopback Studio webhook: the notifier
 /// itself only sends to public HTTPS.
 async fn notify(state: &AppState, member: Uuid, step: &str, detail: &str) -> anyhow::Result<()> {
-    let rows: Vec<(
+    type SubscriptionRow = (
         String,
         Uuid,
         Option<String>,
@@ -329,7 +329,8 @@ async fn notify(state: &AppState, member: Uuid, step: &str, detail: &str) -> any
         Option<String>,
         Option<String>,
         Option<String>,
-    )> = sqlx::query_as(
+    );
+    let rows: Vec<SubscriptionRow> = sqlx::query_as(
         "SELECT DISTINCT ON (s.url) s.id, s.grant_id, CASE WHEN s.origin='studio' THEN NULL ELSE s.id END, s.url, s.secret, s.secret_sealed, s.auth_header, s.auth_header_sealed \
          FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.revoked_at IS NULL \

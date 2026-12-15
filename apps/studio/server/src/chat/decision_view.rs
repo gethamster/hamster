@@ -251,13 +251,11 @@ impl OpenDecisionClick {
                 project_id: p,
                 doc_id: d,
             }
-        } else if let Some(bare) = envelope["bareId"]
-            .as_str()
-            .and_then(|s| Uuid::parse_str(s).ok())
-        {
-            DecisionRef::BareId(bare)
         } else {
-            return None;
+            let bare = envelope["bareId"]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())?;
+            DecisionRef::BareId(bare)
         };
         Some(Self {
             user: user.to_owned(),

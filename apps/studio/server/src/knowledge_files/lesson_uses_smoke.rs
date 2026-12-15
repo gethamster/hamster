@@ -257,7 +257,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "Noisy trigger lesson",
     )?;
     for thread in &threads[..5] {
-        lesson_uses::record_triggers(&state, *thread, None, &[rec.clone()], false).await?;
+        lesson_uses::record_triggers(&state, *thread, None, std::slice::from_ref(&rec), false)
+            .await?;
     }
     let measured_noisy = lesson_uses::measure(&state, project, noisy_lesson).await?;
     assert_eq!(

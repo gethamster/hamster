@@ -2017,7 +2017,7 @@ mod tests {
             "data": {"result": {"toolName": "team_status", "output": {"projectId": project}}}
         });
 
-        let first = inline_card(&[readiness.clone()]).expect("readiness card");
+        let first = inline_card(std::slice::from_ref(&readiness)).expect("readiness card");
         assert_eq!(first["kind"], "github");
         assert_eq!(first["projectId"], project.to_string());
         assert_eq!(first["sourceReady"], false);

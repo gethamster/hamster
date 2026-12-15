@@ -1269,7 +1269,12 @@ fn the_receipt_links_each_changed_document_with_no_revision_pinned() {
         path: "notes/a.md".into(),
         content: "---\ntype: note\n---\nA\n".into(),
     };
-    let links = changed_links("https://studio.example", project, &[], &[file.clone()]);
+    let links = changed_links(
+        "https://studio.example",
+        project,
+        &[],
+        std::slice::from_ref(&file),
+    );
     assert_eq!(
         links[0]["studioUrl"],
         format!(

@@ -191,11 +191,7 @@ async fn get_pull(
     if let Some(forced) = state.force_get_status {
         return (forced, Json(json!({"message": "forced error"}))).into_response();
     }
-    let Some(pr) = state
-        .pulls
-        .iter()
-        .find(|p| p["number"].to_string() == number)
-    else {
+    let Some(pr) = state.pulls.iter().find(|p| p["number"] == number) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     (StatusCode::OK, Json(pr.clone())).into_response()
@@ -228,11 +224,7 @@ async fn patch_pull(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let mut state = srv.host.lock().unwrap();
-    let Some(pr) = state
-        .pulls
-        .iter_mut()
-        .find(|p| p["number"].to_string() == number)
-    else {
+    let Some(pr) = state.pulls.iter_mut().find(|p| p["number"] == number) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if let Some(title) = body.get("title") {

@@ -514,7 +514,7 @@ async fn gitlab_path_prefix_and_root_nested_subgroups() {
                     if body.get("state_event").and_then(Value::as_str) == Some("close") {
                         guard.closed_iids.push(iid.clone());
                         for mr in &mut guard.mrs {
-                            if mr["iid"].to_string() == iid {
+                            if mr["iid"] == iid {
                                 mr["state"] = json!("closed");
                             }
                         }

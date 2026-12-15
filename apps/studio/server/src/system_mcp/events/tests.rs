@@ -4468,7 +4468,7 @@ async fn postgres_standalone_webhooks_end_to_end() -> anyhow::Result<()> {
         // 8. DELETE .../webhook on standalone WEBHOOK_CLIENT removes subscriptions AND revokes connection.
         let status = settings::remove(
             axum::extract::State(state.clone()),
-            user.clone(),
+            user,
             axum::extract::Path(id_1),
         )
         .await?;

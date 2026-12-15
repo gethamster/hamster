@@ -535,7 +535,7 @@ async fn lift(state: &AppState, grant: &Grant, thread: Uuid, args: &Value) -> Ap
             grant.org_id,
             project,
             thread,
-            Some(grant.actor_id).filter(|_| action == "lifted"),
+            (action == "lifted").then_some(grant.actor_id),
             addressed,
             action,
             &row,

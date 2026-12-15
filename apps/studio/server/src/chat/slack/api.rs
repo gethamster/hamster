@@ -1951,6 +1951,9 @@ mod tests {
 
     // Uses module-level SLACK_API_URL_LOCK so env-var tests across chat modules never race.
 
+    type ApiCall = (String, Option<String>, Value);
+    type BinaryUpload = (Option<String>, Option<String>, Vec<u8>);
+    type NamedUpload = (String, Option<String>, Option<String>, Vec<u8>);
     type RecordedCalls =
         std::sync::Arc<std::sync::Mutex<Vec<(String, std::collections::HashMap<String, String>)>>>;
 
@@ -2218,7 +2221,7 @@ mod tests {
         server.abort();
 
         assert!(posted.is_ok(), "post_mrkdwn failed: {posted:?}");
-        assert_eq!(edited.unwrap(), true);
+        assert!(edited.unwrap());
 
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 2, "expected post + update: {calls:?}");
@@ -2345,7 +2348,7 @@ mod tests {
         server.abort();
 
         assert!(posted.is_ok(), "post_blocks failed: {posted:?}");
-        assert_eq!(edited.unwrap(), true);
+        assert!(edited.unwrap());
 
         let parse_blocks = |payload: &Value| -> Vec<Value> {
             match &payload["blocks"] {
@@ -2419,10 +2422,8 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         let _env_guard = SLACK_API_URL_LOCK.lock().await;
-        let api_calls: Arc<Mutex<Vec<(String, Option<String>, Value)>>> =
-            Arc::new(Mutex::new(Vec::new()));
-        let binary_upload: Arc<Mutex<Option<(Option<String>, Option<String>, Vec<u8>)>>> =
-            Arc::new(Mutex::new(None));
+        let api_calls: Arc<Mutex<Vec<ApiCall>>> = Arc::new(Mutex::new(Vec::new()));
+        let binary_upload: Arc<Mutex<Option<BinaryUpload>>> = Arc::new(Mutex::new(None));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
@@ -2573,10 +2574,8 @@ mod tests {
         };
 
         let _env_guard = SLACK_API_URL_LOCK.lock().await;
-        let api_calls: Arc<Mutex<Vec<(String, Option<String>, Value)>>> =
-            Arc::new(Mutex::new(Vec::new()));
-        let bin_uploads: Arc<Mutex<Vec<(String, Option<String>, Option<String>, Vec<u8>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        let api_calls: Arc<Mutex<Vec<ApiCall>>> = Arc::new(Mutex::new(Vec::new()));
+        let bin_uploads: Arc<Mutex<Vec<NamedUpload>>> = Arc::new(Mutex::new(Vec::new()));
         let seq = Arc::new(AtomicUsize::new(0));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

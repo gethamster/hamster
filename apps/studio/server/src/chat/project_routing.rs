@@ -445,7 +445,7 @@ fn matches_explicit_phrase(lower: &str, name: &str) -> bool {
         return true;
     }
     // 4. Trailing "... in/for/under [the] [project] <name>[ project][?.!]"
-    let no_punct = lower.trim_end_matches(|c: char| matches!(c, '?' | '.' | '!' | ' '));
+    let no_punct = lower.trim_end_matches(['?', '.', '!', ' ']);
     let suffixes = [
         format!(" in {name}"),
         format!(" in project {name}"),

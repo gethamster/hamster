@@ -428,7 +428,8 @@ mod tests {
         let k2 = k.clone();
         let fut2 = async {
             tokio::task::yield_now().await;
-            let res = cache
+
+            cache
                 .get_or_fetch(k2, false, move || {
                     let c = Arc::clone(&c2);
                     async move {
@@ -436,8 +437,7 @@ mod tests {
                         Ok(vec![repo(2, "acme/two")])
                     }
                 })
-                .await;
-            res
+                .await
         };
 
         // Release barrier once the second caller is waiting.

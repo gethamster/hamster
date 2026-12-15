@@ -491,7 +491,7 @@ async fn send_tests(
     member: Uuid,
     sender: &Sender,
 ) -> AppResult<Value> {
-    let webhooks: Vec<(
+    type WebhookRow = (
         String,
         Uuid,
         String,
@@ -499,7 +499,8 @@ async fn send_tests(
         Option<String>,
         String,
         Option<String>,
-    )> = sqlx::query_as(
+    );
+    let webhooks: Vec<WebhookRow> = sqlx::query_as(
         "SELECT DISTINCT ON (s.grant_id) s.id,s.grant_id,s.url,s.auth_header,s.auth_header_sealed,s.secret,s.secret_sealed FROM mcp_event_subscriptions s \
          JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL \
@@ -730,14 +731,7 @@ async fn put_profile(
             return Err(AppError::NotFound);
         }
         let mut tx = state.pool.begin().await?;
-        save_profile(
-            &mut *tx,
-            org,
-            member,
-            &connection.to_string(),
-            &body.profile,
-        )
-        .await?;
+        save_profile(&mut tx, org, member, &connection.to_string(), &body.profile).await?;
         tx.commit().await?;
     }
     Ok(Json(self::state(&state.pool, org, member).await?))

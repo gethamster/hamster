@@ -1220,26 +1220,25 @@ pub(crate) async fn record(
         let needs_loop_in_title = item.kind == "notice"
             && item.detail["card"]["kind"] == "loop_in"
             && item.detail["card"].get("title").is_none();
-        if needs_mention_title || needs_loop_in_title {
-            if let Ok(Some(title)) =
+        if (needs_mention_title || needs_loop_in_title)
+            && let Ok(Some(title)) =
                 sqlx::query_scalar::<_, String>("SELECT title FROM workspace_threads WHERE id=$1")
                     .bind(item.target)
                     .fetch_optional(&state.pool)
                     .await
-            {
-                let title = flat(&title);
-                if !title.is_empty() {
-                    if needs_mention_title {
-                        let link = item.detail["link"].as_str().unwrap_or_default();
-                        item.detail["card"]["thread"] = if link.is_empty() {
-                            json!({"title": title})
-                        } else {
-                            json!({"title": title, "url": link})
-                        };
-                    }
-                    if needs_loop_in_title {
-                        item.detail["card"]["title"] = json!(title);
-                    }
+        {
+            let title = flat(&title);
+            if !title.is_empty() {
+                if needs_mention_title {
+                    let link = item.detail["link"].as_str().unwrap_or_default();
+                    item.detail["card"]["thread"] = if link.is_empty() {
+                        json!({"title": title})
+                    } else {
+                        json!({"title": title, "url": link})
+                    };
+                }
+                if needs_loop_in_title {
+                    item.detail["card"]["title"] = json!(title);
                 }
             }
         }
@@ -1708,9 +1707,7 @@ async fn insert_or_update_approval(
             // If the card is already posted OR `post_next` has already claimed it (`attempts > 0`),
             // mark `dirty: true` so `refresh_next` updates the posted Slack card in place.
             let needs_refresh = changed && (message_ts.is_some() || attempts > 0);
-            if needs_refresh {
-                merged["dirty"] = json!(true);
-            } else if existing_detail["dirty"] == true {
+            if needs_refresh || existing_detail["dirty"] == true {
                 merged["dirty"] = json!(true);
             }
             let new_request = if upgrading_legacy {

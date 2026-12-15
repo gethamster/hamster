@@ -414,7 +414,7 @@ impl LinkedDeliveriesCache {
         let mut items = Vec::new();
         let mut complete = true;
         for thread in matching {
-            if !self.threads.contains_key(&thread) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.threads.entry(thread) {
                 let permitted = match viewer {
                     Viewer::External(grant) => {
                         crate::team_work::pending_questions(state, grant, thread).await
@@ -433,17 +433,14 @@ impl LinkedDeliveriesCache {
                         let validation: Vec<Value> = detail["validationRuns"].as_array().into_iter().flatten().map(|run| {
                             json!({"operationId":run["operationId"],"exitCode":run["exitCode"],"revisions":run["revisions"],"finishedAt":run["finishedAt"]})
                         }).collect();
-                        self.threads.insert(
-                            thread,
-                            Some(json!({"threadId":thread,"state":detail["state"],
+                        e.insert(Some(json!({"threadId":thread,"state":detail["state"],
                                 "progress":detail["progress"],"scopeId":detail["scopeBinding"]["scope"]["id"],
                                 "results":results,"validationRuns":validation,
                                 "readWith":call("read",format!("threads/{thread}")),
-                                "mcpApp":{"tool":"show_thread","arguments":{"thread_id":thread}}})),
-                        );
+                                "mcpApp":{"tool":"show_thread","arguments":{"thread_id":thread}}})));
                     }
                     Err(AppError::Forbidden | AppError::NotFound) => {
-                        self.threads.insert(thread, None);
+                        e.insert(None);
                     }
                     Err(error) => return Err(error),
                 }

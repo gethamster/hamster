@@ -65,7 +65,9 @@ struct CachedContext {
     context: AssistantContext,
 }
 
-static ASSISTANT_CONTEXT_CACHE: LazyLock<Mutex<HashMap<(Uuid, String, String), CachedContext>>> =
+type ContextKey = (Uuid, String, String);
+
+static ASSISTANT_CONTEXT_CACHE: LazyLock<Mutex<HashMap<ContextKey, CachedContext>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Parses a verified Slack `assistant_thread_started` or `assistant_thread_context_changed`
