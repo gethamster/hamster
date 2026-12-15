@@ -20,7 +20,7 @@ const EXPLICIT_MILESTONES = new Set(['proposed_ux', 'as_built_ux', 'review', 'de
  * so verification artifacts like `evidence.html`, benchmarks, or before/after captures
  * are never misclassified as Proposed UX.
  */
-const AS_BUILT_EXCLUSION_RE = /\b(evidence|verification|benchmark|before[ /-]after|as[- ]built|walkthrough|test results?|regression|perf(ormance)?)\b/i;
+export const AS_BUILT_EXCLUSION_RE = /\b(evidence|verification|benchmark|before[ /-]after|as[- ]built|walkthrough|test results?|regression|perf(ormance)?)\b/i;
 
 /**
  * Tightened design-specific heuristic for Proposed UX.

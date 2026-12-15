@@ -359,3 +359,132 @@ async fn postgres_answer_from_a_commenting_member_reaches_the_running_delivery()
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_comments_steer_once_and_only_confirm_after_dispatch() -> anyhow::Result<()> {
+    scenario("team_comment_steer", comment_scenario).await
+}
+
+async fn comment_scenario(f: Fixture, harness: Harness) -> anyhow::Result<()> {
+    use crate::workspace::{Command, commands::execute_member, execute_command};
+    let owner: Uuid = sqlx::query_scalar("SELECT actor_id FROM team_work WHERE thread_id=$1")
+        .bind(f.thread)
+        .fetch_one(&f.pool)
+        .await?;
+    let commenter = f.helper("Bob", "Commenter").await?;
+    let command = |key: &str, action: &str, payload: Value| Command {
+        action: action.into(),
+        payload,
+        expected_version: None,
+        operation_id: key.into(),
+    };
+    let written = |key: &str, text: &str| command(key, "comment", json!({"text": text}));
+    let post = |key: &str, proven: bool| {
+        command(
+            key,
+            "comment",
+            json!({"text": "Use weekly totals.", "via":"slack","chatProven":proven}),
+        )
+    };
+    let receipts = || {
+        sqlx::query_scalar::<_,String>("SELECT body FROM thread_activity WHERE thread_id=$1 AND data->>'deliveryReceipt'='true' ORDER BY created_at")
+            .bind(f.thread).fetch_all(&f.pool)
+    };
+    let count = || {
+        sqlx::query_scalar::<_,i64>("SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'comment/%'")
+            .bind(f.thread).fetch_one(&f.pool)
+    };
+    execute_member(
+        &f.state,
+        commenter.actor_id,
+        f.thread,
+        written("info", "Use daily totals."),
+    )
+    .await?;
+    execute_member(
+        &f.state,
+        owner,
+        f.thread,
+        written("aside", "@Bob review this"),
+    )
+    .await?;
+    execute_command(&f.state, owner, f.thread, post("guest", false)).await?;
+    execute_command(
+        &f.state,
+        owner,
+        f.thread,
+        written("agent", "Show dates too."),
+    )
+    .await?;
+    let entry: Uuid =
+        sqlx::query_scalar("SELECT id FROM thread_activity WHERE org_id=$1 AND operation_id=$2")
+            .bind(f.org)
+            .bind(crate::workspace::comment_operation(owner, "agent"))
+            .fetch_one(&f.pool)
+            .await?;
+    let approve = |key: &str| command(key, "steer_comment", json!({"entryId":entry}));
+    assert!(
+        execute_command(&f.state, owner, f.thread, approve("forged"))
+            .await
+            .is_err()
+    );
+    assert_eq!(count().await?, 0);
+    for _ in 0..2 {
+        execute_member(
+            &f.state,
+            owner,
+            f.thread,
+            written("browser", "Use a table."),
+        )
+        .await?;
+        execute_command(&f.state, owner, f.thread, post("linked", true)).await?;
+    }
+    for key in ["send", "again"] {
+        execute_member(&f.state, owner, f.thread, approve(key)).await?;
+    }
+    assert_eq!(count().await?, 3);
+    assert!(receipts().await?.is_empty());
+    let sent = harness.messages.lock().unwrap().len();
+    for (by, words) in [
+        ("Owner in Studio", "Use a table."),
+        ("Owner in Slack", "Use weekly totals."),
+        ("Owner’s agent, approved by Owner", "Show dates too."),
+    ] {
+        assert!(dispatch_one(&f.state).await?);
+        let received = harness.messages.lock().unwrap().last().unwrap().to_string();
+        assert!(
+            received.contains(by) && received.contains(words),
+            "{received}"
+        );
+    }
+    assert_eq!(harness.messages.lock().unwrap().len(), sent + 3);
+    let confirmations = receipts().await?;
+    assert_eq!(confirmations.len(), 3);
+    assert!(
+        confirmations
+            .iter()
+            .all(|s| s.starts_with("The build received"))
+    );
+    execute_member(
+        &f.state,
+        owner,
+        f.thread,
+        written("late", "Make the numbers bold."),
+    )
+    .await?;
+    let mut tx = f.pool.begin().await?;
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(f.thread)
+        .execute(&mut *tx)
+        .await?;
+    comments::end(&mut tx, f.thread).await?;
+    tx.commit().await?;
+    execute_member(&f.state, owner, f.thread, written("after", "Good work.")).await?;
+    assert_eq!(count().await?, 4);
+    assert!(!dispatch_one(&f.state).await?);
+    let all = receipts().await?;
+    assert_eq!(all.len(), 4);
+    assert!(all.last().unwrap().contains("did not confirm"));
+    Ok(())
+}

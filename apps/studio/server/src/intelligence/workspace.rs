@@ -512,8 +512,9 @@ pub async fn execute(
                 .as_object_mut()
                 .ok_or_else(|| AppError::Invalid("Invalid command.".into()))?
                 .remove("threadId");
-            let command = serde_json::from_value(request)
+            let mut command: crate::workspace::Command = serde_json::from_value(request)
                 .map_err(|_| AppError::Invalid("Invalid workspace command.".into()))?;
+            crate::workspace::from_agent(&command.action, &mut command.payload, None);
             let _ =
                 crate::workspace::commands::execute_agent(state, context.actor_id, thread, command)
                     .await?;

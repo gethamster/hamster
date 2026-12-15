@@ -159,7 +159,7 @@ pub fn facts(
 }
 
 /// Whether an entry is the member's own words: written by them by hand (in Studio or as a chat
-/// reply, `via`), or their comment on a change. A comment their delivery sandbox or an agent
+/// reply, `via`). A comment their delivery sandbox or an agent
 /// connection posted as them (progress, "Ready for @Max") carries their name but is not.
 fn own_words(data: &Value, actor: uuid::Uuid) -> bool {
     // Only the acceptance path writes this brief, addressed to one receiver.
@@ -173,7 +173,7 @@ fn own_words(data: &Value, actor: uuid::Uuid) -> bool {
     }
     data["by"]["memberId"].as_str() == Some(actor.to_string().as_str())
         && data["data"]["agent"].is_null()
-        && (crate::workspace::by_person(&data["data"]) || data["about"]["kind"] == "change")
+        && crate::workspace::by_person(&data["data"])
         && !matches!(data["data"]["kind"].as_str(), Some("help" | "claim"))
 }
 
@@ -308,6 +308,15 @@ mod tests {
         assert!(act.is_none());
         mark_writer("comment", &mut agent_wrote, me);
         assert_eq!(agent_wrote["yours"], false);
+        // A review read back from the conversation has no private connection ID.
+        // Its subject and the member's name do not prove the member wrote it.
+        let mut review = by_me(json!({"title": "Wrap headers", "headSha": "abc"}));
+        review["about"] = json!({"kind": "change"});
+        let (summary, _, _, act) = facts("comment", &review, me);
+        assert!(!summary.contains("your own words"), "{summary}");
+        assert!(act.is_none());
+        mark_writer("comment", &mut review, me);
+        assert_eq!(review["yours"], false);
         // A teammate's comment stays information.
         let mut teammate = by_me(json!({"via": "studio"}));
         mark_writer("comment", &mut teammate, uuid::Uuid::new_v4());
@@ -2244,39 +2253,40 @@ mod own_comments {
         let wrong = external_agents::execute(&state, &session, "threads.comment", &json!({"threadId": thread, "operationId": "wrong", "body": "x", "replyTo": uuid::Uuid::new_v4()})).await;
         assert!(wrong.is_err(), "{wrong:?}");
 
-        // 5. Max asks for a fix on the worker's change from his coordinator: the worker hears it.
-        let change = format!("submission:{}", uuid::Uuid::new_v4());
-        let mut tx = state.pool.begin().await?;
-        crate::thread_conversation::record(
-            &mut tx,
-            crate::thread_conversation::Entry {
-                org: max.org_id,
-                project: Some(max.project_id),
-                thread: Some(thread),
-                actor: Some(max.actor_id),
-                kind: "comment",
-                subject: Some(crate::thread_conversation::Subject::Change(&change)),
-                addressed: vec![max.actor_id],
-                body: Some("Request changes: keep the old header on desktop."),
-                data: json!({"title": "Wrap headers", "connection": max.id}),
-                operation: "change-comment".into(),
-            },
+        // 5. An agent reviews a change as Max while another connection of his works the thread.
+        let repository = uuid::Uuid::new_v4();
+        let submission = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,state) VALUES($1,'','our-git','service','source','organization',$2,$3,'Headers','our-git','default','active')")
+            .bind(repository).bind(max.org_id).bind(max.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch) VALUES($1,$2,'local/headers','main')")
+            .bind(repository).bind(max.project_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,'a','b','c',$5)")
+            .bind(submission).bind(max.project_id).bind(thread).bind(repository).bind(max.actor_id).execute(&pool).await?;
+        let review = run(
+            &state,
+            &max,
+            "changes.comment",
+            json!({"changeId": format!("submission:{submission}"), "operationId": "change-comment",
+                "body": "Request changes: keep the old header on desktop."}),
         )
-        .await?;
-        tx.commit().await?;
+        .await;
         tests::sweep_and_settle(&state).await?;
-        let on_change: Vec<Value> = comments(&session_hears)
+        for receiver in [&session_hears, &coordinator_hears] {
+            assert!(
+                !comments(receiver)
+                    .iter()
+                    .any(|d| d["about"]["kind"] == "change"),
+                "an agent's review must not return as Max's instruction"
+            );
+        }
+        let on_change: Vec<Value> = comments(&edwin_hears)
             .into_iter()
             .filter(|d| d["about"]["kind"] == "change")
             .collect();
         assert_eq!(on_change.len(), 1, "{on_change:?}");
-        assert_eq!(on_change[0]["yours"], true);
-        assert!(
-            !comments(&coordinator_hears)
-                .iter()
-                .any(|d| d["about"]["kind"] == "change"),
-            "the connection that wrote it never hears it back"
-        );
+        assert_eq!(on_change[0]["entryId"], review["entryId"]);
+        assert_eq!(on_change[0]["yours"], false);
+        assert!(on_change[0].get("respondWith").is_none());
 
         // 6. With the session gone, Max's own Studio comment reaches his coordinator instead.
         sqlx::query("DELETE FROM mcp_event_subscriptions WHERE grant_id=$1")

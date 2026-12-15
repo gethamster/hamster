@@ -941,7 +941,7 @@ pub const VIA_STUDIO: &str = "studio";
 ///
 /// - **Their own words.** Written by hand in Studio, or as a Slack reply whose sender Slack
 ///   proved is a full member of the install's workspace (`chatProven`: no guest, Connect or
-///   deactivated user), or a comment on a change sent over one of their agent connections. Help,
+///   deactivated user). The subject of a comment never proves who wrote it. Help,
 ///   claims, media-only comments and comments addressed to someone else (unless they call the
 ///   agent) are not instructions. Only a hand-written comment can call
 ///   their agent (`forAgent`, `@agent` or naming themselves): an agent connection's comment that
@@ -951,7 +951,7 @@ pub const VIA_STUDIO: &str = "studio";
 /// - **Meant for the agent.** An @-mention always; otherwise the member's agent is actively
 ///   working the thread: a local session of theirs joined it, or the comment is on a change they
 ///   raised (the worker that owns the change).
-/// - **Which connection.** Never the one that wrote it (`connection`). The local session that
+/// - **Which connection.** The local session that
 ///   joined the thread (its newest join) while it is live: not revoked, not expired, and
 ///   listening for `thread.activity` with its last delivery accepted (a closed terminal's
 ///   receiver that fails is not live). Otherwise every other live connection of the member (their
@@ -959,9 +959,9 @@ pub const VIA_STUDIO: &str = "studio";
 ///   it goes nowhere else.
 pub fn own_comment_sql() -> &'static str {
     "(e.kind='comment' AND e.actor_id=$4 AND $9::uuid IS NOT NULL AND e.data->>'agent' IS NULL \
-        AND e.data->>'connection' IS DISTINCT FROM $9::text \
+        AND NOT (e.data ? 'connection') \
         AND NOT EXISTS(SELECT 1 FROM thread_activity p WHERE p.org_id=e.org_id AND p.kind='picked_up' AND p.subject_kind='entry' AND p.subject_id=e.id::text AND p.actor_id=$4) \
-        AND (e.data->>'via'='studio' OR (e.data->>'via'='slack' AND e.data->>'chatProven'='true') OR (e.data ? 'connection' AND e.subject_kind='change')) \
+        AND (e.data->>'via'='studio' OR (e.data->>'via'='slack' AND e.data->'chatProven'='true'::jsonb)) \
         AND coalesce(e.data->>'kind','') NOT IN ('help','claim') AND btrim(coalesce(e.body,''))<>'' \
         AND (e.data->>'forAgent'='true' OR NOT EXISTS(SELECT 1 FROM unnest(e.addressed) a WHERE a<>$4)) \
         AND (e.data->>'forAgent'='true' \
