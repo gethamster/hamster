@@ -119,8 +119,9 @@ pub(crate) async fn conversation_info_once(
     let status = sent.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         tracing::warn!(%status, channel, "conversations.info deferred");
-        return Err(slack_rate_limited(METHOD, &sent)
-            .unwrap_or_else(|| slack_refused(METHOD, status)));
+        return Err(
+            slack_rate_limited(METHOD, &sent).unwrap_or_else(|| slack_refused(METHOD, status))
+        );
     }
     if !status.is_success() {
         return Ok(Err(status.to_string()));
@@ -173,24 +174,103 @@ fn adam_api(token: &str) -> adam_channel_slack::chat_adapter_slack::api::SlackAp
     }
 }
 
+/// Bounded retry budget for Slack slash-command `response_url` delivery.
+const RESPOND_MAX_ATTEMPTS: usize = 3;
+/// Short backoff between transient `response_url` failures (5xx, transport errors, or 429
+/// without a numeric `Retry-After` header).
+const RESPOND_BACKOFF: [std::time::Duration; 2] = [
+    std::time::Duration::from_millis(200),
+    std::time::Duration::from_millis(500),
+];
+/// Upper bound on `Retry-After` sleep for a single `response_url` retry attempt.
+const RESPOND_MAX_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn retry_after_delay(response: &reqwest::Response) -> Option<std::time::Duration> {
+    let seconds = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    Some(std::time::Duration::from_secs(seconds).min(RESPOND_MAX_RETRY_AFTER))
+}
+
 /// Answers a slash command at its `response_url`, in place of the first reply.
+///
+/// Retries up to [`RESPOND_MAX_ATTEMPTS`] times on transient HTTP 429 (honoring `Retry-After`),
+/// 5xx, and transport errors. Fails fast without retrying on 4xx client errors (such as 400, 404,
+/// or 410 for an expired `response_url`). Never logs `response_url` or transport error strings
+/// that may contain the secret URL token.
 pub(crate) async fn respond(response_url: &str, reply: &Value) -> AppResult<()> {
     let mut body = reply.clone();
     redact_json_strings(&mut body);
     body["replace_original"] = Value::Bool(true);
-    let sent = HTTP
-        .post(response_url)
-        .json(&body)
-        .timeout(std::time::Duration::from_secs(10))
-        .send()
-        .await
-        .map_err(|_| {
-            AppError::Unavailable("Could not reach Slack. Try again in a moment.".into())
-        })?;
-    if !sent.status().is_success() {
-        return Err(slack_refused("a command answer", sent.status()));
+    for attempt in 0..RESPOND_MAX_ATTEMPTS {
+        let default_backoff = RESPOND_BACKOFF
+            .get(attempt)
+            .copied()
+            .unwrap_or(RESPOND_BACKOFF[RESPOND_BACKOFF.len() - 1]);
+        match HTTP
+            .post(response_url)
+            .json(&body)
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+        {
+            Ok(sent) => {
+                let status = sent.status();
+                if status.is_success() {
+                    return Ok(());
+                }
+                let retry_delay = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    Some(retry_after_delay(&sent).unwrap_or(default_backoff))
+                } else if status.is_server_error() {
+                    Some(default_backoff)
+                } else {
+                    None
+                };
+                if let Some(delay) = retry_delay
+                    && attempt + 1 < RESPOND_MAX_ATTEMPTS
+                {
+                    tracing::warn!(
+                        attempt = attempt + 1,
+                        max_attempts = RESPOND_MAX_ATTEMPTS,
+                        %status,
+                        delay_ms = delay.as_millis() as u64,
+                        "slack response_url delivery failed; retrying"
+                    );
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    continue;
+                }
+                return Err(slack_rate_limited("a command answer", &sent)
+                    .unwrap_or_else(|| slack_refused("a command answer", status)));
+            }
+            Err(error) => {
+                if attempt + 1 < RESPOND_MAX_ATTEMPTS {
+                    tracing::warn!(
+                        attempt = attempt + 1,
+                        max_attempts = RESPOND_MAX_ATTEMPTS,
+                        timeout = error.is_timeout(),
+                        connect = error.is_connect(),
+                        delay_ms = default_backoff.as_millis() as u64,
+                        "slack response_url transport error; retrying"
+                    );
+                    tokio::time::sleep(default_backoff).await;
+                    continue;
+                }
+                return Err(AppError::Unavailable(
+                    "Could not reach Slack. Try again in a moment.".into(),
+                ));
+            }
+        }
     }
-    Ok(())
+    Err(AppError::Unavailable(
+        "Could not reach Slack. Try again in a moment.".into(),
+    ))
 }
 
 /// Attaches Block Kit unfurl cards (and optional Work Object `metadata.entities`) to links in
@@ -380,6 +460,18 @@ async fn post_present_entity_details(token: &str, mut body: Value) -> AppResult<
     Err(slack_refused("entity.presentDetails", code))
 }
 
+async fn open_dm(token: &str, user_id: &str) -> AppResult<String> {
+    let opened = call(token, "conversations.open", json!({ "users": user_id })).await?;
+    opened["channel"]["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            AppError::Unavailable("Slack did not return a direct message channel.".into())
+        })
+}
+
 /// Opens a 1:1 DM with `user_id` via `conversations.open` and posts a Block Kit message.
 pub(crate) async fn send_dm_blocks(
     token: &str,
@@ -387,18 +479,15 @@ pub(crate) async fn send_dm_blocks(
     text: &str,
     blocks: Vec<Value>,
 ) -> AppResult<()> {
-    let opened = call(token, "conversations.open", json!({ "users": user_id })).await?;
-    let Some(channel) = opened["channel"]["id"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return Err(AppError::Unavailable(
-            "Slack did not return a direct message channel.".into(),
-        ));
-    };
-    post_blocks(token, channel, None, text, blocks).await?;
+    let channel = open_dm(token, user_id).await?;
+    post_blocks(token, &channel, None, text, blocks).await?;
     Ok(())
+}
+
+/// Opens a 1:1 DM with `user_id` via `conversations.open` and posts a Slack mrkdwn message.
+pub(crate) async fn send_dm_mrkdwn(token: &str, user_id: &str, text: &str) -> AppResult<()> {
+    let channel = open_dm(token, user_id).await?;
+    post_mrkdwn(token, &channel, None, text).await.map(drop)
 }
 
 /// A 429 that names its wait in whole seconds; any other answer is an ordinary refusal.
@@ -1871,12 +1960,8 @@ mod tests {
             url,
             &working,
         );
-        let done_card = crate::chat::thread_list::channel_parent_card(
-            "Qualify Docker",
-            "released",
-            url,
-            &done,
-        );
+        let done_card =
+            crate::chat::thread_list::channel_parent_card("Qualify Docker", "released", url, &done);
 
         let posted = post_blocks(
             "xoxb-test",
@@ -1949,7 +2034,10 @@ mod tests {
         let update_elems = update_blocks[1]["elements"].as_array().unwrap();
         assert_eq!(update_elems.len(), 1);
         assert_eq!(update_elems[0]["type"], "mrkdwn");
-        assert_eq!(update_elems[0]["text"], "🟢 Done · Started by Max Tuzzolino");
+        assert_eq!(
+            update_elems[0]["text"],
+            "🟢 Done · Started by Max Tuzzolino"
+        );
     }
 
     #[test]
@@ -2562,5 +2650,157 @@ mod tests {
         assert!(!preview.contains(&gh));
         assert!(preview.contains("[redacted]"));
         assert!(preview.contains(safe_code));
+    }
+
+    #[tokio::test]
+    async fn respond_retries_500_and_429_honoring_retry_after() {
+        use axum::{
+            Router,
+            body::Bytes,
+            http::{HeaderValue, StatusCode, Uri},
+            response::IntoResponse,
+        };
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let hits_500 = Arc::new(AtomicUsize::new(0));
+        let hits_429 = Arc::new(AtomicUsize::new(0));
+        let hits_exhaust = Arc::new(AtomicUsize::new(0));
+        let last_body: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+
+        let h500 = hits_500.clone();
+        let h429 = hits_429.clone();
+        let hexh = hits_exhaust.clone();
+        let lb = last_body.clone();
+
+        let app = Router::new().fallback(move |uri: Uri, body: Bytes| {
+            let h500 = h500.clone();
+            let h429 = h429.clone();
+            let hexh = hexh.clone();
+            let lb = lb.clone();
+            async move {
+                match uri.path() {
+                    "/flaky-500" => {
+                        let n = h500.fetch_add(1, Ordering::SeqCst);
+                        if n < 2 {
+                            (StatusCode::INTERNAL_SERVER_ERROR, "upstream error").into_response()
+                        } else {
+                            let parsed: Value = serde_json::from_slice(&body).unwrap();
+                            *lb.lock().unwrap() = Some(parsed);
+                            (StatusCode::OK, "ok").into_response()
+                        }
+                    }
+                    "/rate-429" => {
+                        let n = h429.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            let mut resp = (StatusCode::TOO_MANY_REQUESTS, "").into_response();
+                            resp.headers_mut()
+                                .insert("retry-after", HeaderValue::from_static("1"));
+                            resp
+                        } else {
+                            (StatusCode::OK, "ok").into_response()
+                        }
+                    }
+                    "/always-502" => {
+                        hexh.fetch_add(1, Ordering::SeqCst);
+                        (StatusCode::BAD_GATEWAY, "bad gateway").into_response()
+                    }
+                    other => panic!("unexpected path: {other}"),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // 500 -> 500 -> 200 succeeds on 3rd attempt and sets replace_original=true.
+        respond(
+            &format!("{base_url}/flaky-500"),
+            &json!({"response_type": "ephemeral", "text": "done"}),
+        )
+        .await
+        .expect("should succeed on 3rd attempt");
+        assert_eq!(hits_500.load(Ordering::SeqCst), 3);
+        let posted = last_body.lock().unwrap().clone().unwrap();
+        assert_eq!(posted["replace_original"], json!(true));
+        assert_eq!(posted["text"], json!("done"));
+
+        // 429 with Retry-After: 1 waits ~1s and succeeds on 2nd attempt.
+        let started = std::time::Instant::now();
+        respond(
+            &format!("{base_url}/rate-429"),
+            &json!({"response_type": "ephemeral", "text": "after limit"}),
+        )
+        .await
+        .expect("should succeed after Retry-After");
+        let elapsed = started.elapsed();
+        assert_eq!(hits_429.load(Ordering::SeqCst), 2);
+        assert!(
+            elapsed >= std::time::Duration::from_millis(900),
+            "expected Retry-After >= 1s to be honored, elapsed={elapsed:?}"
+        );
+
+        // Persistent 5xx stops after RESPOND_MAX_ATTEMPTS (3).
+        let err = respond(
+            &format!("{base_url}/always-502"),
+            &json!({"response_type": "ephemeral", "text": "fail"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(hits_exhaust.load(Ordering::SeqCst), RESPOND_MAX_ATTEMPTS);
+        assert!(err.to_string().contains("502"), "{err}");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn respond_fails_fast_on_400_404_and_410_expired_response_url() {
+        use axum::{Router, http::StatusCode, http::Uri, response::IntoResponse};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h = hits.clone();
+        let app = Router::new().fallback(move |uri: Uri| {
+            let h = h.clone();
+            async move {
+                h.fetch_add(1, Ordering::SeqCst);
+                match uri.path() {
+                    "/400" => (StatusCode::BAD_REQUEST, "invalid").into_response(),
+                    "/404" => (StatusCode::NOT_FOUND, "not found").into_response(),
+                    "/410" => (StatusCode::GONE, "expired_url").into_response(),
+                    other => panic!("unexpected path: {other}"),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        for (code, path) in [("400", "/400"), ("404", "/404"), ("410", "/410")] {
+            hits.store(0, Ordering::SeqCst);
+            let err = respond(
+                &format!("{base_url}{path}"),
+                &json!({"response_type": "ephemeral", "text": "expired"}),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                1,
+                "HTTP {code} must fail fast without retrying"
+            );
+            assert!(err.to_string().contains(code), "{err}");
+        }
+
+        server.abort();
     }
 }

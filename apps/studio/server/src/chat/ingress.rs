@@ -218,17 +218,11 @@ async fn run_command(
     }
     let run = {
         let state = state.clone();
+        let conversation = call.conversation;
+        let user = call.user.clone();
+        let text = call.text;
         tokio::spawn(async move {
-            super::command::run(
-                &state,
-                provider,
-                install,
-                org,
-                &call.conversation,
-                &call.user,
-                &call.text,
-            )
-            .await
+            super::command::run(&state, provider, install, org, &conversation, &user, &text).await
         })
     };
     let reply = match in_time(COMMAND_WAIT, run).await {
@@ -250,26 +244,91 @@ async fn run_command(
                 })??))
                 .into_response());
             };
+            let state = state.clone();
+            let user = call.user;
             tokio::spawn(async move {
-                let text = match running.await {
-                    Ok(Ok(text)) => text,
-                    Ok(Err(error)) => {
-                        tracing::warn!(%org, %error, "chat command not run");
-                        "I could not run that command. Try again in a moment.".into()
-                    }
-                    Err(error) => {
-                        tracing::error!(%org, %error, "chat command stopped");
-                        "I could not run that command. Try again in a moment.".into()
-                    }
-                };
-                if let Err(error) = provider.late_reply(&later, &text).await {
-                    tracing::warn!(%org, %error, "chat command answer not sent");
-                }
+                finish_late_command(provider, install, org, &later, &user, running, || {
+                    super::install(&state, install)
+                })
+                .await;
             });
             "One moment. The answer will show here.".to_owned()
         }
     };
     Ok(Json(provider.private_reply(&reply)).into_response())
+}
+
+/// Waits for a slow slash command to finish and delivers its reply via `response_url`,
+/// falling back to a direct message when `response_url` permanently fails.
+async fn finish_late_command<F, Fut>(
+    provider: Provider,
+    install_id: Uuid,
+    org: Uuid,
+    later: &str,
+    user: &str,
+    running: tokio::task::JoinHandle<AppResult<String>>,
+    load_install: F,
+) where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = AppResult<Option<super::Install>>>,
+{
+    let text = match running.await {
+        Ok(Ok(text)) => text,
+        Ok(Err(error)) => {
+            tracing::warn!(%org, %error, "chat command not run");
+            "I could not run that command. Try again in a moment.".into()
+        }
+        Err(error) => {
+            tracing::error!(%org, %error, "chat command stopped");
+            "I could not run that command. Try again in a moment.".into()
+        }
+    };
+    if let Err(error) = provider.late_reply(later, &text).await {
+        tracing::warn!(
+            %org,
+            install = %install_id,
+            provider = provider.as_str(),
+            %error,
+            "chat command response_url delivery failed; falling back to direct message"
+        );
+        match load_install().await {
+            Ok(Some(active)) => {
+                if let Err(dm_error) = provider.late_reply_dm(&active, user, &text).await {
+                    tracing::warn!(
+                        %org,
+                        install = %install_id,
+                        provider = provider.as_str(),
+                        error = %dm_error,
+                        "chat command direct message fallback failed"
+                    );
+                } else {
+                    tracing::info!(
+                        %org,
+                        install = %install_id,
+                        provider = provider.as_str(),
+                        "chat command answer delivered via direct message fallback"
+                    );
+                }
+            }
+            Ok(None) => {
+                tracing::warn!(
+                    %org,
+                    install = %install_id,
+                    provider = provider.as_str(),
+                    "chat command direct message fallback skipped: install not active"
+                );
+            }
+            Err(lookup_error) => {
+                tracing::warn!(
+                    %org,
+                    install = %install_id,
+                    provider = provider.as_str(),
+                    error = %lookup_error,
+                    "chat command direct message fallback failed: could not load install"
+                );
+            }
+        }
+    }
 }
 
 /// How long a command may take before the person gets a first reply instead of its answer.
@@ -579,5 +638,186 @@ mod tests {
             }
         });
         assert!(!super::is_calibration_reaction(&pos));
+    }
+
+    #[tokio::test]
+    async fn slow_command_falls_back_to_slack_dm_when_response_url_expires() {
+        use axum::{
+            Router,
+            body::Bytes,
+            http::{StatusCode, Uri},
+            response::IntoResponse,
+        };
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use std::time::Duration;
+
+        let _env_guard = crate::chat::slack::api::SLACK_API_URL_LOCK.lock().await;
+        let response_url_hits = Arc::new(AtomicUsize::new(0));
+        let dm_calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let r_hits = response_url_hits.clone();
+        let d_calls = dm_calls.clone();
+
+        let app = Router::new().fallback(move |uri: Uri, body: Bytes| {
+            let r_hits = r_hits.clone();
+            let d_calls = d_calls.clone();
+            async move {
+                let raw = String::from_utf8_lossy(&body).to_string();
+                match uri.path() {
+                    "/response_url_expired" => {
+                        r_hits.fetch_add(1, Ordering::SeqCst);
+                        (StatusCode::GONE, "expired_url").into_response()
+                    }
+                    "/conversations.open" => {
+                        d_calls
+                            .lock()
+                            .unwrap()
+                            .push(("conversations.open".into(), raw));
+                        (
+                            StatusCode::OK,
+                            r#"{"ok":true,"channel":{"id":"D_FALLBACK"}}"#,
+                        )
+                            .into_response()
+                    }
+                    "/chat.postMessage" => {
+                        d_calls
+                            .lock()
+                            .unwrap()
+                            .push(("chat.postMessage".into(), raw));
+                        (
+                            StatusCode::OK,
+                            r#"{"ok":true,"channel":"D_FALLBACK","ts":"1700.42"}"#,
+                        )
+                            .into_response()
+                    }
+                    other => panic!("unexpected path: {other}"),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+
+        let slow = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Ok("Pending items: 2 waiting.".to_owned())
+        });
+        let Err(running) = super::in_time(Duration::from_millis(5), slow).await else {
+            panic!("slow command should exceed wait limit");
+        };
+
+        let install_id = uuid::Uuid::new_v4();
+        let org_id = uuid::Uuid::new_v4();
+        super::finish_late_command(
+            super::Provider::Slack,
+            install_id,
+            org_id,
+            &format!("{base_url}/response_url_expired"),
+            "U_SLOW",
+            running,
+            || async move {
+                Ok(Some(crate::chat::Install {
+                    id: install_id,
+                    provider: super::Provider::Slack,
+                    app_user_id: "U_BOT".into(),
+                    token: "xoxb-test-token".into(),
+                    project_id: None,
+                    app_version: 13,
+                }))
+            },
+        )
+        .await;
+
+        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+
+        // 410 fails fast on 1 attempt and falls back to conversations.open + chat.postMessage.
+        assert_eq!(response_url_hits.load(Ordering::SeqCst), 1);
+        let calls = dm_calls.lock().unwrap();
+        assert_eq!(
+            calls.len(),
+            2,
+            "expected conversations.open + chat.postMessage: {calls:?}"
+        );
+        assert_eq!(calls[0].0, "conversations.open");
+        assert!(calls[0].1.contains("U_SLOW"), "{}", calls[0].1);
+        assert_eq!(calls[1].0, "chat.postMessage");
+        assert!(calls[1].1.contains("D_FALLBACK"), "{}", calls[1].1);
+        assert!(
+            calls[1].1.contains("Pending") && calls[1].1.contains("waiting"),
+            "{}",
+            calls[1].1
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_command_skips_dm_fallback_when_response_url_recovers_on_retry() {
+        use axum::{
+            Router,
+            http::{StatusCode, Uri},
+            response::IntoResponse,
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h = hits.clone();
+        let app = Router::new().fallback(move |uri: Uri| {
+            let h = h.clone();
+            async move {
+                assert_eq!(uri.path(), "/response_url_flaky");
+                if h.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (StatusCode::INTERNAL_SERVER_ERROR, "transient").into_response()
+                } else {
+                    (StatusCode::OK, "ok").into_response()
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let running = tokio::spawn(async { Ok("Recovered via retry.".to_owned()) });
+        let install_loads = Arc::new(AtomicUsize::new(0));
+        let loads = install_loads.clone();
+        super::finish_late_command(
+            super::Provider::Slack,
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            &format!("{base_url}/response_url_flaky"),
+            "U_OK",
+            running,
+            || async move {
+                loads.fetch_add(1, Ordering::SeqCst);
+                Ok(None)
+            },
+        )
+        .await;
+
+        server.abort();
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            install_loads.load(Ordering::SeqCst),
+            0,
+            "install should not be loaded when response_url succeeds"
+        );
     }
 }
