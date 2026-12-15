@@ -18,6 +18,7 @@ use super::{
     },
 };
 use crate::{AppState, error::AppResult};
+use futures::stream::{self, StreamExt};
 use serde_json::json;
 use std::time::Instant;
 use uuid::Uuid;
@@ -238,6 +239,9 @@ async fn names(
     resolve_names(state, install, &people).await
 }
 
+/// Maximum concurrent Slack `users.info` display-name lookups per thread transcript.
+const USER_NAME_CONCURRENCY: usize = 8;
+
 /// Resolves chat user IDs to display labels: linked Hamster members get their account name,
 /// and unlinked or external speakers get their chat name marked "(not linked)".
 pub(crate) async fn resolve_names(
@@ -268,16 +272,21 @@ pub(crate) async fn resolve_names(
         .into_iter()
         .filter(|user| !names.contains_key(user))
         .collect();
-    for user in unlinked {
-        let chat_name = install
-            .provider
-            .user_name(install, &user)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "Someone".into());
-        names.insert(user, format!("{chat_name} (not linked)"));
-    }
+    let resolved = stream::iter(unlinked)
+        .map(|user| async move {
+            let chat_name = install
+                .provider
+                .user_name(install, &user)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "Someone".into());
+            (user, format!("{chat_name} (not linked)"))
+        })
+        .buffer_unordered(USER_NAME_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+    names.extend(resolved);
     names
 }
 

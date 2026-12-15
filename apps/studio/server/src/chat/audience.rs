@@ -205,8 +205,8 @@ pub(crate) struct ResolvedAudience {
 /// Per-turn channel classification and membership state reused across `conversation_is_external`,
 /// `audience_moved`, and `narrow` within a single `route()` call.
 ///
-/// Created fresh per turn and dropped when `route()` returns — never cached across turns so
-/// channel membership and sharing changes take effect on the very next turn.
+/// Created fresh per turn and dropped when `route()` returns; underlying Slack lookups are backed
+/// by short-TTL (20s) single-flight caches invalidated immediately on membership/sharing events.
 #[derive(Default)]
 pub(crate) struct TurnChannel {
     info: Option<super::slack::ChannelInfo>,
