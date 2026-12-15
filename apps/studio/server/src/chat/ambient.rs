@@ -1503,11 +1503,11 @@ mod tests {
                     assert!(posted, "ambient reply ({label}) must be marked posted");
                     let text = recorded_text.expect("recorded post text");
                     assert!(
-                        text.contains(&format!("project={project_b}")),
+                        text.contains(&format!("/projects/{project_b}/knowledge/")),
                         "ambient link ({label}) must point to resolved project {project_b}, got: {text}"
                     );
                     assert!(
-                        !text.contains(&format!("project={project_a}")),
+                        !text.contains(&format!("/projects/{project_a}/knowledge/")),
                         "ambient link ({label}) must not leak legacy default project {project_a}, got: {text}"
                     );
                 }

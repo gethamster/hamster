@@ -1104,14 +1104,22 @@ async fn postgres_a_decision_from_chat_runs_as_the_member_and_is_shown_once() ->
 {
     let (slack_url, calls, _server) = mock_slack_server().await;
     // SAFETY: database smokes run one at a time.
-    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        let key = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [1u8; 32]);
+        std::env::set_var("STUDIO_SECRETS_KEYS", format!("test:{key}"));
+    }
     studio_db::test_util::isolated("chat_prompt_decide", |pool| async move {
+        crate::variables::sealed::register(&pool);
         let state = events::state_for(pool.clone()).await?;
         // Bob owns the project and may approve; Olga edits, so she proposes but decides nothing;
         // Ana reviews, so she may approve too.
         let (bob, olga) = events::decider_and_editor(&state).await?;
         let ana = events::reviewer(&state, &bob).await?;
         let install = app(&pool, &bob).await?;
+        let reference = crate::variables::secret_store::store(install, Uuid::new_v4(), "fixture").await?;
+        sqlx::query("UPDATE chat_installs SET token_reference=$2 WHERE id=$1")
+            .bind(install).bind(reference).execute(&pool).await?;
         let document = events::propose(&state, &olga, "one-queue", "Use one queue").await?;
         let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
         let revision = read["revision"].as_str().unwrap().to_owned();
@@ -5343,18 +5351,11 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
 
         // Create a real agent_conversation and two intelligence_native_inputs rows:
         // req-1 is already resolved in Studio; req-2 is still pending.
-        let conversation_id = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,harness_session_id) \
-             VALUES($1,$2,$3,$4,$5,'sess-1')",
-        )
-        .bind(conversation_id)
-        .bind(bob.org_id)
-        .bind(bob.project_id)
-        .bind(bob.actor_id)
-        .bind(format!("test-op-{conversation_id}"))
-        .execute(&pool)
-        .await?;
+        let conversation_id = conversation(&pool, &bob, "partial-settlement").await?;
+        sqlx::query("UPDATE agent_conversations SET harness_session_id='sess-1' WHERE id=$1")
+            .bind(conversation_id)
+            .execute(&pool)
+            .await?;
 
         for (req_id, state_str, prompt_text) in [
             ("req-1", "resolved", "Which rollout?"),
@@ -5946,7 +5947,7 @@ fn decision_card_truncation_is_span_aware_and_bold_title_never_leaves_trailing_s
     // Long rationale with inline code span straddling the 200-char boundary.
     let prefix = "Keep the onboarding check fast by reading ".repeat(4); // 168 chars
     let excerpt = format!(
-        "Proposed by Max from local work on oss-system branch main. {prefix}the setup state from `read /` before launching."
+        "Proposed by Max from local work on oss-system branch main. {prefix}the setup state from `read ontology/help` before launching."
     );
     let title = "Cleanup job *always* deletes sandbox threads/ branches\nwhen idle";
     let item = &items(&decision(title, &excerpt))[0];
