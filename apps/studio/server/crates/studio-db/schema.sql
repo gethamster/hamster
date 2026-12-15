@@ -1205,6 +1205,8 @@ CREATE TABLE public.chat_installs (
     thread_list_channel text,
     thread_list_connection uuid,
     origin_feedback boolean DEFAULT true NOT NULL,
+    alignment_channel text,
+    CONSTRAINT chat_installs_alignment_channel_check CHECK (((alignment_channel IS NULL) OR ((char_length(alignment_channel) >= 1) AND (char_length(alignment_channel) <= 256)))),
     CONSTRAINT chat_installs_app_id_check CHECK (((char_length(app_id) >= 1) AND (char_length(app_id) <= 256))),
     CONSTRAINT chat_installs_app_user_id_check CHECK (((char_length(app_user_id) >= 1) AND (char_length(app_user_id) <= 256))),
     CONSTRAINT chat_installs_app_version_check CHECK ((app_version >= 1)),
@@ -3604,6 +3606,42 @@ CREATE TABLE public.signals_discovery_settings (
     updated_by uuid NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     start_work boolean DEFAULT false NOT NULL
+);
+
+--
+-- Name: slack_alignment_cards; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.slack_alignment_cards (
+    id uuid NOT NULL,
+    install_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    document_id uuid NOT NULL,
+    asked_revision uuid NOT NULL,
+    channel_id text NOT NULL,
+    message_ts text,
+    state text DEFAULT 'open'::text NOT NULL,
+    detail jsonb DEFAULT '{}'::jsonb NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT slack_alignment_cards_channel_id_check CHECK (((char_length(channel_id) >= 1) AND (char_length(channel_id) <= 256))),
+    CONSTRAINT slack_alignment_cards_detail_check CHECK ((jsonb_typeof(detail) = 'object'::text)),
+    CONSTRAINT slack_alignment_cards_message_ts_check CHECK (((message_ts IS NULL) OR (char_length(message_ts) <= 64))),
+    CONSTRAINT slack_alignment_cards_state_check CHECK ((state = ANY (ARRAY['open'::text, 'settled'::text, 'closed'::text])))
+);
+
+--
+-- Name: slack_alignment_project_channels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.slack_alignment_project_channels (
+    install_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    channel_id text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT slack_alignment_project_channels_channel_id_check CHECK (((channel_id IS NULL) OR ((char_length(channel_id) >= 1) AND (char_length(channel_id) <= 256))))
 );
 
 --
@@ -6911,6 +6949,20 @@ ALTER TABLE ONLY public.signals_discovery_settings
     ADD CONSTRAINT signals_discovery_settings_pkey PRIMARY KEY (project_id);
 
 --
+-- Name: slack_alignment_cards slack_alignment_cards_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_alignment_cards
+    ADD CONSTRAINT slack_alignment_cards_pkey PRIMARY KEY (id);
+
+--
+-- Name: slack_alignment_project_channels slack_alignment_project_channels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_alignment_project_channels
+    ADD CONSTRAINT slack_alignment_project_channels_pkey PRIMARY KEY (install_id, project_id);
+
+--
 -- Name: slack_thread_list_events slack_thread_list_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8323,6 +8375,36 @@ CREATE INDEX signals_discovery_jobs_suggestions ON public.signals_discovery_jobs
 --
 
 CREATE INDEX signals_discovery_jobs_thread ON public.signals_discovery_jobs USING btree (thread_id) WHERE (thread_id IS NOT NULL);
+
+--
+-- Name: slack_alignment_cards_message_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX slack_alignment_cards_message_idx ON public.slack_alignment_cards USING btree (install_id, channel_id, message_ts) WHERE (message_ts IS NOT NULL);
+
+--
+-- Name: slack_alignment_cards_open_once; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX slack_alignment_cards_open_once ON public.slack_alignment_cards USING btree (install_id, document_id) WHERE (state = 'open'::text);
+
+--
+-- Name: slack_alignment_cards_unposted_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX slack_alignment_cards_unposted_idx ON public.slack_alignment_cards USING btree (created_at) WHERE ((message_ts IS NULL) AND (state = 'open'::text));
+
+--
+-- Name: slack_alignment_cards_unshown_outcome_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX slack_alignment_cards_unshown_outcome_idx ON public.slack_alignment_cards USING btree (updated_at) WHERE ((message_ts IS NOT NULL) AND (detail ? 'outcome'::text) AND (NOT (detail ? 'shown'::text)));
+
+--
+-- Name: slack_alignment_project_channels_install_channel_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX slack_alignment_project_channels_install_channel_idx ON public.slack_alignment_project_channels USING btree (install_id, channel_id) WHERE (channel_id IS NOT NULL);
 
 --
 -- Name: slack_thread_list_media_file_uniq; Type: INDEX; Schema: public; Owner: -
@@ -11102,6 +11184,34 @@ ALTER TABLE ONLY public.signals_discovery_settings
 
 ALTER TABLE ONLY public.signals_discovery_settings
     ADD CONSTRAINT signals_discovery_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id);
+
+--
+-- Name: slack_alignment_cards slack_alignment_cards_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_alignment_cards
+    ADD CONSTRAINT slack_alignment_cards_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: slack_alignment_cards slack_alignment_cards_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_alignment_cards
+    ADD CONSTRAINT slack_alignment_cards_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: slack_alignment_project_channels slack_alignment_project_channels_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_alignment_project_channels
+    ADD CONSTRAINT slack_alignment_project_channels_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: slack_alignment_project_channels slack_alignment_project_channels_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_alignment_project_channels
+    ADD CONSTRAINT slack_alignment_project_channels_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: slack_thread_list_events slack_thread_list_events_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
