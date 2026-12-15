@@ -74,6 +74,31 @@ export const saveChatThreadList = (
     },
   );
 
+/** The private channel used for team-wide decision proposals, and the private channels the app is in. */
+export const loadChatAlignmentChannel = (
+  org: string,
+  signal?: AbortSignal,
+  options?: { refresh?: boolean },
+) =>
+  request<ChatThreadList>(
+    `/api/v1/admin/organizations/${org}/chat/slack/alignment-channel${options?.refresh ? '?refresh=true' : ''}`,
+    { signal },
+  );
+export const saveChatAlignmentChannel = (
+  org: string,
+  channel: string | null,
+  projectChannels?: { projectId: string; mode: ProjectThreadListMode; channel: string | null }[],
+) =>
+  request<{ channel: string | null; projectChannels?: ProjectThreadListChannel[] }>(
+    `/api/v1/admin/organizations/${org}/chat/slack/alignment-channel`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(
+        projectChannels !== undefined ? { channel, projectChannels } : { channel },
+      ),
+    },
+  );
+
 /** Whether threads started from a Slack conversation post back there and take replies from it. */
 export const loadOriginFeedback = (org: string, signal?: AbortSignal) =>
   request<{ enabled: boolean }>(`/api/v1/admin/organizations/${org}/chat/slack/origin-feedback`, { signal });

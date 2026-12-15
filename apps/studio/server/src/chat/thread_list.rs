@@ -2408,7 +2408,7 @@ pub(crate) fn posting_problem(error: &str) -> Option<&'static str> {
     posting_stop_reason(error).map(StopReason::settings_problem)
 }
 
-fn posting_stop_reason(error: &str) -> Option<StopReason> {
+pub(super) fn posting_stop_reason(error: &str) -> Option<StopReason> {
     if error.contains("not_in_channel") || error.contains("channel_not_found") {
         Some(StopReason::NotInChannel)
     } else if error.contains("is_archived") {
@@ -4715,7 +4715,7 @@ pub(crate) struct ChannelStop {
 }
 
 /// The reason a channel can no longer receive list updates, plus its name when Slack returned it.
-async fn channel_stopped(token: &str, channel: &str) -> AppResult<Option<ChannelStop>> {
+pub(super) async fn channel_stopped(token: &str, channel: &str) -> AppResult<Option<ChannelStop>> {
     match super::slack::api::call(token, "conversations.info", json!({ "channel": channel })).await
     {
         Err(error) => match posting_stop_reason(&error.to_string()) {
@@ -4900,7 +4900,7 @@ async fn linked_org_admin_slack_ids(state: &AppState, install_id: Uuid) -> AppRe
 
 /// DMs each linked Hamster org admin at most once for this `(install, channel, reason)` stop
 /// incident. Never posts into the stopped channel and never fails the caller if a DM fails.
-async fn notify_admins_channel_stopped(
+pub(super) async fn notify_admins_channel_stopped(
     state: &AppState,
     install: &super::Install,
     channel_id: &str,
@@ -5611,7 +5611,7 @@ struct ProjectChannelInput {
     channel: Option<String>,
 }
 
-fn validate_channel_id(raw: Option<&str>) -> AppResult<Option<String>> {
+pub(super) fn validate_channel_id(raw: Option<&str>) -> AppResult<Option<String>> {
     match raw.map(str::trim) {
         None | Some("") => Ok(None),
         Some(id)
@@ -5625,7 +5625,7 @@ fn validate_channel_id(raw: Option<&str>) -> AppResult<Option<String>> {
     }
 }
 
-async fn validate_slack_list_channel(install: &super::Install, channel_id: &str) -> AppResult<()> {
+pub(super) async fn validate_slack_list_channel(install: &super::Install, channel_id: &str) -> AppResult<()> {
     let info = match super::slack::api::call(
         &install.token,
         "conversations.info",
@@ -5765,7 +5765,7 @@ async fn show(
 
 /// The settings sentence for the selected channel, and how many people there are not linked.
 /// Bots and the app are not counted. `None` for the sentence when the channel can post.
-async fn channel_notice(
+pub(super) async fn channel_notice(
     state: &AppState,
     install: &super::Install,
     channel_id: Option<&str>,

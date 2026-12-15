@@ -1597,15 +1597,19 @@ async fn document(state: &AppState, grant: &Grant, resource: Uuid) -> AppResult<
     }
 }
 
-/// Whether a proposal asks this member to decide: it names no deciders (every approver), or
-/// names them. A proposal that names others is not this member's request, so it stays quiet.
+/// Whether a proposal asks this member to decide: it names no deciders (every approver),
+/// names the `"team"` sentinel (case-insensitive), or names them. A proposal that names others
+/// is not this member's request, so it stays quiet.
 fn named(status: &Value, grant: &Grant) -> bool {
     let deciders = status["document"]["deciders"].as_array();
     deciders.is_none_or(|ids| {
         ids.is_empty()
-            || ids
-                .iter()
-                .any(|id| id.as_str() == Some(grant.actor_id.to_string().as_str()))
+            || ids.iter().any(|id| {
+                id.as_str().is_some_and(|raw| {
+                    raw.trim().eq_ignore_ascii_case("team")
+                        || raw == grant.actor_id.to_string().as_str()
+                })
+            })
     })
 }
 
