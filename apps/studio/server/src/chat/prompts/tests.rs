@@ -2689,6 +2689,20 @@ async fn postgres_the_waiting_summary_counts_reviews() -> anyhow::Result<()> {
         assert!(text.contains("1 review"), "{text}");
         // The item links to the review it waits on.
         assert!(text.contains(&format!("• [Review](https://s/#doc={document}):")), "{text}");
+        let next = roleplay_eval::teammate(&state, &sam, "Next reviewer").await?;
+        sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE install_id=$1").bind(install).execute(&pool).await?;
+        link(&pool, install, "UBOB", &next).await?;
+        let addressed = review_share(&state, &sam, &next, document, &read, "Addressed review").await?;
+        let sub = chat_subscription(&next);
+        record(&state, &sub, &addressed.to_string()).await?;
+        let outcomes = || sqlx::query_as::<_, (bool, String, Option<String>)>("SELECT detail ? 'firstRecipient',state,detail->'outcome'->>'answer' FROM chat_prompts WHERE kind='review' AND target_id=$1 ORDER BY 1")
+            .bind(document).fetch_all(&pool);
+        assert_eq!(outcomes().await?, [(false, "open".into(), None), (true, "open".into(), None)]);
+        for (change, legacy) in [("withdrawn", (false, "open".into(), None)), ("accepted", (false, "closed".into(), Some("Accepted".into())))] {
+            let event = json!({"name":"decision.requested","data":{"change":change,"standing":"gone","documentId":document}});
+            record(&state, &sub, &event.to_string()).await?;
+            assert_eq!(outcomes().await?, [legacy, (true, "closed".into(), Some("Withdrawn".into()))]);
+        }
         Ok(())
     })
     .await

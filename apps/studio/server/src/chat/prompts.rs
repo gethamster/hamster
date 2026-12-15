@@ -1967,13 +1967,20 @@ async fn review_delivery(state: &AppState, prompt: &Prompt) -> AppResult<Option<
     Ok(Some(false))
 }
 
-async fn review_outcome_allowed(state: &AppState, prompt: &Prompt) -> AppResult<bool> {
+async fn review_outcome_allowed(state: &AppState, prompt: &Prompt) -> AppResult<Option<bool>> {
     let pool = &state.pool;
     let link = review_link(pool, prompt.id, false).await?;
-    let Some(owner) = link.as_ref().filter(|owner| owner.owns && owner.enabled) else { return Ok(false) };
-    Ok(review_connection(state, owner).await?
-        && !readable_reviews(state, prompt.install, owner.member, &[prompt.target]).await?.projects.is_empty()
-        && review_link(pool, prompt.id, false).await? == link)
+    let Some(owner) = link.as_ref().filter(|owner| owner.owns && owner.enabled) else {
+        return Ok(Some(false));
+    };
+    if !review_connection(state, owner).await? {
+        return Ok(Some(false));
+    }
+    let readable = readable_reviews(state, prompt.install, owner.member, &[prompt.target]).await?;
+    if review_link(pool, prompt.id, false).await? != link {
+        return Ok(Some(false));
+    }
+    Ok((!readable.incomplete).then(|| readable.projects.contains_key(&prompt.target)))
 }
 
 /// What a posted prompt adds to its row: the link its card opens, when it has a card.
@@ -2042,6 +2049,7 @@ pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
         "SELECT {PROMPT},conversation_id,message_ts FROM chat_prompts \
          WHERE detail ? 'outcome' AND NOT detail ? 'shown' \
            AND message_ts IS NOT NULL AND conversation_id IS NOT NULL \
+           AND (kind<>'review' OR updated_at<=now()) \
            AND (NOT detail @> '{{\"inThread\":true}}' OR detail ? 'cardTs') \
          ORDER BY updated_at LIMIT 1"
     ))
@@ -2061,7 +2069,7 @@ pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
     };
     let shown = render_outcome(state, &install, &prompt, &conversation, &ts).await?;
     if !shown {
-        sqlx::query("UPDATE chat_prompts SET updated_at=now() WHERE id=$1")
+        sqlx::query("UPDATE chat_prompts SET updated_at=GREATEST(updated_at,now()) WHERE id=$1")
             .bind(prompt.id)
             .execute(&state.pool)
             .await?;
@@ -2147,6 +2155,7 @@ async fn show_prompt_outcome(state: &AppState, install: &Install, id: Uuid) -> A
         "SELECT {PROMPT},conversation_id,message_ts FROM chat_prompts \
          WHERE id=$1 AND detail ? 'outcome' AND NOT detail ? 'shown' \
            AND message_ts IS NOT NULL AND conversation_id IS NOT NULL \
+           AND (kind<>'review' OR updated_at<=now()) \
            AND (NOT detail @> '{{\"inThread\":true}}' OR detail ? 'cardTs') \
            AND (kind <> 'message' OR NOT EXISTS ( \
              SELECT 1 FROM chat_prompts s \
@@ -2260,10 +2269,20 @@ async fn render_outcome(
             .await?;
         return Ok(true);
     }
-    if prompt.kind == "review" && !review_outcome_allowed(state, prompt).await? {
-        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}' WHERE id=$1")
-            .bind(prompt.id).execute(&state.pool).await?;
-        return Ok(true);
+    if prompt.kind == "review" {
+        match review_outcome_allowed(state, prompt).await? {
+            Some(true) => {}
+            Some(false) => {
+                sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}' WHERE id=$1")
+                    .bind(prompt.id).execute(&state.pool).await?;
+                return Ok(true);
+            }
+            None => {
+                sqlx::query("UPDATE chat_prompts SET updated_at=now()+interval '3 minutes' WHERE id=$1")
+                    .bind(prompt.id).execute(&state.pool).await?;
+                return Ok(false);
+            }
+        }
     }
     // A card that holds several messages keeps its look while any of them is still open: the
     // last one to settle shows the outcome.
@@ -3542,15 +3561,17 @@ async fn render_summary(
     let show_value = format!("{}:{SHOW}", prompt.id);
     let show = (total > 0 && actions).then_some(show_value.as_str());
     let mut posted = None;
+    let kept = step == SummaryStep::Keep;
+    let mut edited = !kept;
     match (step, &at) {
         (SummaryStep::Keep, _) => {}
         (SummaryStep::Edit, Some((conversation, ts))) => {
-            if !install
+            edited = install
                 .provider
                 .update_note(&install, conversation, ts, &text, button, show)
-                .await?
-                && total > 0
-            {
+                .await?;
+            if !edited && total > 0 {
+                edited = true;
                 posted = Some(
                     install
                         .provider
@@ -3577,8 +3598,11 @@ async fn render_summary(
         }
     }
     let (conversation, ts) = posted.or(at).unzip();
-    sqlx::query("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,attempts=CASE WHEN $7 THEN attempts ELSE 0 END,updated_at=now(),detail=detail||jsonb_build_object('hash',$4::text,'total',$5::int,'messages',$6::jsonb)||CASE WHEN $7 THEN '{\"dirty\":true}'::jsonb ELSE '{}'::jsonb END WHERE id=$1")
-        .bind(prompt.id).bind(conversation).bind(ts).bind(hash).bind(total as i32).bind(sqlx::types::Json(ids)).bind(incomplete)
+    sqlx::query(&format!("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3, \
+        attempts=CASE WHEN NOT $7 OR $9 THEN 0 WHEN $3::text IS NOT NULL AND $8 THEN GREATEST(attempts-1,0) ELSE attempts END, \
+        updated_at=CASE WHEN $7 AND $3 IS NOT NULL AND ($8 OR $9) THEN now()+make_interval(mins=>{SUMMARY_REFRESH_MINUTES},secs=>-{SUMMARY_SETTLE_SECONDS}) ELSE now() END, \
+        detail=detail||jsonb_build_object('hash',$4::text,'total',$5::int,'messages',$6::jsonb)||CASE WHEN $7 THEN '{{\"dirty\":true}}'::jsonb ELSE '{{}}'::jsonb END WHERE id=$1"))
+        .bind(prompt.id).bind(conversation).bind(ts).bind(hash).bind(total as i32).bind(sqlx::types::Json(ids)).bind(incomplete).bind(kept).bind(edited)
         .execute(&state.pool).await?;
     Ok(())
 }

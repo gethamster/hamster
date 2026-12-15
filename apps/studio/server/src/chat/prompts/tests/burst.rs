@@ -6,10 +6,16 @@ type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>;
 
 /// A Slack API that answers every post and edit, and keeps what it was sent.
 async fn stub_slack() -> (String, Calls) {
+    stub_slack_with_fault(Default::default()).await
+}
+
+async fn stub_slack_with_fault(fail_update: std::sync::Arc<std::sync::atomic::AtomicBool>) -> (String, Calls) {
+    use std::sync::atomic::Ordering;
     let calls = Calls::default();
     let seen = calls.clone();
     let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
         let seen = seen.clone();
+        let fail_update = fail_update.clone();
         async move {
             let method = uri.path().trim_start_matches('/').to_owned();
             // Slack's API takes a form: each field, with `blocks` read back as JSON.
@@ -26,12 +32,14 @@ async fn stub_slack() -> (String, Calls) {
                         .collect(),
                 )
             });
+            let failed = method == "chat.update" && fail_update.swap(false, Ordering::Relaxed);
             let n = {
                 let mut calls = seen.lock().unwrap();
                 calls.push((method, sent));
                 calls.len()
             };
-            axum::Json(json!({"ok": true, "channel": "D1", "ts": format!("{n}.000100")}))
+            axum::Json(if failed { json!({"ok": false, "error": "internal_error"}) }
+                else { json!({"ok": true, "channel": "D1", "ts": format!("{n}.000100")}) })
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -350,7 +358,9 @@ async fn postgres_show_them_here_gives_what_waited_a_card_per_sender() -> anyhow
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL and loopback knowledge storage"]
 async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyhow::Result<()> {
-    let (slack, calls) = stub_slack().await;
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    let fail_update = Arc::new(AtomicBool::new(false));
+    let (slack, calls) = stub_slack_with_fault(fail_update.clone()).await;
     let cli = fake_secret_cli();
     // SAFETY: database smokes run one at a time.
     unsafe {
@@ -382,10 +392,17 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         let second = review_share(&state, &sam, &blair, document, &read, "BRAVO private").await?;
         for _ in 0..2 { record(&state, &chat_subscription(&blair), &second.to_string()).await?; }
         assert_eq!(waiting(&state, install_id, "USHARED", &blair).await?.total, 1);
+        let summary = Uuid::new_v4();
+        let stamp = format!("{}.000100", chrono::Utc::now().timestamp());
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,conversation_id,message_ts,updated_at) VALUES($1,$2,'USHARED','overflow',$3,'summary','{\"summary\":true,\"dirty\":true,\"total\":0}','D1',$4,now()-interval '6 minutes')")
+            .bind(summary).bind(install_id).bind(Uuid::nil()).bind(&stamp).execute(&pool).await?;
+        let make_due = |id| sqlx::query("UPDATE chat_prompts SET updated_at=now()-interval '6 minutes' WHERE id=$1").bind(id).execute(&pool);
+        let summary_status = || sqlx::query_as::<_, (i32, bool, i32, bool)>("SELECT attempts,detail ? 'dirty',(detail->>'total')::int,updated_at>now() FROM chat_prompts WHERE id=$1").bind(summary).fetch_one(&pool);
         let manifest: Value = sqlx::query_scalar("SELECT manifest_ref FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2")
             .bind(sam.project_id).bind(revision).fetch_one(&pool).await?;
-        sqlx::query("UPDATE knowledge_file_publications SET manifest_ref=jsonb_set(manifest_ref,'{key}',to_jsonb('missing-review-manifest'::text)) WHERE project_id=$1 AND revision=$2")
-            .bind(sam.project_id).bind(revision).execute(&pool).await?;
+        let set_manifest = |reference: Option<&Value>| sqlx::query("UPDATE knowledge_file_publications SET manifest_ref=COALESCE($3,jsonb_set(manifest_ref,'{key}',to_jsonb('missing-review-manifest'::text))) WHERE project_id=$1 AND revision=$2")
+            .bind(sam.project_id).bind(revision).bind(reference.cloned()).execute(&pool);
+        set_manifest(None).await?;
         assert!(post_next(&state).await?);
         assert!(!post_next(&state).await?);
         let due: (i32, bool, bool) = sqlx::query_as("SELECT attempts,detail ? 'quiet',updated_at>now() FROM chat_prompts WHERE detail->>'firstRecipient'=$1")
@@ -396,8 +413,41 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         assert_eq!(unavailable.total, 0);
         assert_eq!(unavailable.text, REVIEWS_UNAVAILABLE);
         assert!(events::knowledge(&state, &sam, "knowledge.get", json!({"id": document})).await.is_err());
-        sqlx::query("UPDATE knowledge_file_publications SET manifest_ref=$3 WHERE project_id=$1 AND revision=$2")
-            .bind(sam.project_id).bind(revision).bind(&manifest).execute(&pool).await?;
+        fail_update.store(true, Ordering::Relaxed);
+        assert!(summary_next(&state).await?);
+        assert_eq!(summary_status().await?, (1, true, 0, false));
+        assert!(!summary_next(&state).await?);
+        make_due(summary).await?;
+        assert!(summary_next(&state).await?);
+        assert_eq!(summary_status().await?, (0, true, 0, true));
+        sqlx::query("UPDATE chat_prompts SET attempts=1 WHERE id=$1").bind(summary).execute(&pool).await?;
+        for _ in 0..=MAX_POSTS {
+            assert!(!summary_next(&state).await?);
+            make_due(summary).await?;
+            assert!(summary_next(&state).await?);
+            assert_eq!(summary_status().await?, (1, true, 0, true));
+        }
+        {
+            let sent = calls.lock().unwrap();
+            assert_eq!(sent.len(), 2, "failed edit, then warning; no writes on unchanged passes");
+            let warning = sent[1].1.to_string();
+            assert!(warning.contains(REVIEWS_UNAVAILABLE));
+            assert!(!warning.contains("BRAVO private") && !warning.contains("Show them here"));
+        }
+        set_manifest(Some(&manifest)).await?;
+        assert!(!summary_next(&state).await?);
+        make_due(summary).await?;
+        assert!(summary_next(&state).await?);
+        assert_eq!(summary_status().await?, (0, false, 1, false));
+        {
+            let mut sent = calls.lock().unwrap();
+            assert_eq!(sent.len(), 3);
+            assert_eq!(sent[2].0, "chat.update");
+            assert_eq!(sent[2].1["channel"], "D1");
+            assert_eq!(sent[2].1["ts"], stamp);
+            assert!(sent[2].1.to_string().contains("1 review"));
+            sent.clear();
+        }
         sqlx::query("UPDATE chat_prompts SET updated_at=now()-interval '1 second' WHERE detail->>'firstRecipient'=$1")
             .bind(blair.actor_id.to_string()).execute(&pool).await?;
         let home = Uuid::new_v4();
@@ -431,6 +481,28 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         let blair_link = link(&pool, install_id, "USHARED", &blair).await?;
         assert_eq!(reply(&state, &install, &reply_message, &blair, "first").await?.as_deref(), Some(RECORDED));
         assert_eq!(reply(&state, &install, &reply_message, &blair, "first").await?.as_deref(), Some("This was already answered."));
+        set_manifest(None).await?;
+        let outcome_status = || sqlx::query_as::<_, (String, bool, bool)>("SELECT state,detail ? 'shown',updated_at>now() FROM chat_prompts WHERE id=$1 AND detail ? 'outcome'").bind(posted.0).fetch_one(&pool);
+        let calls_before_outcome = calls.lock().unwrap().len();
+        assert!(!show_next(&state).await?);
+        assert_eq!(outcome_status().await?, ("answered".into(), false, true));
+        set_manifest(Some(&manifest)).await?;
+        assert!(!show_next(&state).await?);
+        assert!(!show_prompt_outcome(&state, &install, posted.0).await?);
+        assert_eq!(calls.lock().unwrap().len(), calls_before_outcome);
+        make_due(posted.0).await?;
+        assert!(show_next(&state).await?);
+        assert!(!show_next(&state).await?);
+        assert_eq!(outcome_status().await?, ("answered".into(), true, false));
+        {
+            let sent = calls.lock().unwrap();
+            assert_eq!(sent.len(), calls_before_outcome + 1);
+            assert_eq!(sent.last().unwrap().0, "chat.update");
+            assert_eq!(sent.last().unwrap().1["ts"], reply_message.thread);
+        }
+        let comments: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_activity WHERE kind='comment' AND subject_id=$1")
+            .bind(document.to_string()).fetch_one(&pool).await?;
+        assert_eq!(comments, 1);
         sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1").bind(blair_link).execute(&pool).await?;
         link(&pool, install_id, "USHARED", &alex).await?;
         assert_eq!(reply(&state, &install, &reply_message, &alex, "replacement").await?.as_deref(), Some("This question is for someone else."));
@@ -438,15 +510,13 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         let before = calls.lock().unwrap().len();
         assert!(show_next(&state).await?);
         assert_eq!(calls.lock().unwrap().len(), before);
+        assert!(outcome_status().await?.1);
         assert_eq!(waiting(&state, install_id, "USHARED", &alex).await?.total, 1);
         assert!(set_dm(&pool, install_id, "USHARED", false).await?.is_some());
         sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE install_id=$1 AND revoked_at IS NULL")
             .bind(install_id).execute(&pool).await?;
         link(&pool, install_id, "USHARED", &alex).await?;
-        let summary = Uuid::new_v4();
-        let stamp = format!("{}.000100", chrono::Utc::now().timestamp());
-        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,conversation_id,message_ts,updated_at) VALUES($1,$2,'USHARED','overflow',$3,'summary','{\"summary\":true,\"dirty\":true,\"total\":0}','D1',$4,now()-interval '6 minutes')")
-            .bind(summary).bind(install_id).bind(Uuid::nil()).bind(stamp).execute(&pool).await?;
+        make_due(summary).await?;
         assert!(summary_next(&state).await?);
         let sent = calls.lock().unwrap();
         assert_eq!(sent.len(), before + 1);
