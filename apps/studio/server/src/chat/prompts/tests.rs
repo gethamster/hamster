@@ -1388,6 +1388,81 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
     .await
 }
 
+async fn review_share(
+    state: &AppState,
+    sender: &Grant,
+    recipient: &Grant,
+    document: Uuid,
+    read: &Value,
+    note: &str,
+) -> anyhow::Result<Value> {
+    use crate::thread_conversation::{self, operations::{ShareDocument, Sharer, share_document}};
+    use crate::system_mcp::events::observe::{describe, finish_summary};
+
+    let share = share_document(state, Sharer {
+        actor: sender.actor_id, org: sender.org_id, project: sender.project_id,
+    }, read, ShareDocument {
+        id: document, operation_id: Uuid::new_v4().to_string(), member_id: recipient.actor_id,
+        note: Some(note.to_owned()),
+    }).await?;
+    assert_eq!(share["asked"], "review");
+    let mut conn = state.pool.acquire().await?;
+    let (entry, _, _) = thread_conversation::entry(&mut conn, sender.org_id, uuid(&share["entryId"]).unwrap())
+        .await?.expect("stored Share");
+    let mut data = json!({"entryId": entry["entryId"], "about": entry["about"], "by": entry["by"],
+        "to": entry["to"], "body": entry["body"], "data": entry["data"], "line": entry["summary"],
+        "studioUrl": format!("https://s/#doc={document}")});
+    describe("thread.activity", "review_requested", &mut data, recipient.actor_id);
+    finish_summary(&mut data);
+    Ok(json!({"name": "thread.activity", "data": data}))
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_decision_only_suppresses_the_same_members_review() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_prompt_review_after_relink", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let sam = events::member(&state, "Sam").await?;
+        let alex = roleplay_eval::teammate(&state, &sam, "Alex").await?;
+        let blair = roleplay_eval::teammate(&state, &sam, "Blair").await?;
+        let install = app(&pool, &alex).await?;
+        let alex_link = link(&pool, install, "USHARED", &alex).await?;
+        let document = events::propose(&state, &sam, "review-the-proposal", "Review the proposal").await?;
+        let decision = json!({"name": "decision.requested", "data": {
+            "change": "requested", "documentId": document, "revision": "r1",
+            "title": "Alex's decision", "awaited": true, "decideWith": {"tool": "update"}
+        }});
+        let read = events::knowledge(&state, &sam, "knowledge.get", json!({"id": document})).await?;
+        let review = review_share(&state, &sam, &alex, document, &read, "Alex's review").await?;
+        record(&state, &chat_subscription(&alex), &decision.to_string()).await?;
+        record(&state, &chat_subscription(&alex), &review.to_string()).await?;
+        let alex_pending = waiting(&state, install, "USHARED", &alex).await?;
+        assert_eq!(alex_pending.total, 1);
+        assert!(alex_pending.text.contains("Alex's decision"));
+
+        sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1")
+            .bind(alex_link).execute(&pool).await?;
+        link(&pool, install, "USHARED", &blair).await?;
+        let review = review_share(&state, &sam, &blair, document, &read, "Blair's review").await?;
+        for _ in 0..2 {
+            record(&state, &chat_subscription(&blair), &review.to_string()).await?;
+        }
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"quiet\":true}' WHERE target_id=$1")
+            .bind(document).execute(&pool).await?;
+        let blair_pending = waiting(&state, install, "USHARED", &blair).await?;
+        let summary = Prompt { id: Uuid::new_v4(), install, user: "USHARED".into(), kind: "overflow".into(),
+            target: Uuid::nil(), request: "summary".into(), detail: json!({}), state: "open".into() };
+        assert_eq!((blair_pending.total, show_here(&state, &blair, &summary).await?), (2, (2, false)));
+        assert!(blair_pending.text.contains("Review the proposal"));
+        assert!(blair_pending.text.contains("Alex's decision"), "non-review pending is unchanged");
+        let rows: Vec<(String, bool)> = sqlx::query_as("SELECT kind, detail ? 'quiet' FROM chat_prompts WHERE target_id=$1 ORDER BY kind")
+            .bind(document).fetch_all(&pool).await?;
+        assert_eq!(rows, [("proposal".into(), false), ("review".into(), false)]);
+        Ok(())
+    })
+    .await
+}
+
 /// Past the hourly limit an item is still recorded, without a post of its own, and the member
 /// gets one summary row instead of a "more wait" post each hour. A settling event closes the
 /// quiet item like any other and marks a posted summary for a fresh render.
@@ -2600,20 +2675,20 @@ async fn postgres_a_document_review_is_recorded_once_and_not_as_a_notice() -> an
 async fn postgres_the_waiting_summary_counts_reviews() -> anyhow::Result<()> {
     studio_db::test_util::isolated("chat_prompt_review_summary", |pool| async move {
         let state = events::state_for(pool.clone()).await?;
-        let bob = events::member(&state, "Bob").await?;
+        let sam = events::member(&state, "Sam").await?;
+        let bob = roleplay_eval::teammate(&state, &sam, "Bob").await?;
         let install = app(&pool, &bob).await?;
         link(&pool, install, "UBOB", &bob).await?;
-        let document = Uuid::new_v4();
-        let item = items(&document_review_activity(
-            document, "rev-1", true, false, "document",
-        ))
-        .remove(0);
+        let document = events::propose(&state, &sam, "legacy-review", "Legacy review").await?;
+        let read = events::knowledge(&state, &sam, "knowledge.get", json!({"id": document})).await?;
+        let review = review_share(&state, &sam, &bob, document, &read, "Legacy review").await?;
+        let item = items(&review).remove(0);
         insert(&pool, install, "UBOB", &item).await?;
         let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 1);
         assert!(text.contains("1 review"), "{text}");
         // The item links to the review it waits on.
-        assert!(text.contains("• [Review](https://s/#doc):"), "{text}");
+        assert!(text.contains(&format!("• [Review](https://s/#doc={document}):")), "{text}");
         Ok(())
     })
     .await

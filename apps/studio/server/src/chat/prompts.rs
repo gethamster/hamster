@@ -784,6 +784,12 @@ const SLACK_ALL: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHE
 /// An explicit Slack profile of `none` reaches nobody, even when the link still has prompts on.
 const SLACK_NONE: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile='none')";
 
+const REVIEW_RECIPIENT: &str = "(CASE WHEN p.kind='review' AND p.detail ? 'firstRecipient' \
+    THEN COALESCE(p.detail->>'firstRecipient'=$3::text,false) ELSE EXISTS(SELECT 1 FROM chat_links history \
+    WHERE history.install_id=p.install_id AND history.external_user_id=p.external_user_id \
+      AND history.actor_id=$3 AND history.created_at<=p.created_at \
+      AND (history.revoked_at IS NULL OR p.created_at<history.revoked_at)) END)";
+
 /// The member a chat connection belongs to, while prompts reach them: (install, chat user,
 /// whether their Slack profile is all).
 async fn reached(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<Option<(Uuid, String, bool)>> {
@@ -888,7 +894,7 @@ pub(crate) async fn send_test(
     sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,attempts) VALUES($1,$2,$3,'test',$4,'',$5,1)")
         .bind(prompt.id).bind(prompt.install).bind(&prompt.user).bind(prompt.target).bind(&prompt.detail)
         .execute(&state.pool).await?;
-    let sent = post(state, &prompt).await;
+    let sent = post(state, &prompt, None).await;
     // A test is not tried again by the worker: the person asks for another.
     close(&state.pool, prompt.id, "closed").await?;
     Ok(Some(sent))
@@ -914,11 +920,14 @@ pub(crate) async fn record(
     let outcome = elsewhere(&event);
     // A change that merges after it was approved shows "merged" on the card that said "approved".
     let merged = event["data"]["change"] == "merged";
-    let viewer: Option<String> =
-        sqlx::query_scalar("SELECT actor_id::text FROM agent_connections WHERE id=$1")
+    let recipient: Option<Uuid> =
+        sqlx::query_scalar("SELECT actor_id FROM agent_connections WHERE id=$1")
             .bind(subscription.grant_id)
             .fetch_optional(&state.pool)
             .await?;
+    let review_member: Option<Uuid> = sqlx::query_scalar("SELECT l.actor_id FROM chat_links l JOIN agent_connections c ON c.id=l.connection_id AND c.actor_id=l.actor_id JOIN chat_installs i ON i.id=l.install_id AND i.org_id=c.org_id WHERE l.install_id=$1 AND l.external_user_id=$2 AND c.id=$3 AND l.revoked_at IS NULL")
+        .bind(install).bind(&user).bind(subscription.grant_id).fetch_optional(&state.pool).await?;
+    let viewer = recipient.map(|actor| actor.to_string());
     let mut closing: Vec<_> = settles(&event)
         .into_iter()
         .map(|(kind, target, open)| (kind, target, open, None))
@@ -945,15 +954,17 @@ pub(crate) async fn record(
         // Leave an open prompt alone while a non-stale Slack click is in flight (for example,
         // while Chief's workspace is cold-starting) so a concurrent sweep cannot flip the card
         // to "Answered in Hamster" before the click settles or fails.
-        sqlx::query(
-            "UPDATE chat_prompts \
+        sqlx::query(&format!(
+            "UPDATE chat_prompts p \
              SET state='closed',detail=(detail-'shown')||jsonb_build_object('outcome',$6::jsonb),updated_at=now() \
-             WHERE install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 \
+             WHERE p.install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 \
                AND ((state='open' AND (NOT detail ? 'pending' OR COALESCE((detail->'pending'->>'at')::bigint, 0) < $8)) \
                     OR ($7 AND kind='approval' AND state='closed')) \
                AND ($5::text[] IS NULL OR NOT request_id=ANY($5)) \
-               AND ($9::text IS NULL OR request_id=$9 OR COALESCE(detail->>'changeId','')='')",
-        )
+               AND ($9::text IS NULL OR request_id=$9 OR COALESCE(detail->>'changeId','')='') \
+                AND (NOT $10 OR {})",
+             REVIEW_RECIPIENT.replace("$3", "$11"),
+        ))
         .bind(install)
         .bind(&user)
         .bind(kind)
@@ -963,6 +974,8 @@ pub(crate) async fn record(
         .bind(merged)
         .bind(pending_stale_before)
         .bind(only_change)
+        .bind(kind == "review" && event["data"]["change"] == "withdrawn" && event["data"]["standing"] == "gone")
+        .bind(recipient)
         .execute(&state.pool)
         .await?;
     }
@@ -1017,10 +1030,19 @@ pub(crate) async fn record(
         {
             continue;
         }
-        if started_in_chat(&state.pool, install, &item).await?
-            || decides(&state.pool, install, &user, &item).await?
-        {
+        if started_in_chat(&state.pool, install, &item).await? {
             continue;
+        }
+        if item.kind == "review" {
+            let Some(member) = review_member else { continue };
+            if decides(&state.pool, install, &user, member, item.target).await?
+                || legacy_review(&state.pool, install, &user, member, &item).await?
+            {
+                continue;
+            }
+            use sha2::{Digest, Sha256};
+            item.detail["firstRecipient"] = json!(member);
+            item.request = format!("review:{member}:{:x}", Sha256::digest(&item.request));
         }
         if studio_started(&state.pool, subscription.grant_id, &item).await? {
             // Answered in Studio: held in case it is, then a DM that carries the question and
@@ -1092,12 +1114,33 @@ async fn started_in_chat(pool: &sqlx::PgPool, install: Uuid, item: &Item) -> App
 /// card already takes a reply, so the review card is not sent too.
 // ponytail: catches the usual order (the decision ask comes first); a review that arrives
 // before the decision ask still posts.
-async fn decides(pool: &sqlx::PgPool, install: Uuid, user: &str, item: &Item) -> AppResult<bool> {
-    if item.kind != "review" {
-        return Ok(false);
-    }
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='proposal' AND target_id=$3)")
-        .bind(install).bind(user).bind(item.target).fetch_one(pool).await?)
+async fn decides(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+    member: Uuid,
+    target: Uuid,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM chat_prompts p WHERE p.install_id=$1 AND p.external_user_id=$2 \
+         AND p.kind='proposal' AND p.target_id=$4 AND {REVIEW_RECIPIENT})"
+    ))
+    .bind(install).bind(user).bind(member).bind(target).fetch_one(pool).await?)
+}
+
+async fn legacy_review(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+    member: Uuid,
+    item: &Item,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM chat_prompts p WHERE p.install_id=$1 AND p.external_user_id=$2 \
+         AND p.kind='review' AND p.target_id=$4 AND p.request_id=$5 AND {REVIEW_RECIPIENT})"
+    ))
+    .bind(install).bind(user).bind(member).bind(item.target).bind(&item.request)
+    .fetch_one(pool).await?)
 }
 
 /// An ask the member started in Studio's own chat: they may answer there, so its prompt waits
@@ -1648,7 +1691,7 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
     .execute(&state.pool)
     .await?;
     let Some(row) = sqlx::query(&format!(
-        "UPDATE chat_prompts SET attempts=attempts+1,updated_at=now() WHERE id=(SELECT id FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) AND (p.kind<>'proposal' OR NOT EXISTS(SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id AND a.state='open' AND a.message_ts IS NULL)) AND (p.kind<>'discovery_input' OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='discovery_input' AND q.target_id=p.target_id AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.created_at, q.id) < (p.created_at, p.id))) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT}",
+        "UPDATE chat_prompts SET attempts=attempts+1,updated_at=now() WHERE id=(SELECT id FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (p.kind<>'review' OR updated_at<=now()) AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) AND (p.kind<>'proposal' OR NOT EXISTS(SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id AND a.state='open' AND a.message_ts IS NULL)) AND (p.kind<>'discovery_input' OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='discovery_input' AND q.target_id=p.target_id AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.created_at, q.id) < (p.created_at, p.id))) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT},updated_at",
         *MESSAGE_DUE
     ))
     .fetch_optional(&state.pool)
@@ -1657,7 +1700,7 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
         return Ok(false);
     };
     let prompt = prompt(&row);
-    if let Err(error) = post(state, &prompt).await {
+    if let Err(error) = post(state, &prompt, Some(row.get("updated_at"))).await {
         tracing::warn!(prompt = %prompt.id, %error, "chat prompt not posted; tried again later");
     }
     Ok(true)
@@ -1685,7 +1728,7 @@ async fn close(pool: &sqlx::PgPool, id: Uuid, to: &str) -> AppResult<bool> {
         == 1)
 }
 
-async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
+async fn post(state: &AppState, prompt: &Prompt, claimed: Option<chrono::DateTime<chrono::Utc>>) -> AppResult<()> {
     let Some(install) = install(state, prompt.install).await? else {
         close(&state.pool, prompt.id, "closed").await?;
         return Ok(());
@@ -1711,7 +1754,11 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
         (text.clone(), text, Vec::new())
     } else {
         // The setting or the opt-out may have changed since the sweep recorded the prompt.
-        let Some((_, connection)) = live_link(&state.pool, install.id, &prompt.user).await? else {
+        let connection = if prompt.kind == "review" {
+            None
+        } else if let Some((_, connection)) = live_link(&state.pool, install.id, &prompt.user).await? {
+            Some(connection)
+        } else {
             close(&state.pool, prompt.id, "closed").await?;
             return Ok(());
         };
@@ -1721,7 +1768,7 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
         } else if prompt.kind == "message"
             && install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS
         {
-            return post_messages(state, &install, prompt, connection, &origin).await;
+            return post_messages(state, &install, prompt, connection.expect("message link"), &origin).await;
         } else if prompt.kind == "discovery_input"
             && install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS
             && prompt.detail["notify"] != true
@@ -1730,7 +1777,7 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
             return Ok(());
         } else {
             let body = if prompt.kind == "message" {
-                match message_read(state, connection, prompt.target).await? {
+                match message_read(state, connection.expect("message link"), prompt.target).await? {
                     Some(read) => {
                         card = Some(message_card(&prompt.detail, &read));
                         link = message_link(&origin, &read);
@@ -1769,6 +1816,19 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
             )
         }
     };
+    if prompt.kind == "review" {
+        match review_delivery(state, prompt).await {
+            Ok(Some(true)) => {}
+            Ok(Some(false)) => return Ok(()),
+            pending => {
+                if let Some(claimed) = claimed {
+                    sqlx::query("UPDATE chat_prompts SET attempts=GREATEST(attempts-1,0),updated_at=now()+interval '3 minutes' WHERE id=$1 AND state='open' AND message_ts IS NULL AND updated_at=$2")
+                        .bind(prompt.id).bind(claimed).execute(&state.pool).await?;
+                }
+                return pending.map(|_| ());
+            }
+        }
+    }
     let (conversation, ts) = install
         .provider
         .post_prompt(
@@ -1797,6 +1857,125 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
     Ok(())
 }
 
+const REVIEWS_UNAVAILABLE: &str = "Some reviews couldn’t be checked. Try Pending again later.";
+
+#[derive(Default)]
+struct ReadableReviews {
+    projects: std::collections::BTreeMap<Uuid, Uuid>,
+    incomplete: bool,
+}
+
+async fn readable_reviews(
+    state: &AppState,
+    install: Uuid,
+    member: Uuid,
+    targets: &[Uuid],
+) -> AppResult<ReadableReviews> {
+    let mut readable = ReadableReviews::default();
+    if targets.is_empty() {
+        return Ok(readable);
+    }
+    let projects: Vec<(Uuid, Uuid, Vec<Uuid>)> = sqlx::query_as(
+        "WITH candidate AS (
+           SELECT target.id, i.org_id, CASE WHEN r.id IS NOT NULL THEN
+             CASE WHEN r.org_id=i.org_id AND r.kind='document' AND r.data->>'format'='okf' THEN r.project_id END
+           ELSE share.project_id END AS project_id
+           FROM unnest($2::uuid[]) AS target(id)
+           CROSS JOIN chat_installs i
+           LEFT JOIN resources r ON r.id=target.id
+           LEFT JOIN LATERAL (
+             SELECT (array_agg(DISTINCT a.project_id))[1] AS project_id
+             FROM thread_activity a
+             WHERE a.org_id=i.org_id AND a.kind='review_requested' AND a.subject_kind='document'
+               AND a.subject_id=target.id::text AND $3=ANY(a.addressed) AND a.project_id IS NOT NULL
+             HAVING count(DISTINCT a.project_id)=1
+           ) share ON r.id IS NULL
+           WHERE i.id=$1 AND i.revoked_at IS NULL
+         ) SELECT candidate.org_id, candidate.project_id, array_agg(DISTINCT candidate.id)
+         FROM candidate JOIN projects p ON p.id=candidate.project_id AND p.org_id=candidate.org_id
+         GROUP BY candidate.org_id, candidate.project_id"
+    ).bind(install).bind(targets).bind(member).fetch_all(&state.pool).await?;
+    for (org, project, ids) in projects {
+        if let Some(visible) = crate::knowledge_files::published_readable_ids(state, org, project, member, ids).await? {
+            readable.projects.extend(visible.into_iter().map(|id| (id, project)));
+        } else {
+            readable.incomplete = true;
+        }
+    }
+    Ok(readable)
+}
+
+#[derive(sqlx::FromRow, PartialEq, Eq)]
+struct ReviewLink {
+    link: Uuid,
+    connection: Uuid,
+    member: Uuid,
+    owns: bool,
+    enabled: bool,
+}
+
+async fn review_dm_link(pool: &sqlx::PgPool, install: Uuid, user: &str, member: Uuid) -> AppResult<Option<(Uuid, Uuid)>> {
+    Ok(sqlx::query_as(&format!("SELECT l.id,l.connection_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+        WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.actor_id=$3 AND l.revoked_at IS NULL AND {REACHES} AND NOT {SLACK_NONE}"))
+        .bind(install).bind(user).bind(member).fetch_optional(pool).await?)
+}
+
+async fn review_link(pool: &sqlx::PgPool, id: Uuid, pending: bool) -> AppResult<Option<ReviewLink>> {
+    let recipient = REVIEW_RECIPIENT.replace("$3", "l.actor_id");
+    Ok(sqlx::query_as(&format!(
+        "SELECT l.id AS link,l.connection_id AS connection,l.actor_id AS member, \
+         {recipient} AS owns,(l.dm_prompts AND NOT {SLACK_NONE}) AS enabled FROM chat_prompts p \
+         JOIN chat_links l ON l.install_id=p.install_id AND l.external_user_id=p.external_user_id AND l.revoked_at IS NULL \
+         JOIN chat_installs i ON i.id=p.install_id \
+         JOIN agent_connections c ON c.id=l.connection_id AND c.actor_id=l.actor_id AND c.org_id=i.org_id \
+         WHERE p.id=$1 AND p.kind='review' AND (NOT $2 OR (p.state='open' AND p.message_ts IS NULL)) AND i.revoked_at IS NULL"
+    )).bind(id).bind(pending).fetch_optional(pool).await?)
+}
+
+async fn review_connection(state: &AppState, link: &ReviewLink) -> AppResult<bool> {
+    match agent_access::recheck_member(state, link.connection).await {
+        Ok(_) => Ok(true),
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+async fn review_delivery(state: &AppState, prompt: &Prompt) -> AppResult<Option<bool>> {
+    let pool = &state.pool;
+    if let Some(link) = review_link(pool, prompt.id, true).await?.filter(|link| link.owns)
+        && review_connection(state, &link).await?
+    {
+        if !link.enabled {
+            if review_link(pool, prompt.id, true).await?.as_ref() == Some(&link) {
+                close(pool, prompt.id, "closed").await?;
+                return Ok(Some(false));
+            }
+        } else {
+            let readable = readable_reviews(state, prompt.install, link.member, &[prompt.target]).await?;
+            if readable.incomplete {
+                return Ok(None);
+            }
+            if !readable.projects.is_empty() && review_connection(state, &link).await?
+                && review_link(pool, prompt.id, true).await?.as_ref() == Some(&link)
+            {
+                return Ok(Some(true));
+            }
+        }
+    }
+    sqlx::query("UPDATE chat_prompts SET detail=(detail-'now')||'{\"quiet\":true}',attempts=0,updated_at=now() WHERE id=$1 AND state='open' AND message_ts IS NULL")
+        .bind(prompt.id).execute(pool).await?;
+    Ok(Some(false))
+}
+
+async fn review_outcome_allowed(state: &AppState, prompt: &Prompt) -> AppResult<bool> {
+    let pool = &state.pool;
+    let link = review_link(pool, prompt.id, false).await?;
+    let Some(owner) = link.as_ref().filter(|owner| owner.owns && owner.enabled) else { return Ok(false) };
+    Ok(review_connection(state, owner).await?
+        && !readable_reviews(state, prompt.install, owner.member, &[prompt.target]).await?.projects.is_empty()
+        && review_link(pool, prompt.id, false).await? == link)
+}
+
 /// What a posted prompt adds to its row: the link its card opens, when it has a card.
 fn posted_link(card: bool, link: &str) -> Value {
     if card && !link.is_empty() {
@@ -1813,10 +1992,22 @@ const SHOW: &str = "show";
 /// Items past the hourly limit lose `quiet`; messages that waited before the link get a row,
 /// read as the member (`grant`). Both skip the quiet window but keep one card per sender.
 /// Returns how many items will post.
-pub(crate) async fn show_here(state: &AppState, grant: &Grant, summary: &Prompt) -> AppResult<u64> {
-    let mut added = sqlx::query("UPDATE chat_prompts SET detail=(detail-'quiet')||'{\"now\":true}',attempts=0,updated_at=now() WHERE install_id=$1 AND external_user_id=$2 AND state='open' AND message_ts IS NULL AND detail ? 'quiet'")
-        .bind(summary.install).bind(&summary.user)
-        .execute(&state.pool).await?.rows_affected();
+pub(crate) async fn show_here(state: &AppState, grant: &Grant, summary: &Prompt) -> AppResult<(u64, bool)> {
+    let targets: Vec<Uuid> = if review_dm_link(&state.pool, summary.install, &summary.user, grant.actor_id).await?.is_some() {
+        sqlx::query_scalar(&format!(
+        "SELECT DISTINCT p.target_id FROM chat_prompts p WHERE p.install_id=$1 AND p.external_user_id=$2 \
+         AND p.kind='review' AND p.state='open' AND p.message_ts IS NULL AND p.detail ? 'quiet' AND {REVIEW_RECIPIENT}"
+    )).bind(summary.install).bind(&summary.user).bind(grant.actor_id).fetch_all(&state.pool).await?
+    } else { Vec::new() };
+    let readable = readable_reviews(state, summary.install, grant.actor_id, &targets).await?;
+    let visible: Vec<Uuid> = readable.projects.into_keys().collect();
+    let mut added = sqlx::query(&format!(
+        "UPDATE chat_prompts p SET detail=(p.detail-'quiet')||'{{\"now\":true}}',attempts=0,updated_at=now() \
+         WHERE p.install_id=$1 AND p.external_user_id=$2 AND p.state='open' AND p.message_ts IS NULL \
+         AND p.detail ? 'quiet' AND (p.kind<>'review' OR ({REVIEW_RECIPIENT} AND p.target_id=ANY($4)))"
+    ))
+    .bind(summary.install).bind(&summary.user).bind(grant.actor_id).bind(&visible)
+    .execute(&state.pool).await?.rows_affected();
     let read = worker::run(
         state,
         grant,
@@ -1838,7 +2029,7 @@ pub(crate) async fn show_here(state: &AppState, grant: &Grant, summary: &Prompt)
             .bind(Uuid::new_v4()).bind(summary.install).bind(&summary.user).bind(id).bind(&detail)
             .execute(&state.pool).await?.rows_affected();
     }
-    Ok(added)
+    Ok((added, readable.incomplete))
 }
 
 /// Shows the next settled prompt's outcome on its own message: the answer, who gave it and when,
@@ -2067,6 +2258,11 @@ async fn render_outcome(
             .bind(prompt.id)
             .execute(&state.pool)
             .await?;
+        return Ok(true);
+    }
+    if prompt.kind == "review" && !review_outcome_allowed(state, prompt).await? {
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}' WHERE id=$1")
+            .bind(prompt.id).execute(&state.pool).await?;
         return Ok(true);
     }
     // A card that holds several messages keeps its look while any of them is still open: the
@@ -3009,6 +3205,10 @@ pub(crate) async fn waiting(
     user: &str,
     grant: &Grant,
 ) -> AppResult<Waiting> {
+    Ok(waiting_items(state, install, user, grant, true).await?.0)
+}
+
+async fn waiting_items(state: &AppState, install: Uuid, user: &str, grant: &Grant, reviews: bool) -> AppResult<(Waiting, bool)> {
     let read = worker::run(
         state,
         grant,
@@ -3018,8 +3218,16 @@ pub(crate) async fn waiting(
     .await?;
     let messages = read["messages"].as_array().cloned().unwrap_or_default();
     let more = !read["nextOffset"].is_null();
-    let rows: Vec<(String, Value)> = sqlx::query_as("SELECT kind,detail FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND state='open' AND kind IN ('thread_question','discovery_input','proposal','review','approval','comment_mention') ORDER BY created_at DESC")
-        .bind(install).bind(user).fetch_all(&state.pool).await?;
+    let rows: Vec<(String, Uuid, Value)> = sqlx::query_as(&format!(
+        "SELECT p.kind,p.target_id,p.detail FROM chat_prompts p WHERE p.install_id=$1 AND p.external_user_id=$2 \
+         AND p.state='open' AND p.kind IN ('thread_question','discovery_input','proposal','review','approval','comment_mention') \
+         AND (p.kind<>'review' OR ($4 AND {REVIEW_RECIPIENT})) ORDER BY created_at DESC"
+    ))
+    .bind(install).bind(user).bind(grant.actor_id).bind(reviews).fetch_all(&state.pool).await?;
+    let targets: Vec<_> = rows.iter().filter(|(kind, _, _)| kind == "review").map(|(_, target, _)| *target).collect();
+    let visible = readable_reviews(state, install, grant.actor_id, &targets).await?;
+    let rows: Vec<_> = rows.into_iter().filter(|(kind, target, _)| kind != "review" || visible.projects.contains_key(target))
+        .map(|(kind, _, detail)| (kind, detail)).collect();
     let of = |kinds: &[&str]| {
         rows.iter()
             .filter(|(kind, _)| kinds.contains(&kind.as_str()))
@@ -3034,11 +3242,11 @@ pub(crate) async fn waiting(
     );
     let total = messages.len() + rows.len();
     if total == 0 {
-        return Ok(Waiting {
-            text: CAUGHT_UP.to_owned(),
+        return Ok((Waiting {
+            text: if visible.incomplete { REVIEWS_UNAVAILABLE } else { CAUGHT_UP }.into(),
             total: 0,
             messages,
-        });
+        }, visible.incomplete));
     }
     let counts: Vec<String> = [
         counted(messages.len(), more, "message", "messages"),
@@ -3128,6 +3336,9 @@ pub(crate) async fn waiting(
             format!("[{and}]({open}).")
         });
     }
+    if visible.incomplete {
+        lines.push(REVIEWS_UNAVAILABLE.into());
+    }
     // How to stop these, in the summary only, so cards stay short.
     // ponytail: links Supabuild itself until the member's own Slack settings page has an address.
     let supabuild = if origin.is_empty() {
@@ -3138,11 +3349,11 @@ pub(crate) async fn waiting(
     lines.push(format!(
         "_Stop these: `/hamster dm off`, or turn off Slack direct messages in {supabuild}._"
     ));
-    Ok(Waiting {
+    Ok((Waiting {
         text: lines.join("\n"),
         total,
         messages,
-    })
+    }, visible.incomplete))
 }
 
 fn hashed(text: &str) -> String {
@@ -3287,7 +3498,7 @@ async fn render_summary(
         return Ok(());
     };
     // The setting or the opt-out may have changed: then the summary stays as it is.
-    let Some((_, connection)) = live_link(&state.pool, install.id, &prompt.user).await? else {
+    let Some((link, connection)) = live_link(&state.pool, install.id, &prompt.user).await? else {
         return Ok(());
     };
     let grant = match agent_access::home_grant(state, connection).await {
@@ -3295,11 +3506,19 @@ async fn render_summary(
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(()),
         Err(error) => return Err(error),
     };
-    let Waiting {
-        text,
-        total,
-        messages,
-    } = waiting(state, install.id, &prompt.user, &grant).await?;
+    let enabled = review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await?;
+    let allow = enabled == Some((link, connection));
+    let (mut waiting, mut incomplete) = waiting_items(state, install.id, &prompt.user, &grant, allow).await?;
+    if live_link(&state.pool, install.id, &prompt.user).await? != Some((link, connection)) {
+        return Ok(());
+    }
+    if allow && review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? != enabled {
+        (waiting, incomplete) = waiting_items(state, install.id, &prompt.user, &grant, false).await?;
+        if live_link(&state.pool, install.id, &prompt.user).await? != Some((link, connection)) {
+            return Ok(());
+        }
+    }
+    let Waiting { text, total, messages } = waiting;
     let open = summary_open(state.config.origin(), &messages);
     let ids: Vec<String> = messages
         .iter()
@@ -3358,8 +3577,8 @@ async fn render_summary(
         }
     }
     let (conversation, ts) = posted.or(at).unzip();
-    sqlx::query("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,attempts=0,updated_at=now(),detail=detail||jsonb_build_object('hash',$4::text,'total',$5::int,'messages',$6::jsonb) WHERE id=$1")
-        .bind(prompt.id).bind(conversation).bind(ts).bind(hash).bind(total as i32).bind(sqlx::types::Json(ids))
+    sqlx::query("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,attempts=CASE WHEN $7 THEN attempts ELSE 0 END,updated_at=now(),detail=detail||jsonb_build_object('hash',$4::text,'total',$5::int,'messages',$6::jsonb)||CASE WHEN $7 THEN '{\"dirty\":true}'::jsonb ELSE '{}'::jsonb END WHERE id=$1")
+        .bind(prompt.id).bind(conversation).bind(ts).bind(hash).bind(total as i32).bind(sqlx::types::Json(ids)).bind(incomplete)
         .execute(&state.pool).await?;
     Ok(())
 }
@@ -4164,7 +4383,42 @@ pub(crate) async fn reply(
         &message.thread,
     )
     .await?;
-    let scoped_grant = match &prompt {
+    let correlation = correlate(prompt.as_ref(), &message.user);
+    let review = prompt.as_ref().filter(|prompt| prompt.kind == "review");
+    if let Some(prompt) = review {
+        let recipient: bool = sqlx::query_scalar(&format!(
+            "SELECT EXISTS(SELECT 1 FROM chat_prompts p WHERE p.id=$1 AND p.external_user_id=$2 AND {REVIEW_RECIPIENT})"
+        )).bind(prompt.id).bind(&message.user).bind(grant.actor_id).fetch_one(&state.pool).await?;
+        if !recipient {
+            return Ok(Some("This question is for someone else.".into()));
+        }
+    }
+    let review_project = if let Some(prompt) = prompt.as_ref().filter(|prompt| prompt.kind == "review")
+        && matches!(correlation, Correlated::Open(_))
+    {
+        let visible = readable_reviews(state, install.id, grant.actor_id, &[prompt.target]).await?;
+        if visible.incomplete {
+            return Err(AppError::Unavailable(REVIEWS_UNAVAILABLE.into()));
+        }
+        let Some(&project) = visible.projects.get(&prompt.target) else {
+            return Ok(Some("This review is no longer available to you. Ask the sender to check your access.".into()));
+        };
+        Some(project)
+    } else {
+        None
+    };
+    let scoped_grant = if let Some(project) = review_project {
+        if project == grant.project_id {
+            grant.clone()
+        } else {
+            match worker::linked(state, install, message, project, None, false).await? {
+                Some((_, scoped)) if scoped.id == grant.id && scoped.actor_id == grant.actor_id
+                    && scoped.org_id == grant.org_id && scoped.project_id == project => scoped,
+                Some(_) => return Ok(Some("This question is for someone else.".into())),
+                None => return Ok(Some(String::new())),
+            }
+        }
+    } else { match &prompt {
         Some(p) if p.state == "open" && p.user == message.user => {
             if let Some(prompt_project) = target_project(&state.pool, p.target).await?
                 && prompt_project != grant.project_id
@@ -4179,9 +4433,14 @@ pub(crate) async fn reply(
             }
         }
         _ => grant.clone(),
-    };
+    }};
+    if review.is_some() && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND actor_id=$3 AND connection_id=$4 AND revoked_at IS NULL)")
+        .bind(install.id).bind(&message.user).bind(grant.actor_id).bind(grant.id).fetch_one(&state.pool).await?
+    {
+        return Ok(Some("This question is for someone else.".into()));
+    }
     let grant = &scoped_grant;
-    let outcome = match correlate(prompt.as_ref(), &message.user) {
+    let outcome = match correlation {
         Correlated::None => return Ok(None),
         Correlated::Settled => {
             let prompt = prompt.expect("a settled prompt was found");
@@ -4963,10 +5222,12 @@ pub(crate) async fn click(
         {
             tracing::warn!(prompt = %prompt.id, %error, "chat summary progress not shown");
         }
-        let added = show_here(state, &grant, &prompt).await?;
+        let (added, incomplete) = show_here(state, &grant, &prompt).await?;
         touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
         worker::wake_prompts();
-        if added == 0 {
+        if incomplete {
+            worker::tell(install, &message, REVIEWS_UNAVAILABLE).await?;
+        } else if added == 0 {
             worker::tell(install, &message, "Everything that waits is already here.").await?;
         }
         return Ok(true);
