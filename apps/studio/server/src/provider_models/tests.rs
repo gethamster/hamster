@@ -789,6 +789,84 @@ async fn postgres_a_discovery_model_does_not_change_a_delivery_thread() -> anyho
 
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_delegated_delivery_uses_the_members_endpoint_and_reports_the_call()
+-> anyhow::Result<()> {
+    with_roles("personal_delivery", async |roles| {
+        let pool = &roles.state.pool;
+        let context = &roles.delivery;
+        let thread = context.resource_id.expect("delivery thread");
+        let model = "mlx-community/Qwen4-35B-A3B-oQ6e-mtp";
+        let endpoint = Uuid::new_v4();
+        // Database cases run in separate processes.
+        unsafe {
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "isolated-delivery-test-authority-00000000");
+        }
+        roles.save("system", "instance-default").await?;
+        roles.save("delivery", "instance-delivery").await?;
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected,public_config)
+                     VALUES($1,'model-settings-test','openai-compatible','api-key','openai','personal',$2,$2,'Mine','personal-endpoint','personal-endpoint','active',true,$3)")
+            .bind(endpoint).bind(roles.actor)
+            .bind(json!({"endpoint":"https://models.example/v1","models":model}))
+            .execute(pool).await?;
+        save_default(&roles.state, roles.actor, false, Save {
+            scope: "personal".into(), role: "delivery".into(),
+            connection_id: Some(endpoint), model_id: Some(model.into()),
+        }).await?;
+        sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,'delegate','fixture',$2)")
+            .bind(roles.chief.conversation_id).bind(thread).execute(pool).await?;
+        sqlx::query("UPDATE team_delivery_environments SET phase='requested' WHERE thread_id=$1")
+            .bind(thread).execute(pool).await?;
+        assert_eq!(roles.model(context).await?.as_deref(), Some(model));
+        assert_eq!(roles.model(&roles.chief).await?.as_deref(), Some("instance-default"));
+        sqlx::query("UPDATE team_delivery_environments SET phase='active' WHERE thread_id=$1")
+            .bind(thread).execute(pool).await?;
+        let selection = handed(roles, context).await?;
+        assert_eq!(selection["provider"], "openai-compatible");
+        assert_eq!(selection["connectionId"], json!(endpoint));
+        assert_eq!(selection["modelId"], model);
+        assert_eq!(selection["baseUrl"], "https://models.example/v1");
+
+        let scope = json!({"organizationId":context.organization_id,"conversationId":context.conversation_id,
+            "actorId":roles.actor,"externalGrantId":context.external_grant_id,"sessionId":"delivery-session"});
+        let call = Uuid::new_v4();
+        let request = json!({"scope":scope,"callId":call,"provider":"openai.chat","modelId":selection["modelId"],
+            "requestHash":"a".repeat(64),"inputBytes":500,"requestedOutputTokens":100});
+        let admitted = budgets::try_execute_scoped(&roles.state, "budget.reserve", &request, Some((&roles.state, context)))
+            .await?.expect("direct provider admission");
+        assert_eq!(admitted["policy"]["connectionId"], selection["connectionId"]);
+        let status = async || crate::team_work::status(&roles.state, roles.actor, context.organization_id, thread).await;
+        assert!(status().await?["codingModel"].is_null(), "a reservation alone is not a call");
+        budgets::try_execute(&roles.state, "budget.settle", &json!({"scope":scope,"callId":call,"outputBytes":42}))
+            .await?.expect("direct call receipt");
+
+        // A changed setting affects the next call, never the last call on the thread.
+        sqlx::query("UPDATE provider_connections SET selected=false WHERE id=$1")
+            .bind(endpoint).execute(pool).await?;
+        assert_eq!(roles.model(context).await?.as_deref(), Some("instance-delivery"));
+        let status = status().await?;
+        assert_eq!(status["codingModel"], selection["modelId"]);
+        assert_eq!(status["codingProvider"], selection["provider"]);
+        assert_eq!(status["deliveryModel"]["connectionId"], selection["connectionId"]);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_delivery_without_a_personal_choice_uses_the_instance_default()
+-> anyhow::Result<()> {
+    with_roles("delivery_instance_default", async |roles| {
+        roles.save("system", "instance-default").await?;
+        let selection = handed(roles, &roles.delivery).await?;
+        assert_eq!(selection["connectionId"], json!(roles.connection));
+        assert_eq!(selection["modelId"], "instance-default");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_a_delivery_model_does_not_change_chief() -> anyhow::Result<()> {
     with_roles("delivery_not_chief", async |roles| {
         roles.save("system", "default-model").await?;
