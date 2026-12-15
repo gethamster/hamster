@@ -120,6 +120,9 @@ fn cut(text: &str, max: usize) -> String {
 pub(crate) struct CardState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ts: Option<String>,
+    /// The questions offered on this specific message, cleared on the next stage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Uuid>,
     /// (stage, unix seconds), oldest first.
     #[serde(default)]
     pub timeline: Vec<(String, i64)>,
@@ -146,6 +149,18 @@ impl CardState {
     /// Records `key` for `change` at `now`. A progress key is forgotten when another change
     /// arrives, so work that resumes after a question shows as working again.
     pub fn record(&mut self, change: &str, key: &str, data: &Value, now: i64) {
+        self.questions.clear();
+        if change == "question" {
+            // A later question can return to the same working status.
+            self.seen.retain(|seen| !seen.starts_with("answered:"));
+            self.questions.extend(
+                data["questions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|q| q["id"].as_str()?.parse::<Uuid>().ok()),
+            );
+        }
         if change != "progress" {
             self.seen.retain(|seen| !seen.starts_with("progress:"));
         }
@@ -221,7 +236,10 @@ pub(crate) fn card(
                 .filter(|cleaned| !cleaned.is_empty());
             match progress {
                 Some(cleaned) => {
-                    format!("{dot} *{stage_name}* — {}", provider.escape(&cut(&cleaned, 180)))
+                    format!(
+                        "{dot} *{stage_name}* — {}",
+                        provider.escape(&cut(&cleaned, 180))
+                    )
                 }
                 None if change == "started" => {
                     format!("{dot} *{stage_name}* — Starting delivery…")
@@ -529,6 +547,21 @@ async fn write<'e>(
     Ok(())
 }
 
+/// Slack edits are silent. Point to older questions in the same thread, or
+/// to a question without a named recipient who could get a direct prompt.
+fn needs_pointer(data: &Value, ts: &str, now: i64) -> bool {
+    data["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|q| words(&q["respondentId"]).is_none())
+        || ts
+            .split('.')
+            .next()
+            .and_then(|s| s.parse::<i64>().ok())
+            .is_some_and(|sent| now.saturating_sub(sent) > 15 * 60)
+}
+
 /// Sends the notice: the short post first (it is what notifies), then the live card. An edit
 /// the provider refuses for any reason but a gone message is logged, not retried as a post: the
 /// next event shows the whole state again.
@@ -545,10 +578,20 @@ async fn show(
     let text = fallback(change, data);
     let starter = origin.starter.as_deref();
     let is_dm = provider.private_conversation(&origin.conversation);
-    let live = self::card(provider, change, data, card, starter, is_dm, true);
+    let mut live = self::card(provider, change, data, card, starter, is_dm, true);
+    let interactive = super::slack::views::question::render(install, change, data, &mut live);
+    let route = if interactive { Route::Edit } else { route };
+    let text = if interactive {
+        format!("{} needs an answer.", provider.escape(heading(data)))
+    } else {
+        text
+    };
     if let Some(ts) = card.ts.clone() {
         if route == Route::Post {
-            let short = self::card(provider, change, data, card, starter, is_dm, false);
+            let mut short = self::card(provider, change, data, card, starter, is_dm, false);
+            if change != "question" {
+                super::slack::views::question::render(install, change, data, &mut short);
+            }
             provider
                 .post_card(
                     install,
@@ -564,10 +607,35 @@ async fn show(
             .await
         {
             Ok(true) => {
+                if interactive && needs_pointer(data, &ts, now) {
+                    let link = format!(
+                        "https://slack.com/archives/{}/p{}",
+                        origin.conversation,
+                        ts.replace('.', "")
+                    );
+                    let pointer = CardElement {
+                        title: None,
+                        subtitle: None,
+                        children: vec![CardChild::Text {
+                            content: format!("Delivery is waiting. <{link}|Answer the question>"),
+                            style: TextStyle::Plain,
+                        }],
+                    };
+                    provider
+                        .post_card(
+                            install,
+                            &origin.conversation,
+                            Some(&origin.thread),
+                            &pointer,
+                            &text,
+                        )
+                        .await?;
+                }
                 card.edited = Some(now);
                 return Ok(());
             }
             Ok(false) => {}
+            Err(error) if interactive => return Err(error),
             Err(error) => {
                 tracing::warn!(%error, change, "delivery card not edited");
                 return Ok(());
@@ -591,7 +659,7 @@ async fn show(
         .await?;
     card.ts = Some(ts);
     card.edited = Some(now);
-    if change == "question" {
+    if change == "question" && !interactive {
         let short = self::card(provider, change, data, card, starter, is_dm, false);
         provider
             .post_card(

@@ -79,7 +79,7 @@ async fn save_action(
     org: Uuid,
     headers: &HeaderMap,
     body: &[u8],
-) -> AppResult<StatusCode> {
+) -> AppResult<Response> {
     let active = sqlx::query_as::<_, (Uuid, Option<String>, String)>(
         "SELECT id,verification_reference,workspace_id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
     )
@@ -88,7 +88,7 @@ async fn save_action(
     .fetch_optional(&state.pool)
     .await?;
     let Some((install, reference, workspace)) = active else {
-        return Ok(StatusCode::UNAUTHORIZED);
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
     };
     let secret = match reference {
         Some(reference) => Some(verification_secret(install, &reference).await?),
@@ -96,14 +96,17 @@ async fn save_action(
     };
     let (event_id, envelope, other_team) =
         match click(provider, secret.as_deref(), &workspace, headers, body) {
-            Err(status) => return Ok(status),
-            Ok(None) => return Ok(StatusCode::OK),
+            Err(status) => return Ok(status.into_response()),
+            Ok(None) => return Ok(StatusCode::OK.into_response()),
             Ok(Some(click)) => click,
         };
+    if envelope["kind"] == super::slack::views::INTERACTION {
+        return super::slack::views::receive(state, install, &workspace, envelope).await;
+    }
     // A person from another organization clicks from their own workspace. That is taken only in
     // a conversation shared with other organizations (Slack Connect), as for their messages.
     if other_team && !from_shared_conversation(state, install, &envelope).await? {
-        return Ok(StatusCode::UNAUTHORIZED);
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
     }
     let queued = sqlx::query(
         "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
@@ -117,7 +120,7 @@ async fn save_action(
         super::worker::wake_actions();
     }
     tracing::info!(%install, provider = provider.as_str(), %event_id, replay = queued.rows_affected() == 0, "chat action queued");
-    Ok(StatusCode::OK)
+    Ok(StatusCode::OK.into_response())
 }
 
 /// The click a request carries, once the provider's proof checks with `secret`, and whether the
@@ -417,6 +420,10 @@ async fn handle(
                     .or_else(|| event["assistant_thread"]["user_id"].as_str())
                 {
                     super::worker::prewarm(state, install, user);
+                }
+                if event["type"] == "app_home_opened" {
+                    // Publish without queuing a copy of the previous private view.
+                    super::slack::views::opened(state, install, &envelope);
                 }
                 return Ok(StatusCode::OK.into_response());
             }

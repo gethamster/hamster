@@ -1,0 +1,568 @@
+//! Rebuild from live, member-scoped records on open, refresh and navigation.
+//! Tasks filters current work here. Slack's scheduled agent tasks are unrelated.
+use super::*;
+use crate::{
+    chat::prompts,
+    system_mcp::{events::updates, links},
+};
+
+pub(super) const OVERVIEW: &str = "hamster_overview";
+pub(super) const TASKS: &str = "hamster_tasks";
+pub(super) const SWITCH: &str = "hamster_project";
+pub(super) const PROFILE: &str = "hamster_profile";
+
+pub(super) async fn publish(
+    state: &AppState,
+    install: &Install,
+    user: &str,
+    event: &Value,
+) -> AppResult<()> {
+    let view = match build(state, install, user, event).await {
+        Ok(view) => view,
+        Err(error) => {
+            let message = match error {
+                AppError::Unauthorized => LINK,
+                AppError::Forbidden | AppError::NotFound => {
+                    "You can't read this project. Open Home again to see your projects."
+                }
+                _ => {
+                    tracing::warn!(%error,"Slack Home unavailable");
+                    RETRY
+                }
+            };
+            json!({"type":"home","blocks":[section(message)]})
+        }
+    };
+    let mut body = json!({"user_id":user,"view":view});
+    if let Some(hash) = word(&event["raw"]["view"]["hash"]) {
+        body["hash"] = json!(hash);
+    }
+    api::call(&install.token, "views.publish", body).await?;
+    Ok(())
+}
+
+async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -> AppResult<Value> {
+    let person = member(
+        state,
+        install.id,
+        user,
+        word(&event["team"]).ok_or(AppError::Forbidden)?,
+    )
+    .await?;
+    let projects = project_routing::readable_rows(state, person.actor, person.org, None).await?;
+    let raw = &event["raw"];
+    let action = &raw["actions"][0];
+    let selected = &action["selected_option"]["value"];
+    let previous = word(&raw["view"]["private_metadata"])
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .unwrap_or_default();
+    if raw["view"]["type"] == "home" && id(&previous["connection"]) != Some(person.connection) {
+        return Err(AppError::Unauthorized);
+    }
+    let requested = if event["action"] == SWITCH {
+        id(selected)
+    } else if id(&previous["connection"]) == Some(person.connection) {
+        id(&previous["project"])
+    } else {
+        None
+    };
+    let project = projects
+        .iter()
+        .find(|p| p.id == requested.unwrap_or(person.project))
+        .or_else(|| projects.first())
+        .ok_or(AppError::Forbidden)?;
+    let grant = grant(state, install.id, user, project.id, person.connection).await?;
+    let profile = if event["action"] == PROFILE {
+        let choice = word(selected)
+            .filter(|c| matches!(*c, "all" | "balanced" | "none"))
+            .ok_or(AppError::Forbidden)?;
+        prompts::set_slack_profile(&state.pool, install.id, user, choice)
+            .await?
+            .ok_or(AppError::Unauthorized)?;
+        choice.to_owned()
+    } else {
+        updates::effective_slack(&state.pool, person.org, person.actor, person.dm).await?
+    };
+    let tasks =
+        event["action"] == TASKS || (event["action"] != OVERVIEW && previous["tasks"] == true);
+    let (threads, decisions) = tokio::try_join!(
+        personal_threads(state, &grant),
+        worker::run(
+            state,
+            &grant,
+            "collaboration.decisions",
+            json!({"group":"mine","limit":30})
+        ),
+    )?;
+    let mut controls = vec![
+        button(
+            if tasks { "Overview" } else { "Tasks" },
+            if tasks { OVERVIEW } else { TASKS },
+            "view",
+        ),
+        button("Refresh", if tasks { TASKS } else { OVERVIEW }, "refresh"),
+        button("Ask Hamster", GLOBAL, &project.id.to_string()),
+    ];
+    if projects.len() > 1 {
+        controls.insert(0, project_menu(&projects, project.id));
+    }
+    let mut blocks = vec![
+        header(&format!(
+            "{} · {}",
+            cut(&project.name, 100),
+            if tasks { "Tasks" } else { "Overview" }
+        )),
+        json!({"type":"actions","elements":controls}),
+    ];
+    blocks.extend(work(
+        state.config.origin(),
+        project.id,
+        &threads,
+        &decisions,
+        tasks,
+    ));
+    let levels = vec![
+        option("All updates", "all"),
+        option("Balanced", "balanced"),
+        option("Off", "none"),
+    ];
+    blocks.push(json!({"type":"divider"}));
+    blocks.push(json!({"type":"section","text":plain("Direct messages"),"accessory":select(PROFILE,levels,Some(&profile))}));
+    Ok(json!({"type":"home","blocks":blocks,"private_metadata":
+        json!({"project":project.id,"connection":person.connection,"tasks":tasks}).to_string()}))
+}
+
+pub(super) fn project_menu(projects: &[project_routing::ProjectCandidate], current: Uuid) -> Value {
+    let options = projects
+        .iter()
+        .filter(|p| p.id == current)
+        .chain(projects.iter().filter(|p| p.id != current))
+        .take(100)
+        .map(|p| option(&p.name, &p.id.to_string()))
+        .collect();
+    select(SWITCH, options, Some(&current.to_string()))
+}
+
+/// Select the member's own readable threads before the limit. Use the same
+/// repeatable-read snapshot and source-aware activity projection as Studio.
+async fn personal_threads(state: &AppState, grant: &Grant) -> AppResult<Vec<Value>> {
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
+    let rows:Vec<(Uuid,bool)> = sqlx::query_as(
+        "WITH mine AS MATERIALIZED (
+            SELECT r.id,r.updated_at, EXISTS(SELECT 1 FROM audit_events e
+                WHERE e.org_id=$1 AND e.actor_id=$2 AND e.resource_id=r.id AND e.action='local_session'
+                AND e.created_at>now()-make_interval(days=>$4)) AS joined
+            FROM resources r JOIN workspace_thread_members m ON m.thread_id=r.id AND m.user_id=$2
+            WHERE r.org_id=$1 AND r.project_id=$3
+        ) SELECT id,joined FROM mine WHERE id IN (
+            SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT id FROM mine),'read') allowed(id)
+        ) ORDER BY updated_at DESC,id LIMIT 60")
+        .bind(grant.org_id).bind(grant.actor_id).bind(grant.project_id)
+        .bind(crate::workspace::overlap::ACTIVE_DAYS).fetch_all(&mut *tx).await?;
+    let ids: Vec<_> = rows.iter().map(|r| r.0).collect();
+    let mut summaries =
+        crate::workspace::summaries_in_tx(state, &mut tx, grant.actor_id, &ids).await?;
+    tx.commit().await?;
+    for thread in &mut summaries {
+        thread["joinedLocally"] = json!(
+            rows.iter()
+                .any(|(thread_id, joined)| *joined && Some(*thread_id) == id(&thread["id"]))
+        );
+    }
+    Ok(summaries)
+}
+
+fn header(title: &str) -> Value {
+    json!({"type":"header","text":plain(title)})
+}
+
+fn group(blocks: &mut Vec<Value>, name: &str, rows: Vec<Value>, limit: usize, empty: &str) {
+    blocks.push(header(name));
+    if rows.is_empty() {
+        blocks.push(json!({"type":"context","elements":[plain(empty)]}));
+    } else {
+        let more = rows.len().saturating_sub(limit);
+        blocks.extend(rows.into_iter().take(limit));
+        if more > 0 {
+            blocks.push(section(&format!("{more} more in Hamster.")));
+        }
+    }
+}
+
+fn open(url: String) -> Value {
+    json!({"type":"button","action_id":"open_link","text":plain("Open"),"url":url})
+}
+
+fn work(
+    origin: &str,
+    project: Uuid,
+    threads: &[Value],
+    decisions: &Value,
+    tasks: bool,
+) -> Vec<Value> {
+    let mut needs = Vec::new();
+    for item in decisions["mine"]["items"].as_array().into_iter().flatten() {
+        let Some(title) = word(&item["title"]) else {
+            continue;
+        };
+        let mut row = section(title);
+        if item["kind"] == "decision" && item["standing"] == "proposed" {
+            let (Some(doc), Some(revision)) = (id(&item["id"]), id(&item["revision"])) else {
+                continue;
+            };
+            row["accessory"] = if item["canDecide"] == true {
+                button(
+                    "Review & decide",
+                    REVIEW,
+                    &format!("{project}:{doc}:{revision}"),
+                )
+            } else {
+                open(links::document(origin, project, &doc.to_string()))
+            };
+        } else if item["kind"] == "question" && item["state"] == "pending" {
+            // The first line is the prompt. Keep choices and background in
+            // the answering surface so one question cannot bury other work.
+            row = section(&cut(title.lines().next().unwrap_or(title), 200));
+            if let Some(thread) = word(&item["threadId"]) {
+                row["accessory"] = open(links::thread(origin, thread));
+            } else if let Some(url) = word(&item["studioUrl"]) {
+                row["accessory"] = open(url.to_owned());
+            }
+        } else {
+            continue;
+        }
+        needs.push(row);
+    }
+    let mut builds = Vec::new();
+    let mut recent = Vec::new();
+    let mut done = Vec::new();
+    for thread in threads {
+        let (Some(key), Some(title)) = (word(&thread["id"]), word(&thread["title"])) else {
+            continue;
+        };
+        let kind = word(&thread["teamWork"]["activity"]["kind"]);
+        let status = word(&thread["stage"]).unwrap_or("Open");
+        let (list, label) = match kind {
+            Some("active") => (&mut builds, "Cloud · Running"),
+            Some("starting") => (&mut builds, "Cloud · Starting"),
+            Some("queued") => (&mut builds, "Cloud · Queued"),
+            None if thread["joinedLocally"] == true && thread["state"] == "Working" => {
+                (&mut builds, "Local session · In progress")
+            }
+            _ if thread["state"] == "Done" => (&mut done, status),
+            _ if thread["state"] == "Needs you" => (&mut needs, status),
+            _ => (&mut recent, status),
+        };
+        let mut row = section(&format!("{}\n{label}", cut(title, 200)));
+        row["accessory"] = open(links::thread(origin, key));
+        list.push(row);
+    }
+    let limit = if tasks { 30 } else { 6 };
+    let mut blocks = Vec::new();
+    group(
+        &mut blocks,
+        "Needs you",
+        needs,
+        limit,
+        if decisions["mine"]["complete"] == true {
+            "You're caught up."
+        } else {
+            "Some items are unavailable. Check Hamster for the latest updates."
+        },
+    );
+    group(
+        &mut blocks,
+        "Builds in flight",
+        builds,
+        limit,
+        "No active builds.",
+    );
+    if !tasks {
+        group(
+            &mut blocks,
+            "Your threads",
+            recent,
+            6,
+            "No other open threads.",
+        );
+        if !done.is_empty() {
+            group(&mut blocks, "Recently completed", done, 3, "");
+        }
+    }
+    blocks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{chat::Provider, system_mcp::events::tests as events};
+
+    #[test]
+    fn tasks_keep_running_builds_and_decisions_within_slacks_view_limit() {
+        let project = Uuid::new_v4();
+        let questions = json!({"mine":{"items":[{"title":"Which heading?\nAnswers: One · Two","kind":"question","state":"pending"}]}});
+        let summary = work("https://example.test", project, &[], &questions, true);
+        assert_eq!(summary[1]["text"]["text"], "Which heading?");
+        let threads = vec![
+            json!({"id":Uuid::new_v4(),"title":"Ship it","teamWork":{"activity":{"kind":"active"}}});
+            90
+        ];
+        let decisions = json!({"mine":{"items":vec![json!({"id":Uuid::new_v4(),"kind":"decision","standing":"proposed","title":"Approve","canDecide":true,"revision":Uuid::new_v4()});60]}});
+        let tasks = work("https://example.test", project, &threads, &decisions, true);
+        assert!(tasks.len() < 90);
+        let output = json!(tasks).to_string();
+        assert!(output.contains("Review & decide") && output.contains("Cloud · Running"));
+        assert!(!output.contains("Recently completed"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*"]
+    async fn postgres_home_filters_by_member_and_only_the_owner_can_submit_once()
+    -> anyhow::Result<()> {
+        // The Slack endpoint and sealed credentials are process-wide.
+        const CHILD: &str = "STUDIO_SLACK_HOME_CHILD";
+        let name = "chat::slack::views::home::tests::postgres_home_filters_by_member_and_only_the_owner_can_submit_once";
+        if std::env::var(CHILD).as_deref() != Ok(name) {
+            let result = tokio::process::Command::new(std::env::current_exe()?)
+                .args([name, "--exact", "--ignored", "--nocapture"])
+                .env(CHILD, name)
+                .env(
+                    "STUDIO_SECRETS_KEYS",
+                    "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                )
+                .output()
+                .await?;
+            anyhow::ensure!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return Ok(());
+        }
+        studio_db::test_util::isolated("home_views", check_home).await
+    }
+
+    async fn check_home(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        // SAFETY: isolated database tests run in a separate process.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_SLACK_API_URL",
+                format!("http://{}", listener.local_addr()?),
+            )
+        };
+        let (published, mut views) = tokio::sync::mpsc::unbounded_channel();
+        let stub = axum::Router::new()
+            .route(
+                "/chat.postMessage",
+                axum::routing::post(|| async {
+                    Json(json!({"ok":true,"channel":"D1","ts":"1.0"}))
+                }),
+            )
+            .route(
+                "/views.publish",
+                axum::routing::post(move |body: String| async move {
+                    published.send(body).unwrap();
+                    Json(json!({"ok":true}))
+                }),
+            );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+
+        use crate::variables::sealed;
+        sealed::register(&pool);
+        let state = events::state_for(pool.clone()).await?;
+        let (owner, editor) = events::decider_and_editor(&state).await?;
+        let install = Install {
+            id: Uuid::new_v4(),
+            provider: Provider::Slack,
+            token: "unused".into(),
+            app_user_id: "BOT".into(),
+            project_id: Some(owner.project_id),
+            app_version: crate::chat::slack::MANIFEST_VERSION,
+        };
+        let token = sealed::store(install.id, Uuid::new_v4(), "unused").await?;
+        let secret = sealed::store(install.id, Uuid::new_v4(), "signing-test").await?;
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,project_id,verification_reference,app_version)
+                VALUES($1,$2,'slack','T1','BOT',$4,$3,$5,$6)").bind(install.id).bind(owner.org_id).bind(owner.project_id)
+                .bind(token).bind(secret).bind(install.app_version).execute(&pool).await?;
+        for (user, grant) in [("U1", &owner), ("U2", &editor)] {
+            sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
+                    .bind(Uuid::new_v4()).bind(install.id).bind(user).bind(grant.actor_id).bind(grant.id).execute(&pool).await?;
+        }
+        let global = load(
+            &state,
+            &install,
+            "U1",
+            GLOBAL,
+            &json!({"team":{"id":"T1"},"type":"shortcut"}),
+        )
+        .await?;
+        assert_eq!(global["callback_id"], FORM);
+        assert!(global.to_string().contains("Propose a change"));
+        let thread = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+                .bind(thread).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query(
+            "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Personal work','Brief')",
+        )
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner')",
+        )
+        .bind(thread)
+        .bind(owner.actor_id)
+        .execute(&pool)
+        .await?;
+        let doc = events::propose(&state, &editor, "dashboard", "Use a private dashboard").await?;
+        events::knowledge(
+            &state,
+            &owner,
+            "knowledge.attach",
+            json!({"threadId":thread,"documentId":doc}),
+        )
+        .await?;
+        // Acknowledge the signed event, warm Chief and publish the personal view.
+        // A 200 response alone would miss a premature return after prewarming.
+        use tower::ServiceExt;
+        let body = json!({"type":"event_callback","team_id":"T1","event_id":"EvHome",
+            "event":{"type":"app_home_opened","user":"U1","tab":"home","view":{"hash":"old"}}})
+        .to_string();
+        let at = chrono::Utc::now().timestamp().to_string();
+        let signature =
+            crate::chat::slack::verify::sign(b"signing-test", &at, body.as_bytes()).unwrap();
+        let request =
+            axum::http::Request::post(format!("/api/v1/chat/slack/events/{}", owner.org_id))
+                .header("x-slack-request-timestamp", at)
+                .header("x-slack-signature", signature)
+                .body(axum::body::Body::from(body))?;
+        let response = crate::chat::ingress::router()
+            .with_state(state.clone())
+            .oneshot(request)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let published = tokio::time::timeout(std::time::Duration::from_secs(5), views.recv())
+            .await?
+            .expect("published Home");
+        // The Slack adapter form-encodes the call with a JSON view field.
+        let fields: std::collections::HashMap<_, _> =
+            url::form_urlencoded::parse(published.as_bytes())
+                .into_owned()
+                .collect();
+        assert_eq!(fields["user_id"], "U1");
+        assert_eq!(fields["hash"], "old");
+        let home: Value = serde_json::from_str(&fields["view"])?;
+        let event = json!({"team":"T1","action":OVERVIEW});
+        let other = build(&state, &install, "U2", &event).await?;
+        assert!(home.to_string().contains("Personal work"), "{home}");
+        assert!(!other.to_string().contains("Personal work"));
+        assert!(!other.to_string().contains(REVIEW));
+        let review = home["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["accessory"]["action_id"] == REVIEW)
+            .expect("owner's decision");
+        let raw = json!({"team":{"id":"T1"},"view":home,"actions":[review["accessory"]]});
+        let mut view = load(&state, &install, "U1", REVIEW, &raw).await?;
+        assert!(view.to_string().contains("Use a private dashboard"));
+        assert!(load(&state, &install, "U2", REVIEW, &raw).await.is_err());
+        let prompt = Uuid::new_v4();
+        let revision = review["accessory"]["value"]
+            .as_str()
+            .unwrap()
+            .rsplit(':')
+            .next()
+            .unwrap();
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,conversation_id,message_ts)
+                         VALUES($1,$2,'U1','proposal',$3,$4,'D1','1.0')")
+            .bind(prompt).bind(install.id).bind(doc).bind(revision).execute(&pool).await?;
+        let mut card = json!({"team":{"id":"T1"},"channel":{"id":"D1"},"message":{"ts":"1.0"},
+                "actions":[{"value":format!("{prompt}:{revision}")}]});
+        let review_card = load(&state, &install, "U1", CARD, &card).await?;
+        assert!(review_card.to_string().contains("Accept & build"));
+        card["message"]["ts"] = json!("2.0");
+        assert!(load(&state, &install, "U1", CARD, &card).await.is_err());
+        view["id"] = json!("V1");
+        view["state"] = json!({"values":{"choice":{"choice":{"selected_option":{"value":"reject"}}},
+                "reason":{"reason":{"value":"Too many clicks"}}}});
+        assert_eq!(
+            enqueue(&state, install.id, "U2", &view).await?.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                enqueue(&state, install.id, "U1", &view).await?.status(),
+                StatusCode::OK
+            );
+        }
+        let queued: Vec<Value> = sqlx::query_scalar("SELECT envelope FROM chat_events")
+            .fetch_all(&pool)
+            .await?;
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0]["fields"]["reason"], "Too many clicks");
+        let revision = &queued[0]["form"]["request"]["Decide"]["revision"];
+        events::knowledge(&state,&editor,"knowledge.revise",json!({
+                "id":doc, "revision":revision, "operationId":"edit-home",
+                "content":"---\ntype: Decision\ntitle: New dashboard\nsupabuild:\n  status: proposed\n---\nA new choice.\n"
+            })).await?;
+        assert!(submit(&state, &install, "view:V1", &queued[0]).await?);
+        let receipts: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM knowledge_file_acceptances WHERE file_id=$1")
+                .bind(doc)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            receipts, 0,
+            "A stale form cannot reject the revision that replaced it"
+        );
+        let current = build(&state, &install, "U1", &event).await?;
+        let action = current["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["accessory"]["action_id"] == REVIEW)
+            .expect("new decision");
+        let raw = json!({"team":{"id":"T1"},"view":current,"actions":[action["accessory"]]});
+        let mut revised = load(&state, &install, "U1", REVIEW, &raw).await?;
+        assert!(
+            revised.to_string().contains("Use a private dashboard"),
+            "{revised}"
+        );
+        assert!(revised.to_string().contains("A new choice."));
+        revised["id"] = json!("V2");
+        revised["state"] = view["state"].clone();
+        enqueue(&state, install.id, "U1", &revised).await?;
+        let current: Value =
+            sqlx::query_scalar("SELECT envelope FROM chat_events WHERE event_id='view:V2'")
+                .fetch_one(&pool)
+                .await?;
+        assert!(submit(&state, &install, "view:V2", &current).await?);
+        let receipt: (Uuid, String, String) = sqlx::query_as(
+            "SELECT actor_id,action,rationale FROM knowledge_file_acceptances WHERE file_id=$1",
+        )
+        .bind(doc)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            receipt,
+            (owner.actor_id, "reject".into(), "Too many clicks".into())
+        );
+        sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE external_user_id='U1'")
+            .execute(&pool)
+            .await?;
+        assert!(!submit(&state, &install, "view:V1", &queued[0]).await?);
+        assert!(build(&state, &install, "U1", &event).await.is_err());
+        server.abort();
+        Ok(())
+    }
+}

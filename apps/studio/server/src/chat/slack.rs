@@ -4,6 +4,7 @@ pub mod api;
 pub mod files;
 pub mod markdown;
 pub mod verify;
+pub(crate) mod views;
 
 use super::{AppAddress, Connected, Created, Credentials, Inbound, Message, SharedFile};
 use crate::error::{AppError, AppResult};
@@ -256,7 +257,8 @@ pub(crate) fn invalidate_install_caches(install_id: Uuid) {
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 14;
+pub(crate) const MANIFEST_VERSION: i64 = 15;
+const MANIFEST_VERSION_HOME: i64 = 15;
 /// The first app subscribed to the native Stop button.
 pub(crate) const MANIFEST_VERSION_STREAMS: i64 = 14;
 /// The first manifest that registers Slack Work Object rich preview types (`features.rich_previews`)
@@ -346,6 +348,9 @@ pub(crate) fn update_notes(installed: i64, latest: i64) -> Vec<&'static str> {
     if installed < MANIFEST_VERSION_STREAMS && latest >= MANIFEST_VERSION_STREAMS {
         notes.push("Chief shows answers as they form. Use Stop to cancel your current question.");
     }
+    if installed < MANIFEST_VERSION_HOME && latest >= MANIFEST_VERSION_HOME {
+        notes.push("See your work in Slack Home and send requests from shortcuts or messages.");
+    }
     if notes.is_empty() {
         notes.push("Slack scopes and event settings stay in sync with Hamster.");
     }
@@ -368,7 +373,11 @@ fn manifest(app: &AppAddress) -> Value {
         .collect();
     let mut features = json!({
         "bot_user": {"display_name": app.name, "always_online": true},
-        "app_home": {"messages_tab_enabled": true, "messages_tab_read_only_enabled": false},
+        "shortcuts": [
+            {"type":"global","name":"Ask Hamster","callback_id":views::GLOBAL,"description":"Ask Chief, start a thread or propose a change"},
+            {"type":"message","name":"Send to Hamster","callback_id":views::MESSAGE,"description":"Use this message to ask Chief, start a thread or propose a change"}
+        ],
+        "app_home": {"home_tab_enabled":true,"messages_tab_enabled": true, "messages_tab_read_only_enabled": false},
         "slash_commands": [{
             "command": "/hamster",
             "url": command_url,
@@ -1226,10 +1235,16 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     let options = SlackWebhookParseOptions {
         content_type: Some("application/x-www-form-urlencoded".into()),
     };
-    let SlackWebhookPayload::BlockActions(click) =
-        parse_slack_webhook_body(std::str::from_utf8(body).ok()?, &options).ok()?
-    else {
-        return None;
+    let click = match parse_slack_webhook_body(std::str::from_utf8(body).ok()?, &options).ok()? {
+        SlackWebhookPayload::BlockActions(click) => {
+            if views::handles(&click.actions.first()?.action_id) {
+                return views::interaction(Value::Object(click.raw));
+            }
+            click
+        }
+        SlackWebhookPayload::Unsupported { raw, .. } => return views::interaction(Value::Object(raw)),
+        SlackWebhookPayload::ViewSubmission(view) => return views::interaction(Value::Object(view.raw)),
+        _ => return None,
     };
     let action = click.actions.first()?;
     let raw_action = click.raw.get("actions")?.get(0)?;
@@ -1787,6 +1802,15 @@ pub(crate) fn prompt_card_blocks(
             "type": "section",
             "text": {"type": "mrkdwn", "text": api::bounded_section(&descriptions)},
         }));
+    }
+    if card["kind"] == "decision"
+        && let Some(revision) = options.first().and_then(|o| o["revision"].as_str())
+    {
+        elements.push(views::button(
+            "Review & decide",
+            views::CARD,
+            &format!("{prompt}:{revision}"),
+        ));
     }
     if !link.is_empty() {
         let label = words("open").unwrap_or(concat!("Open in ", studio_core::product_name!()));
@@ -3366,12 +3390,23 @@ mod tests {
             m["settings"]["interactivity"]["request_url"],
             "https://team.example.dev/api/v1/chat/slack/actions/x"
         );
-        // Version 13 registers Work Object rich_previews entity types + entity_details_requested.
-        assert_eq!(MANIFEST_VERSION, 14);
+        // Home reuses the streaming subscription and adds two shortcuts.
+        assert_eq!(MANIFEST_VERSION, 15);
+        assert_eq!(m["features"]["app_home"]["home_tab_enabled"], true);
+        let events = m["settings"]["event_subscriptions"]["bot_events"]
+            .as_array()
+            .unwrap();
         assert_eq!(
-            m["features"]["rich_previews"]["is_active"],
-            json!(true)
+            events
+                .iter()
+                .filter(|e| e.as_str() == Some("app_home_opened"))
+                .count(),
+            1
         );
+        assert!(events.contains(&json!("agent_session_stopped")));
+        assert_eq!(m["features"]["shortcuts"][0]["type"], "global");
+        assert_eq!(m["features"]["shortcuts"][1]["type"], "message");
+        assert_eq!(m["features"]["rich_previews"]["is_active"], json!(true));
         assert_eq!(
             m["features"]["rich_previews"]["domain_allowlist"],
             json!(["team.example.dev"])
@@ -3445,9 +3480,11 @@ mod tests {
         assert!(v7_to_v12.iter().any(|n| n.contains("reactions")));
         assert!(v7_to_v12.iter().any(|n| n.contains("Hamster links")));
         assert!(v7_to_v12.iter().any(|n| n.contains("side panel")));
-        let v11_to_v12 = super::update_notes(11, MANIFEST_VERSION);
-        assert_eq!(v11_to_v12.len(), 2);
-        assert!(v11_to_v12[0].contains("side panel"));
+        let from_v11 = super::update_notes(11, MANIFEST_VERSION);
+        assert_eq!(from_v11.len(), 3);
+        assert!(from_v11[1].contains("Stop"));
+        assert!(from_v11[2].contains("Slack Home"));
+        assert!(from_v11[0].contains("side panel"));
         assert!(super::update_notes(MANIFEST_VERSION, MANIFEST_VERSION).is_empty());
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
