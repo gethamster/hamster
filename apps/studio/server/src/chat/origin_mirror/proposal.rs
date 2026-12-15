@@ -5,6 +5,7 @@ use crate::chat::{Install, audience, public_origin, slack};
 use crate::{
     AppState,
     error::{AppError, AppResult},
+    integrations::conversations::summary::first_sentence,
     knowledge_files,
     system_mcp::links,
 };
@@ -78,7 +79,7 @@ impl Proposal {
             LEFT JOIN users u ON u.id=e.actor_id
             LEFT JOIN agent_connections c ON c.id::text=e.data->>'connection'
                 AND c.org_id=e.org_id AND c.actor_id=e.actor_id
-            WHERE n<=3 ORDER BY e.created_at DESC,e.id DESC")
+            WHERE n=1 OR (e.kind='comment' AND n<=3) ORDER BY e.created_at DESC,e.id DESC")
             .bind(self.org).bind(self.project).bind(self.thread).bind(self.document.to_string())
             .fetch_all(pool).await?)
     }
@@ -98,60 +99,61 @@ fn plain(text: &str, limit: usize) -> String {
     list::fit_slack(&list::slack_safe_link_label(text, ""), limit)
 }
 
-fn summary(history: &[Line], url: &str) -> Option<String> {
-    let mut versions = history
-        .iter()
-        .filter(|e| matches!(e.kind.as_str(), "proposal" | "revision"))
-        .take(3)
-        .peekable();
-    let current = *versions.peek()?;
+fn prose(text: &str) -> String {
+    let text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '>');
+    slack::api::plain(text.strip_prefix("Why:").unwrap_or(text).trim())
+}
+
+fn summary(history: &[Line], current: &Line, body: &str, url: &str) -> String {
     let title = plain(current.data["title"].as_str().unwrap_or("Proposal"), 160);
     let mut text = format!("*{title}*");
-    for e in versions {
-        let mut who = plain(e.actor.as_deref().unwrap_or("Someone"), 60);
-        if let Some(agent) = &e.agent {
-            who.push_str(&format!("'s {}", plain(agent, 60)));
-        }
-        let version = e.data["to"].as_u64().unwrap_or(1);
-        let note = e
-            .body
-            .as_deref()
-            .or_else(|| e.data["changed"].as_str())
-            .unwrap_or(if e.kind == "proposal" {
-                "Proposed the first version."
-            } else {
-                "Proposed changes."
-            });
-        text.push_str(&format!("\n• v{version} · {who} — {}", plain(note, 220)));
+    if let Some(line) = crate::chat::unfurl::first_prose_line(body) {
+        let sentence = first_sentence(&prose(&line));
+        text.push_str(&format!("\n{}", plain(&sentence, 220)));
     }
+    let mut who = plain(current.actor.as_deref().unwrap_or("Someone"), 60);
+    if let Some(agent) = &current.agent {
+        who.push_str(&format!("'s {}", plain(agent, 60)));
+    }
+    let count = current.data["to"].as_u64().unwrap_or(1);
+    let versions = if count == 1 { "version" } else { "versions" };
+    text.push_str(&format!("\n{who}, {count} {versions}"));
     for e in history.iter().filter(|e| e.kind == "comment").take(3) {
         let name = plain(e.actor.as_deref().unwrap_or("A reviewer"), 60);
-        let comment = plain(e.body.as_deref().unwrap_or_default(), 220);
-        text.push_str(&format!("\n> {name} wrote “{comment}”"));
+        let comment = plain(&prose(e.body.as_deref().unwrap_or_default()), 220);
+        if !comment.is_empty() {
+            text.push_str(&format!("\n{name} wrote “{comment}”"));
+        }
     }
-    let last = history.iter().find(|e| e.kind != "comment")?;
-    let action = if last.kind == "decision" {
+    let last = history
+        .iter()
+        .find(|e| e.kind != "comment")
+        .unwrap_or(current);
+    let (action, label) = if last.kind == "decision" {
         let verb = match last.data["action"].as_str() {
             Some("accept") => "accepted",
             Some("reject") => "rejected",
             _ => "retired",
         };
-        format!(
-            "{} {verb} this proposal.",
-            plain(last.actor.as_deref().unwrap_or("The decider"), 60)
+        (
+            format!(
+                "{} {verb} this proposal.",
+                plain(last.actor.as_deref().unwrap_or("The decider"), 60)
+            ),
+            "View decision",
         )
     } else {
         let who = if current.deciders.is_empty() {
-            "The decider".to_owned()
+            "the decider".to_owned()
         } else {
             plain(&current.deciders.join(", "), 150)
         };
-        format!("{who} can accept or reject.")
+        (format!("Waiting for {who}."), "Decide in Hamster")
     };
-    let link = list::slack_media_link(url, "View decision and history", "View decision in Hamster");
+    let link = list::slack_media_link(url, label, "View decision in Hamster");
     let footer = format!("\n{action} {link}");
     let room = list::SLACK_FIT.saturating_sub(footer.chars().count());
-    Some(list::fit_slack(&text, room) + footer.as_str())
+    list::fit_slack(&text, room) + footer.as_str()
 }
 
 #[derive(sqlx::FromRow)]
@@ -257,8 +259,10 @@ async fn deliver(
     } = *proposal;
     let history = proposal.history(&state.pool).await?;
     let public = public_origin(state);
-    let url = links::document(&public, project, &document.to_string());
-    let Some(full) = summary(&history, &url) else {
+    let Some(current) = history
+        .iter()
+        .find(|e| matches!(e.kind.as_str(), "proposal" | "revision"))
+    else {
         return Ok(());
     };
 
@@ -279,7 +283,13 @@ async fn deliver(
         .await
         .unwrap_or(false)
     {
-        full
+        // Activity contains an edit note, not the proposal. Read only the version
+        // named by this activity, after everyone has passed the document check.
+        let revision = serde_json::from_value(current.data["revision"].clone())
+            .map_err(anyhow::Error::from)?;
+        let body = knowledge_files::artifacts::body_at(state, document, revision).await?;
+        let url = links::document(&public, project, &document.to_string());
+        summary(&history, current, &body, &url)
     } else {
         let link = list::thread_url_for_origin(&public, thread);
         format!(
@@ -319,7 +329,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recent_edits_and_feedback_leave_room_for_the_decision() {
+    fn only_the_latest_proposal_and_three_comments_precede_the_decision() {
         let mut history = Vec::new();
         for version in (1..=6).rev() {
             for kind in ["comment", "revision"] {
@@ -337,17 +347,22 @@ mod tests {
             }
         }
         let url = "https://example.test/decision";
-        let text = summary(&history, url).unwrap();
+        let text = summary(
+            &history,
+            &history[1],
+            "# Imports\nRetry **once**. More detail.",
+            url,
+        );
         assert!(text.chars().count() <= list::SLACK_FIT);
-        for kind in ["comment", "revision"] {
-            assert!(text.contains(&format!("{kind} 6")));
-            assert!(text.contains(&format!("{kind} 4")));
-            assert!(!text.contains(&format!("{kind} 3")));
-        }
+        assert!(text.starts_with("*Imports*\nRetry once.\n"));
+        assert!(text.contains("Grok Bot, 6 versions"));
+        assert!(!text.contains("revision") && !text.contains("More detail"));
+        assert!(text.contains("comment 6") && text.contains("comment 4"));
+        assert!(!text.contains("comment 3") && !text.contains("\n>"));
         assert!(!text.contains("<!channel>") && !text.contains("@here"));
-        assert!(text.ends_with(
-            "Priya can accept or reject. <https://example.test/decision|View decision and history>"
-        ));
+        assert!(
+            text.ends_with("Waiting for Priya. <https://example.test/decision|Decide in Hamster>")
+        );
         history.insert(
             0,
             Line {
@@ -359,8 +374,8 @@ mod tests {
                 deciders: vec![],
             },
         );
-        let text = summary(&history, url).unwrap();
+        let text = summary(&history, &history[2], "Retry once.", url);
         assert!(text.contains("Priya accepted this proposal."));
-        assert!(!text.contains("can accept"));
+        assert!(!text.contains("Decide in Hamster"));
     }
 }
