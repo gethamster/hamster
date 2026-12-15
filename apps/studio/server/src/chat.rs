@@ -644,7 +644,8 @@ impl Provider {
     ) -> AppResult<()> {
         match self {
             Provider::Slack => {
-                let (text, blocks) = slack::prompt_set_progress_blocks(questions, link, status_line);
+                let (text, blocks) =
+                    slack::prompt_set_progress_blocks(questions, link, status_line);
                 slack::api::update_blocks(&install.token, conversation, ts, &text, blocks)
                     .await
                     .map(drop)
@@ -666,8 +667,7 @@ impl Provider {
     ) -> AppResult<()> {
         match self {
             Provider::Slack => {
-                let (text, blocks) =
-                    slack::prompt_set_outcome_blocks(questions, by_user, at, link);
+                let (text, blocks) = slack::prompt_set_outcome_blocks(questions, by_user, at, link);
                 slack::api::update_blocks(&install.token, conversation, ts, &text, blocks)
                     .await
                     .map(drop)
@@ -714,6 +714,14 @@ impl Provider {
     async fn late_reply(self, later: &str, text: &str) -> AppResult<()> {
         match self {
             Provider::Slack => slack::api::respond(later, &self.private_reply(text)).await,
+        }
+    }
+
+    /// Fallback for [`Provider::late_reply`]: opens a 1:1 direct message with `user` and posts
+    /// `text` when the command's `response_url` permanently fails.
+    async fn late_reply_dm(self, install: &Install, user: &str, text: &str) -> AppResult<()> {
+        match self {
+            Provider::Slack => slack::api::send_dm_mrkdwn(&install.token, user, text).await,
         }
     }
 
