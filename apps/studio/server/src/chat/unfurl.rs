@@ -3315,6 +3315,12 @@ fn format_file_stats(stats: Option<&Value>) -> Option<String> {
 }
 
 fn plain_excerpt(markdown: &str, max_chars: usize) -> Option<String> {
+    // Truncate before escaping so HTML entities are never split.
+    let line = first_prose_line(markdown)?;
+    Some(thread_list::mrkdwn_escape_text(&fit_chars(&line, max_chars)))
+}
+
+pub(super) fn first_prose_line(markdown: &str) -> Option<String> {
     let mut lines = markdown.lines().peekable();
     // Skip leading YAML frontmatter block (`--- ... ---`) if present.
     if lines.peek().is_some_and(|l| l.trim() == "---") {
@@ -3348,9 +3354,7 @@ fn plain_excerpt(markdown: &str, max_chars: usize) -> Option<String> {
         if collapsed.is_empty() {
             continue;
         }
-        // Truncate before escaping so HTML entities (`&amp;`, `&lt;`, `&gt;`) are never split.
-        let truncated = fit_chars(&collapsed, max_chars);
-        return Some(thread_list::mrkdwn_escape_text(&truncated));
+        return Some(collapsed);
     }
     None
 }

@@ -12923,11 +12923,11 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     if let Some((agent, operation, note)) = edit {
                         receipt = crate::knowledge_files::execute(&state, agent, "knowledge.revise", &json!({
                             "operationId":operation,"id":doc,"revision":receipt["revision"],
-                            "reason":note,"content":content.replace("Retry once.",note)
+                            "reason":"Clarify retry policy.","content":content.replace("Retry once.",note)
                         })).await?;
                     } else if kind == "comment" {
                         crate::thread_conversation::operations::execute(&state, reviewer, "knowledge.comment", &json!({
-                            "operationId":"rollup-review","id":doc,"body":"Please add a delay."
+                            "operationId":"rollup-review","id":doc,"body":"Why: Please add a delay."
                         })).await?;
                     }
                     let mut conn = pool.acquire().await?;
@@ -12977,13 +12977,15 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     assert_eq!(method, "chat.update");
                     assert_eq!(fields["ts"], log[1].1["ts"]);
                 }
+                assert!(log[0].1["text"].contains("Retry once.\nCleo's Grok Bot, 1 version\n"));
+                assert!(log[1].1["text"].contains("Retry twice.\nCleo's Grok Bot, 2 versions\n"));
                 let final_text = &log[3].1["text"];
-                for phrase in [
-                    "Cleo's Grok Bot", "Ben's Claude Code", "Marco wrote", "Please add a delay.",
-                    "Priya can accept or reject", "Retry twice.", "Wait five seconds", doc.as_str().unwrap(),
-                ] {
-                    assert!(final_text.contains(phrase), "{final_text}");
-                }
+                assert!(final_text.starts_with(concat!(
+                    "*Retry failed imports*\nWait five seconds between retries.\n",
+                    "Ben's Claude Code, 3 versions\nMarco wrote “Please add a delay.”\n",
+                    "Waiting for Priya. <",
+                )), "{final_text}");
+                assert!(final_text.contains(doc.as_str().unwrap()) && final_text.ends_with("|Decide in Hamster>"));
                 sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1").bind(link_id).execute(&pool).await?;
                 project(&state, &last_event).await?;
                 let redacted = std::mem::take(&mut *calls.lock().unwrap());
