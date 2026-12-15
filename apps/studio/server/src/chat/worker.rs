@@ -1468,7 +1468,7 @@ async fn route(
             text,
             total,
             messages,
-        } = super::prompts::waiting(state, install.id, &message.user, grant).await?;
+        } = super::prompts::manual_waiting(state, install.id, &message.user, active.link, grant).await?;
         let open = super::prompts::summary_open(state.config.origin(), &messages);
         let button = (buttons(install) && !open.is_empty() && total > 0).then_some((
             concat!("Open in ", studio_core::product_name!()),

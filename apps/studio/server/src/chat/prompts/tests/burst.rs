@@ -384,18 +384,36 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         insert(&pool, install_id, "USHARED", &legacy).await?;
         record(&state, &chat_subscription(&alex), &first.to_string()).await?;
         assert_eq!(waiting(&state, install_id, "USHARED", &alex).await?.total, 1);
-        sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1").bind(alex_link).execute(&pool).await?;
-        let blair_link = link(&pool, install_id, "USHARED", &blair).await?;
+        assert_eq!(manual_waiting(&state, install_id, "USHARED", alex_link, &alex).await?.total, 1);
+        let mut barrier = pool.begin().await?;
+        sqlx::query("LOCK TABLE knowledge_file_heads IN ACCESS EXCLUSIVE MODE").execute(&mut *barrier).await?;
+        let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *barrier).await?;
+        let (stale, blair_link) = tokio::try_join!(
+            async { Ok::<_, anyhow::Error>(manual_waiting(&state, install_id, "USHARED", alex_link, &alex).await?) },
+            async {
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))")
+                        .bind(blocker).fetch_one(&pool).await?
+                    { tokio::task::yield_now().await; }
+                    Ok::<_, sqlx::Error>(())
+                }).await??;
+                sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1").bind(alex_link).execute(&mut *barrier).await?;
+                barrier.commit().await?;
+                link(&pool, install_id, "USHARED", &blair).await
+            }
+        )?;
+        assert_eq!(stale.text, REVIEWS_UNAVAILABLE);
+        assert_eq!(stale.total, 0);
+        assert!(stale.messages.is_empty());
         assert_eq!(waiting(&state, install_id, "USHARED", &blair).await?.total, 0);
         assert!(post_next(&state).await?);
         assert!(calls.lock().unwrap().is_empty());
         let second = review_share(&state, &sam, &blair, document, &read, "BRAVO private").await?;
         for _ in 0..2 { record(&state, &chat_subscription(&blair), &second.to_string()).await?; }
         assert_eq!(waiting(&state, install_id, "USHARED", &blair).await?.total, 1);
-        let summary = Uuid::new_v4();
-        let stamp = format!("{}.000100", chrono::Utc::now().timestamp());
-        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,conversation_id,message_ts,updated_at) VALUES($1,$2,'USHARED','overflow',$3,'summary','{\"summary\":true,\"dirty\":true,\"total\":0}','D1',$4,now()-interval '6 minutes')")
-            .bind(summary).bind(install_id).bind(Uuid::nil()).bind(&stamp).execute(&pool).await?;
+        touch_summary(&pool, install_id, "USHARED", true).await?;
+        let summary: Uuid = sqlx::query_scalar("SELECT id FROM chat_prompts WHERE install_id=$1 AND kind='overflow'")
+            .bind(install_id).fetch_one(&pool).await?;
         let make_due = |id| sqlx::query("UPDATE chat_prompts SET updated_at=now()-interval '6 minutes' WHERE id=$1").bind(id).execute(&pool);
         let summary_status = || sqlx::query_as::<_, (i32, bool, i32, bool)>("SELECT attempts,detail ? 'dirty',(detail->>'total')::int,updated_at>now() FROM chat_prompts WHERE id=$1").bind(summary).fetch_one(&pool);
         let manifest: Value = sqlx::query_scalar("SELECT manifest_ref FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2")
@@ -413,9 +431,34 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         assert_eq!(unavailable.total, 0);
         assert_eq!(unavailable.text, REVIEWS_UNAVAILABLE);
         assert!(events::knowledge(&state, &sam, "knowledge.get", json!({"id": document})).await.is_err());
+        sqlx::query("UPDATE chat_prompts SET attempts=1 WHERE id=$1").bind(summary).execute(&pool).await?;
+        for _ in 0..=MAX_POSTS {
+            make_due(summary).await?;
+            assert!(summary_next(&state).await?);
+            assert_eq!(summary_status().await?, (1, true, 0, true));
+            assert!(!summary_next(&state).await?);
+        }
+        let summary_stamp = || sqlx::query_scalar::<_, Option<String>>("SELECT message_ts FROM chat_prompts WHERE id=$1").bind(summary).fetch_one(&pool);
+        assert_eq!(summary_stamp().await?, None);
+        assert!(calls.lock().unwrap().is_empty());
+        set_manifest(Some(&manifest)).await?;
+        make_due(summary).await?;
+        assert!(summary_next(&state).await?);
+        assert_eq!(summary_status().await?, (0, false, 1, false));
+        assert!(summary_stamp().await?.is_some());
+        {
+            let mut sent = calls.lock().unwrap();
+            assert_eq!(sent.iter().filter(|call| call.0 == "chat.postMessage").count(), 1);
+            sent.clear();
+        }
+        let stamp = format!("{}.000100", chrono::Utc::now().timestamp());
+        sqlx::query("UPDATE chat_prompts SET message_ts=$2,detail=detail||'{\"dirty\":true}' WHERE id=$1")
+            .bind(summary).bind(&stamp).execute(&pool).await?;
+        make_due(summary).await?;
+        set_manifest(None).await?;
         fail_update.store(true, Ordering::Relaxed);
         assert!(summary_next(&state).await?);
-        assert_eq!(summary_status().await?, (1, true, 0, false));
+        assert_eq!(summary_status().await?, (1, true, 1, false));
         assert!(!summary_next(&state).await?);
         make_due(summary).await?;
         assert!(summary_next(&state).await?);
@@ -491,12 +534,25 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         assert!(!show_prompt_outcome(&state, &install, posted.0).await?);
         assert_eq!(calls.lock().unwrap().len(), calls_before_outcome);
         make_due(posted.0).await?;
+        let later = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,state,detail,conversation_id,message_ts) VALUES($1,$2,'USHARED','thread_question',$1,'later','answered','{\"outcome\":{\"answer\":\"later\"}}','D1','99.000100')")
+            .bind(later).bind(install_id).execute(&pool).await?;
+        sqlx::query("ALTER TABLE knowledge_file_heads RENAME TO unavailable_heads").execute(&pool).await?;
+        assert!(review_outcome_allowed(&state, &prompt(&sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE id=$1")).bind(posted.0).fetch_one(&pool).await?)).await.is_err());
+        assert!(!show_next(&state).await?);
+        assert_eq!(outcome_status().await?, ("answered".into(), false, true));
+        assert_eq!(calls.lock().unwrap().len(), calls_before_outcome);
+        assert!(show_next(&state).await?);
+        assert_eq!(calls.lock().unwrap().last().unwrap().1["ts"], "99.000100");
+        sqlx::query("ALTER TABLE unavailable_heads RENAME TO knowledge_file_heads").execute(&pool).await?;
+        assert!(!show_prompt_outcome(&state, &install, posted.0).await?);
+        make_due(posted.0).await?;
         assert!(show_next(&state).await?);
         assert!(!show_next(&state).await?);
         assert_eq!(outcome_status().await?, ("answered".into(), true, false));
         {
             let sent = calls.lock().unwrap();
-            assert_eq!(sent.len(), calls_before_outcome + 1);
+            assert_eq!(sent.len(), calls_before_outcome + 2);
             assert_eq!(sent.last().unwrap().0, "chat.update");
             assert_eq!(sent.last().unwrap().1["ts"], reply_message.thread);
         }

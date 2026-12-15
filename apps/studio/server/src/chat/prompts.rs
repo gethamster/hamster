@@ -2616,7 +2616,14 @@ async fn render_outcome(
         return Ok(true);
     }
     if prompt.kind == "review" {
-        match review_outcome_allowed(state, prompt).await? {
+        let allowed = match review_outcome_allowed(state, prompt).await {
+            Ok(allowed) => allowed,
+            Err(error) => {
+                tracing::warn!(prompt = %prompt.id, %error, "review visibility check failed");
+                None
+            }
+        };
+        match allowed {
             Some(true) => {}
             Some(false) => {
                 sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}' WHERE id=$1")
@@ -3564,16 +3571,34 @@ async fn replied_to_name(state: &AppState, grant: &Grant, read: &Value) -> Optio
 /// Teammate messages are read as the member (`grant`), so the text holds only what they
 /// can read now; it is never stored. Questions, decisions and changes to approve are the
 /// member's own open prompts.
-pub(crate) async fn waiting(
+pub(super) async fn manual_waiting(
     state: &AppState,
     install: Uuid,
     user: &str,
+    link: Uuid,
     grant: &Grant,
 ) -> AppResult<Waiting> {
+    let (waiting, _, has_reviews) = waiting_items(state, install, user, grant, true).await?;
+    if has_reviews && !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM chat_links l JOIN agent_connections c ON c.id=l.connection_id \
+         JOIN chat_installs i ON i.id=l.install_id AND i.org_id=c.org_id \
+         WHERE l.id=$1 AND l.install_id=$2 AND l.external_user_id=$3 AND c.id=$4 AND l.actor_id=$5 \
+           AND c.actor_id=$5 AND c.org_id=$6 AND c.expires_at>now() \
+           AND l.revoked_at IS NULL AND c.revoked_at IS NULL AND i.revoked_at IS NULL)"
+    ).bind(link).bind(install).bind(user).bind(grant.id).bind(grant.actor_id).bind(grant.org_id)
+        .fetch_one(&state.pool).await?
+    {
+        return Ok(Waiting { text: REVIEWS_UNAVAILABLE.into(), total: 0, messages: Vec::new() });
+    }
+    Ok(waiting)
+}
+
+#[cfg(test)]
+async fn waiting(state: &AppState, install: Uuid, user: &str, grant: &Grant) -> AppResult<Waiting> {
     Ok(waiting_items(state, install, user, grant, true).await?.0)
 }
 
-async fn waiting_items(state: &AppState, install: Uuid, user: &str, grant: &Grant, reviews: bool) -> AppResult<(Waiting, bool)> {
+async fn waiting_items(state: &AppState, install: Uuid, user: &str, grant: &Grant, reviews: bool) -> AppResult<(Waiting, bool, bool)> {
     let read = worker::run(
         state,
         grant,
@@ -3611,7 +3636,7 @@ async fn waiting_items(state: &AppState, install: Uuid, user: &str, grant: &Gran
             text: if visible.incomplete { REVIEWS_UNAVAILABLE } else { CAUGHT_UP }.into(),
             total: 0,
             messages,
-        }, visible.incomplete));
+        }, visible.incomplete, false));
     }
     let counts: Vec<String> = [
         counted(messages.len(), more, "message", "messages"),
@@ -3718,7 +3743,7 @@ async fn waiting_items(state: &AppState, install: Uuid, user: &str, grant: &Gran
         text: lines.join("\n"),
         total,
         messages,
-    }, visible.incomplete))
+    }, visible.incomplete, reviews > 0))
 }
 
 fn hashed(text: &str) -> String {
@@ -3873,12 +3898,12 @@ async fn render_summary(
     };
     let enabled = review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await?;
     let allow = enabled == Some((link, connection));
-    let (mut waiting, mut incomplete) = waiting_items(state, install.id, &prompt.user, &grant, allow).await?;
+    let (mut waiting, mut incomplete, _) = waiting_items(state, install.id, &prompt.user, &grant, allow).await?;
     if live_link(&state.pool, install.id, &prompt.user).await? != Some((link, connection)) {
         return Ok(());
     }
     if allow && review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? != enabled {
-        (waiting, incomplete) = waiting_items(state, install.id, &prompt.user, &grant, false).await?;
+        (waiting, incomplete, _) = waiting_items(state, install.id, &prompt.user, &grant, false).await?;
         if live_link(&state.pool, install.id, &prompt.user).await? != Some((link, connection)) {
             return Ok(());
         }
@@ -3945,8 +3970,8 @@ async fn render_summary(
     }
     let (conversation, ts) = posted.or(at).unzip();
     sqlx::query(&format!("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3, \
-        attempts=CASE WHEN NOT $7 OR $9 THEN 0 WHEN $3::text IS NOT NULL AND $8 THEN GREATEST(attempts-1,0) ELSE attempts END, \
-        updated_at=CASE WHEN $7 AND $3 IS NOT NULL AND ($8 OR $9) THEN now()+make_interval(mins=>{SUMMARY_REFRESH_MINUTES},secs=>-{SUMMARY_SETTLE_SECONDS}) ELSE now() END, \
+        attempts=CASE WHEN NOT $7 OR $9 THEN 0 WHEN $8 THEN GREATEST(attempts-1,0) ELSE attempts END, \
+        updated_at=CASE WHEN $7 AND ($8 OR $9) THEN now()+make_interval(mins=>{SUMMARY_REFRESH_MINUTES},secs=>-{SUMMARY_SETTLE_SECONDS}) ELSE now() END, \
         detail=detail||jsonb_build_object('hash',$4::text,'total',$5::int,'messages',$6::jsonb)||CASE WHEN $7 THEN '{{\"dirty\":true}}'::jsonb ELSE '{{}}'::jsonb END WHERE id=$1"))
         .bind(prompt.id).bind(conversation).bind(ts).bind(hash).bind(total as i32).bind(sqlx::types::Json(ids)).bind(incomplete).bind(kept).bind(edited)
         .execute(&state.pool).await?;

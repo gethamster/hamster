@@ -295,14 +295,14 @@ async fn pending(
 ) -> AppResult<String> {
     const LINK_FIRST: &str =
         "Link your account first: send me a direct message, and I will send you the link.";
-    let connection: Option<Uuid> = sqlx::query_scalar(
-        "SELECT connection_id FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL",
+    let binding: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id,connection_id FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL",
     )
     .bind(install)
     .bind(user)
     .fetch_optional(&state.pool)
     .await?;
-    let Some(connection) = connection else {
+    let Some((link, connection)) = binding else {
         return Ok(LINK_FIRST.into());
     };
     let Ok(grant) = crate::agent_access::home_grant(state, connection).await else {
@@ -312,7 +312,7 @@ async fn pending(
         text,
         total,
         messages,
-    } = super::prompts::waiting(state, install, user, &grant).await?;
+    } = super::prompts::manual_waiting(state, install, user, link, &grant).await?;
     let open_at = super::prompts::summary_open(state.config.origin(), &messages);
     let open = if total > 0 && !open_at.is_empty() {
         format!("\n{}", super::prompts::in_supabuild("Open them", &open_at))
