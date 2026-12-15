@@ -1236,8 +1236,8 @@ or declined, no client offers it again. When the person later asks to connect Sl
 webhook or a decline already saved, `read updates`. With `slack` present, Slack direct messages from
 the {productName} app are their own opt-in: on their yes, call `update updates?to=slack` (it adds
 Slack beside any webhook). The person sends `/hamster updates` to the app in Slack to link their account
-or turn DMs back on if disabled. They confirm the link if prompted. A test checks delivery, not their
-notification preferences. When `slack` is null, this check did not find a Slack app with a default
+or turn DMs back on if disabled, and confirms the link if prompted. Then run the test round trip.
+A test checks delivery, not their notification preferences. When `slack` is null, this check did not find a Slack app with a default
 project. Send `slackSetupUrl` (not `settingsUrl`): in {productName} Settings → Organization → Agents →
 Slack, an admin clicks Connect if no app is connected. If their workspace already has the app, they
 can try `/hamster updates` there without installing again. Channel sync is a separate setting.
