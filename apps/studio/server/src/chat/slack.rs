@@ -934,14 +934,22 @@ pub(crate) fn ask_reply_blocks(
             "url": button.url.trim(),
         }));
     }
-    for (doc_label, doc_ref) in super::decision_view::extract_knowledge_links(text) {
+    for (idx, (doc_label, doc_ref)) in super::decision_view::extract_knowledge_links(text)
+        .into_iter()
+        .enumerate()
+    {
         if action_elements.len() >= 5 {
             break;
         }
+        let btn_action_id = if idx == 0 {
+            super::decision_view::OPEN_DOCUMENT_ACTION_ID.to_owned()
+        } else {
+            format!("{}:{idx}", super::decision_view::OPEN_DOCUMENT_ACTION_ID)
+        };
         action_elements.push(super::decision_view::read_document_button(
             &doc_ref,
             &doc_label,
-            super::decision_view::OPEN_DOCUMENT_ACTION_ID,
+            &btn_action_id,
         ));
     }
     if !action_elements.is_empty() && blocks.len() + 1 < markdown::MAX_BLOCKS {
@@ -1380,11 +1388,9 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             }),
         ));
     }
-    // `open_decision` and `open_document` open any knowledge document inside Slack from a
-    // channel card, DM, Chief answer, unfurl card, split pane, or App Home.
-    if action_id == OPEN_DECISION_ACTION_ID
-        || action_id == super::decision_view::OPEN_DOCUMENT_ACTION_ID
-    {
+    // `open_decision`, `open_document`, and `open_document:<n>` open any knowledge document
+    // inside Slack from a channel card, DM, Chief answer, unfurl card, split pane, or App Home.
+    if super::decision_view::is_open_document_action_id(action_id) {
         let team = click
             .team_id
             .as_deref()
@@ -4821,7 +4827,7 @@ mod tests {
             "trigger_id": "12345.trig",
             "actions": [{
                 "type": "button",
-                "action_id": super::super::decision_view::OPEN_DECISION_ACTION_ID,
+                "action_id": OPEN_DECISION_ACTION_ID,
                 "value": format!("{project_id}:{doc_id}"),
                 "action_ts": "1700000001.000100",
             }],
@@ -4846,7 +4852,7 @@ mod tests {
             "trigger_id": "12345.trig.url",
             "actions": [{
                 "type": "button",
-                "action_id": super::super::decision_view::OPEN_DECISION_ACTION_ID,
+                "action_id": OPEN_DECISION_ACTION_ID,
                 "url": format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{doc_id}"),
                 "action_ts": "1700000001.000150",
             }],
@@ -4869,7 +4875,7 @@ mod tests {
             "trigger_id": "12345.trig.doc",
             "actions": [{
                 "type": "button",
-                "action_id": super::super::decision_view::OPEN_DOCUMENT_ACTION_ID,
+                "action_id": "open_document:1",
                 "value": format!("{project_id}:{doc_id}"),
                 "action_ts": "1700000001.000180",
             }],
@@ -4919,24 +4925,27 @@ mod tests {
         let project_id = Uuid::new_v4();
         let thread_id = Uuid::new_v4();
 
-        // 1. Chief native markdown/table reply containing a quoted requirement and knowledge doc link.
-        let doc_url = format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{decision_id}");
+        // 1. Chief native markdown/table reply containing a quoted requirement and two knowledge doc links.
+        let doc_url_1 = format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{decision_id}");
+        let doc_url_2 = format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{thread_id}");
         let chief_blocks = ask_reply_blocks(
-            &format!("Demo teammate wrote:\n> Please add a delay.\n\nSee [Latency guide]({doc_url}).\n\n| Step | Status |\n| --- | --- |\n| Build | Ready |"),
+            &format!("Demo teammate wrote:\n> Please add a delay.\n\nSee [Latency guide]({doc_url_1}) and [Rollout notes]({doc_url_2}).\n\n| Step | Status |\n| --- | --- |\n| Build | Ready |"),
             &[],
             None,
             Some("oss-system"),
             Some(super::super::feedback::FeedbackTarget::ChiefAnswer(invocation)),
         )
         .expect("chief blocks");
-        assert!(
-            chief_blocks.iter().any(|b| {
-                b["type"] == "actions"
-                    && b["elements"][0]["action_id"] == super::super::decision_view::OPEN_DOCUMENT_ACTION_ID
-                    && b["elements"][0]["text"]["text"] == "Read: Latency guide"
-            }),
-            "Chief answer citing a knowledge document must attach an in-Slack Read button: {chief_blocks:?}"
-        );
+        let actions_block = chief_blocks
+            .iter()
+            .find(|b| b["type"] == "actions")
+            .expect("Chief answer citing knowledge documents must attach in-Slack Read buttons");
+        let els = actions_block["elements"].as_array().unwrap();
+        assert_eq!(els.len(), 2);
+        assert_eq!(els[0]["action_id"], "open_document");
+        assert_eq!(els[0]["text"]["text"], "Read: Latency guide");
+        assert_eq!(els[1]["action_id"], "open_document:1");
+        assert_eq!(els[1]["text"]["text"], "Read: Rollout notes");
         assert_eq!(
             markdown::find_quote_indent(&json!({"channel": "C1", "blocks": chief_blocks})),
             None

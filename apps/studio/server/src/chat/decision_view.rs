@@ -33,12 +33,19 @@ use super::{
     worker::{FlexpaneGrant, flexpane_grant_for_project},
 };
 
-/// Canonical `action_id` for opening the in-Slack reader modal from a decision/proposal card.
-/// Shared with the decision-card renderer (`slack-decision-cards-accept`).
-pub(crate) const OPEN_DECISION_ACTION_ID: &str = "open_decision";
-/// Generalized `action_id` for opening any knowledge document (decisions, proposals, guidance,
-/// references, research, lessons, notes) in the in-Slack document modal.
+/// Generalized `action_id` prefix for opening any knowledge document (decisions, proposals,
+/// guidance, references, research, lessons, notes) in the in-Slack document modal.
+/// Multi-button replies suffix `:1`, `:2`, ... so every button in a Slack message keeps a
+/// unique `action_id` (Slack rejects duplicate `action_id`s with `invalid_blocks`).
 pub(crate) const OPEN_DOCUMENT_ACTION_ID: &str = "open_document";
+/// Whether `action_id` opens the in-Slack knowledge document modal (`open_decision`,
+/// `open_document`, or `open_document:<n>`).
+#[must_use]
+pub(crate) fn is_open_document_action_id(action_id: &str) -> bool {
+    action_id == slack::OPEN_DECISION_ACTION_ID
+        || action_id == OPEN_DOCUMENT_ACTION_ID
+        || action_id.starts_with("open_document:")
+}
 /// Maximum inline knowledge-document read buttons attached under a Chief answer or ambient reply.
 pub(crate) const MAX_INLINE_DOC_BUTTONS: usize = 3;
 /// Modal action: accept the proposal at its reviewed revision.
