@@ -599,7 +599,9 @@ pub(super) fn progress(turn: &[Value]) -> Value {
         ),
     };
     summary.push_str(&so_far(turn));
-    json!({"summary": summary, "stepsCompleted": steps, "recentTools": recent})
+    // The plain-words activity alone, for a short status line such as Slack's working status.
+    let activity = last.map(|(tool, input)| activity_for(tool, input));
+    json!({"summary": summary, "stepsCompleted": steps, "recentTools": recent, "activity": activity})
 }
 
 /// What a tool the agent runs is doing, in plain words.
@@ -627,6 +629,9 @@ fn activity_for(tool: &str, input: Option<&Value>) -> String {
         "write_file" | "edit_file" => "drafting documents".into(),
         "read_file" | "list_files" | "glob" | "grep" => "reading files".into(),
         "memory_search" | "memory_remember" | "memory_forget" => "checking team memory".into(),
+        "search" => "searching your team's records".into(),
+        "read_hit" => "reading a thread or document".into(),
+        "source_changes_list" | "source_change_get" => "checking code changes".into(),
         "research_list" => "checking your project's repositories".into(),
         "research_search" => "searching your project's code".into(),
         "research_read" => "reading your project's code".into(),
