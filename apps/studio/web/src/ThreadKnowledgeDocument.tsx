@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { operationId, post, request } from "./api";
 import { KnowledgeDocument } from "./KnowledgeDocument";
-import type { DocumentView } from "./knowledge-types";
+import type { BuildRequest, DocumentView } from "./knowledge-types";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { withinTextLimit } from "./text-limit.mjs";
 import { decidedFacts } from "./knowledge.mjs";
@@ -55,18 +55,19 @@ export function ThreadKnowledgeDocument({ projectId, orgId, documentId, currentU
     window.addEventListener("focus", quiet);
     return () => { controller.abort(); clearInterval(timer); window.removeEventListener("focus", quiet); };
   }, [path, waiting]);
-  async function decide(action: "accept" | "reject" | "retire", file?: string) {
+  async function decide(action: "accept" | "reject" | "retire", file?: string, build?: BuildRequest) {
     if (!view || pending) return;
     if (!withinTextLimit(rationale)) { setDecisionError("Keep the reason to 4,000 bytes or fewer."); return; }
     setPending(true); setDecisionError("");
     try {
-      const decided = await post<{ revision: string | null; action?: string }>(`/api/v1/projects/${encodeURIComponent(projectId)}/knowledge/decisions`, {
-        operationId: operationId(), fileId: file ?? view.document.id, revision: view.revision, action, rationale,
+      const decided = await post<{ revision: string | null; action?: string; buildStatus?: string }>(`/api/v1/projects/${encodeURIComponent(projectId)}/knowledge/decisions`, {
+        operationId: operationId(), fileId: file ?? view.document.id, revision: view.revision, action, rationale, build,
       });
       setRationale("");
       const revision = decided.revision ?? view.revision;
       if (!file) setView({ ...view, revision, head: revision, document: { ...view.document, revision, ...decidedFacts(decided.action ?? action) } });
       setReload(value => value + 1);
+      return decided.buildStatus;
     } catch (failure) {
       if ((failure as { status?: number })?.status !== 409) { setDecisionError(userMessage(failure, "The decision was not recorded. Refresh the page.")); return; }
       // Someone else decided or changed it first: show the latest. The page says what changed, and the reason stays.

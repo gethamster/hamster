@@ -19,7 +19,7 @@ use crate::{
     AppState, agent_access,
     agent_access::Grant,
     error::{AppError, AppResult},
-    knowledge_files::acceptance,
+    knowledge_files::{acceptance, build},
     system_mcp::events::store::Subscription,
 };
 use serde_json::{Value, json};
@@ -223,6 +223,63 @@ pub(crate) fn discovery_freeform_allowed(request: &Value, has_options: bool) -> 
     })
 }
 
+fn proposal_item(data: &Value, document: Uuid) -> Item {
+    let summary = data["summary"].as_str().unwrap_or_default();
+    let link = data["studioUrl"].as_str().unwrap_or_default();
+    let by = data["proposedBy"]["actor"].as_str().map(flat);
+    let title = flat(data["title"].as_str().unwrap_or("A proposal"));
+    let (reason, source) = why(data["excerpt"].as_str().unwrap_or_default(), by.as_deref());
+    // The excerpt is the title again when the proposal has no reason of its own.
+    let reason = reason.filter(|r| !title.starts_with(r.trim_end_matches('…')));
+    let context = match &by {
+        Some(by) => format!("Decision for you · proposed by {by}"),
+        None => "Decision for you".to_owned(),
+    };
+    let mut card = json!({
+        "kind": "decision",
+        "context": context,
+        "title": title,
+        "why": reason,
+        "quote": data["proposalText"],
+        "source": source,
+        "hint": "Or reply with a reason",
+    });
+    if let Some(thread_title) = data["thread"]["title"]
+        .as_str()
+        .map(flat)
+        .filter(|t| !t.is_empty())
+    {
+        let thread_url = data["thread"]["studioUrl"]
+            .as_str()
+            .filter(|u| !u.is_empty());
+        card["thread"] = match thread_url {
+            Some(url) => json!({"title": thread_title, "url": url}),
+            None => json!({"title": thread_title}),
+        };
+    }
+    let mut options = DECIDE_OPTIONS.clone();
+    if data["build"]["threadId"].is_string()
+        && let Some(buttons) = options.as_array_mut()
+    {
+        buttons.push(json!({"id":"build","label":"Accept & build"}));
+        if data["build"]["local"] == true {
+            buttons.push(json!({"id":"local","label":"Accept & build locally"}));
+        } else {
+            card["hint"] = json!(format!("{} Or reply with a reason.", build::DISCONNECTED));
+        }
+    }
+    for option in options.as_array_mut().into_iter().flatten() {
+        option["revision"] = data["revision"].clone();
+    }
+    Item {
+        kind: "proposal",
+        target: document,
+        request: data["revision"].as_str().unwrap_or_default().to_owned(),
+        detail: json!({"text": summary, "link": link, "options": options, "freeform": true, "decide": true, "build": data["build"],
+            "card": card}),
+    }
+}
+
 /// The items in one event that this member can act on: the payload says so with `answerWith`,
 /// `decideWith` (together with `awaited` so only explicitly named deciders receive a DM card),
 /// or, for a change waiting for approval, `sourceChange.forReviewer` (this member was named to
@@ -333,44 +390,7 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
         ("decision.requested", "requested") if acts("decideWith") && data["awaited"] == true => {
             match uuid(&data["documentId"]) {
                 Some(document) => {
-                    let by = data["proposedBy"]["actor"].as_str().map(flat);
-                    let title = flat(data["title"].as_str().unwrap_or("A proposal"));
-                    let (reason, source) =
-                        why(data["excerpt"].as_str().unwrap_or_default(), by.as_deref());
-                    // The excerpt is the title again when the proposal has no reason of its own.
-                    let reason = reason.filter(|r| !title.starts_with(r.trim_end_matches('…')));
-                    let context = match &by {
-                        Some(by) => format!("Decision for you · proposed by {by}"),
-                        None => "Decision for you".to_owned(),
-                    };
-                    let mut card = json!({
-                        "kind": "decision",
-                        "context": context,
-                        "title": title,
-                        "why": reason,
-                        "source": source,
-                        "hint": "Or reply with a reason",
-                    });
-                    if let Some(thread_title) = data["thread"]["title"]
-                        .as_str()
-                        .map(flat)
-                        .filter(|t| !t.is_empty())
-                    {
-                        let thread_url = data["thread"]["studioUrl"]
-                            .as_str()
-                            .filter(|u| !u.is_empty());
-                        card["thread"] = match thread_url {
-                            Some(url) => json!({"title": thread_title, "url": url}),
-                            None => json!({"title": thread_title}),
-                        };
-                    }
-                    vec![Item {
-                        kind: "proposal",
-                        target: document,
-                        request: data["revision"].as_str().unwrap_or_default().to_owned(),
-                        detail: json!({"text": summary, "link": link, "options": DECIDE_OPTIONS.clone(), "freeform": true, "decide": true,
-                            "card": card}),
-                    }]
+                    vec![proposal_item(data, document)]
                 }
                 None => Vec::new(),
             }
@@ -1146,6 +1166,69 @@ fn merge_approval_detail(existing: &Value, incoming: &Value) -> (Value, bool) {
     (merged, changed)
 }
 
+/// An unnamed approver gets no new DM. Only update a card already sent to
+/// the member of this connection, with that member's current access.
+pub(crate) async fn refresh_unnamed(
+    state: &AppState,
+    grant: &Grant,
+    document: Uuid,
+) -> AppResult<()> {
+    let Some((install, user, _)) = reached(&state.pool, grant.id).await? else {
+        return Ok(());
+    };
+    if let Some(row) = sqlx::query(&format!(
+        "SELECT {PROMPT} FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2
+         AND kind='proposal' AND target_id=$3 AND state='open' AND message_ts IS NOT NULL"
+    ))
+    .bind(install)
+    .bind(user)
+    .bind(document)
+    .fetch_optional(&state.pool)
+    .await?
+    {
+        refresh_changed(state, grant, &prompt(&row), true).await?;
+        worker::wake_prompts();
+    }
+    Ok(())
+}
+
+/// A delayed click must never decide new text. Rebuild from the current read,
+/// retaining the address and pending claim. Never overwrite a concurrent refresh.
+async fn refresh_changed(
+    state: &AppState,
+    grant: &Grant,
+    old: &Prompt,
+    dirty: bool,
+) -> AppResult<()> {
+    let (request, mut detail) =
+        match crate::system_mcp::events::current_chat_proposal(state, grant, old.target).await? {
+            Some(data) => {
+                let item = proposal_item(&data, old.target);
+                (item.request, item.detail)
+            }
+            None => (
+                old.request.clone(),
+                json!({
+                    "options": [], "text": CHANGED, "link": old.detail["link"],
+                    "card": {"kind":"decision","title":CHANGED}
+                }),
+            ),
+        };
+    detail["dirty"] = json!(dirty);
+    sqlx::query(
+        "UPDATE chat_prompts SET request_id=$3, attempts=0, updated_at=now(),
+         detail=(detail - 'options' - 'card' - 'text' - 'link' - 'build' - 'decide' - 'freeform') || $4::jsonb
+         WHERE id=$1 AND request_id=$2 AND state='open'",
+    )
+    .bind(old.id)
+    .bind(&old.request)
+    .bind(request)
+    .bind(detail)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
 /// Records one prompt, once, within the hourly limit.
 ///
 /// For `approval` prompts ("Change to approve"), pushing new commits or receiving a duplicate
@@ -1161,6 +1244,20 @@ pub(crate) async fn insert(
 ) -> AppResult<Inserted> {
     if item.kind == "approval" {
         return insert_or_update_approval(pool, install, user, item).await;
+    }
+    if item.kind == "proposal" {
+        // Keep the original DM address. A publication racing the initial post also
+        // needs an edit once Slack gives that post a timestamp.
+        let updated = sqlx::query(
+            "UPDATE chat_prompts SET request_id=$4, attempts=0, updated_at=now(),
+             detail=$5::jsonb || (detail - 'options' - 'card' - 'text' - 'link' - 'build') || '{\"dirty\":true}'::jsonb
+             WHERE install_id=$1 AND external_user_id=$2 AND kind='proposal' AND target_id=$3
+               AND state='open' AND (request_id<>$4 OR detail#>>'{options,0,revision}' IS NULL)")
+            .bind(install).bind(user).bind(item.target).bind(&item.request).bind(&item.detail)
+            .execute(pool).await?;
+        if updated.rows_affected() > 0 {
+            return Ok(Inserted::Again);
+        }
     }
     let sent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 AND request_id=$5)")
         .bind(install).bind(user).bind(item.kind).bind(item.target).bind(&item.request)
@@ -1748,14 +1845,14 @@ pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
     Ok(true)
 }
 
-/// Refreshes the next open posted approval card whose change was updated (`detail.dirty = true`)
+/// Refreshes the next open posted approval or proposal card whose change was updated (`detail.dirty = true`)
 /// by editing the existing Slack DM message in place instead of posting a duplicate card.
 /// Returns whether there was one.
 pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
     let Some(row) = sqlx::query(&format!(
         "UPDATE chat_prompts SET detail=detail-'dirty',attempts=attempts+1,updated_at=now() \
          WHERE id=(SELECT id FROM chat_prompts \
-           WHERE state='open' AND kind='approval' AND detail @> '{{\"dirty\":true}}' \
+           WHERE state='open' AND kind IN ('approval','proposal') AND detail @> '{{\"dirty\":true}}' \
              AND message_ts IS NOT NULL AND conversation_id IS NOT NULL \
              AND attempts<$1 AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts)) \
            ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1) \
@@ -1796,12 +1893,15 @@ pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
             &text,
             &section,
             prompt.id,
-            &[],
+            prompt.detail["options"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
             card.map(|c| (c, link)),
         )
         .await
     {
-        tracing::warn!(prompt = %prompt.id, %error, "chat approval card refresh failed");
+        tracing::warn!(prompt = %prompt.id, %error, "chat card refresh failed");
         if attempts < MAX_POSTS {
             let _ = sqlx::query(
                 "UPDATE chat_prompts SET detail=detail||'{\"dirty\":true}'::jsonb,updated_at=now() WHERE id=$1 AND state='open'",
@@ -3242,6 +3342,7 @@ pub(crate) async fn answer(
         .cloned()
         .unwrap_or_default();
     // What the updated message shows as the answer: an option's label, or the typed words.
+    let via_reply = matches!(&given, Given::Text(_));
     let mut shown = match &given {
         Given::Option(id) => label(&options, id),
         Given::Text(text) => chosen(&options, text)
@@ -3316,6 +3417,12 @@ pub(crate) async fn answer(
         }
         "proposal" => {
             let picked = match &given {
+                Given::Option(id)
+                    if matches!(id.as_str(), "build" | "local")
+                        && options.iter().any(|o| o["id"] == *id) =>
+                {
+                    Some((id.as_str(), String::new()))
+                }
                 Given::Option(id) => acceptance::action_named(id).map(|a| (a, String::new())),
                 Given::Text(text) => match chosen(&options, text) {
                     Some(id) => acceptance::action_named(&id).map(|a| (a, String::new())),
@@ -3326,7 +3433,14 @@ pub(crate) async fn answer(
                 return Ok("Reply with accept or reject, then your reason if you like.".into());
             };
             // "Reject: two queues are clearer", not the words as typed.
-            shown = label(&options, action);
+            shown = label(
+                &options,
+                if matches!(action, "build" | "local") {
+                    "accept"
+                } else {
+                    action
+                },
+            );
             if !rationale.is_empty() {
                 shown = format!("{shown}: {rationale}");
             }
@@ -3366,9 +3480,12 @@ pub(crate) async fn answer(
         _ => return Ok(in_supabuild("Decide this", &link)),
     };
     match outcome {
-        Ok(_) => {
+        Ok(receipt) => {
             let mut answered =
                 json!({"answer": shown, "by": prompt.user, "at": chrono::Utc::now().timestamp()});
+            if let Some(status) = receipt["buildStatus"].as_str() {
+                answered["buildStatus"] = json!(status);
+            }
             // Store the acting member's display name alongside their chat user id so Decision
             // footers render consistently whether settled in Slack or in Hamster Studio.
             if let Ok(Some(actor_name)) = sqlx::query_scalar::<_, Option<String>>(
@@ -3397,6 +3514,30 @@ pub(crate) async fn answer(
             } else {
                 RECORDED.into()
             })
+        }
+        Err(AppError::Invalid(reason)) if reason == build::DISCONNECTED => {
+            // The receiver disconnected between rendering the card and the click.
+            // The click handler restores this still-open version without the dead button.
+            let mut detail = prompt.detail.clone();
+            if let Some(options) = detail["options"].as_array_mut() {
+                options.retain(|option| option["id"] != "local");
+            }
+            sqlx::query(
+                "UPDATE chat_prompts SET detail=jsonb_set(jsonb_set(jsonb_set(detail,
+                   '{options}', $3), '{card,hint}', $4), '{build,local}', 'false')
+                 WHERE id=$1 AND request_id=$2 AND state='open'",
+            )
+            .bind(prompt.id)
+            .bind(&prompt.request)
+            .bind(&detail["options"])
+            .bind(json!(build::DISCONNECTED))
+            .execute(&state.pool)
+            .await?;
+            Ok(reason)
+        }
+        Err(AppError::ConflictWithRecovery { .. }) if prompt.kind == "proposal" => {
+            refresh_changed(state, grant, prompt, via_reply).await?;
+            Ok(CHANGED.into())
         }
         Err(AppError::Conflict(_)) => {
             settle(&state.pool, prompt.id, "closed", json!({"elsewhere": true})).await?;
@@ -3443,45 +3584,55 @@ pub(super) async fn decide_proposal(
     rationale: String,
     operation: &str,
 ) -> AppResult<Value> {
-    // A decision names the project's current knowledge revision, which moves with every other
-    // publication. The member saw the proposal as it was at `asked_revision`: decide at the
-    // current revision only while it is still proposed and its text is unchanged since then.
+    decide_reviewed(
+        state,
+        grant,
+        operation,
+        acceptance::Decide {
+            file_id: doc_id,
+            revision: asked_revision,
+            action: action.to_owned(),
+            rationale,
+        },
+        None,
+    )
+    .await
+}
+
+async fn decide_reviewed(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    input: acceptance::Decide,
+    build: Option<build::Request>,
+) -> AppResult<Value> {
+    let doc_id = input.file_id;
+    // Keep the reviewed revision through to decide_tx. It compares the proposal
+    // (and any document it replaces) under the publication lock at the current head.
     let now = worker::run(state, grant, "knowledge.get", json!({"id": doc_id})).await?;
     if now["document"]["standing"] != "proposed" {
         return Err(AppError::Conflict(
             "This proposal is already decided.".into(),
         ));
     }
-    let revision = match now["revision"]
-        .as_str()
-        .and_then(|r| Uuid::parse_str(r).ok())
-    {
-        Some(head) if head == asked_revision => head,
-        Some(head) => {
-            let then = worker::run(
-                state,
-                grant,
-                "knowledge.get",
-                json!({"id": doc_id, "revision": asked_revision}),
-            )
-            .await?;
-            if then["document"]["content"] != now["document"]["content"] {
-                return Err(AppError::Invalid(CHANGED.into()));
-            }
-            head
-        }
-        None => return Err(AppError::Invalid(CHANGED.into())),
-    };
     let guard = agent_access::operation_guard(state, grant.id).await?;
-    let input = acceptance::Decide {
-        file_id: doc_id,
-        revision,
-        action: action.to_owned(),
-        rationale,
-    };
-    let outcome =
+    let outcome = if let Some(build) = build {
+        let member = acceptance::member_may(state, grant, "approve")
+            .await?
+            .ok_or(AppError::Forbidden)?;
+        build::accept(
+            &member,
+            grant,
+            operation,
+            input,
+            acceptance::Channel::McpApp,
+            build,
+        )
+        .await
+    } else {
         acceptance::decide_as_member(state, grant, operation, input, acceptance::Channel::McpApp)
-            .await;
+            .await
+    };
     agent_access::audit_operation(
         state,
         grant,
@@ -3511,24 +3662,29 @@ async fn decide(
             .into(),
         ));
     };
-    decide_proposal(
-        state,
-        grant,
-        prompt.target,
-        asked,
-        action,
+    let build = match action {
+        "build" | "local" => Some(build::Request {
+            thread_id: uuid(&prompt.detail["build"]["threadId"]).ok_or(AppError::Forbidden)?,
+            destination: if action == "local" {
+                build::Destination::Local
+            } else {
+                build::Destination::Cloud
+            },
+        }),
+        _ => None,
+    };
+    let input = acceptance::Decide {
+        file_id: prompt.target,
+        revision: asked,
+        action: if build.is_some() { "accept" } else { action }.to_owned(),
         rationale,
-        operation,
-    )
-    .await
+    };
+    decide_reviewed(state, grant, operation, input, build).await
 }
 
 /// Why a proposal is not decided from a message that shows an older text of it.
-const CHANGED: &str = concat!(
-    "This proposal changed after this message was sent. Open it in ",
-    studio_core::product_name!(),
-    " to decide it."
-);
+const CHANGED: &str =
+    "This proposal changed. No decision was recorded. Review the latest version before deciding.";
 
 /// Closes an open prompt and records what settled it, for [`show_next`] to show on its
 /// message. Returns whether this call closed it.
@@ -4169,6 +4325,7 @@ fn click_choice_label(prompt: &Prompt, option: &str) -> Option<String> {
             .iter()
             .any(|o| o["id"] == option)
             .then(|| label(&options, option)),
+        "proposal" if matches!(option, "build" | "local") => Some(label(&options, option)),
         "proposal" => acceptance::action_named(option).map(|action| label(&options, action)),
         _ => None,
     }
@@ -4354,6 +4511,22 @@ async fn restore_prompt_card(
         .await
     {
         tracing::warn!(prompt = %prompt.id, %error, "chat prompt buttons not restored");
+        // A failed edit must not strand the transient progress message. Let the
+        // normal bounded refresh worker retry only this still-open revision.
+        if prompt.kind == "proposal" {
+            if let Err(error) = sqlx::query(
+                "UPDATE chat_prompts SET detail=detail||'{\"dirty\":true}'::jsonb,attempts=0,updated_at=now()
+                 WHERE id=$1 AND request_id=$2 AND state='open'",
+            )
+            .bind(prompt.id)
+            .bind(&prompt.request)
+            .execute(&state.pool)
+            .await
+            {
+                tracing::warn!(prompt = %prompt.id, %error, "chat prompt refresh not queued");
+            }
+            worker::wake_prompts();
+        }
     }
 }
 
@@ -4518,6 +4691,50 @@ pub(crate) async fn click(
         }
         return Ok(true);
     }
+    let mut click = click;
+    if prompt.kind == "proposal" {
+        let (action, revision) = click.option.split_once(':').unwrap_or((&click.option, ""));
+        if revision != prompt.request
+            && (!revision.is_empty() || prompt.detail["options"][0]["revision"].is_string())
+        {
+            // The sweep may already have saved the newer buttons while Slack
+            // still shows the previous message. Repair that same card now.
+            if prompt.detail.get("pending").is_none() {
+                if revision.is_empty() {
+                    // A pre-versioned Slack client cannot tell us which text it saw.
+                    refresh_changed(state, &grant, &prompt, true).await?;
+                    worker::wake_prompts();
+                } else {
+                    restore_prompt_card(state, install, &prompt, &click.conversation, &click.message_ts)
+                        .await;
+                }
+            }
+            worker::tell(install, &message, CHANGED).await?;
+            return Ok(true);
+        }
+        if !prompt.detail["options"]
+            .as_array()
+            .is_some_and(|options| options.iter().any(|o| o["id"] == action))
+        {
+            worker::tell(
+                install,
+                &message,
+                "That choice is no longer available. Review the updated proposal.",
+            )
+            .await?;
+            return Ok(true);
+        }
+        if action == "local" && !worker::slack_member_proven(state, install, &grant).await? {
+            worker::tell(
+                install,
+                &message,
+                "Slack could not confirm your workspace membership. Open this proposal in Studio to build locally.",
+            )
+            .await?;
+            return Ok(true);
+        }
+        click.option = action.to_owned();
+    }
     let choice = click_choice_label(&prompt, &click.option);
     let mut claimed_pending = false;
     if let Some(ref choice_label) = choice {
@@ -4571,14 +4788,13 @@ pub(crate) async fn click(
             let shown = show_prompt_outcome(state, install, prompt.id).await?;
             if !shown && claimed_pending {
                 clear_click_pending(&state.pool, prompt.id, Some(event_id)).await?;
-                if clicked(&state.pool, install.id, &click)
-                    .await?
-                    .is_some_and(|now| now.state == "open")
+                if let Some(now) = clicked(&state.pool, install.id, &click).await?
+                    && now.state == "open"
                 {
                     restore_prompt_card(
                         state,
                         install,
-                        &prompt,
+                        &now,
                         &click.conversation,
                         &click.message_ts,
                     )

@@ -748,6 +748,9 @@ pub const OBSERVED_PROJECT: &str = "observedProject";
 /// A knowledge document as `read knowledge/<documentId>` reports it to one member.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionKey {
+    /// A project publication may change the revision without changing this proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content: Option<String>,
     /// `proposed`, `accepted`, `historical`, `reference`, or `gone`.
     pub standing: String,
     /// Whether the member may accept or reject proposals.
@@ -774,6 +777,14 @@ impl DecisionKey {
                 .as_str()
                 .unwrap_or(GONE)
                 .to_owned(),
+            content: status["document"]["contentSha256"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| {
+                    status["document"]["content"]
+                        .as_str()
+                        .map(|body| crate::knowledge_files::digest(body.as_bytes()))
+                }),
             decider: status["decider"] == true,
             proposer: status["proposer"] == true,
             awaited: status["awaited"] == true,
@@ -781,6 +792,10 @@ impl DecisionKey {
                 .as_str()
                 .and_then(|id| uuid::Uuid::parse_str(id).ok()),
         }
+    }
+
+    pub(super) fn edited_since(&self, old: &Self) -> bool {
+        self.content.is_some() && self.content != old.content
     }
 
     pub(super) fn waiting(&self) -> bool {
@@ -792,14 +807,13 @@ impl DecisionKey {
         self.standing == "proposed" && (self.decider || self.proposer || self.awaited)
     }
 
-    /// `requested` when a proposal starts waiting for a member who may decide it (or transitions
-    /// from unawaited to explicitly awaited by name); then, for that member and for the member
-    /// who proposed it, `accepted`, `rejected` (a rejected proposal is historical) or `withdrawn`
-    /// (removed, unreadable, or no longer proposed).
+    /// Request the decision when it first waits for this member, they are
+    /// newly named, or the text they are asked to decide changes.
     pub fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
         if now.waiting() {
             let newly_awaited = now.awaited && !previous.is_some_and(|p| p.awaited);
-            return if previous.is_some_and(Self::waiting) && !newly_awaited {
+            let edited = now.awaited && previous.is_some_and(|old| now.edited_since(old));
+            return if previous.is_some_and(Self::waiting) && !newly_awaited && !edited {
                 Vec::new()
             } else {
                 vec!["requested"]
@@ -922,6 +936,10 @@ fn excerpt_text(document: &Value) -> Option<String> {
     if let Some(rationale) = rationale.filter(|r| !r.is_empty()) {
         return Some(rationale.to_owned());
     }
+    proposal_text(document)
+}
+
+pub(super) fn proposal_text(document: &Value) -> Option<String> {
     let content = document["content"].as_str()?;
     let body = crate::knowledge_files::okf::split(content)
         .map(|(_, body)| body)
@@ -2900,11 +2918,24 @@ mod tests {
         let waiting = decision("proposed", true);
         assert_eq!(DecisionKey::changes(None, &waiting), vec!["requested"]);
         assert!(DecisionKey::changes(Some(&waiting), &waiting).is_empty());
-        // A listed summary and a full read of the same proposal are the same key.
-        let read = DecisionKey::of(
-            &json!({"document":{"standing":"proposed","content":"Body"},"decider":true}),
+        let version = |revision: &str, content: &str| {
+            DecisionKey::of(&json!({
+                "revision": revision, "decider": true, "awaited": true,
+                "document": {"standing":"proposed","contentSha256":content}
+            }))
+        };
+        let first = version("one", "v1");
+        let second = version("two", "v2");
+        let third = version("three", "v3");
+        assert_eq!(
+            DecisionKey::changes(Some(&first), &second),
+            vec!["requested"]
         );
-        assert_eq!(read, waiting, "a revised body alone is no change");
+        assert_eq!(
+            DecisionKey::changes(Some(&second), &third),
+            vec!["requested"]
+        );
+        assert!(DecisionKey::changes(Some(&third), &version("other", "v3")).is_empty());
         for (standing, change) in [
             ("accepted", "accepted"),
             ("historical", "rejected"),
