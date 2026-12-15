@@ -232,6 +232,7 @@ pub(super) async fn complete(
     .bind(summary)
     .execute(&mut **tx)
     .await?;
+    super::comments::end(tx, binding.thread).await?;
     // The delivery sandbox's open change is described by what the delivery reports, unless it
     // already has a description.
     if let Some(description) = change_description(delivered["details"].as_str(), Some(summary)) {
