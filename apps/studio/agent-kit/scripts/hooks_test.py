@@ -2628,6 +2628,20 @@ class CapyWorkspaceTest(Base):
         self.assertIn("Use the second checkout's fix.", context)
         self.assertNotIn("Use the first checkout's fix.", context)
 
+    def test_batched_edit_shares_one_lesson_budget(self):
+        for root, ids in ((self.app, ("first",)), (self.app2, ("second", "third"))):
+            self.join(root, joined="yes")
+            (root / ".hamster-oss" / "lesson-index.json").write_text(json.dumps({"lessons": [
+                {"id": name, "paths": ["src"], "fix": name * 800} for name in ids]}))
+        result = self.run_capy("pre", {"tool": "apply_patch", "input": {
+            "filePaths": ["app/src/a.txt", "app2/src/b.txt"]}})
+        self.assertEqual(result["context"].count("[Lesson "), 2)
+        self.assertLessEqual(len(result["context"]), 1600)
+        self.assertIn("[Lesson first", result["context"])
+        self.assertIn("[Lesson second", result["context"])
+        state = json.loads((self.app2 / ".hamster-oss" / "lessons-injected.json").read_text())
+        self.assertEqual(state["injectedIds"], ["second"])
+
     def test_start_skips_inaccessible_checkout(self):
         inaccessible = self.ws / "a-inaccessible" / ".git"
         inaccessible.parent.mkdir()

@@ -2648,14 +2648,20 @@ def workspace_hook(event, folder, payload, home, now, fetch):
     if not triggers:
         return None
     lessons = []
+    chars = triggers.MAX_PER_TRIGGER * triggers.MAX_CHARS_PER_LESSON
     for root, paths in by_root.items():
+        limit = triggers.MAX_PER_TRIGGER - len(lessons)
+        if not limit or chars <= 0:
+            break
         try:
             on, _, _ = switched_on(root, home)
-            hit = triggers.match_edit(root, paths) if on else None
+            if on:
+                blocks = triggers.match_edit_blocks(root, paths, limit=limit,
+                                                    chars=chars, prefix=f"In {root.name}: ")
+                lessons.extend(blocks)
+                chars -= sum(len(block) + 2 for block in blocks)
         except (OSError, ValueError):
             continue
-        if hit:
-            lessons.append(f"In {root.name}: {hit}")
     return {"context": "\n\n".join(lessons)} if lessons else None
 
 

@@ -384,10 +384,10 @@ def _tokens(text):
     return {t.lower() for t in re.findall(r"[A-Za-z0-9]+", str(text or "")) if len(t) >= 4}
 
 
-def _select_and_record(state, via, candidates):
+def _select_and_record(state, via, candidates, *, limit=MAX_PER_TRIGGER, chars=None, prefix=""):
     blocks = []
     for _, entry, signal in candidates:
-        if len(blocks) >= MAX_PER_TRIGGER or len(state["injectedIds"]) >= MAX_SESSION_LESSONS:
+        if len(blocks) >= limit or len(state["injectedIds"]) >= MAX_SESSION_LESSONS:
             break
         remaining = MAX_SESSION_CHARS - state["totalChars"]
         if remaining < 120:
@@ -398,10 +398,15 @@ def _select_and_record(state, via, candidates):
         title = str(entry.get("title") or "Lesson")
         doc_path = str(entry.get("path") or "")
         doc_id = str(entry.get("id") or short_id)
-        block = (
-            f"[Lesson {short_id} · matched {signal}] {title}\n{fix}\n"
-            f"(Full lesson: read knowledge/{doc_path}. If applied, add `{short_id}` to `Lessons applied:`.)"
-        )
+        heading = f"{prefix}[Lesson {short_id} · matched {signal}] {title}\n"
+        footer = f"\n(Full lesson: read knowledge/{doc_path}. If applied, add `{short_id}` to `Lessons applied:`.)"
+        if chars is not None:
+            available = chars - (2 if blocks else 0) - len(heading) - len(footer)
+            if available < 0:
+                continue
+            fix = fix[:available]
+            chars = available - len(fix)
+        block = heading + fix + footer
         state["injectedIds"].append(doc_id)
         state["totalChars"] += len(block)
         state["events"].append({
@@ -413,20 +418,24 @@ def _select_and_record(state, via, candidates):
             "title": title,
         })
         blocks.append(block)
-    return "\n\n".join(blocks) if blocks else None
+    return blocks
 
 
 def match_edit(root, edited_paths):
+    return "\n\n".join(match_edit_blocks(root, edited_paths)) or None
+
+
+def match_edit_blocks(root, edited_paths, *, limit=MAX_PER_TRIGGER, chars=None, prefix=""):
     """Matches newly entered code areas against cached `lesson-index.json` (<= 2 lessons)."""
     if not edited_paths:
-        return None
+        return []
     lessons = _load_index(root)
     if not lessons:
-        return None
+        return []
     state = _load_state(root)
     if (len(state["injectedIds"]) >= MAX_SESSION_LESSONS
             or state["totalChars"] >= MAX_SESSION_CHARS):
-        return None
+        return []
     seen_areas = set(state["seenAreas"])
     new_pairs = []
     for raw in edited_paths:
@@ -437,7 +446,7 @@ def match_edit(root, edited_paths):
             state["seenAreas"].append(area)
             new_pairs.append((rel, area))
     if not new_pairs:
-        return None
+        return []
     injected = set(state["injectedIds"])
     candidates = []
     for entry in lessons:
@@ -457,10 +466,11 @@ def match_edit(root, edited_paths):
             candidates.append((len(best), entry, f"code area `{best}`"))
     candidates.sort(key=lambda item: item[0], reverse=True)
     before = len(state["events"])
-    text = _select_and_record(state, "trigger:path", candidates)
+    blocks = _select_and_record(state, "trigger:path", candidates, limit=limit,
+                                chars=chars, prefix=prefix)
     _save_state(root, state)
     _log_fired(root, state, before, "path")
-    return text
+    return blocks
 
 
 def _command_key(command):
@@ -640,7 +650,7 @@ def match_command(root, payload):
                     break
     candidates.sort(key=lambda item: item[0], reverse=True)
     before_events = len(state["events"])
-    text = _select_and_record(state, "trigger:error", candidates)
+    text = "\n\n".join(_select_and_record(state, "trigger:error", candidates)) or None
     if len(state["events"]) > before_events:
         added = state["events"][before_events:]
         state["pendingCommands"][key] = {
