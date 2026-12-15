@@ -1088,6 +1088,7 @@ async fn comment(
             conversation::BODY_MAX
         )));
     }
+    let _milestone = comment_milestone(p)?;
     let explicit = comment_recipients(p)?;
     let mut self_mentioned = false;
     let needs_members = !explicit.is_empty() || text.is_some_and(|t| t.contains('@'));
@@ -1225,6 +1226,20 @@ async fn reply_to(
     Ok(Some(json!({"entryId": entry, "via": via})))
 }
 
+/// Validates an optional explicit `milestone` field on a comment payload.
+fn comment_milestone(p: &Value) -> AppResult<Option<&'static str>> {
+    let Some(value) = p.get("milestone").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let raw = value.as_str().ok_or_else(|| {
+        AppError::Invalid(format!(
+            "milestone must be one of: {}. Nothing was posted.",
+            crate::thread_conversation::MILESTONES.join(", ")
+        ))
+    })?;
+    crate::thread_conversation::parse_milestone(Some(raw))
+}
+
 /// A comment's data: its media; `via` when a person wrote it by hand, in Studio or as a chat
 /// reply (a chat reply is not posted back into the chat it came from, `chat::origin_mirror`);
 /// and the agent connection it came over, which never hears it back.
@@ -1254,6 +1269,17 @@ fn comment_data(media: &[Uuid], p: &Value) -> Value {
     if p["kind"] == crate::thread_conversation::remaining::KIND && p["item"].is_object() {
         data["kind"] = json!(crate::thread_conversation::remaining::KIND);
         data["item"] = p["item"].clone();
+    }
+    if let Some(milestone) = p
+        .get("milestone")
+        .and_then(Value::as_str)
+        .and_then(|raw| {
+            crate::thread_conversation::parse_milestone(Some(raw))
+                .ok()
+                .flatten()
+        })
+    {
+        data["milestone"] = json!(milestone);
     }
     data
 }
@@ -1637,5 +1663,32 @@ mod external_human_tests {
         assert_eq!(both, expected);
         // Email address and mid-word @ do not match; partial word after name does not match.
         assert!(super::parse_mentions("email sam@example.com or @Samuel", &members).is_empty());
+    }
+
+    #[test]
+    fn comment_milestone_validates_allowlist_and_persists_in_comment_data() {
+        use super::{AppError, comment_data, comment_milestone, json};
+
+        for allowed in ["proposed_ux", "as_built_ux", "review", "decision"] {
+            let payload = json!({"text": "Milestone note", "milestone": allowed});
+            assert_eq!(comment_milestone(&payload).unwrap(), Some(allowed));
+            let data = comment_data(&[], &payload);
+            assert_eq!(data["milestone"], json!(allowed));
+        }
+        // Omitted or null milestone leaves data["milestone"] absent.
+        let plain = json!({"text": "Routine update"});
+        assert_eq!(comment_milestone(&plain).unwrap(), None);
+        assert!(comment_data(&[], &plain).get("milestone").is_none());
+
+        // Unknown values are rejected with AppError::Invalid naming all 4 allowed values.
+        let err = comment_milestone(&json!({"text": "x", "milestone": "bogus"})).unwrap_err();
+        match err {
+            AppError::Invalid(msg) => {
+                for allowed in ["proposed_ux", "as_built_ux", "review", "decision"] {
+                    assert!(msg.contains(allowed), "missing {allowed} in {msg}");
+                }
+            }
+            other => panic!("expected AppError::Invalid, got {other:?}"),
+        }
     }
 }

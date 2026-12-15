@@ -175,6 +175,8 @@ struct CommentThread {
     /// The comment this one answers (its entryId): an answer to a Slack reply is posted in
     /// that Slack thread.
     reply_to: Option<Uuid>,
+    /// Optional explicit milestone tag (`proposed_ux`, `as_built_ux`, `review`, `decision`).
+    milestone: Option<String>,
 }
 
 /// A person's comment on a thread, as Studio's comment box posts it: words and media for the
@@ -188,6 +190,7 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
         "threadId",
     )
     .await?;
+    let milestone = super::parse_milestone(input.milestone.as_deref())?;
     let claim = input.kind.as_deref().map(str::trim) == Some(super::remaining::KIND);
     if input.item.is_some() && !claim {
         return Err(AppError::Invalid(
@@ -239,6 +242,9 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
     if let Some(item) = &claimed {
         payload["kind"] = json!(super::remaining::KIND);
         payload["item"] = json!({"n": item.n, "text": item.text});
+    }
+    if let Some(milestone) = milestone {
+        payload["milestone"] = json!(milestone);
     }
     Box::pin(crate::workspace::execute_command(
         state,

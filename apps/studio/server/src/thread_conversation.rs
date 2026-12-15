@@ -31,6 +31,26 @@ pub const EVENT: &str = "thread.activity";
 pub const PAGE: i64 = 50;
 /// The longest comment or note, in characters.
 pub const BODY_MAX: usize = 4000;
+/// Explicit milestone tags a comment can carry in `thread_activity.data["milestone"]`.
+pub const MILESTONES: [&str; 4] = ["proposed_ux", "as_built_ux", "review", "decision"];
+
+/// Validates an optional explicit milestone tag on a comment.
+/// Unknown values are refused with `AppError::Invalid` naming the allowed values.
+pub fn parse_milestone(raw: Option<&str>) -> AppResult<Option<&'static str>> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "proposed_ux" => Ok(Some("proposed_ux")),
+        "as_built_ux" => Ok(Some("as_built_ux")),
+        "review" => Ok(Some("review")),
+        "decision" => Ok(Some("decision")),
+        _ => Err(AppError::Invalid(format!(
+            "milestone must be one of: {}. Nothing was posted.",
+            MILESTONES.join(", ")
+        ))),
+    }
+}
 
 /// What an entry is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
