@@ -425,6 +425,60 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         let second = review_share(&state, &sam, &blair, document, &read, "BRAVO private").await?;
         for _ in 0..2 { record(&state, &chat_subscription(&blair), &second.to_string()).await?; }
         assert_eq!(waiting(&state, install_id, "USHARED", &blair).await?.total, 1);
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$3,'document',$4,'{\"format\":\"okf\"}')")
+            .bind(document).bind(sam.org_id).bind(sam.project_id).bind(sam.actor_id).execute(&pool).await?;
+        let stable = manual_waiting(&state, install_id, "USHARED", blair_link, &blair).await?;
+        assert_eq!(stable.total, 1);
+        assert!(stable.text.contains("Review draft"));
+        let (denied, changed) = while_review_read_waits(
+            &pool, manual_waiting(&state, install_id, "USHARED", blair_link, &blair),
+            "UPDATE resources SET private=true WHERE id=$1", document,
+        ).await?;
+        assert!(changed);
+        assert_eq!(denied.total, 0);
+        assert_eq!(denied.text, CAUGHT_UP);
+        assert_eq!(live_link(&pool, install_id, "USHARED").await?, Some((blair_link, blair.id)));
+        assert!(review_connection(&state, blair.id).await?);
+        sqlx::query("DELETE FROM resources WHERE id=$1").bind(document).execute(&pool).await?;
+
+        let other = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Second review project','second-review')")
+            .bind(other).bind(sam.org_id).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(other).bind(sam.org_id).bind(sam.actor_id).execute(&mut *tx).await?;
+        for actor in [sam.actor_id, blair.actor_id] {
+            state.authz.grant_owner_in_tx(&mut tx, sam.org_id, other, actor).await?;
+        }
+        tx.commit().await?;
+        let other_grant = Grant { project_id: other, ..sam.clone() };
+        let healthy = events::propose(&state, &other_grant, "healthy-review", "Healthy review title").await?;
+        let healthy_read = events::knowledge(&state, &other_grant, "knowledge.get", json!({"id": healthy})).await?;
+        let share = review_share(&state, &other_grant, &blair, healthy, &healthy_read, "Healthy review note").await?;
+        record(&state, &chat_subscription(&blair), &share.to_string()).await?;
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"quiet\":true}' WHERE kind='review' AND detail->>'firstRecipient'=$1")
+            .bind(blair.actor_id.to_string()).execute(&pool).await?;
+        sqlx::raw_sql(&format!("ALTER TABLE knowledge_file_heads RENAME TO healthy_heads;
+            CREATE FUNCTION test_review_head(project uuid, revision uuid) RETURNS uuid LANGUAGE plpgsql VOLATILE AS $$
+            BEGIN IF project = '{}'::uuid THEN RAISE EXCEPTION 'fixture project head is unavailable'; END IF; RETURN revision; END; $$;
+            CREATE VIEW knowledge_file_heads AS SELECT project_id, test_review_head(project_id,revision) AS revision FROM healthy_heads;", sam.project_id))
+            .execute(&pool).await?;
+        assert!(readable_reviews(&state, install_id, blair.actor_id, &[document], false).await.is_err());
+        let mixed = manual_waiting(&state, install_id, "USHARED", blair_link, &blair).await?;
+        assert_eq!(mixed.total, 1);
+        assert!(mixed.text.contains("Healthy review title") && mixed.text.contains(REVIEWS_UNAVAILABLE));
+        assert!(!mixed.text.contains("Review draft") && !mixed.text.contains(&document.to_string()));
+        let summary_prompt = prompt(&sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE target_id=$1 AND detail->>'firstRecipient'=$2"))
+            .bind(document).bind(blair.actor_id.to_string()).fetch_one(&pool).await?);
+        assert_eq!(show_here(&state, &blair, &summary_prompt).await?, (1, true));
+        let released: Vec<Uuid> = sqlx::query_scalar("SELECT target_id FROM chat_prompts WHERE kind='review' AND detail->>'firstRecipient'=$1 AND NOT detail ? 'quiet'")
+            .bind(blair.actor_id.to_string()).fetch_all(&pool).await?;
+        assert_eq!(released, [healthy]);
+        sqlx::raw_sql("DROP VIEW knowledge_file_heads; DROP FUNCTION test_review_head(uuid,uuid); ALTER TABLE healthy_heads RENAME TO knowledge_file_heads;")
+            .execute(&pool).await?;
+        sqlx::query("DELETE FROM chat_prompts WHERE kind='review' AND target_id=$1").bind(healthy).execute(&pool).await?;
+        sqlx::query("UPDATE chat_prompts SET detail=detail-'quiet' WHERE kind='review' AND detail->>'firstRecipient'=$1")
+            .bind(blair.actor_id.to_string()).execute(&pool).await?;
         touch_summary(&pool, install_id, "USHARED", true).await?;
         let summary: Uuid = sqlx::query_scalar("SELECT id FROM chat_prompts WHERE install_id=$1 AND kind='overflow'")
             .bind(install_id).fetch_one(&pool).await?;

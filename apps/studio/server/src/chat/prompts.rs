@@ -2210,6 +2210,7 @@ async fn readable_reviews(
     install: Uuid,
     member: Uuid,
     targets: &[Uuid],
+    allow_partial: bool,
 ) -> AppResult<ReadableReviews> {
     let mut readable = ReadableReviews::default();
     if targets.is_empty() {
@@ -2236,10 +2237,14 @@ async fn readable_reviews(
          GROUP BY candidate.org_id, candidate.project_id"
     ).bind(install).bind(targets).bind(member).fetch_all(&state.pool).await?;
     for (org, project, ids) in projects {
-        if let Some(visible) = crate::knowledge_files::published_readable_ids(state, org, project, member, ids).await? {
-            readable.projects.extend(visible.into_iter().map(|id| (id, project)));
-        } else {
-            readable.incomplete = true;
+        match crate::knowledge_files::published_readable_ids(state, org, project, member, ids).await {
+            Ok(Some(visible)) => readable.projects.extend(visible.into_iter().map(|id| (id, project))),
+            Ok(None) => readable.incomplete = true,
+            Err(error) if allow_partial => {
+                tracing::warn!(%project, %error, "pending review project visibility check failed");
+                readable.incomplete = true;
+            }
+            Err(error) => return Err(error),
         }
     }
     Ok(readable)
@@ -2291,7 +2296,7 @@ async fn review_delivery(state: &AppState, prompt: &Prompt) -> AppResult<Option<
                 return Ok(Some(false));
             }
         } else {
-            let readable = readable_reviews(state, prompt.install, link.member, &[prompt.target]).await?;
+            let readable = readable_reviews(state, prompt.install, link.member, &[prompt.target], false).await?;
             if readable.incomplete {
                 return Ok(None);
             }
@@ -2316,7 +2321,7 @@ async fn review_outcome_allowed(state: &AppState, prompt: &Prompt) -> AppResult<
     if !review_connection(state, owner.connection).await? {
         return Ok(Some(false));
     }
-    let readable = readable_reviews(state, prompt.install, owner.member, &[prompt.target]).await?;
+    let readable = readable_reviews(state, prompt.install, owner.member, &[prompt.target], false).await?;
     if !review_connection(state, owner.connection).await?
         || review_link(pool, prompt.id, false).await? != link
     {
@@ -2351,7 +2356,7 @@ async fn show_here_reviews(state: &AppState, grant: &Grant, summary: &Prompt) ->
          AND p.kind='review' AND p.state='open' AND p.message_ts IS NULL AND p.detail ? 'quiet' AND {REVIEW_RECIPIENT}"
     )).bind(summary.install).bind(&summary.user).bind(grant.actor_id).fetch_all(&state.pool).await?
     } else { Vec::new() };
-    readable_reviews(state, summary.install, grant.actor_id, &targets).await
+    readable_reviews(state, summary.install, grant.actor_id, &targets, true).await
 }
 
 /// "Show them here" on the summary: what it counts only in Supabuild gets a card in the DM.
@@ -3628,7 +3633,7 @@ async fn waiting_items(state: &AppState, install: Uuid, user: &str, grant: &Gran
     ))
     .bind(install).bind(user).bind(grant.actor_id).bind(reviews).fetch_all(&state.pool).await?;
     let targets: Vec<_> = rows.iter().filter(|(kind, _, _)| kind == "review").map(|(_, target, _)| *target).collect();
-    let visible = pending_reviews(readable_reviews(state, install, grant.actor_id, &targets).await);
+    let visible = pending_reviews(readable_reviews(state, install, grant.actor_id, &targets, true).await);
     let rows: Vec<_> = rows.into_iter().filter(|(kind, target, _)| kind != "review" || visible.projects.contains_key(target))
         .map(|(kind, _, detail)| (kind, detail)).collect();
     let of = |kinds: &[&str]| {
@@ -4980,7 +4985,7 @@ pub(crate) async fn reply(
     let review_project = if let Some(prompt) = prompt.as_ref().filter(|prompt| prompt.kind == "review")
         && matches!(correlation, Correlated::Open(_))
     {
-        let visible = readable_reviews(state, install.id, grant.actor_id, &[prompt.target]).await?;
+        let visible = readable_reviews(state, install.id, grant.actor_id, &[prompt.target], false).await?;
         if visible.incomplete {
             return Err(AppError::Unavailable(REVIEWS_UNAVAILABLE.into()));
         }

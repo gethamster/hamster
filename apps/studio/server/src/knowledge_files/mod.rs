@@ -2001,8 +2001,11 @@ pub(crate) async fn published_readable_ids(
         read_manifest(&Storage::configured()?, project, revision, reference).await
     };
     match load.await {
-        Ok(manifest) => Ok(Some(manifest.files.into_iter().map(|file| file.id)
-            .filter(|id| visible.contains(id)).collect())),
+        Ok(manifest) => {
+            let present = manifest.files.into_iter().map(|file| file.id)
+                .filter(|id| visible.contains(id)).collect();
+            readable_by_all(state, org, project, &[member], present).await.map(Some)
+        }
         Err(error) => {
             tracing::warn!(%project, %revision, %error, "review manifest could not be read");
             Ok(None)
