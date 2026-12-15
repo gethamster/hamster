@@ -33,6 +33,9 @@ SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "LICENSE")
 # Reviewed qualification source participates in the same authored identity as
 # Rust and native agent sources; this is not a general Python payload allowance.
 QUALIFICATION_SOURCE_FILES = frozenset({"evals/fixtures/synthetic_oauth_provider.py"})
+# A non-Rust file under src/ is authored source only when Rust under src/ compiles it in
+# by literal path (include_str!("validation/verdict_sqlite.py")); any other is refused.
+EMBEDDED_SOURCE = re.compile(r'include_str!\(\s*"([^"\\]+)"\s*\)')
 HASH = re.compile(r"^[0-9a-f]{64}$")
 IDENTITY_PREFIX = "shared/identity/"
 # The agent kit's thread-writing rules, which the coding session's guide includes
@@ -174,8 +177,21 @@ def authored_source(root, name):
     return root / name
 
 
+def embedded_sources(src):
+    """The files under `src` that a Rust file under it embeds with include_str!."""
+    src = src.absolute()
+    found = set()
+    for source in sorted(src.rglob("*.rs")) if src.is_dir() else ():
+        for target in EMBEDDED_SOURCE.findall(source.read_text(encoding="utf-8")):
+            path = pathlib.Path(os.path.normpath(source.parent / target))
+            if path.is_relative_to(src):
+                found.add(path)
+    return found
+
+
 def source_files(root, generated=False):
     paths = [root / name for name in SOURCE_FILES]
+    embedded = embedded_sources(root / "src")
     for name in SOURCE_ROOTS:
         for path in sorted((root / name).rglob("*")):
             if name == "delivery" and ".adam" in path.relative_to(root).parts:
@@ -192,6 +208,7 @@ def source_files(root, generated=False):
                     continue
                 require(path.suffix in (".rs", ".md", ".toml") or path.name in (".gitignore", "LICENSE")
                         or path.relative_to(root).as_posix() in QUALIFICATION_SOURCE_FILES
+                        or (name == "src" and pathlib.Path(os.path.normpath(path.absolute())) in embedded)
                         or (name == "vendor" and path.name in ("LICENSE.txt", "NOTICE.txt"))
                         or (name == "extensions" and path.name == "Cargo.lock")
                         or (name == "sandbox" and (path.suffix in (".sh", ".js") or path.name == "contract"))
