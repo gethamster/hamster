@@ -843,8 +843,10 @@ pub(crate) async fn search_with_storage(
 
     // Each requested kind keeps its share of `limit`, so threads that match a broad word never
     // crowd out the changes that say what merged and when.
-    let (results, left_out) =
-        projects_records::share_limit(vec![knowledge_results, thread_results, change_results], limit);
+    let (results, left_out) = projects_records::share_limit(
+        vec![knowledge_results, thread_results, change_results],
+        limit,
+    );
     if left_out {
         truncated = true;
     }
@@ -1030,11 +1032,17 @@ pub(crate) async fn read_with_storage(
     }
 }
 
-/// A `since` bound: a calendar day (`YYYY-MM-DD`, from its start in UTC) or an RFC 3339 time.
+/// How far ahead of UTC the earliest time zone runs (UTC+14), so a calendar day starts there first.
+const EARLIEST_DAY_START_HOURS: i64 = 14;
+
+/// A `since` bound: a calendar day (`YYYY-MM-DD`) or an RFC 3339 time. A day counts from when it
+/// begins anywhere, because the asker's day is not UTC's: "since 10 Dec" keeps work from the
+/// evening of 9 Dec in UTC.
 fn parse_since(value: &str) -> AppResult<chrono::DateTime<chrono::Utc>> {
     let value = value.trim();
     if let Ok(day) = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d") {
-        return Ok(day.and_time(chrono::NaiveTime::MIN).and_utc());
+        return Ok(day.and_time(chrono::NaiveTime::MIN).and_utc()
+            - chrono::Duration::hours(EARLIEST_DAY_START_HOURS));
     }
     chrono::DateTime::parse_from_rfc3339(value)
         .map(|time| time.with_timezone(&chrono::Utc))
@@ -1071,6 +1079,19 @@ mod tests {
             rank,
             revision: Uuid::nil(),
         }
+    }
+
+    #[test]
+    fn a_day_bound_starts_where_that_day_starts_first() {
+        // Late on 9 Dec in UTC is already 10 Dec east of UTC, so "since 10 Dec" keeps it.
+        let since = parse_since("2026-12-10").unwrap();
+        let merged = chrono::DateTime::parse_from_rfc3339("2026-12-09T22:37:00Z").unwrap();
+        assert!(merged >= since);
+        let day_before = chrono::DateTime::parse_from_rfc3339("2026-12-09T09:59:00Z").unwrap();
+        assert!(day_before < since);
+        // An exact time is taken as given.
+        let exact = parse_since("2026-12-10T00:00:00Z").unwrap();
+        assert_eq!(exact.to_rfc3339(), "2026-12-10T00:00:00+00:00");
     }
 
     #[test]
