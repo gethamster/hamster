@@ -334,6 +334,7 @@ pub(crate) fn reach_from_decided(decided: &system_github_authority::wire::Decide
 
 /// What `member`'s own linked GitHub account holds on this repository now, as GitHub answers
 /// the key holder for that account's id. Never the recorded snapshot, never the binder's standing.
+#[cfg(test)]
 pub(crate) async fn member_reach(
     pool: &sqlx::PgPool,
     app: &GitHubApp,
@@ -585,6 +586,7 @@ pub(super) async fn project_overview(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn overview_with(
     state: &AppState,
     user: &CurrentUser,

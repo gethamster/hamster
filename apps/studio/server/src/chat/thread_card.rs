@@ -99,6 +99,7 @@ pub(crate) struct StateDescriptor {
 
 impl ThreadCardState {
     /// Every canonical thread card state, useful for exhaustive tests and asset verification.
+    #[cfg(test)]
     pub(crate) const ALL: [Self; 10] = [
         Self::Working,
         Self::InReview,

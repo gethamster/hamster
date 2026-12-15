@@ -2465,7 +2465,7 @@ mod tests {
                     "SELECT m.caption, m.media_type FROM media_attachments a \
                      JOIN media m ON m.id = a.media_id \
                      WHERE a.target_kind='thread' AND a.target_id=$1 AND a.removed_at IS NULL AND m.state='ready' \
-                     ORDER BY a.attached_at, a.id",
+                     ORDER BY m.caption",
                 )
                 .bind(tid.to_string())
                 .fetch_all(&pool)

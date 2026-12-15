@@ -1380,6 +1380,7 @@ pub(crate) fn strip_quote_indents(input: &str) -> String {
 
 /// Checks whether `text` contains a non-fenced line starting with `>` (after optional spaces/tabs),
 /// which Slack renders as a vertical quote indent.
+#[cfg(test)]
 fn first_leading_quote_line(text: &str) -> Option<String> {
     if !text.contains('>') {
         return None;
@@ -1408,10 +1409,12 @@ fn first_leading_quote_line(text: &str) -> Option<String> {
 /// Inspects any outgoing Slack API payload (`chat.postMessage`, `chat.update`, `views.open`,
 /// `views.update`, `chat.unfurl`, or a Block Kit array) and returns a diagnostic string if it
 /// contains a `rich_text_quote` block or a non-fenced leading `>` quote line.
+#[cfg(test)]
 pub(crate) fn find_quote_indent(payload: &Value) -> Option<String> {
     find_quote_indent_at(payload, "$")
 }
 
+#[cfg(test)]
 fn find_quote_indent_at(value: &Value, path: &str) -> Option<String> {
     match value {
         Value::Array(items) => {

@@ -211,6 +211,7 @@ pub(crate) fn same_repository(a: &str, b: &str) -> bool {
 
 /// The area a changed file is in, and whether a change there can link two threads. `None` for
 /// an empty path.
+#[cfg(test)]
 pub(crate) fn area(path: &str) -> Option<(String, bool)> {
     static QUIET: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(&quiet()).expect("a fixed pattern"));
@@ -247,6 +248,7 @@ fn area_root(path: &str) -> &str {
 }
 
 /// The places the files of one change in `repository` touch.
+#[cfg(test)]
 pub(crate) fn change_places<'a>(
     repository: &str,
     paths: impl IntoIterator<Item = &'a str>,
@@ -387,6 +389,7 @@ type Areas = HashMap<Uuid, (Scope, chrono::DateTime<chrono::Utc>, bool)>;
 /// What [`AREAS`]'s filter is given.
 enum Filter<'a> {
     /// Every change of these threads.
+    #[cfg(test)]
     Threads(&'a [Uuid]),
     /// One change.
     Change(Uuid),
@@ -418,6 +421,7 @@ async fn areas(pool: &sqlx::PgPool, filter: Filter<'_>) -> AppResult<Areas> {
     };
     let files = |filter: &str| build(FILES, filter);
     let (sql, only) = match &filter {
+        #[cfg(test)]
         Filter::Threads(_) => (
             AREAS.replace(
                 "{files}",
@@ -455,6 +459,7 @@ async fn areas(pool: &sqlx::PgPool, filter: Filter<'_>) -> AppResult<Areas> {
         .bind(quiet())
         .bind(only);
     let query = match filter {
+        #[cfg(test)]
         Filter::Threads(threads) => query.bind(threads),
         Filter::Change(change) => query.bind(change),
         Filter::Own(thread, repositories) => query.bind(thread).bind(repositories),
@@ -544,6 +549,7 @@ async fn changed(
 
 /// The scope of each of `threads`: its changes' areas, and every repository a session joined
 /// it from.
+#[cfg(test)]
 pub(crate) async fn scopes(
     pool: &sqlx::PgPool,
     org: Uuid,
@@ -564,6 +570,7 @@ pub(crate) async fn scopes(
 
 /// Every repository a session joined each of `threads` from. A member who joined from two
 /// repositories works in both; a join that named no repository takes none away.
+#[cfg(test)]
 async fn session_repositories(
     pool: &sqlx::PgPool,
     org: Uuid,

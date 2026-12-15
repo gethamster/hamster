@@ -992,6 +992,7 @@ fn image_block(image: &super::media::Image) -> Value {
 /// (Slack's `markdown_text` cannot sit beside blocks), then one `image` block per image, with
 /// its caption as alt text and title. `None` when there are no images or the text is longer
 /// than a `markdown` block holds; the post then goes as text alone.
+#[cfg(test)]
 pub(crate) fn image_blocks(text: &str, images: &[super::media::Image]) -> Option<Vec<Value>> {
     if images.is_empty() || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX {
         return None;

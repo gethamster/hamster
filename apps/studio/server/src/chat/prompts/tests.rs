@@ -5944,7 +5944,7 @@ fn decision_card_truncation_is_span_aware_and_bold_title_never_leaves_trailing_s
     // Long rationale with inline code span straddling the 200-char boundary.
     let prefix = "Keep the onboarding check fast by reading ".repeat(4); // 168 chars
     let excerpt = format!(
-        "Proposed by Edwin from local work on oss-system branch main. {prefix}the setup state from `read /` before launching."
+        "Proposed by Max from local work on oss-system branch main. {prefix}the setup state from `read /` before launching."
     );
     let title = "Cleanup job *always* deletes sandbox threads/ branches\nwhen idle";
     let item = &items(&decision(title, &excerpt))[0];

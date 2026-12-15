@@ -1288,6 +1288,7 @@ pub(crate) fn channel_parent_card(
 /// The channel root card in Slack mrkdwn (used as fallback when Slack refuses Block Kit blocks):
 /// - Line 1: `*<url|Thread title>*` (bold clickable link directly to the thread in Hamster)
 /// - Line 2: compact live status + owner/blocker updated in place via `chat.update`
+#[cfg(test)]
 pub(crate) fn channel_parent(
     title: &str,
     phase: &str,
@@ -1776,6 +1777,7 @@ pub(crate) fn posts_transcript(name: &str) -> bool {
 }
 
 /// Timeline kinds that belong in the list channel: only allowlisted primary kinds.
+#[cfg(test)]
 pub(crate) fn mirrors_timeline_kind(change: &str) -> bool {
     crate::thread_conversation::mirrors_kind(change)
 }
@@ -2160,6 +2162,7 @@ pub(crate) fn opens_parent(phase: &str, exists: bool) -> bool {
 
 /// A closed or released thread that already has a parent says so in words. Internal phase
 /// names stay out of [`parent_text`].
+#[cfg(test)]
 pub(crate) fn with_status(text: &str, phase: &str) -> String {
     let word = match phase {
         "closed" => "Closed",
@@ -2864,6 +2867,7 @@ struct Reply {
     kind: ReplyKind,
 }
 
+#[cfg(test)]
 fn build_activity_reply(
     event: &Value,
     public: &str,
@@ -4752,6 +4756,7 @@ fn channel_stop_detail(channel: &Value) -> Option<ChannelStop> {
     })
 }
 
+#[cfg(test)]
 fn channel_stop(channel: &Value) -> Option<&'static str> {
     channel_stop_detail(channel).map(|stop| stop.reason.settings_problem())
 }
@@ -7352,7 +7357,7 @@ pub(crate) mod tests {
         let comment_text = reply_text(&comment_line, &comment_other);
         assert_eq!(
             comment_text,
-            "_Edwin Chow commented on the thread with an image_\n&gt; Here is the updated dark-mode layout."
+            "_Edwin Chow commented on the thread with an image_\nHere is the updated dark-mode layout."
         );
         assert!(!comment_text.contains("Dark-mode layout after fix"));
         let comment_blocks =

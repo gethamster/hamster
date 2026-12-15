@@ -433,6 +433,7 @@ fn proposal_item(data: &Value, document: Uuid) -> Item {
 /// `decideWith` (together with `awaited` so only explicitly named deciders receive a DM card),
 /// or, for a change waiting for approval, `sourceChange.forReviewer` (this member was named to
 /// review it). Who can merge or approve without being named does not send a card.
+#[cfg(test)]
 pub(crate) fn items(event: &Value) -> Vec<Item> {
     items_for(event, None)
 }

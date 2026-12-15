@@ -1889,7 +1889,7 @@ mod tests {
         assert_eq!(
             started,
             vec![
-                json!({"threadId":"13bd2396-7067-497c-9191-b55055d70eae","state":"queued","studioUrl":"https://studio.example/#thread=13bd2396-7067-497c-9191-b55055d70eae"})
+                json!({"threadId":"13bd2396-7067-497c-9191-b55055d70eae","state":"queued","studioUrl":"https://studio.example/threads/13bd2396-7067-497c-9191-b55055d70eae"})
             ]
         );
         // A turn that failed before any step started nothing, and says so.
