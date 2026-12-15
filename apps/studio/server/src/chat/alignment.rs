@@ -39,8 +39,18 @@ use uuid::Uuid;
 const PENDING_STALE_SECS: i64 = 120;
 /// Maximum delivery attempts for posting an unposted alignment card.
 const MAX_POST_ATTEMPTS: i32 = 5;
+/// In-flight multi-pod claim lease duration (seconds) held in `detail.claimedUntil` while a pod
+/// executes Slack HTTP I/O, preventing concurrent pods from double-posting or double-replying.
+const CLAIM_LEASE_SECS: i64 = 30;
 /// Short TTL for cached `(install_id, channel_id)` health and membership checks in `post_next`.
 const CHANNEL_HEALTH_TTL: Duration = Duration::from_secs(60);
+
+/// Exponential retry backoff (seconds) for transient Slack 429/5xx failures: 5s, 10s, 20s, 40s,
+/// 80s... capped at 300s.
+pub(crate) fn backoff_secs(attempts: i32) -> i64 {
+    let shift = attempts.saturating_sub(1).clamp(0, 10) as u32;
+    (5_i64 << shift).min(300)
+}
 /// Concurrency limit for Settings channel notice lookups.
 const CHANNEL_NOTICE_CONCURRENCY: usize = 5;
 
@@ -182,12 +192,14 @@ pub(crate) async fn project_channel_overrides(
 
 /// Resolves the effective Slack alignment channel for one project on `install`.
 /// Returns `None` when the project is missing/archived, explicitly overridden to Off (`NULL`),
-/// or inherits a `None` default channel.
+/// inherits a `None` default channel, or is a restricted project (`!org_wide`) with no explicit
+/// per-project channel row (restricted projects NEVER inherit the org-wide default channel).
 pub(crate) async fn resolve_channel_for_project(
     pool: &PgPool,
     install: Uuid,
     default_channel: Option<&str>,
     project_id: Uuid,
+    org_wide: bool,
 ) -> AppResult<Option<String>> {
     let row: Option<(bool, bool, Option<String>)> = sqlx::query_as(
         "SELECT p.archived_at IS NOT NULL, pc.project_id IS NOT NULL, pc.channel_id \
@@ -203,7 +215,8 @@ pub(crate) async fn resolve_channel_for_project(
     match row {
         None | Some((true, _, _)) => Ok(None),
         Some((false, true, overridden)) => Ok(overridden),
-        Some((false, false, _)) => Ok(default_channel.map(str::to_owned)),
+        Some((false, false, _)) if org_wide => Ok(default_channel.map(str::to_owned)),
+        Some((false, false, _)) => Ok(None),
     }
 }
 
@@ -501,7 +514,29 @@ async fn set(
 // ── O(1) DM Suppression Check ────────────────────────────────────────────────────────────────────
 
 /// Single O(1) SQL `EXISTS` check used by `prompts::record` to suppress individual Slack DM
-/// proposal cards when an open shared Alignment Channel card exists for `(install, document)`.
+/// proposal cards once a shared Alignment Channel card has actually been posted (`message_ts IS NOT NULL`).
+/// While a card is still unposted (`message_ts IS NULL`), `prompts::record` queues the DM row and
+/// `prompts::post_next` holds it until the alignment card either posts (closing the DM) or fails
+/// closed (releasing the DM so approvers are never silently dropped).
+pub(crate) async fn has_posted_open_card(
+    pool: &PgPool,
+    install_id: Uuid,
+    document_id: Uuid,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS( \
+             SELECT 1 FROM slack_alignment_cards \
+             WHERE install_id=$1 AND document_id=$2 AND state='open' AND message_ts IS NOT NULL \
+         )",
+    )
+    .bind(install_id)
+    .bind(document_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Whether any open alignment card (posted or unposted) exists for `(install, document)`.
+#[cfg(test)]
 pub(crate) async fn has_open_card(
     pool: &PgPool,
     install_id: Uuid,
@@ -613,11 +648,23 @@ async fn on_files_published_inner(
         return Ok(());
     }
 
+    let org_wide = audience::resource_permission_for_all_active_members(
+        state,
+        org_id,
+        project_id,
+        "read",
+    )
+    .await?;
     let mut targets: Vec<(Uuid, Option<String>, String)> = Vec::new();
     for (install_id, default_ch) in installs {
-        if let Some(channel_id) =
-            resolve_channel_for_project(&state.pool, install_id, default_ch.as_deref(), project_id)
-                .await?
+        if let Some(channel_id) = resolve_channel_for_project(
+            &state.pool,
+            install_id,
+            default_ch.as_deref(),
+            project_id,
+            org_wide,
+        )
+        .await?
         {
             targets.push((install_id, default_ch, channel_id));
         }
@@ -1109,16 +1156,25 @@ fn card_from_row(row: sqlx::postgres::PgRow) -> CardRow {
     }
 }
 
-/// Polls one unposted open alignment card, verifies channel health + strict audience guard,
-/// deduplicates retries on `attempts > 0` via `conversations.history` metadata, and posts the
-/// shared Block Kit decision card.
-pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
-    let Some(row) = sqlx::query(
+/// Atomically claims one unposted open alignment card with a `CLAIM_LEASE_SECS` lease stored in
+/// `detail.claimedUntil`, honoring `detail.nextAttemptAt` backoff so concurrent pods never
+/// double-post and transient failures never burn retries immediately.
+async fn claim_next_unposted(pool: &PgPool) -> AppResult<Option<CardRow>> {
+    let row = sqlx::query(
         "UPDATE slack_alignment_cards \
-         SET attempts = attempts + 1, updated_at = now() \
+         SET attempts = attempts + 1, \
+             detail = detail || jsonb_build_object( \
+                 'claimedUntil', to_jsonb(now() + make_interval(secs => $2)), \
+                 'nextAttemptAt', to_jsonb(now() + make_interval(secs => $2)) \
+             ), \
+             updated_at = now() \
          WHERE id = ( \
              SELECT id FROM slack_alignment_cards \
-             WHERE message_ts IS NULL AND state = 'open' AND attempts < $1 \
+             WHERE message_ts IS NULL \
+               AND state = 'open' \
+               AND attempts < $1 \
+               AND (detail->>'claimedUntil' IS NULL OR (detail->>'claimedUntil')::timestamptz <= now()) \
+               AND (detail->>'nextAttemptAt' IS NULL OR (detail->>'nextAttemptAt')::timestamptz <= now()) \
              ORDER BY created_at ASC \
              FOR UPDATE SKIP LOCKED \
              LIMIT 1 \
@@ -1127,12 +1183,35 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
                    channel_id, message_ts, state, detail, attempts",
     )
     .bind(MAX_POST_ATTEMPTS)
-    .fetch_optional(&state.pool)
-    .await?
-    else {
+    .bind(CLAIM_LEASE_SECS as f64)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(card_from_row))
+}
+
+async fn schedule_retry_backoff(pool: &PgPool, id: Uuid, attempts: i32) -> AppResult<()> {
+    let delay = backoff_secs(attempts) as f64;
+    sqlx::query(
+        "UPDATE slack_alignment_cards \
+         SET detail = (detail - 'claimedUntil') \
+                      || jsonb_build_object('nextAttemptAt', to_jsonb(now() + make_interval(secs => $2))), \
+             updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(delay)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Polls one unposted open alignment card, verifies channel health + strict audience guard,
+/// deduplicates retries on `attempts > 0` via `conversations.history` metadata, and posts the
+/// shared Block Kit decision card.
+pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
+    let Some(card) = claim_next_unposted(&state.pool).await? else {
         return Ok(false);
     };
-    let card = card_from_row(row);
     let Some(install) = super::install(state, card.install_id).await? else {
         close_unposted(&state.pool, card.id, "install_unavailable").await?;
         return Ok(true);
@@ -1212,12 +1291,15 @@ async fn post_card_with_install(
         .await
     {
         sqlx::query(
-            "UPDATE slack_alignment_cards SET message_ts=$2, updated_at=now() WHERE id=$1",
+            "UPDATE slack_alignment_cards \
+             SET message_ts=$2, detail=(detail - 'claimedUntil' - 'nextAttemptAt'), updated_at=now() \
+             WHERE id=$1",
         )
         .bind(card.id)
         .bind(&existing_ts)
         .execute(&state.pool)
         .await?;
+        worker::wake_prompts();
         return Ok(());
     }
 
@@ -1241,7 +1323,9 @@ async fn post_card_with_install(
         Ok((channel, ts)) => {
             sqlx::query(
                 "UPDATE slack_alignment_cards \
-                 SET channel_id=$2, message_ts=$3, updated_at=now() \
+                 SET channel_id=$2, message_ts=$3, \
+                     detail=(detail - 'claimedUntil' - 'nextAttemptAt'), \
+                     updated_at=now() \
                  WHERE id=$1",
             )
             .bind(card.id)
@@ -1249,10 +1333,13 @@ async fn post_card_with_install(
             .bind(&ts)
             .execute(&state.pool)
             .await?;
+            worker::wake_prompts();
         }
         Err(error) => {
             if is_permanent_slack_error(&error.to_string()) || card.attempts >= MAX_POST_ATTEMPTS {
                 close_unposted(&state.pool, card.id, "post_failed").await?;
+            } else {
+                schedule_retry_backoff(&state.pool, card.id, card.attempts).await?;
             }
             return Err(error);
         }
@@ -1264,7 +1351,8 @@ async fn close_unposted(pool: &PgPool, id: Uuid, reason: &str) -> AppResult<()> 
     sqlx::query(
         "UPDATE slack_alignment_cards \
          SET state='closed', \
-             detail = detail || jsonb_build_object('closedReason', $2), \
+             detail = (detail - 'claimedUntil' - 'nextAttemptAt') \
+                      || jsonb_build_object('closedReason', $2), \
              updated_at=now() \
          WHERE id=$1 AND message_ts IS NULL",
     )
@@ -1272,28 +1360,46 @@ async fn close_unposted(pool: &PgPool, id: Uuid, reason: &str) -> AppResult<()> 
     .bind(reason)
     .execute(pool)
     .await?;
+    // Immediately wake prompts lane so any held individual DMs for this proposal are delivered.
+    worker::wake_prompts();
     Ok(())
+}
+
+/// Atomically claims one posted open card needing a `v1 -> v2` refresh with a `CLAIM_LEASE_SECS`
+/// lease in `detail.claimedUntil` so concurrent pods never double-update or double-reply.
+async fn claim_next_refresh(pool: &PgPool) -> AppResult<Option<CardRow>> {
+    let row = sqlx::query(
+        "UPDATE slack_alignment_cards \
+         SET detail = detail || jsonb_build_object( \
+                 'claimedUntil', to_jsonb(now() + make_interval(secs => $1)), \
+                 'nextAttemptAt', to_jsonb(now() + make_interval(secs => $1)) \
+             ), \
+             updated_at = now() \
+         WHERE id = ( \
+             SELECT id FROM slack_alignment_cards \
+             WHERE message_ts IS NOT NULL AND state = 'open' \
+               AND COALESCE((detail->>'needsRefresh')::boolean, false) = true \
+               AND (detail->>'claimedUntil' IS NULL OR (detail->>'claimedUntil')::timestamptz <= now()) \
+               AND (detail->>'nextAttemptAt' IS NULL OR (detail->>'nextAttemptAt')::timestamptz <= now()) \
+             ORDER BY updated_at ASC \
+             FOR UPDATE SKIP LOCKED \
+             LIMIT 1 \
+         ) \
+         RETURNING id, install_id, project_id, document_id, asked_revision, \
+                   channel_id, message_ts, state, detail, attempts",
+    )
+    .bind(CLAIM_LEASE_SECS as f64)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(card_from_row))
 }
 
 /// Polls posted open cards that were revised (`v1 -> v2`), updates the Slack card in place, and
 /// posts one concise thread reply (`"Proposal updated by <Name>."`).
 pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
-    let Some(row) = sqlx::query(
-        "SELECT id, install_id, project_id, document_id, asked_revision, \
-                channel_id, message_ts, state, detail, attempts \
-         FROM slack_alignment_cards \
-         WHERE message_ts IS NOT NULL AND state = 'open' \
-           AND COALESCE((detail->>'needsRefresh')::boolean, false) = true \
-         ORDER BY updated_at ASC \
-         FOR UPDATE SKIP LOCKED \
-         LIMIT 1",
-    )
-    .fetch_optional(&state.pool)
-    .await?
-    else {
+    let Some(card) = claim_next_refresh(&state.pool).await? else {
         return Ok(false);
     };
-    let card = card_from_row(row);
     let Some(install) = super::install(state, card.install_id).await? else {
         clear_refresh(&state.pool, card.id).await?;
         return Ok(true);
@@ -1333,13 +1439,16 @@ async fn refresh_card_with_install(
             if is_permanent_slack_error(&error.to_string()) {
                 sqlx::query(
                     "UPDATE slack_alignment_cards \
-                     SET state='closed', detail=(detail - 'needsRefresh' - 'updatedByName'), updated_at=now() \
+                     SET state='closed', \
+                         detail=(detail - 'needsRefresh' - 'updatedByName' - 'claimedUntil' - 'nextAttemptAt'), \
+                         updated_at=now() \
                      WHERE id=$1",
                 )
                 .bind(card.id)
                 .execute(pool)
                 .await?;
             } else {
+                schedule_retry_backoff(pool, card.id, 1).await?;
                 return Err(error);
             }
         }
@@ -1350,7 +1459,8 @@ async fn refresh_card_with_install(
 async fn clear_refresh(pool: &PgPool, id: Uuid) -> AppResult<()> {
     sqlx::query(
         "UPDATE slack_alignment_cards \
-         SET detail = (detail - 'needsRefresh' - 'updatedByName'), updated_at = now() \
+         SET detail = (detail - 'needsRefresh' - 'updatedByName' - 'claimedUntil' - 'nextAttemptAt'), \
+             updated_at = now() \
          WHERE id = $1",
     )
     .bind(id)
@@ -1359,26 +1469,42 @@ async fn clear_refresh(pool: &PgPool, id: Uuid) -> AppResult<()> {
     Ok(())
 }
 
+/// Atomically claims one settled card whose outcome has not yet been rendered in Slack with a
+/// `CLAIM_LEASE_SECS` lease so concurrent pods never double-update.
+async fn claim_next_settle(pool: &PgPool) -> AppResult<Option<CardRow>> {
+    let row = sqlx::query(
+        "UPDATE slack_alignment_cards \
+         SET detail = detail || jsonb_build_object( \
+                 'claimedUntil', to_jsonb(now() + make_interval(secs => $1)), \
+                 'nextAttemptAt', to_jsonb(now() + make_interval(secs => $1)) \
+             ), \
+             updated_at = now() \
+         WHERE id = ( \
+             SELECT id FROM slack_alignment_cards \
+             WHERE message_ts IS NOT NULL AND detail ? 'outcome' AND NOT (detail ? 'shown') \
+               AND (detail->>'claimedUntil' IS NULL OR (detail->>'claimedUntil')::timestamptz <= now()) \
+               AND (detail->>'nextAttemptAt' IS NULL OR (detail->>'nextAttemptAt')::timestamptz <= now()) \
+             ORDER BY updated_at ASC \
+             FOR UPDATE SKIP LOCKED \
+             LIMIT 1 \
+         ) \
+         RETURNING id, install_id, project_id, document_id, asked_revision, \
+                   channel_id, message_ts, state, detail, attempts",
+    )
+    .bind(CLAIM_LEASE_SECS as f64)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(card_from_row))
+}
+
 /// Polls settled alignment cards whose outcome has not yet been rendered in Slack
 /// (`slack_alignment_cards_unshown_outcome_idx`) and edits the card in place with `outcome_blocks`.
 /// Permanent Slack errors (`posting_stop_reason`, `message_not_found`) mark `detail.shown = true`
 /// so the partial index never loops forever.
 pub(crate) async fn settle_next(state: &AppState) -> AppResult<bool> {
-    let Some(row) = sqlx::query(
-        "SELECT id, install_id, project_id, document_id, asked_revision, \
-                channel_id, message_ts, state, detail, attempts \
-         FROM slack_alignment_cards \
-         WHERE message_ts IS NOT NULL AND detail ? 'outcome' AND NOT (detail ? 'shown') \
-         ORDER BY updated_at ASC \
-         FOR UPDATE SKIP LOCKED \
-         LIMIT 1",
-    )
-    .fetch_optional(&state.pool)
-    .await?
-    else {
+    let Some(card) = claim_next_settle(&state.pool).await? else {
         return Ok(false);
     };
-    let card = card_from_row(row);
     let Some(install) = super::install(state, card.install_id).await? else {
         mark_outcome_shown(&state.pool, card.id).await?;
         return Ok(true);
@@ -1411,6 +1537,7 @@ async fn settle_card_with_install(
                 );
                 mark_outcome_shown(pool, card.id).await?;
             } else {
+                schedule_retry_backoff(pool, card.id, 1).await?;
                 return Err(error);
             }
         }
@@ -1421,7 +1548,8 @@ async fn settle_card_with_install(
 async fn mark_outcome_shown(pool: &PgPool, id: Uuid) -> AppResult<()> {
     sqlx::query(
         "UPDATE slack_alignment_cards \
-         SET detail = detail || jsonb_build_object('shown', true), updated_at = now() \
+         SET detail = (detail - 'claimedUntil' - 'nextAttemptAt') || jsonb_build_object('shown', true), \
+             updated_at = now() \
          WHERE id = $1",
     )
     .bind(id)
@@ -2144,6 +2272,17 @@ mod tests {
         assert!(!is_permanent_slack_error("Slack refused chat.update: ratelimited"));
     }
 
+    #[test]
+    fn backoff_secs_grows_exponentially_and_caps_at_300s() {
+        assert_eq!(backoff_secs(1), 5);
+        assert_eq!(backoff_secs(2), 10);
+        assert_eq!(backoff_secs(3), 20);
+        assert_eq!(backoff_secs(4), 40);
+        assert_eq!(backoff_secs(5), 80);
+        assert_eq!(backoff_secs(8), 300);
+        assert_eq!(backoff_secs(20), 300);
+    }
+
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_alignment_channel_suite() -> anyhow::Result<()> {
@@ -2397,11 +2536,12 @@ mod tests {
                 .execute(&pool)
                 .await?;
 
-                // Create Slack install with `alignment_channel = 'C_ALIGN'` and restricted project override.
+                // Create Slack install with `alignment_channel = 'C_ALIGN'`, `dm_prompts_enabled = true`,
+                // and restricted project override.
                 let install_id = Uuid::new_v4();
                 sqlx::query(
-                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,token_reference,project_id,alignment_channel) \
-                     VALUES($1,$2,'slack','T1','Acme','UBOT','test-token-ref',$3,'C_ALIGN')",
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,token_reference,project_id,alignment_channel,dm_prompts_enabled) \
+                     VALUES($1,$2,'slack','T1','Acme','UBOT','test-token-ref',$3,'C_ALIGN',true)",
                 )
                 .bind(install_id)
                 .bind(org)
@@ -2565,6 +2705,7 @@ mod tests {
                     "data": {
                         "change": "requested",
                         "awaited": true,
+                        "decideWith": "update knowledge/decision",
                         "documentId": doc_id,
                         "revision": rev_v2,
                         "title": "Adopt Alignment Channel v2",
@@ -2887,6 +3028,203 @@ mod tests {
                 assert!(
                     !calls.lock().unwrap().iter().any(|(m, _)| m == "chat.postMessage"),
                     "retry with matching history card_id must adopt ts instead of posting duplicate"
+                );
+
+                // ── 10. Restricted project NEVER inherits org-wide alignment_channel ─────────
+                let restricted_no_override = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Vault','vault')")
+                    .bind(restricted_no_override)
+                    .bind(org)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
+                     VALUES($1,$2,$1,$2,'project','{}',$3)",
+                )
+                .bind(restricted_no_override)
+                .bind(org)
+                .bind(approver1)
+                .execute(&pool)
+                .await?;
+                let resolved_restricted = resolve_channel_for_project(
+                    &pool,
+                    install_id,
+                    Some("C_ALIGN"),
+                    restricted_no_override,
+                    false,
+                )
+                .await?;
+                assert_eq!(
+                    resolved_restricted, None,
+                    "restricted project with no explicit row must NEVER inherit org-wide default channel"
+                );
+                let resolved_open = resolve_channel_for_project(
+                    &pool,
+                    install_id,
+                    Some("C_ALIGN"),
+                    project,
+                    true,
+                )
+                .await?;
+                assert_eq!(resolved_open.as_deref(), Some("C_ALIGN"));
+
+                // ── 11. Fail-closed / post-failure NEVER silently drops individual DMs ───────
+                clear_health_cache();
+                let fb_doc = Uuid::new_v4();
+                let fb_card_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO slack_alignment_cards \
+                         (id, install_id, project_id, document_id, asked_revision, channel_id, detail) \
+                     VALUES ($1,$2,$3,$4,$5,'C_RESTRICTED_UNLINKED',$6)",
+                )
+                .bind(fb_card_id)
+                .bind(install_id)
+                .bind(restricted_project)
+                .bind(fb_doc)
+                .bind(Uuid::new_v4())
+                .bind(json!({"decide": true, "text": "Fallback", "card": {"title": "Fallback"}}))
+                .execute(&pool)
+                .await?;
+                // While card is unposted (`message_ts IS NULL`), `prompts::record` MUST still record the DM row.
+                let fb_event = json!({
+                    "name": "decision.requested",
+                    "timestamp": "2026-12-14T23:05:00Z",
+                    "data": {
+                        "change": "requested",
+                        "awaited": true,
+                        "decideWith": "update knowledge/decision",
+                        "documentId": fb_doc,
+                        "revision": Uuid::new_v4(),
+                        "title": "Fallback Proposal",
+                        "summary": "Fallback DM check"
+                    }
+                })
+                .to_string();
+                prompts::record(&state, &sub, &fb_event).await?;
+                let fb_dm_queued: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND state='open'",
+                )
+                .bind(install_id)
+                .bind(fb_doc)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(fb_dm_queued, 1, "unposted alignment card must NOT silently drop DM row");
+
+                // While alignment card is unposted, `prompts::post_next` defers the DM (does not claim it).
+                let eligible_while_unposted: bool = sqlx::query_scalar(
+                    "SELECT EXISTS( \
+                         SELECT 1 FROM chat_prompts p \
+                         WHERE p.install_id=$1 AND p.target_id=$2 AND p.state='open' AND p.message_ts IS NULL \
+                           AND NOT EXISTS(SELECT 1 FROM slack_alignment_cards a \
+                                          WHERE a.install_id=p.install_id AND a.document_id=p.target_id \
+                                            AND a.state='open' AND a.message_ts IS NULL) \
+                     )",
+                )
+                .bind(install_id)
+                .bind(fb_doc)
+                .fetch_one(&pool)
+                .await?;
+                assert!(!eligible_while_unposted, "DM must be deferred while alignment card is unposted");
+
+                // Now alignment card fails closed (`C_RESTRICTED_UNLINKED` has unlinked human) -> DM is immediately released!
+                let fb_card = card_from_row(
+                    sqlx::query(
+                        "SELECT id, install_id, project_id, document_id, asked_revision, \
+                                channel_id, message_ts, state, detail, attempts \
+                         FROM slack_alignment_cards WHERE id=$1",
+                    )
+                    .bind(fb_card_id)
+                    .fetch_one(&pool)
+                    .await?,
+                );
+                post_card_with_install(&state, &install, &fb_card).await?;
+                let eligible_after_fail_closed: bool = sqlx::query_scalar(
+                    "SELECT EXISTS( \
+                         SELECT 1 FROM chat_prompts p \
+                         WHERE p.install_id=$1 AND p.target_id=$2 AND p.state='open' AND p.message_ts IS NULL \
+                           AND NOT EXISTS(SELECT 1 FROM slack_alignment_cards a \
+                                          WHERE a.install_id=p.install_id AND a.document_id=p.target_id \
+                                            AND a.state='open' AND a.message_ts IS NULL) \
+                     )",
+                )
+                .bind(install_id)
+                .bind(fb_doc)
+                .fetch_one(&pool)
+                .await?;
+                assert!(
+                    eligible_after_fail_closed,
+                    "after alignment card fails closed, individual DM must become eligible immediately"
+                );
+
+                // ── 12. Multi-pod atomic lease & transient exponential backoff ───────────────
+                let lease_card_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO slack_alignment_cards \
+                         (id, install_id, project_id, document_id, asked_revision, channel_id, detail) \
+                     VALUES ($1,$2,$3,$4,$5,'C_ALIGN',$6)",
+                )
+                .bind(lease_card_id)
+                .bind(install_id)
+                .bind(project)
+                .bind(Uuid::new_v4())
+                .bind(Uuid::new_v4())
+                .bind(json!({"decide": true, "text": "Lease", "card": {"title": "Lease"}}))
+                .execute(&pool)
+                .await?;
+                let pod1 = claim_next_unposted(&pool).await?.expect("pod 1 claims unposted card");
+                assert_eq!(pod1.id, lease_card_id);
+                assert!(pod1.detail.get("claimedUntil").is_some());
+                // Concurrent pod 2 must NOT claim the same card while pod 1 holds the lease.
+                assert!(
+                    claim_next_unposted(&pool).await?.is_none(),
+                    "concurrent pod 2 must not claim leased unposted card"
+                );
+                // Transient error schedules exponential backoff in `nextAttemptAt`, blocking immediate re-claim.
+                schedule_retry_backoff(&pool, lease_card_id, 1).await?;
+                assert!(
+                    claim_next_unposted(&pool).await?.is_none(),
+                    "card in exponential backoff must not be re-claimed immediately"
+                );
+
+                // Verify concurrent claim exclusion on refresh and settle as well.
+                let lease_refresh_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO slack_alignment_cards \
+                         (id, install_id, project_id, document_id, asked_revision, channel_id, message_ts, state, detail) \
+                     VALUES ($1,$2,$3,$4,$5,'C_ALIGN','1700000055.000100','open',$6)",
+                )
+                .bind(lease_refresh_id)
+                .bind(install_id)
+                .bind(project)
+                .bind(Uuid::new_v4())
+                .bind(Uuid::new_v4())
+                .bind(json!({"decide": true, "needsRefresh": true, "card": {"title": "RefreshLease"}}))
+                .execute(&pool)
+                .await?;
+                assert_eq!(claim_next_refresh(&pool).await?.map(|c| c.id), Some(lease_refresh_id));
+                assert!(
+                    claim_next_refresh(&pool).await?.is_none(),
+                    "concurrent pod must not double-refresh leased card"
+                );
+
+                let lease_settle_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO slack_alignment_cards \
+                         (id, install_id, project_id, document_id, asked_revision, channel_id, message_ts, state, detail) \
+                     VALUES ($1,$2,$3,$4,$5,'C_ALIGN','1700000056.000100','settled',$6)",
+                )
+                .bind(lease_settle_id)
+                .bind(install_id)
+                .bind(project)
+                .bind(Uuid::new_v4())
+                .bind(Uuid::new_v4())
+                .bind(json!({"decide": true, "outcome": {"answer": "Accepted", "at": 1700000000}, "card": {"title": "SettleLease"}}))
+                .execute(&pool)
+                .await?;
+                assert_eq!(claim_next_settle(&pool).await?.map(|c| c.id), Some(lease_settle_id));
+                assert!(
+                    claim_next_settle(&pool).await?.is_none(),
+                    "concurrent pod must not double-settle leased card"
                 );
 
                 Ok(())

@@ -469,7 +469,9 @@ function AlignmentChannel({ orgId, appName, projects, busy, act }: {
       .finally(() => { if (alive.current) setRefreshing(false); });
   };
   const multiProject = projects.length > 1;
-  const showProjectOverrides = multiProject || Object.keys(savedProjects).length > 0;
+  // Always allow explicit per-project overrides when at least one project exists so a
+  // single-project org with a restricted project can bind an explicit private channel.
+  const showProjectOverrides = projects.length > 0 || Object.keys(savedProjects).length > 0;
   const save = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const next = channel.trim();
