@@ -62,10 +62,10 @@ pub(super) async fn carry_on(
     words: &str,
     event_id: &str,
 ) -> AppResult<String> {
-    let carried = carries_on(prompt);
-    let note = if carried { CARRIED_ON } else { ENDED };
+    // Settling claims the card (a second click or reply stops here). Its note starts as the
+    // plain ending and says the answer went on only once the follow-up was actually sent.
     let outcome = json!({
-        "note": note,
+        "note": ENDED,
         "ended": true,
         "event": event_id,
         "at": chrono::Utc::now().timestamp(),
@@ -84,12 +84,43 @@ pub(super) async fn carry_on(
             return Ok(String::new());
         }
     }
+    let sent = carries_on(prompt)
+        && follow_up(state, install, grant, prompt, message, words, event_id).await?;
+    let (card, reply) = notes(sent);
+    if sent {
+        sqlx::query("UPDATE chat_prompts SET detail=jsonb_set(detail,'{outcome,note}',to_jsonb($2::text)) WHERE id=$1")
+            .bind(prompt.id)
+            .bind(card)
+            .execute(&state.pool)
+            .await?;
+    }
     if let Err(error) = show_prompt_outcome(state, install, prompt.id).await {
         tracing::warn!(prompt = %prompt.id, %error, "ended question card not updated");
     }
-    if !carried {
-        return Ok(note.to_owned());
+    Ok(reply.to_owned())
+}
+
+/// What the card says and what the person is told, once it is known whether the answer went on
+/// as a follow-up. The two never disagree: a follow-up that was not sent reads as ended on both.
+fn notes(sent: bool) -> (&'static str, &'static str) {
+    if sent {
+        (CARRIED_ON, "")
+    } else {
+        (ENDED, ENDED)
     }
+}
+
+/// Sends `words` as a follow-up in the thread that asked the ended `prompt`. `Ok(false)` when
+/// nothing was sent, for example while a turn is already running in that thread.
+async fn follow_up(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    prompt: &Prompt,
+    message: &Message,
+    words: &str,
+    event_id: &str,
+) -> AppResult<bool> {
     // An in-thread question keeps the thread it was asked in as its `message_ts`.
     let thread: Option<String> =
         sqlx::query_scalar("SELECT message_ts FROM chat_prompts WHERE id=$1")
@@ -102,11 +133,7 @@ pub(super) async fn carry_on(
         text: words.to_owned(),
         ..message.clone()
     };
-    if worker::carry_on(state, install, &follow_up, grant, prompt.target, event_id).await? {
-        Ok(String::new())
-    } else {
-        Ok(ENDED.to_owned())
-    }
+    worker::carry_on(state, install, &follow_up, grant, prompt.target, event_id).await
 }
 
 #[cfg(test)]
@@ -135,6 +162,13 @@ mod tests {
             "My answer to your question \"Edwin threads: owned or waiting on him?\": Threads Edwin owns"
         );
         assert_eq!(button_follow_up(&prompt(json!({})), "Both"), "Both");
+    }
+
+    #[test]
+    fn a_follow_up_that_was_not_sent_never_reads_as_carried_on() {
+        // `worker::carry_on` returned Ok(false), e.g. a turn already running in the thread.
+        assert_eq!(notes(false), (ENDED, ENDED));
+        assert_eq!(notes(true), (CARRIED_ON, ""));
     }
 
     #[test]
