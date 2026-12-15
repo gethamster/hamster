@@ -2,6 +2,23 @@ use super::*;
 use crate::{authz::Authorization, config::Config};
 use std::sync::Arc;
 
+#[test]
+fn login_flow_session_tokens_are_bound_to_both_the_flow_and_browser() -> AppResult<()> {
+    let key = uuid::Uuid::new_v4().simple().to_string();
+    let sealed = studio_core::column_seal::seal_with(
+        &key,
+        studio_core::column_seal::IDENTITY_LOGIN_FLOW_SESSION_TOKEN,
+        "flow",
+        "browser",
+        "session",
+    )?;
+    let open = |id, binding| identity::open_login_flow_token(Some(&key), id, binding, &sealed);
+    assert_eq!(open("flow", "browser")?, "session");
+    assert!(open("other", "browser").is_err());
+    assert!(open("flow", "other").is_err());
+    Ok(())
+}
+
 pub(crate) async fn state(pool: sqlx::PgPool) -> AppResult<AppState> {
     Ok(AppState {
         authz: Arc::new(Authorization::new(pool.clone()).await?),

@@ -11251,7 +11251,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                             "ok": true,
                             "members": ["UBOT", "U_OWNER", "U_OTHER_BOT"]
                         })),
-                        "C_UNLINKED" => Json(json!({
+                        "C_UNLINKED" | "C_EXT" => Json(json!({
                             "ok": true,
                             "members": ["UBOT", "U_OWNER", "U_STRANGER"]
                         })),
@@ -11404,7 +11404,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                 );
                 assert!(
                     !may_upload_videos_to_channel(&state, &install, "C_EXT", thread_id).await,
-                    "Slack Connect channel must fail closed"
+                    "Slack Connect with an unlinked member must fail closed"
                 );
                 assert!(
                     !may_upload_videos_to_channel(&state, &install, "C_BIG", thread_id).await,

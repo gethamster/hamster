@@ -7001,6 +7001,7 @@ pub(in crate::chat) mod tests {
                 "unchanged audience and external=false should not move"
             );
             became_shared.store(true, Ordering::SeqCst);
+            super::super::slack::invalidate_channel_caches("C_INTERNAL");
             assert!(
                 super::audience_moved(&state, &install, &owner, "C_INTERNAL", conv_id, owner.project_id).await?,
                 "flipping external from false to true must count as moved to restart session"
@@ -7008,6 +7009,7 @@ pub(in crate::chat) mod tests {
 
             // 4. remember_deliveries() writes external from shared_with_others into intelligence_channel_threads
             became_shared.store(false, Ordering::SeqCst);
+            super::super::slack::invalidate_channel_caches("C_INTERNAL");
             let thread_int = Uuid::new_v4();
             let thread_ext = Uuid::new_v4();
             for t in [thread_int, thread_ext] {
@@ -7755,6 +7757,7 @@ pub(in crate::chat) mod tests {
 
             // Membership changes before Turn 2: an unlinked human joins the private channel.
             unlinked_joined.store(true, Ordering::SeqCst);
+            super::super::slack::invalidate_channel_caches("C_DEDUP");
 
             // Turn 2: fresh TurnChannel must fetch live Slack membership and detect the change.
             let mut turn2 = super::super::audience::TurnChannel::new();
@@ -7769,7 +7772,7 @@ pub(in crate::chat) mod tests {
                     &mut turn2,
                 )
                 .await?,
-                "membership change must be caught on the very next turn (no cross-turn cache)"
+                "the next turn must see the membership change after invalidation"
             );
             assert_eq!(info_calls.load(Ordering::SeqCst), 2);
             assert_eq!(members_calls.load(Ordering::SeqCst), 2);

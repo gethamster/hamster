@@ -5345,8 +5345,8 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
         // req-1 is already resolved in Studio; req-2 is still pending.
         let conversation_id = Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,scope,harness_session_id,state) \
-             VALUES($1,$2,$3,$4,$5,'personal','sess-1','active')",
+            "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,harness_session_id) \
+             VALUES($1,$2,$3,$4,$5,'sess-1')",
         )
         .bind(conversation_id)
         .bind(bob.org_id)

@@ -1757,7 +1757,7 @@ fn seal_login_flow_token(
     )
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn open_login_flow_token(
     configured_secret: Option<&str>,
     id_hash: &str,
@@ -3287,7 +3287,8 @@ fn invitation_password_refusal(policy: &Value, password: &str) -> Option<&'stati
     if (password.len() as u64) < min_length {
         return Some(PASSWORD_TOO_SHORT);
     }
-    let classes: [(&str, fn(&u8) -> bool, &'static str); 4] = [
+    type PasswordClass = (&'static str, fn(&u8) -> bool, &'static str);
+    let classes: [PasswordClass; 4] = [
         (
             "hasLowercase",
             u8::is_ascii_lowercase,

@@ -1300,7 +1300,7 @@ pub async fn edit_invitation_as(
         json!({"invitationId":id,"projects":projects,"role":terms.access.role_name()}),
     )
     .await?;
-    let access = terms.access.describe(&mut *tx, org).await?;
+    let access = terms.access.describe(&mut tx, org).await?;
     tx.commit().await?;
     Ok(json!({"invitationId": id, "access": access, "note": terms.note}))
 }
