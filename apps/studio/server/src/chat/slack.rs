@@ -1996,8 +1996,14 @@ pub(crate) fn prompt_card_blocks(
             "text": {"type": "mrkdwn", "text": api::bounded_section(&descriptions)},
         }));
     }
-    if card["kind"] == "decision"
-        && let Some(revision) = options.first().and_then(|o| o["revision"].as_str())
+    let has_review_modal = card["kind"] == "decision"
+        && options
+            .first()
+            .and_then(|o| o["revision"].as_str())
+            .is_some();
+    if let Some(revision) = has_review_modal
+        .then(|| options.first().and_then(|o| o["revision"].as_str()))
+        .flatten()
     {
         elements.push(views::button(
             "Review & decide",
@@ -2008,7 +2014,11 @@ pub(crate) fn prompt_card_blocks(
     let mut secondary_open: Option<String> = None;
     if !link.is_empty() {
         let parsed_doc = super::decision_view::parse_open_decision_value(link);
-        if card["kind"] == "decision" || parsed_doc.is_some() {
+        if has_review_modal {
+            // DM decision cards use the single merged "Review & decide" form button; keep
+            // "Open in Hamster" only as a small secondary footer link.
+            secondary_open = Some(format!("<{link}|Open in {PRODUCT_NAME}>"));
+        } else if card["kind"] == "decision" || parsed_doc.is_some() {
             let value = match parsed_doc {
                 Some(ref doc_ref) => super::decision_view::encode_target_value(doc_ref),
                 None => prompt.to_string(),

@@ -1587,8 +1587,8 @@ fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
         "From local work on oss-system branch b"
     );
     assert_eq!(blocks[4]["type"], "actions");
+    assert_eq!(blocks[4]["elements"].as_array().unwrap().len(), 3);
     assert_eq!(blocks[4]["elements"][2]["action_id"], "hamster_review_card");
-    assert_eq!(blocks[4]["elements"][3]["action_id"], "open_decision");
     assert!(!statement_block.contains("Why:"));
     // The full title appears exactly once in the card (not truncated and restated).
     let all = texts(&blocks);
@@ -1812,15 +1812,21 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         ctx.contains("The OpenShell gateway never refuses work"),
         "{ctx}"
     );
-    let open_btn = pending_blocks
+    let action_els = pending_blocks
         .iter()
         .find(|b| b["type"] == "actions")
         .and_then(|b| b["elements"].as_array())
-        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_decision"))
-        .expect("Read proposal modal button");
-    assert!(open_btn.get("url").is_none(), "in-Slack modal button must not open a browser tab");
-    assert_eq!(open_btn["value"], doc_id.to_string());
-    assert_eq!(open_btn["text"]["text"], "Read proposal");
+        .expect("actions elements");
+    let review_btn = action_els
+        .iter()
+        .find(|e| e["action_id"] == "hamster_review_card")
+        .expect("single Review & decide modal button");
+    assert!(review_btn.get("url").is_none(), "in-Slack modal button must not open a browser tab");
+    assert_eq!(review_btn["text"]["text"], "Review & decide");
+    assert!(
+        !action_els.iter().any(|e| e["action_id"] == "open_decision"),
+        "pending DM decision cards must not duplicate Review & decide with a second Read proposal button"
+    );
     let pending_footer = pending_blocks
         .last()
         .and_then(|b| b["elements"][0]["text"].as_str())
@@ -1886,18 +1892,20 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         fallback_blocks[1]["elements"][0]["text"],
         "Decision for you · proposed by Max"
     );
-    let fallback_btn = fallback_blocks
+    let fallback_els = fallback_blocks
         .iter()
         .find(|b| b["type"] == "actions")
         .and_then(|b| b["elements"].as_array())
-        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_decision"))
-        .expect("fallback button");
+        .expect("fallback actions elements");
+    let fallback_btn = fallback_els
+        .iter()
+        .find(|e| e["action_id"] == "hamster_review_card")
+        .expect("fallback Review & decide button");
     assert!(fallback_btn.get("url").is_none());
-    assert_eq!(fallback_btn["text"]["text"], "Read proposal");
+    assert_eq!(fallback_btn["text"]["text"], "Review & decide");
     assert!(
-        fallback_btn["value"]
-            .as_str()
-            .is_some_and(|v| v.ends_with(&format!(":{doc_id}")))
+        !fallback_els.iter().any(|e| e["action_id"] == "open_decision"),
+        "no duplicate decision modal button on fallback pending card"
     );
     let fallback_footer = fallback_blocks
         .last()
@@ -1910,6 +1918,22 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         )),
         "{fallback_footer}"
     );
+
+    // Non-decision knowledge cards keep the generalized in-Slack document reader button.
+    let doc_card = json!({
+        "kind": "note",
+        "context": "Shared note",
+        "title": "Telemetry notes",
+    });
+    let doc_blocks = prompt_card_blocks(&doc_card, Uuid::nil(), &[], &standalone_url);
+    let doc_btn = doc_blocks
+        .iter()
+        .find(|b| b["type"] == "actions")
+        .and_then(|b| b["elements"].as_array())
+        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_document"))
+        .expect("non-decision knowledge card keeps Read document button");
+    assert_eq!(doc_btn["text"]["text"], "Read document");
+    assert!(doc_btn.get("url").is_none());
 }
 
 fn submitted() -> Value {
