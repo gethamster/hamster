@@ -18,14 +18,22 @@ import { StatusPill } from './components/StatusPill';
 import { CopyValue } from './components/CopyValue';
 import { EvidenceDialog } from './components/EvidenceDialog';
 import { Textarea } from './components/ui/textarea';
-import { OriginFeedback } from './SlackOriginFeedback';
 import { isAccessRefusal, isTransientError, userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
 import { authorizeInPopup } from './authorization-window.mjs';
 import { apiSession } from './api';
-import { cancelChatApp, connectChat, disconnectChat, loadChat, loadChatAlignmentChannel, loadChatThreadList, resumeChatApp, saveChatAlignmentChannel, saveChatThreadList, startChatApp, updateChatApp, type ChatSettings, type ChatThreadList, type ProjectThreadListChannel, type ProjectThreadListMode } from './chat';
+import { cancelChatApp, connectChat, disconnectChat, loadChat, loadChatAlignmentChannel, loadChatThreadList, resumeChatApp, saveChatAlignmentChannel, saveChatThreadList, startChatApp, updateChatApp, type ChatSettings, type ChatThreadList, type ProjectThreadListMode } from './chat';
 import { SetupGuideLink } from './components/SetupGuideLink';
 import { settingsQueryKey } from './workspace-query-keys.mjs';
+import {
+  MISSING_CHANNEL_LABEL,
+  applyProjectOverrideChange,
+  buildChannelRoutingOverrides,
+  encodeEffectiveProjectChoice,
+  formatChannelLabel,
+  normalizeProjectDraft,
+  projectOverridesFromResponse,
+} from './slack-channel-routing.mjs';
 
 type Settings = ChatSettings<{ manifest: unknown }>;
 type Mode = 'setup' | 'manual' | 'manage' | 'replace' | 'disconnect' | 'update' | null;
@@ -44,65 +52,7 @@ const external = (href: string, label: string, variant: 'default' | 'outline' | 
   <a className={buttonVariants({ size: 'sm', variant })} href={href} target="_blank" rel="noreferrer">{label}<ExternalLink size={14} /></a>;
 
 type ProjectChannelDraft = { mode: ProjectThreadListMode; channel: string };
-
-const MISSING_CHANNEL_LABEL = 'Saved channel the app is not in';
-
-function formatChannelLabel(option: { id: string; name: string }): string {
-  const name = option.name.trim();
-  if (!name || name === MISSING_CHANNEL_LABEL || name.startsWith('#')) return name;
-  return `#${name}`;
-}
-
-/** Normalizes a project override against the active default channel so a choice matching the default stores as inherit. */
-function normalizeProjectDraft(draft: ProjectChannelDraft | undefined, defaultChannel: string): ProjectChannelDraft {
-  if (!draft || draft.mode === 'default') return { mode: 'default', channel: '' };
-  if (draft.mode === 'off') return defaultChannel === '' ? { mode: 'default', channel: '' } : draft;
-  if (draft.mode === 'channel' && draft.channel) {
-    return draft.channel === defaultChannel ? { mode: 'default', channel: '' } : draft;
-  }
-  return { mode: 'default', channel: '' };
-}
-
-/** Encodes a project's effective choice as a deduplicated plain channel value (`'off'` or `'channel:<id>'`). */
-function encodeEffectiveProjectChoice(draft: ProjectChannelDraft | undefined, defaultChannel: string): string {
-  const normalized = normalizeProjectDraft(draft, defaultChannel);
-  if (normalized.mode === 'off') return 'off';
-  if (normalized.mode === 'channel' && normalized.channel) return `channel:${normalized.channel}`;
-  return defaultChannel ? `channel:${defaultChannel}` : 'off';
-}
-
-/** Decodes a plain channel `<select>` value back into an override (or inherit when it matches `defaultChannel`). */
-function decodeEffectiveProjectChoice(value: string, defaultChannel: string): ProjectChannelDraft {
-  const defaultValue = defaultChannel ? `channel:${defaultChannel}` : 'off';
-  if (value === defaultValue) return { mode: 'default', channel: '' };
-  if (value === 'off') return { mode: 'off', channel: '' };
-  if (value.startsWith('channel:')) return { mode: 'channel', channel: value.slice('channel:'.length) };
-  return { mode: 'default', channel: '' };
-}
-
-function projectOverridesFromResponse(items: ProjectThreadListChannel[] | undefined): Record<string, ProjectChannelDraft> {
-  const map: Record<string, ProjectChannelDraft> = {};
-  for (const item of items ?? []) {
-    if (item.mode === 'off') map[item.projectId] = { mode: 'off', channel: '' };
-    else if (item.mode === 'channel' && item.channel) map[item.projectId] = { mode: 'channel', channel: item.channel };
-  }
-  return map;
-}
-
-function sameProjectOverrides(
-  a: Record<string, ProjectChannelDraft>,
-  b: Record<string, ProjectChannelDraft>,
-  projects: { id: string }[],
-  defaultA: string,
-  defaultB: string,
-): boolean {
-  for (const project of projects) {
-    const left = normalizeProjectDraft(a[project.id], defaultA);
-    const right = normalizeProjectDraft(b[project.id], defaultB);
-    if (left.mode !== right.mode || left.channel !== right.channel) return false;
-  }
-  return true;
-}
+type ChannelRoutingKind = 'thread-list' | 'alignment-channel';
 
 /**
  * Settings → Organization → Agents → Slack: the organization's own internal Slack app (scopes/slack-direct-path-v1.md).
@@ -117,492 +67,402 @@ function slackAlignmentChannelQueryKey(orgId: string) {
   return settingsQueryKey(orgId, '', apiSession()?.user.id ?? '', 'slack-alignment-channel');
 }
 
-function ThreadListChannel({ orgId, appName, projects, busy, act }: {
+function SaveStatus({ fieldKey, savingField, savedField }: {
+  fieldKey: string;
+  savingField: string | null;
+  savedField: string | null;
+}) {
+  if (savingField === fieldKey) {
+    return <span role="status" className="text-xs text-muted-foreground">Applying…</span>;
+  }
+  if (savedField === fieldKey) {
+    return (
+      <span role="status" className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+        <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
+        Saved
+      </span>
+    );
+  }
+  return null;
+}
+
+function ChannelRoutingSection({
+  kind,
+  orgId,
+  appName,
+  projects,
+  busy,
+  refreshing,
+  queryKey,
+  data,
+  queryError,
+  onSavingChange,
+}: {
+  kind: ChannelRoutingKind;
   orgId: string;
   appName: string;
   projects: { id: string; name: string }[];
   busy: boolean;
-  act: (
-    operation: () => Promise<void>,
-    toastId?: string,
-    success?: { id: string; message: () => string | null },
-  ) => Promise<unknown>;
+  refreshing: boolean;
+  queryKey: readonly unknown[];
+  data: ChatThreadList | undefined;
+  queryError: unknown;
+  onSavingChange: (saving: boolean) => void;
+}) {
+  const queryClient = useQueryClient();
+  const isAlignment = kind === 'alignment-channel';
+  const [channel, setChannel] = useState(() => data?.channel ?? '');
+  const [saved, setSaved] = useState(() => data?.channel ?? '');
+  const [projectDrafts, setProjectDrafts] = useState<Record<string, ProjectChannelDraft>>(
+    () => projectOverridesFromResponse(data?.projectChannels) as Record<string, ProjectChannelDraft>,
+  );
+  const [savedProjects, setSavedProjects] = useState<Record<string, ProjectChannelDraft>>(
+    () => projectOverridesFromResponse(data?.projectChannels) as Record<string, ProjectChannelDraft>,
+  );
+  const [overridesOpen, setOverridesOpen] = useState(
+    () => Object.keys(projectOverridesFromResponse(data?.projectChannels)).length > 0,
+  );
+  const [savingField, setSavingField] = useState<string | null>(null);
+  const [savedField, setSavedField] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<{ field: string; message: string } | null>(null);
+
+  const alive = useRef(true);
+  const savingRef = useRef(false);
+  const savedRef = useRef(saved);
+  const savedProjectsRef = useRef<Record<string, ProjectChannelDraft>>(savedProjects);
+  const names = useRef(new Map<string, string>());
+  savedRef.current = saved;
+  savedProjectsRef.current = savedProjects;
+
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!data) return;
+    for (const option of data.options ?? []) names.current.set(option.id, option.name);
+    const nextSaved = data.channel ?? '';
+    const nextSavedProjects = projectOverridesFromResponse(data.projectChannels) as Record<string, ProjectChannelDraft>;
+    setSaved(nextSaved);
+    setSavedProjects(nextSavedProjects);
+    if (Object.keys(nextSavedProjects).length > 0) setOverridesOpen(true);
+    if (!savingRef.current) {
+      setChannel(nextSaved);
+      setProjectDrafts(nextSavedProjects);
+    }
+  }, [data]);
+
+  const options = data ? (data.options ?? []) : null;
+  const optionsError = queryError ? userMessage(queryError) : (data?.optionsError ?? '');
+  const problem = data?.problem ?? '';
+  const unlinked = data?.unlinked ?? 0;
+  const projectMeta = useMemo(() => {
+    const nextMeta: Record<string, { problem?: string; unlinked?: number }> = {};
+    for (const item of data?.projectChannels ?? []) {
+      if (item.problem || (item.unlinked ?? 0) > 0) {
+        nextMeta[item.projectId] = { problem: item.problem, unlinked: item.unlinked };
+      }
+    }
+    return nextMeta;
+  }, [data?.projectChannels]);
+
+  const multiProject = projects.length > 1;
+  // For Alignment / Decisions channel, always allow explicit per-project overrides when at least one project
+  // exists so a single-project org with a restricted project can bind an explicit private channel.
+  const showProjectOverrides = isAlignment
+    ? projects.length > 0 || Object.keys(savedProjects).length > 0
+    : multiProject || Object.keys(savedProjects).length > 0;
+
+  const saveFn = isAlignment ? saveChatAlignmentChannel : saveChatThreadList;
+  const isSaving = savingField !== null;
+
+  async function persist(fieldKey: string, nextChannel: string, nextProjects: Record<string, ProjectChannelDraft>) {
+    if (savingRef.current || busy) return;
+    const previousChannel = savedRef.current;
+    const previousProjects = savedProjectsRef.current;
+    const overridesPayload = showProjectOverrides
+      ? buildChannelRoutingOverrides(projects, nextProjects, nextChannel)
+      : undefined;
+    savingRef.current = true;
+    onSavingChange(true);
+    setSavingField(fieldKey);
+    setSavedField(null);
+    setSaveError(null);
+    setChannel(nextChannel);
+    setProjectDrafts(nextProjects);
+    try {
+      const result = await saveFn(orgId, nextChannel || null, overridesPayload);
+      if (!alive.current) return;
+      const persistedChannel = result.channel ?? '';
+      const persistedProjects = projectOverridesFromResponse(result.projectChannels) as Record<string, ProjectChannelDraft>;
+      setChannel(persistedChannel);
+      setSaved(persistedChannel);
+      if (showProjectOverrides) {
+        setProjectDrafts(persistedProjects);
+        setSavedProjects(persistedProjects);
+      }
+      setSavedField(fieldKey);
+      await queryClient.invalidateQueries({ queryKey, exact: true });
+    } catch (err) {
+      if (!alive.current) return;
+      setChannel(previousChannel);
+      setProjectDrafts(previousProjects);
+      setSaveError({ field: fieldKey, message: userMessage(err) });
+    } finally {
+      savingRef.current = false;
+      if (alive.current) {
+        setSavingField(null);
+        onSavingChange(false);
+      }
+    }
+  }
+
+  const listed = options ?? [];
+  const extras: { id: string; name: string }[] = [];
+  const referencedIds = [saved, channel];
+  for (const map of [savedProjects, projectDrafts]) {
+    for (const entry of Object.values(map)) {
+      if (entry.mode === 'channel' && entry.channel) referencedIds.push(entry.channel);
+    }
+  }
+  for (const id of referencedIds) {
+    if (!id || listed.some(option => option.id === id) || extras.some(option => option.id === id)) continue;
+    extras.push({ id, name: names.current.get(id) || MISSING_CHANNEL_LABEL });
+  }
+  const allChannels = [...extras, ...listed];
+  const invite = appName && appName !== 'the app'
+    ? <code className="text-xs">/invite @{appName}</code>
+    : '/invite';
+  const overrideCount = projects.filter(project => normalizeProjectDraft(projectDrafts[project.id], channel).mode !== 'default').length;
+
+  const sectionLabel = isAlignment ? 'Alignment / Decisions channel' : 'Two-way sync channel';
+  const rowLabel = isAlignment ? 'Alignment / Decisions channel' : 'Two-way sync';
+  const selectId = isAlignment ? 'slack-alignment-channel' : 'slack-thread-list';
+  const projectSelectIdPrefix = isAlignment ? 'slack-alignment-project' : 'slack-thread-list-project';
+  const projectRegionLabel = isAlignment
+    ? 'Route specific projects to different alignment channels'
+    : 'Route specific projects to different channels';
+
+  return <section className="grid" aria-label={sectionLabel}>
+    <SettingsRow label={rowLabel} htmlFor={selectId} description={<>
+      {isAlignment
+        ? (multiProject
+            ? 'Post team-wide decision proposals to a private channel by default. Plain replies mirror as comments; approvers click Accept or Reject.'
+            : 'Post team-wide decision proposals to a private channel. Plain replies mirror as comments; approvers click Accept or Reject.')
+        : (multiProject
+            ? 'Sync all projects with a private channel by default. Slack replies post as comments.'
+            : 'Sync threads with a private channel. Slack replies post as comments.')}
+      {projects.length === 0 && <span className="mt-1 block">
+        {isAlignment
+          ? 'Create a project in Hamster before turning on an alignment channel.'
+          : 'Create a project in Hamster before turning on two-way sync.'}
+      </span>}
+      {optionsError && <span role="alert" className="mt-1 block text-destructive">{optionsError}</span>}
+      {saveError?.field === 'default' && <span role="alert" className="mt-1 block text-destructive">{saveError.message}</span>}
+      {problem && <span role="alert" className="mt-1 block text-destructive">{problem}</span>}
+      {!problem && unlinked > 0 && <span className="mt-1 block">
+        {isAlignment
+          ? (unlinked === 1
+              ? '1 unlinked member in this channel — they cannot decide or comment until linked, and restricted projects will fail closed.'
+              : `${unlinked} unlinked members in this channel — they cannot decide or comment until linked, and restricted projects will fail closed.`)
+          : (unlinked === 1
+              ? '1 unlinked member can read but not comment — mention the app to link.'
+              : `${unlinked} unlinked members can read but not comment — mention the app to link.`)}
+      </span>}
+      {!optionsError && options !== null && options.length === 0 && <span className="mt-1 block">
+        Invite the app to a private channel with {invite}, then Refresh channels.
+      </span>}
+    </>} control={<div className="flex flex-wrap items-center gap-2">
+      <SaveStatus fieldKey="default" savingField={savingField} savedField={savedField} />
+      <select
+        id={selectId}
+        value={channel}
+        disabled={busy || isSaving || refreshing || (projects.length === 0 && !saved)}
+        onChange={event => {
+          const nextChannel = event.target.value.trim();
+          if (nextChannel === savedRef.current) return;
+          void persist('default', nextChannel, savedProjectsRef.current);
+        }}
+        className="h-9 max-w-64 rounded-lg border bg-surface-control px-2 text-sm"
+      >
+        <option value="">Off</option>
+        {allChannels.map(option => <option key={option.id} value={option.id}>{formatChannelLabel(option)}</option>)}
+      </select>
+    </div>} />
+    {showProjectOverrides && (projects.length > 0 || Object.keys(savedProjects).length > 0) && <div className="px-(--card-inset) pb-3.5">
+      <button type="button" aria-expanded={overridesOpen} onClick={() => setOverridesOpen(open => !open)}
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground">
+        {overridesOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+        <span>Route specific projects to different channels</span>
+        {overrideCount > 0 && <span className="rounded-full bg-surface-control px-1.5 py-0.5 text-xs font-normal text-foreground">{overrideCount} custom</span>}
+      </button>
+      {overridesOpen && <div className="mt-2.5 grid gap-2" role="region" aria-label={projectRegionLabel}>
+        <p className="m-0 text-xs text-muted-foreground">
+          {isAlignment
+            ? 'Restricted projects require a dedicated private channel where every human is linked and holds project read access.'
+            : "A project's own channel is that project's default. Chief searches every project the conversation can read."}
+        </p>
+        <div className="divide-y rounded-lg border bg-surface-control/40">
+          {projects.map(project => {
+            const fieldKey = `project:${project.id}`;
+            const draft = projectDrafts[project.id];
+            const meta = projectMeta[project.id];
+            const savedMatch =
+              encodeEffectiveProjectChoice(draft, channel) ===
+              encodeEffectiveProjectChoice(savedProjects[project.id], saved);
+            return <div key={project.id} className="grid gap-1 px-3 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor={`${projectSelectIdPrefix}-${project.id}`} className="text-sm font-medium">{project.name}</label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <SaveStatus fieldKey={fieldKey} savingField={savingField} savedField={savedField} />
+                  <select
+                    id={`${projectSelectIdPrefix}-${project.id}`}
+                    aria-label={isAlignment ? `${project.name} alignment channel` : `${project.name} channel`}
+                    value={encodeEffectiveProjectChoice(draft, channel)}
+                    disabled={busy || isSaving || refreshing}
+                    onChange={event => {
+                      const nextProjects = applyProjectOverrideChange(
+                        savedProjectsRef.current,
+                        project.id,
+                        event.target.value,
+                        savedRef.current,
+                      ) as Record<string, ProjectChannelDraft>;
+                      void persist(fieldKey, savedRef.current, nextProjects);
+                    }}
+                    className="h-8 max-w-56 rounded-lg border bg-surface-control px-2 text-sm"
+                  >
+                    <option value="off">Off</option>
+                    {allChannels.map(option => <option key={option.id} value={`channel:${option.id}`}>{formatChannelLabel(option)}</option>)}
+                  </select>
+                </div>
+              </div>
+              {saveError?.field === fieldKey && <span role="alert" className="text-xs text-destructive">{saveError.message}</span>}
+              {savedMatch && meta?.problem && <span role="alert" className="text-xs text-destructive">{meta.problem}</span>}
+              {savedMatch && !meta?.problem && (meta?.unlinked ?? 0) > 0 && <span className="text-xs text-muted-foreground">
+                {meta?.unlinked === 1 ? '1 unlinked member in this channel.' : `${meta?.unlinked} unlinked members in this channel.`}
+              </span>}
+            </div>;
+          })}
+        </div>
+      </div>}
+    </div>}
+  </section>;
+}
+
+function SlackChannelRouting({ orgId, appName, projects, busy }: {
+  orgId: string;
+  appName: string;
+  projects: { id: string; name: string }[];
+  busy: boolean;
 }) {
   const queryClient = useQueryClient();
   const threadListQueryKey = useMemo(() => slackThreadListQueryKey(orgId), [orgId]);
+  const alignmentQueryKey = useMemo(() => slackAlignmentChannelQueryKey(orgId), [orgId]);
   const threadListQuery = useQuery<ChatThreadList>({
     queryKey: threadListQueryKey,
     queryFn: ({ signal }) => loadChatThreadList(orgId, signal),
     staleTime: 60_000,
     retry: false,
   });
-  const data = threadListQuery.data;
-  const [channel, setChannel] = useState(() => data?.channel ?? '');
-  const [saved, setSaved] = useState(() => data?.channel ?? '');
-  const [projectDrafts, setProjectDrafts] = useState<Record<string, ProjectChannelDraft>>(
-    () => projectOverridesFromResponse(data?.projectChannels),
-  );
-  const [savedProjects, setSavedProjects] = useState<Record<string, ProjectChannelDraft>>(
-    () => projectOverridesFromResponse(data?.projectChannels),
-  );
-  const [overridesOpen, setOverridesOpen] = useState(
-    () => Object.keys(projectOverridesFromResponse(data?.projectChannels)).length > 0,
-  );
-  const [refreshError, setRefreshError] = useState('');
-  const [refreshing, setRefreshing] = useState(false);
-  const alive = useRef(true);
-  const hydrated = useRef(Boolean(data));
-  const channelRef = useRef(channel);
-  const savedRef = useRef(saved);
-  const projectDraftsRef = useRef<Record<string, ProjectChannelDraft>>(projectDrafts);
-  const savedProjectsRef = useRef<Record<string, ProjectChannelDraft>>(savedProjects);
-  const projectsRef = useRef(projects);
-  const names = useRef(new Map<string, string>());
-  channelRef.current = channel;
-  savedRef.current = saved;
-  projectDraftsRef.current = projectDrafts;
-  savedProjectsRef.current = savedProjects;
-  projectsRef.current = projects;
-
-  useEffect(() => {
-    alive.current = true;
-    return () => { alive.current = false; };
-  }, []);
-
-  useEffect(() => {
-    if (!data) return;
-    for (const option of data.options ?? []) names.current.set(option.id, option.name);
-    const nextSaved = data.channel ?? '';
-    const previousSaved = savedRef.current;
-    const nextSavedProjects = projectOverridesFromResponse(data.projectChannels);
-    const previousSavedProjects = savedProjectsRef.current;
-    setSaved(nextSaved);
-    setSavedProjects(nextSavedProjects);
-    setRefreshError('');
-    if (Object.keys(nextSavedProjects).length > 0) setOverridesOpen(true);
-    // A choice the admin has not saved stays put. First load and post-save replace the draft.
-    if (!hydrated.current || channelRef.current === previousSaved) setChannel(nextSaved);
-    if (
-      !hydrated.current ||
-      sameProjectOverrides(
-        projectDraftsRef.current,
-        previousSavedProjects,
-        projectsRef.current,
-        previousSaved,
-        previousSaved,
-      )
-    ) {
-      setProjectDrafts(nextSavedProjects);
-    }
-    hydrated.current = true;
-  }, [data]);
-
-  const options = data ? (data.options ?? []) : null;
-  const optionsError = refreshError || (threadListQuery.error ? userMessage(threadListQuery.error) : (data?.optionsError ?? ''));
-  const problem = data?.problem ?? '';
-  const unlinked = data?.unlinked ?? 0;
-  const projectMeta = useMemo(() => {
-    const nextMeta: Record<string, { problem?: string; unlinked?: number }> = {};
-    for (const item of data?.projectChannels ?? []) {
-      if (item.problem || (item.unlinked ?? 0) > 0) {
-        nextMeta[item.projectId] = { problem: item.problem, unlinked: item.unlinked };
-      }
-    }
-    return nextMeta;
-  }, [data?.projectChannels]);
-
-  const refresh = () => {
-    setRefreshing(true);
-    setRefreshError('');
-    void loadChatThreadList(orgId, undefined, { refresh: true })
-      .then(fresh => {
-        if (!alive.current) return;
-        queryClient.setQueryData(threadListQueryKey, fresh);
-      })
-      .catch(err => {
-        if (!alive.current) return;
-        setRefreshError(userMessage(err));
-      })
-      .finally(() => { if (alive.current) setRefreshing(false); });
-  };
-  const multiProject = projects.length > 1;
-  const showProjectOverrides = multiProject || Object.keys(savedProjects).length > 0;
-  const save = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const next = channel.trim();
-    const overridesPayload = showProjectOverrides
-      ? projects
-          .map(project => {
-            const draft = normalizeProjectDraft(projectDrafts[project.id], next);
-            return {
-              projectId: project.id,
-              mode: draft.mode,
-              channel: draft.mode === 'channel' ? draft.channel : null,
-            };
-          })
-          .filter(entry => entry.mode !== 'default')
-      : undefined;
-    // The action id is dismissed a frame after success, so the confirmation uses its own id.
-    let said = '';
-    void act(async () => {
-      const result = await saveChatThreadList(orgId, next || null, overridesPayload);
-      if (!alive.current) return;
-      const value = result.channel ?? '';
-      const nextOverrides = projectOverridesFromResponse(result.projectChannels);
-      setChannel(value);
-      setSaved(value);
-      if (showProjectOverrides) {
-        setProjectDrafts(nextOverrides);
-        setSavedProjects(nextOverrides);
-      }
-      const anyActive = Boolean(value) || Object.values(nextOverrides).some(entry => entry.mode === 'channel' && entry.channel);
-      said = anyActive ? 'Two-way sync saved.' : 'Two-way sync turned off.';
-      await queryClient.invalidateQueries({ queryKey: threadListQueryKey, exact: true });
-    }, 'slack:thread-list', { id: 'slack:thread-list:saved', message: () => said || null });
-  };
-  const listed = options ?? [];
-  const extras: { id: string; name: string }[] = [];
-  const referencedIds = [saved, channel];
-  for (const map of [savedProjects, projectDrafts]) {
-    for (const entry of Object.values(map)) {
-      if (entry.mode === 'channel' && entry.channel) referencedIds.push(entry.channel);
-    }
-  }
-  for (const id of referencedIds) {
-    if (!id || listed.some(option => option.id === id) || extras.some(option => option.id === id)) continue;
-    extras.push({ id, name: names.current.get(id) || MISSING_CHANNEL_LABEL });
-  }
-  const allChannels = [...extras, ...listed];
-  const invite = appName && appName !== 'the app'
-    ? <code className="text-xs">/invite @{appName}</code>
-    : '/invite';
-  const unchanged = channel === saved && (!showProjectOverrides || sameProjectOverrides(projectDrafts, savedProjects, projects, channel, saved));
-  const anyDraftChannel = channel !== '' || (showProjectOverrides && projects.some(project => {
-    const normalized = normalizeProjectDraft(projectDrafts[project.id], channel);
-    return normalized.mode === 'channel' && normalized.channel !== '';
-  }));
-  const needsProject = projects.length === 0 && anyDraftChannel;
-  const overrideCount = projects.filter(project => normalizeProjectDraft(projectDrafts[project.id], channel).mode !== 'default').length;
-  return <form className="grid" aria-label="Two-way sync channel" onSubmit={save}>
-    <SettingsRow label="Two-way sync" htmlFor="slack-thread-list" description={<>
-      {multiProject
-        ? 'Sync all projects with a private channel by default. Slack replies post as comments.'
-        : 'Sync threads with a private channel. Slack replies post as comments.'}
-      {projects.length === 0 && <span className="mt-1 block">Create a project in Hamster before turning on two-way sync.</span>}
-      {optionsError && <span role="alert" className="mt-1 block text-destructive">{optionsError}</span>}
-      {problem && <span role="alert" className="mt-1 block text-destructive">{problem}</span>}
-      {!problem && unlinked > 0 && <span className="mt-1 block">
-        {unlinked === 1
-          ? '1 unlinked member can read but not comment — mention the app to link.'
-          : `${unlinked} unlinked members can read but not comment — mention the app to link.`}
-      </span>}
-      {!optionsError && options !== null && options.length === 0 && <span className="mt-1 block">
-        Invite the app to a private channel with {invite}, then Refresh.
-      </span>}
-    </>} control={<div className="flex flex-wrap items-center gap-2">
-      <select id="slack-thread-list" value={channel} disabled={busy || (projects.length === 0 && !saved)} onChange={event => setChannel(event.target.value)}
-        className="h-9 max-w-64 rounded-lg border bg-surface-control px-2 text-sm">
-        <option value="">Off</option>
-        {allChannels.map(option => <option key={option.id} value={option.id}>{formatChannelLabel(option)}</option>)}
-      </select>
-      <Button size="sm" type="button" variant="outline" disabled={busy || refreshing} aria-busy={refreshing} onClick={refresh}>Refresh</Button>
-    </div>} />
-    {showProjectOverrides && (projects.length > 0 || Object.keys(savedProjects).length > 0) && <div className="px-(--card-inset) pb-3.5">
-      <button type="button" aria-expanded={overridesOpen} onClick={() => setOverridesOpen(open => !open)}
-        className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground">
-        {overridesOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-        <span>Route specific projects to different channels</span>
-        {overrideCount > 0 && <span className="rounded-full bg-surface-control px-1.5 py-0.5 text-xs font-normal text-foreground">{overrideCount} custom</span>}
-      </button>
-      {overridesOpen && <div className="mt-2.5 grid gap-2" role="region" aria-label="Route specific projects to different channels">
-        <p className="m-0 text-xs text-muted-foreground">A project&apos;s own channel is that project&apos;s default. Chief searches every project the conversation can read.</p>
-        <div className="divide-y rounded-lg border bg-surface-control/40">
-          {projects.map(project => {
-            const draft = projectDrafts[project.id];
-            const meta = projectMeta[project.id];
-            const savedMatch =
-              encodeEffectiveProjectChoice(draft, channel) ===
-              encodeEffectiveProjectChoice(savedProjects[project.id], saved);
-            return <div key={project.id} className="grid gap-1 px-3 py-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor={`slack-thread-list-project-${project.id}`} className="text-sm font-medium">{project.name}</label>
-                <select
-                  id={`slack-thread-list-project-${project.id}`}
-                  aria-label={`${project.name} channel`}
-                  value={encodeEffectiveProjectChoice(draft, channel)}
-                  disabled={busy}
-                  onChange={event => {
-                    const nextDraft = decodeEffectiveProjectChoice(event.target.value, channel);
-                    setProjectDrafts(current => {
-                      const copy = { ...current };
-                      if (nextDraft.mode === 'default') delete copy[project.id];
-                      else copy[project.id] = nextDraft;
-                      return copy;
-                    });
-                  }}
-                  className="h-8 max-w-56 rounded-lg border bg-surface-control px-2 text-sm"
-                >
-                  <option value="off">Off</option>
-                  {allChannels.map(option => <option key={option.id} value={`channel:${option.id}`}>{formatChannelLabel(option)}</option>)}
-                </select>
-              </div>
-              {savedMatch && meta?.problem && <span role="alert" className="text-xs text-destructive">{meta.problem}</span>}
-              {savedMatch && !meta?.problem && (meta?.unlinked ?? 0) > 0 && <span className="text-xs text-muted-foreground">
-                {meta?.unlinked === 1 ? '1 unlinked member in this channel.' : `${meta?.unlinked} unlinked members in this channel.`}
-              </span>}
-            </div>;
-          })}
-        </div>
-      </div>}
-    </div>}
-    <div className="flex flex-wrap items-center justify-end gap-2 border-t px-(--card-inset) py-3">
-      <Button size="sm" type="submit" disabled={busy || unchanged || needsProject}>Save changes</Button>
-    </div>
-  </form>;
-}
-
-function AlignmentChannel({ orgId, appName, projects, busy, act }: {
-  orgId: string;
-  appName: string;
-  projects: { id: string; name: string }[];
-  busy: boolean;
-  act: (
-    operation: () => Promise<void>,
-    toastId?: string,
-    success?: { id: string; message: () => string | null },
-  ) => Promise<unknown>;
-}) {
-  const queryClient = useQueryClient();
-  const alignmentQueryKey = useMemo(() => slackAlignmentChannelQueryKey(orgId), [orgId]);
   const alignmentQuery = useQuery<ChatThreadList>({
     queryKey: alignmentQueryKey,
     queryFn: ({ signal }) => loadChatAlignmentChannel(orgId, signal),
     staleTime: 60_000,
     retry: false,
   });
-  const data = alignmentQuery.data;
-  const [channel, setChannel] = useState(() => data?.channel ?? '');
-  const [saved, setSaved] = useState(() => data?.channel ?? '');
-  const [projectDrafts, setProjectDrafts] = useState<Record<string, ProjectChannelDraft>>(
-    () => projectOverridesFromResponse(data?.projectChannels),
-  );
-  const [savedProjects, setSavedProjects] = useState<Record<string, ProjectChannelDraft>>(
-    () => projectOverridesFromResponse(data?.projectChannels),
-  );
-  const [overridesOpen, setOverridesOpen] = useState(
-    () => Object.keys(projectOverridesFromResponse(data?.projectChannels)).length > 0,
-  );
-  const [refreshError, setRefreshError] = useState('');
-  const [refreshing, setRefreshing] = useState(false);
-  const alive = useRef(true);
-  const hydrated = useRef(Boolean(data));
-  const channelRef = useRef(channel);
-  const savedRef = useRef(saved);
-  const projectDraftsRef = useRef<Record<string, ProjectChannelDraft>>(projectDrafts);
-  const savedProjectsRef = useRef<Record<string, ProjectChannelDraft>>(savedProjects);
-  const projectsRef = useRef(projects);
-  const names = useRef(new Map<string, string>());
-  channelRef.current = channel;
-  savedRef.current = saved;
-  projectDraftsRef.current = projectDrafts;
-  savedProjectsRef.current = savedProjects;
-  projectsRef.current = projects;
 
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState('');
+  const [savingCount, setSavingCount] = useState(0);
+  const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
 
-  useEffect(() => {
-    if (!data) return;
-    for (const option of data.options ?? []) names.current.set(option.id, option.name);
-    const nextSaved = data.channel ?? '';
-    const previousSaved = savedRef.current;
-    const nextSavedProjects = projectOverridesFromResponse(data.projectChannels);
-    const previousSavedProjects = savedProjectsRef.current;
-    setSaved(nextSaved);
-    setSavedProjects(nextSavedProjects);
-    setRefreshError('');
-    if (Object.keys(nextSavedProjects).length > 0) setOverridesOpen(true);
-    if (!hydrated.current || channelRef.current === previousSaved) setChannel(nextSaved);
-    if (
-      !hydrated.current ||
-      sameProjectOverrides(
-        projectDraftsRef.current,
-        previousSavedProjects,
-        projectsRef.current,
-        previousSaved,
-        previousSaved,
-      )
-    ) {
-      setProjectDrafts(nextSavedProjects);
-    }
-    hydrated.current = true;
-  }, [data]);
+  const handleSavingChange = useCallback((saving: boolean) => {
+    setSavingCount(count => Math.max(0, count + (saving ? 1 : -1)));
+  }, []);
 
-  const options = data ? (data.options ?? []) : null;
-  const optionsError = refreshError || (alignmentQuery.error ? userMessage(alignmentQuery.error) : (data?.optionsError ?? ''));
-  const problem = data?.problem ?? '';
-  const unlinked = data?.unlinked ?? 0;
-  const projectMeta = useMemo(() => {
-    const nextMeta: Record<string, { problem?: string; unlinked?: number }> = {};
-    for (const item of data?.projectChannels ?? []) {
-      if (item.problem || (item.unlinked ?? 0) > 0) {
-        nextMeta[item.projectId] = { problem: item.problem, unlinked: item.unlinked };
-      }
-    }
-    return nextMeta;
-  }, [data?.projectChannels]);
+  const anySaving = savingCount > 0;
 
-  const refresh = () => {
+  const refreshAll = () => {
+    if (refreshing || anySaving || busy) return;
     setRefreshing(true);
     setRefreshError('');
-    void loadChatAlignmentChannel(orgId, undefined, { refresh: true })
-      .then(fresh => {
+    void Promise.allSettled([
+      loadChatThreadList(orgId, undefined, { refresh: true }),
+      loadChatAlignmentChannel(orgId, undefined, { refresh: true }),
+    ])
+      .then(([threadResult, alignmentResult]) => {
         if (!alive.current) return;
-        queryClient.setQueryData(alignmentQueryKey, fresh);
+        if (threadResult.status === 'fulfilled') {
+          queryClient.setQueryData(threadListQueryKey, threadResult.value);
+        }
+        if (alignmentResult.status === 'fulfilled') {
+          queryClient.setQueryData(alignmentQueryKey, alignmentResult.value);
+        }
+        const firstFailure =
+          threadResult.status === 'rejected'
+            ? threadResult.reason
+            : alignmentResult.status === 'rejected'
+              ? alignmentResult.reason
+              : null;
+        if (firstFailure) setRefreshError(userMessage(firstFailure));
       })
-      .catch(err => {
-        if (!alive.current) return;
-        setRefreshError(userMessage(err));
-      })
-      .finally(() => { if (alive.current) setRefreshing(false); });
+      .finally(() => {
+        if (alive.current) setRefreshing(false);
+      });
   };
-  const multiProject = projects.length > 1;
-  // Always allow explicit per-project overrides when at least one project exists so a
-  // single-project org with a restricted project can bind an explicit private channel.
-  const showProjectOverrides = projects.length > 0 || Object.keys(savedProjects).length > 0;
-  const save = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const next = channel.trim();
-    const overridesPayload = showProjectOverrides
-      ? projects
-          .map(project => {
-            const draft = normalizeProjectDraft(projectDrafts[project.id], next);
-            return {
-              projectId: project.id,
-              mode: draft.mode,
-              channel: draft.mode === 'channel' ? draft.channel : null,
-            };
-          })
-          .filter(entry => entry.mode !== 'default')
-      : undefined;
-    let said = '';
-    void act(async () => {
-      const result = await saveChatAlignmentChannel(orgId, next || null, overridesPayload);
-      if (!alive.current) return;
-      const value = result.channel ?? '';
-      const nextOverrides = projectOverridesFromResponse(result.projectChannels);
-      setChannel(value);
-      setSaved(value);
-      if (showProjectOverrides) {
-        setProjectDrafts(nextOverrides);
-        setSavedProjects(nextOverrides);
+
+  return <DividedList as="div" card>
+    <SettingsRow
+      label="Channel routing"
+      description={<>
+        Choose which private Slack channels receive thread syncs and team-wide decision cards.
+        {refreshError && <span role="alert" className="mt-1 block text-destructive">{refreshError}</span>}
+      </>}
+      control={
+        <Button
+          size="sm"
+          type="button"
+          variant="outline"
+          disabled={busy || refreshing || anySaving}
+          aria-busy={refreshing}
+          onClick={refreshAll}
+        >
+          Refresh channels
+        </Button>
       }
-      const anyActive = Boolean(value) || Object.values(nextOverrides).some(entry => entry.mode === 'channel' && entry.channel);
-      said = anyActive ? 'Alignment / Decisions channel saved.' : 'Alignment / Decisions channel turned off.';
-      await queryClient.invalidateQueries({ queryKey: alignmentQueryKey, exact: true });
-    }, 'slack:alignment-channel', { id: 'slack:alignment-channel:saved', message: () => said || null });
-  };
-  const listed = options ?? [];
-  const extras: { id: string; name: string }[] = [];
-  const referencedIds = [saved, channel];
-  for (const map of [savedProjects, projectDrafts]) {
-    for (const entry of Object.values(map)) {
-      if (entry.mode === 'channel' && entry.channel) referencedIds.push(entry.channel);
-    }
-  }
-  for (const id of referencedIds) {
-    if (!id || listed.some(option => option.id === id) || extras.some(option => option.id === id)) continue;
-    extras.push({ id, name: names.current.get(id) || MISSING_CHANNEL_LABEL });
-  }
-  const allChannels = [...extras, ...listed];
-  const invite = appName && appName !== 'the app'
-    ? <code className="text-xs">/invite @{appName}</code>
-    : '/invite';
-  const unchanged = channel === saved && (!showProjectOverrides || sameProjectOverrides(projectDrafts, savedProjects, projects, channel, saved));
-  const anyDraftChannel = channel !== '' || (showProjectOverrides && projects.some(project => {
-    const normalized = normalizeProjectDraft(projectDrafts[project.id], channel);
-    return normalized.mode === 'channel' && normalized.channel !== '';
-  }));
-  const needsProject = projects.length === 0 && anyDraftChannel;
-  const overrideCount = projects.filter(project => normalizeProjectDraft(projectDrafts[project.id], channel).mode !== 'default').length;
-  return <form className="grid" aria-label="Alignment / Decisions channel" onSubmit={save}>
-    <SettingsRow label="Alignment / Decisions channel" htmlFor="slack-alignment-channel" description={<>
-      {multiProject
-        ? 'Post team-wide decision proposals to a private channel by default. Plain replies mirror as comments; approvers click Accept or Reject.'
-        : 'Post team-wide decision proposals to a private channel. Plain replies mirror as comments; approvers click Accept or Reject.'}
-      {projects.length === 0 && <span className="mt-1 block">Create a project in Hamster before turning on an alignment channel.</span>}
-      {optionsError && <span role="alert" className="mt-1 block text-destructive">{optionsError}</span>}
-      {problem && <span role="alert" className="mt-1 block text-destructive">{problem}</span>}
-      {!problem && unlinked > 0 && <span className="mt-1 block">
-        {unlinked === 1
-          ? '1 unlinked member in this channel — they cannot decide or comment until linked, and restricted projects will fail closed.'
-          : `${unlinked} unlinked members in this channel — they cannot decide or comment until linked, and restricted projects will fail closed.`}
-      </span>}
-      {!optionsError && options !== null && options.length === 0 && <span className="mt-1 block">
-        Invite the app to a private channel with {invite}, then Refresh.
-      </span>}
-    </>} control={<div className="flex flex-wrap items-center gap-2">
-      <select id="slack-alignment-channel" value={channel} disabled={busy || (projects.length === 0 && !saved)} onChange={event => setChannel(event.target.value)}
-        className="h-9 max-w-64 rounded-lg border bg-surface-control px-2 text-sm">
-        <option value="">Off</option>
-        {allChannels.map(option => <option key={option.id} value={option.id}>{formatChannelLabel(option)}</option>)}
-      </select>
-      <Button size="sm" type="button" variant="outline" disabled={busy || refreshing} aria-busy={refreshing} onClick={refresh}>Refresh</Button>
-    </div>} />
-    {showProjectOverrides && (projects.length > 0 || Object.keys(savedProjects).length > 0) && <div className="px-(--card-inset) pb-3.5">
-      <button type="button" aria-expanded={overridesOpen} onClick={() => setOverridesOpen(open => !open)}
-        className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground">
-        {overridesOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-        <span>Route specific projects to different channels</span>
-        {overrideCount > 0 && <span className="rounded-full bg-surface-control px-1.5 py-0.5 text-xs font-normal text-foreground">{overrideCount} custom</span>}
-      </button>
-      {overridesOpen && <div className="mt-2.5 grid gap-2" role="region" aria-label="Route specific projects to different alignment channels">
-        <p className="m-0 text-xs text-muted-foreground">Restricted projects require a dedicated private channel where every human is linked and holds project read access.</p>
-        <div className="divide-y rounded-lg border bg-surface-control/40">
-          {projects.map(project => {
-            const draft = projectDrafts[project.id];
-            const meta = projectMeta[project.id];
-            const savedMatch =
-              encodeEffectiveProjectChoice(draft, channel) ===
-              encodeEffectiveProjectChoice(savedProjects[project.id], saved);
-            return <div key={project.id} className="grid gap-1 px-3 py-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor={`slack-alignment-project-${project.id}`} className="text-sm font-medium">{project.name}</label>
-                <select
-                  id={`slack-alignment-project-${project.id}`}
-                  aria-label={`${project.name} alignment channel`}
-                  value={encodeEffectiveProjectChoice(draft, channel)}
-                  disabled={busy}
-                  onChange={event => {
-                    const nextDraft = decodeEffectiveProjectChoice(event.target.value, channel);
-                    setProjectDrafts(current => {
-                      const copy = { ...current };
-                      if (nextDraft.mode === 'default') delete copy[project.id];
-                      else copy[project.id] = nextDraft;
-                      return copy;
-                    });
-                  }}
-                  className="h-8 max-w-56 rounded-lg border bg-surface-control px-2 text-sm"
-                >
-                  <option value="off">Off</option>
-                  {allChannels.map(option => <option key={option.id} value={`channel:${option.id}`}>{formatChannelLabel(option)}</option>)}
-                </select>
-              </div>
-              {savedMatch && meta?.problem && <span role="alert" className="text-xs text-destructive">{meta.problem}</span>}
-              {savedMatch && !meta?.problem && (meta?.unlinked ?? 0) > 0 && <span className="text-xs text-muted-foreground">
-                {meta?.unlinked === 1 ? '1 unlinked member in this channel.' : `${meta?.unlinked} unlinked members in this channel.`}
-              </span>}
-            </div>;
-          })}
-        </div>
-      </div>}
-    </div>}
-    <div className="flex flex-wrap items-center justify-end gap-2 border-t px-(--card-inset) py-3">
-      <Button size="sm" type="submit" disabled={busy || unchanged || needsProject}>Save changes</Button>
-    </div>
-  </form>;
+    />
+    <ChannelRoutingSection
+      key={`thread-list:${orgId}`}
+      kind="thread-list"
+      orgId={orgId}
+      appName={appName}
+      projects={projects}
+      busy={busy}
+      refreshing={refreshing}
+      queryKey={threadListQueryKey}
+      data={threadListQuery.data}
+      queryError={threadListQuery.error}
+      onSavingChange={handleSavingChange}
+    />
+    <ChannelRoutingSection
+      key={`alignment:${orgId}`}
+      kind="alignment-channel"
+      orgId={orgId}
+      appName={appName}
+      projects={projects}
+      busy={busy}
+      refreshing={refreshing}
+      queryKey={alignmentQueryKey}
+      data={alignmentQuery.data}
+      queryError={alignmentQuery.error}
+      onSavingChange={handleSavingChange}
+    />
+  </DividedList>;
 }
 
 export function SlackSettings({ orgId, projects }: { orgId: string; projects: { id: string; name: string }[] }) {
@@ -694,6 +554,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       setUpdateConsent(false);
       setMode(null);
       void queryClient.invalidateQueries({ queryKey: slackThreadListQueryKey(orgId), exact: true });
+      void queryClient.invalidateQueries({ queryKey: slackAlignmentChannelQueryKey(orgId), exact: true });
       toast.success('Slack app updated.', { id: 'slack:update' });
     };
     const flow = authorizeInPopup(
@@ -728,6 +589,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
         botToken: String(values.get('botToken') ?? '').trim(), signingSecret: String(values.get('signingSecret') ?? '').trim(),
       });
       void queryClient.invalidateQueries({ queryKey: slackThreadListQueryKey(orgId), exact: true });
+      void queryClient.invalidateQueries({ queryKey: slackAlignmentChannelQueryKey(orgId), exact: true });
       if (mounted.current) { setSettings(saved); setMode(null); }
     });
   };
@@ -858,10 +720,6 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       </DetailRow>
       {pendingRow}
     </DividedList>
-    <DividedList as="div" card>
-      <ThreadListChannel key={orgId} orgId={orgId} appName={appName} projects={projects} busy={busy} act={act} />
-      <AlignmentChannel key={`align:${orgId}`} orgId={orgId} appName={appName} projects={projects} busy={busy} act={act} />
-      <OriginFeedback orgId={orgId} />
-    </DividedList>
+    <SlackChannelRouting key={orgId} orgId={orgId} appName={appName} projects={projects} busy={busy} />
   </div>);
 }
