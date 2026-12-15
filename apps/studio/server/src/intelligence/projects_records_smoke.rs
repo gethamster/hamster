@@ -215,6 +215,21 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         serde_json::from_value(shipped["results"][1]["createdAt"].clone()).expect("createdAt");
     assert!(opened < chrono::Utc::now() - chrono::Duration::days(9));
 
+    // Threads matching a broad word never crowd out the changes: each kind keeps its share.
+    let mixed = search(json!({
+        "query": "guide kit invite", "kinds": ["thread", "change"], "limit": 2,
+        "since": (chrono::Utc::now() - chrono::Duration::days(15)).to_rfc3339()
+    }))
+    .await?;
+    let kinds: Vec<&str> = mixed["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| hit["kind"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(kinds, ["thread", "change"], "{mixed}");
+    assert_eq!(mixed["truncated"], true);
+
     // Knowledge is found by words, so a search by time alone does not touch it.
     let all_kinds = search(json!({ "since": five_days_ago })).await?;
     assert!(

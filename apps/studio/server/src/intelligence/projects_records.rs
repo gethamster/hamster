@@ -464,9 +464,68 @@ async fn change_page(
     Ok((hits, full))
 }
 
+/// Keeps at most `limit` results across kinds, each kind's best first and in kind order. Every
+/// kind gets an even share, and a share one kind does not fill goes to the others. The flag is
+/// true when any result was left out.
+pub(super) fn share_limit<T>(kinds: Vec<Vec<T>>, limit: usize) -> (Vec<T>, bool) {
+    let mut quotas = vec![0usize; kinds.len()];
+    let mut left = limit;
+    loop {
+        let open: Vec<usize> = (0..kinds.len())
+            .filter(|&i| quotas[i] < kinds[i].len())
+            .collect();
+        if open.is_empty() || left == 0 {
+            break;
+        }
+        let share = (left / open.len()).max(1);
+        for i in open {
+            let add = share.min(kinds[i].len() - quotas[i]).min(left);
+            quotas[i] += add;
+            left -= add;
+        }
+    }
+    let total: usize = kinds.iter().map(Vec::len).sum();
+    let kept: Vec<T> = kinds
+        .into_iter()
+        .zip(quotas)
+        .flat_map(|(kind, quota)| kind.into_iter().take(quota))
+        .collect();
+    let left_out = kept.len() < total;
+    (kept, left_out)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::RecordQuery;
+    use super::{RecordQuery, share_limit};
+
+    #[test]
+    fn many_threads_leave_room_for_changes() {
+        let threads: Vec<String> = (0..30).map(|n| format!("t{n}")).collect();
+        let changes: Vec<String> = (0..10).map(|n| format!("c{n}")).collect();
+        let (kept, left_out) = share_limit(vec![Vec::new(), threads, changes], 25);
+        assert!(left_out);
+        assert_eq!(kept.len(), 25);
+        assert_eq!(kept.iter().filter(|k| k.starts_with('c')).count(), 10);
+        assert_eq!(kept[0], "t0");
+        assert_eq!(kept[14], "t14");
+        assert_eq!(kept[15], "c0");
+    }
+
+    #[test]
+    fn even_shares_when_every_kind_has_more() {
+        let make = |p: char| (0..20).map(|n| format!("{p}{n}")).collect::<Vec<_>>();
+        let (kept, left_out) = share_limit(vec![make('k'), make('t'), make('c')], 10);
+        assert!(left_out);
+        let count = |p: char| kept.iter().filter(|k| k.starts_with(p)).count();
+        assert_eq!((count('k'), count('t'), count('c')), (4, 3, 3));
+    }
+
+    #[test]
+    fn everything_fits_and_nothing_is_left_out() {
+        let (kept, left_out) = share_limit(vec![vec![1, 2], vec![3], vec![]], 25);
+        assert_eq!(kept, [1, 2, 3]);
+        assert!(!left_out);
+    }
 
     #[test]
     fn topic_words_drop_common_and_short_words_and_split_punctuation() {

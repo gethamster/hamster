@@ -719,7 +719,9 @@ pub(crate) async fn search_with_storage(
     let home = allowed.home();
     let origin = state.config.origin();
     let mut truncated = false;
-    let mut results: Vec<Value> = Vec::new();
+    let mut knowledge_results: Vec<Value> = Vec::new();
+    let mut thread_results: Vec<Value> = Vec::new();
+    let mut change_results: Vec<Value> = Vec::new();
 
     let records = projects_records::RecordQuery::new(query, since)?;
 
@@ -752,7 +754,7 @@ pub(crate) async fn search_with_storage(
             };
             let studio_url =
                 crate::system_mcp::links::document(origin, proj.id, &hit.id.to_string());
-            results.push(json!({
+            knowledge_results.push(json!({
                 "kind": "knowledge",
                 "id": hit.id,
                 "title": hit.title,
@@ -788,7 +790,7 @@ pub(crate) async fn search_with_storage(
                 continue;
             };
             let studio_url = crate::system_mcp::links::thread(origin, &hit.id.to_string());
-            results.push(json!({
+            thread_results.push(json!({
                 "kind": "thread",
                 "id": hit.id,
                 "title": hit.title,
@@ -821,7 +823,7 @@ pub(crate) async fn search_with_storage(
             };
             let studio_url =
                 crate::system_mcp::links::change(origin, proj.id, &hit.id.to_string());
-            results.push(json!({
+            change_results.push(json!({
                 "kind": "change",
                 "id": hit.id,
                 "title": hit.title,
@@ -839,8 +841,11 @@ pub(crate) async fn search_with_storage(
         }
     }
 
-    if results.len() > limit {
-        results.truncate(limit);
+    // Each requested kind keeps its share of `limit`, so threads that match a broad word never
+    // crowd out the changes that say what merged and when.
+    let (results, left_out) =
+        projects_records::share_limit(vec![knowledge_results, thread_results, change_results], limit);
+    if left_out {
         truncated = true;
     }
 
