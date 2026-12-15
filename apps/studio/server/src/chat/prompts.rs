@@ -1838,13 +1838,17 @@ pub(crate) async fn show_here(state: &AppState, grant: &Grant, summary: &Prompt)
 }
 
 /// Shows the next settled prompt's outcome on its own message: the answer, who gave it and when,
-/// with its buttons gone. Returns whether there was one. Tried once: a message Slack will not
-/// update keeps its buttons, and a click on it is told the prompt is settled.
+/// with its buttons gone. Returns whether a prompt was shown. Only persists `detail["shown"]`
+/// after `chat.update` succeeds so transient Slack failures retry instead of stranding a card.
 pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
     // A plain-text prompt asked in someone's own chat thread has no card to update; a set card
     // posted in a channel thread records its own `cardTs` and can be updated in place.
     let Some(row) = sqlx::query(&format!(
-        "UPDATE chat_prompts SET detail=detail||'{{\"shown\":true}}'::jsonb WHERE id=(SELECT id FROM chat_prompts WHERE detail ? 'outcome' AND NOT detail ? 'shown' AND message_ts IS NOT NULL AND conversation_id IS NOT NULL AND (NOT detail @> '{{\"inThread\":true}}' OR detail ? 'cardTs') ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT},conversation_id,message_ts"
+        "SELECT {PROMPT},conversation_id,message_ts FROM chat_prompts \
+         WHERE detail ? 'outcome' AND NOT detail ? 'shown' \
+           AND message_ts IS NOT NULL AND conversation_id IS NOT NULL \
+           AND (NOT detail @> '{{\"inThread\":true}}' OR detail ? 'cardTs') \
+         ORDER BY updated_at LIMIT 1"
     ))
     .fetch_optional(&state.pool)
     .await?
@@ -1854,10 +1858,20 @@ pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
     let prompt = prompt(&row);
     let (conversation, ts): (String, String) = (row.get("conversation_id"), row.get("message_ts"));
     let Some(install) = install(state, prompt.install).await? else {
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}'::jsonb WHERE id=$1")
+            .bind(prompt.id)
+            .execute(&state.pool)
+            .await?;
         return Ok(true);
     };
-    render_outcome(state, &install, &prompt, &conversation, &ts).await?;
-    Ok(true)
+    let shown = render_outcome(state, &install, &prompt, &conversation, &ts).await?;
+    if !shown {
+        sqlx::query("UPDATE chat_prompts SET updated_at=now() WHERE id=$1")
+            .bind(prompt.id)
+            .execute(&state.pool)
+            .await?;
+    }
+    Ok(shown)
 }
 
 /// Refreshes the next open posted approval or proposal card whose change was updated (`detail.dirty = true`)
@@ -1930,10 +1944,12 @@ pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
 }
 
 /// Immediately updates a specific settled prompt's Slack message without waiting for Step 6
-/// (`show_next`). Returns `true` if the prompt was settled and claimed for display.
+/// (`show_next`). Returns `true` if the prompt was settled and its card update succeeded (or was
+/// deferred to remaining open rows on a grouped message card). Leaves `detail["shown"]` unset on
+/// `chat.update` failure so `show_next` retries and reconciles the card.
 async fn show_prompt_outcome(state: &AppState, install: &Install, id: Uuid) -> AppResult<bool> {
     let Some(row) = sqlx::query(&format!(
-        "UPDATE chat_prompts SET detail=detail||'{{\"shown\":true}}'::jsonb \
+        "SELECT {PROMPT},conversation_id,message_ts FROM chat_prompts \
          WHERE id=$1 AND detail ? 'outcome' AND NOT detail ? 'shown' \
            AND message_ts IS NOT NULL AND conversation_id IS NOT NULL \
            AND (NOT detail @> '{{\"inThread\":true}}' OR detail ? 'cardTs') \
@@ -1945,8 +1961,7 @@ async fn show_prompt_outcome(state: &AppState, install: &Install, id: Uuid) -> A
                AND s.kind='message' \
                AND s.external_user_id=chat_prompts.external_user_id \
                AND s.state='open' \
-           )) \
-         RETURNING {PROMPT},conversation_id,message_ts"
+           ))"
     ))
     .bind(id)
     .fetch_optional(&state.pool)
@@ -1956,8 +1971,7 @@ async fn show_prompt_outcome(state: &AppState, install: &Install, id: Uuid) -> A
     };
     let prompt = prompt(&row);
     let (conversation, ts): (String, String) = (row.get("conversation_id"), row.get("message_ts"));
-    render_outcome(state, install, &prompt, &conversation, &ts).await?;
-    Ok(true)
+    render_outcome(state, install, &prompt, &conversation, &ts).await
 }
 
 /// Rebuilds a settled teammate message card in memory by re-reading every message on the card
@@ -2024,7 +2038,7 @@ async fn render_outcome(
     prompt: &Prompt,
     conversation: &str,
     ts: &str,
-) -> AppResult<()> {
+) -> AppResult<bool> {
     if prompt.detail["setCard"] == true {
         return render_set_outcome(state, install, prompt, conversation, ts).await;
     }
@@ -2034,13 +2048,11 @@ async fn render_outcome(
         .bind(prompt.install).bind(conversation).bind(ts).bind(&prompt.user)
         .fetch_one(&state.pool).await?;
     if open == Some(true) {
-        return Ok(());
-    }
-    if on_card > 1 {
-        // One edit for the card, not one per message on it.
-        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}' WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 AND kind='message' AND external_user_id=$4")
-            .bind(prompt.install).bind(conversation).bind(ts).bind(&prompt.user)
-            .execute(&state.pool).await?;
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}'::jsonb WHERE id=$1")
+            .bind(prompt.id)
+            .execute(&state.pool)
+            .await?;
+        return Ok(true);
     }
     let question = match prompt.detail["from"].as_str() {
         Some(from) if on_card > 1 => format!("{from} sent you {on_card} messages."),
@@ -2063,8 +2075,20 @@ async fn render_outcome(
         .await
     {
         tracing::warn!(prompt = %prompt.id, %error, "chat prompt outcome not shown");
+        return Ok(false);
     }
-    Ok(())
+    if on_card > 1 {
+        // One edit for the card, not one per message on it.
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}'::jsonb WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 AND kind='message' AND external_user_id=$4")
+            .bind(prompt.install).bind(conversation).bind(ts).bind(&prompt.user)
+            .execute(&state.pool).await?;
+    } else {
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}'::jsonb WHERE id=$1")
+            .bind(prompt.id)
+            .execute(&state.pool)
+            .await?;
+    }
+    Ok(true)
 }
 
 /// What a card says where blocks do not show (a notification): its context (with thread title
@@ -2372,7 +2396,7 @@ async fn render_set_outcome(
     prompt_row: &Prompt,
     conversation: &str,
     ts: &str,
-) -> AppResult<()> {
+) -> AppResult<bool> {
     let card_ts = prompt_row.detail["cardTs"].as_str().unwrap_or(ts);
     let rows = load_set_rows(
         &state.pool,
@@ -2383,7 +2407,7 @@ async fn render_set_outcome(
     )
     .await?;
     if rows.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let open_rows: Vec<&Prompt> = rows.iter().filter(|r| r.state == "open").collect();
     let origin = state.config.origin().trim_end_matches('/');
@@ -2394,10 +2418,6 @@ async fn render_set_outcome(
 
     if open_rows.is_empty() {
         let all_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
-        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}' WHERE id=ANY($1)")
-            .bind(&all_ids)
-            .execute(&state.pool)
-            .await?;
         let by_user = rows
             .iter()
             .find_map(|r| r.detail["outcome"]["by"].as_str());
@@ -2413,7 +2433,9 @@ async fn render_set_outcome(
             .enumerate()
             .map(|(i, r)| super::slack::SetQuestionOutcome {
                 question: &q_texts[i],
-                answer: r.detail["outcome"]["answer"].as_str(),
+                answer: r.detail["outcome"]["answer"]
+                    .as_str()
+                    .or_else(|| r.detail["outcome"]["note"].as_str()),
             })
             .collect();
         if let Err(error) = install
@@ -2422,28 +2444,36 @@ async fn render_set_outcome(
             .await
         {
             tracing::warn!(prompt = %prompt_row.id, %error, "chat prompt set outcome not shown");
+            return Ok(false);
         }
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}'::jsonb WHERE id=ANY($1)")
+            .bind(&all_ids)
+            .execute(&state.pool)
+            .await?;
+        Ok(true)
     } else {
-        // Partially settled (e.g. one question answered in Studio): mark settled rows shown and
-        // re-render the card with only the still-open questions so settled radios disappear.
+        // Partially settled (e.g. one question answered in Studio): re-render the card with only
+        // the still-open questions so settled radios disappear, then mark settled rows shown.
+        if !restore_set_card(state, install, &open_rows, conversation, card_ts, &[]).await {
+            return Ok(false);
+        }
         let settled_ids: Vec<Uuid> = rows
             .iter()
             .filter(|r| r.state != "open")
             .map(|r| r.id)
             .collect();
         if !settled_ids.is_empty() {
-            sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}' WHERE id=ANY($1)")
+            sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}'::jsonb WHERE id=ANY($1)")
                 .bind(&settled_ids)
                 .execute(&state.pool)
                 .await?;
         }
-        restore_set_card(state, install, &open_rows, conversation, card_ts, &[]).await;
+        Ok(true)
     }
-    Ok(())
 }
 
 /// Restores a question-set card's interactive radios and buttons, preserving any `selected` answers
-/// from a failed submit attempt.
+/// from a failed submit attempt. Returns whether `chat.update` succeeded.
 async fn restore_set_card(
     state: &AppState,
     install: &Install,
@@ -2451,9 +2481,9 @@ async fn restore_set_card(
     conversation: &str,
     card_ts: &str,
     selected: &[(Uuid, String)],
-) {
+) -> bool {
     if open_rows.is_empty() {
-        return;
+        return true;
     }
     let origin = state.config.origin().trim_end_matches('/');
     let link = open_rows
@@ -2495,7 +2525,9 @@ async fn restore_set_card(
         .await
     {
         tracing::warn!(%error, "chat prompt set card not restored");
+        return false;
     }
+    true
 }
 
 /// The question a prompt asked, without its options or how to answer.
@@ -3558,10 +3590,44 @@ pub(crate) async fn answer(
             settle(&state.pool, prompt.id, "closed", json!({"elsewhere": true})).await?;
             Ok(already(&prompt.detail))
         }
-        Err(AppError::NotFound | AppError::Forbidden) => Ok(format!(
+        Err(AppError::ConflictWithRecovery { message, .. }) => {
+            settle(
+                &state.pool,
+                prompt.id,
+                "closed",
+                json!({
+                    "note": message,
+                    "at": chrono::Utc::now().timestamp(),
+                }),
+            )
+            .await?;
+            touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
+            Ok(message)
+        }
+        Err(AppError::NotFound) => {
+            let note = "This item is no longer available.";
+            settle(
+                &state.pool,
+                prompt.id,
+                "closed",
+                json!({
+                    "note": note,
+                    "at": chrono::Utc::now().timestamp(),
+                }),
+            )
+            .await?;
+            touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
+            Ok(format!("{note} {}", in_supabuild("Open it", &link)))
+        }
+        Err(AppError::Forbidden) => Ok(format!(
             "You cannot answer this as yourself. {}",
             in_supabuild("Open it", &link)
         )),
+        // A revised proposal stays open so the same Slack message can be refreshed in place with
+        // working buttons for the new text; only reject the click on the old wording.
+        Err(AppError::Invalid(reason)) if prompt.kind == "proposal" && reason == CHANGED => {
+            Ok(reason)
+        }
         Err(AppError::Invalid(reason)) => Ok(format!("I could not record that answer. {reason}")),
         Err(error) => Err(error),
     }
@@ -3739,6 +3805,13 @@ async fn settle_tx(
 /// The sentence for an answer that came too late: who settled it, when the row knows.
 pub(crate) fn already(detail: &Value) -> String {
     let outcome = &detail["outcome"];
+    if let Some(note) = outcome["note"]
+        .as_str()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        return note.to_owned();
+    }
     match (outcome["by"].as_str(), outcome["name"].as_str()) {
         (Some(user), _) => format!("This was already answered by <@{user}>."),
         (None, Some(name)) => format!("This was already decided by {name}."),
@@ -4674,11 +4747,10 @@ pub(crate) async fn click(
         return Ok(true);
     };
     if prompt.state != "open" {
-        if same_click_event(&prompt.detail, event_id) {
-            if prompt.detail.get("shown").is_none() {
-                let _ = show_prompt_outcome(state, install, prompt.id).await;
-            }
-        } else {
+        if prompt.detail.get("shown").is_none() {
+            let _ = show_prompt_outcome(state, install, prompt.id).await;
+        }
+        if !same_click_event(&prompt.detail, event_id) {
             worker::tell(install, &message, &already(&prompt.detail)).await?;
         }
         return Ok(true);
@@ -5013,9 +5085,10 @@ fn partition_conflict_rows<'a>(
     (closed_rows, remaining_open)
 }
 
-/// Reconciles `AppError::Conflict` on a question-set submit: closes only the rows that are no
-/// longer pending in Studio, and either renders the final outcome (when 0 remain open) or
-/// restores the card with only the remaining open questions (preserving the user's selections).
+/// Reconciles `AppError::Conflict` / `AppError::ConflictWithRecovery` on a question-set submit:
+/// closes only the rows that are no longer pending in Studio, and either renders the final outcome
+/// (when 0 remain open) or restores the card with only the remaining open questions (preserving
+/// the user's selections).
 #[allow(clippy::too_many_arguments)]
 async fn handle_set_conflict(
     state: &AppState,
@@ -5026,6 +5099,7 @@ async fn handle_set_conflict(
     target: Uuid,
     actor_id: Uuid,
     open_rows: &[&Prompt],
+    conflict_message: Option<&str>,
 ) -> AppResult<()> {
     let Some(&anchor) = open_rows.first() else {
         return Ok(());
@@ -5038,16 +5112,15 @@ async fn handle_set_conflict(
     if !closed_rows.is_empty() {
         let mut tx = state.pool.begin().await?;
         for row in &closed_rows {
-            settle_tx(&mut tx, row.id, "closed", json!({"elsewhere": true})).await?;
-        }
-        if !remaining_open.is_empty() {
-            let closed_ids: Vec<Uuid> = closed_rows.iter().map(|r| r.id).collect();
-            sqlx::query(
-                "UPDATE chat_prompts SET detail=detail||'{\"shown\":true}' WHERE id=ANY($1)",
-            )
-            .bind(&closed_ids)
-            .execute(&mut *tx)
-            .await?;
+            let outcome = match conflict_message {
+                Some(note) => json!({
+                    "elsewhere": true,
+                    "note": note,
+                    "at": chrono::Utc::now().timestamp(),
+                }),
+                None => json!({"elsewhere": true}),
+            };
+            settle_tx(&mut tx, row.id, "closed", outcome).await?;
         }
         tx.commit().await?;
     }
@@ -5061,10 +5134,13 @@ async fn handle_set_conflict(
             &set_click.message_ts,
         )
         .await?;
-        worker::tell(install, message, &already(&anchor.detail)).await?;
+        let notice = conflict_message
+            .map(str::to_owned)
+            .unwrap_or_else(|| already(&anchor.detail));
+        worker::tell(install, message, &notice).await?;
     } else {
         clear_set_pending(&state.pool, &remaining_open, Some(event_id)).await?;
-        restore_set_card(
+        let restored = restore_set_card(
             state,
             install,
             &remaining_open,
@@ -5073,14 +5149,21 @@ async fn handle_set_conflict(
             &set_click.answers,
         )
         .await;
-        worker::tell(
-            install,
-            message,
-            &format!(
-                "One or more questions were already answered in {PRODUCT_NAME} — please submit the remaining answer(s) above."
-            ),
-        )
-        .await?;
+        if restored && !closed_rows.is_empty() {
+            let closed_ids: Vec<Uuid> = closed_rows.iter().map(|r| r.id).collect();
+            sqlx::query(
+                "UPDATE chat_prompts SET detail=detail||'{\"shown\":true}'::jsonb WHERE id=ANY($1)",
+            )
+            .bind(&closed_ids)
+            .execute(&state.pool)
+            .await?;
+        }
+        let notice = conflict_message.map(str::to_owned).unwrap_or_else(|| {
+            format!(
+                "One or more questions were already answered in {PRODUCT_NAME} — submit the remaining answer(s) above."
+            )
+        });
+        worker::tell(install, message, &notice).await?;
     }
     Ok(())
 }
@@ -5330,11 +5413,64 @@ pub(crate) async fn click_set(
                 target,
                 grant.actor_id,
                 &open_rows,
+                None,
             )
             .await?;
             Ok(true)
         }
-        Err(AppError::NotFound | AppError::Forbidden) => {
+        Err(AppError::ConflictWithRecovery {
+            message: conflict_message,
+            ..
+        }) => {
+            handle_set_conflict(
+                state,
+                install,
+                &message,
+                &set_click,
+                event_id,
+                target,
+                grant.actor_id,
+                &open_rows,
+                Some(&conflict_message),
+            )
+            .await?;
+            Ok(true)
+        }
+        Err(AppError::NotFound) => {
+            let note = "These questions are no longer available.";
+            let now = chrono::Utc::now().timestamp();
+            let mut tx = state.pool.begin().await?;
+            for row in &open_rows {
+                settle_tx(
+                    &mut tx,
+                    row.id,
+                    "closed",
+                    json!({
+                        "note": note,
+                        "at": now,
+                    }),
+                )
+                .await?;
+            }
+            tx.commit().await?;
+            touch_summary(&state.pool, anchor.install, &anchor.user, false).await?;
+            render_set_outcome(
+                state,
+                install,
+                anchor,
+                &set_click.conversation,
+                &set_click.message_ts,
+            )
+            .await?;
+            worker::tell(
+                install,
+                &message,
+                &format!("{note} {}", in_supabuild("Open them", link)),
+            )
+            .await?;
+            Ok(true)
+        }
+        Err(AppError::Forbidden) => {
             clear_set_pending(&state.pool, &open_rows, Some(event_id)).await?;
             restore_set_card(
                 state,
