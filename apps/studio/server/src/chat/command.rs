@@ -15,6 +15,8 @@
 //! - `/hamster updates`: the person chooses Slack for all their Supabuild updates (decision
 //!   "Where should updates reach you?"): questions, decisions and teammates' messages, and a short
 //!   line for progress and results. An unlinked person gets the link first. It works anywhere.
+//! - `/hamster project [<name>]`: shows or sets the person's default direct-message project
+//!   (`agent_connections.project_id` via `chat_links.connection_id`). It works anywhere.
 //!
 //! Slack cannot run a slash command inside a thread and sends no thread id, so a thread is named
 //! by a link to any message in it.
@@ -41,6 +43,7 @@ pub(crate) const USAGE: &str = concat!(
     • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.\n\
     • `/hamster dm off|on` stops or restarts questions I send you in a direct message.\n\
     • `/hamster pending` shows what waits for you.\n\
+    • `/hamster project [<name>]` shows or sets your default direct-message project.\n\
     • `/hamster updates` sends all your ",
     studio_core::product_name!(),
     " updates to you here, in direct messages."
@@ -67,6 +70,8 @@ pub(crate) enum Command {
     Pending,
     /// `/hamster updates`: all of the person's updates as direct messages.
     Updates,
+    /// `/hamster project [<name>]`: show or change the default direct-message project.
+    Project(Option<String>),
 }
 
 /// Reads the text after `/hamster`. The error is the sentence to show the person.
@@ -95,6 +100,14 @@ pub(crate) fn parse(text: &str, channel: &str) -> Result<Command, String> {
             _ => Err("Say `/hamster dm off` or `/hamster dm on`.".into()),
         },
         Some("pending") if words.next().is_none() => Ok(Command::Pending),
+        Some("project") => {
+            let name: Vec<&str> = words.collect();
+            if name.is_empty() {
+                Ok(Command::Project(None))
+            } else {
+                Ok(Command::Project(Some(name.join(" "))))
+            }
+        }
         Some(verb @ ("mute" | "unmute")) => {
             let mute = verb == "mute";
             let mut scope = Scope::Channel;
@@ -215,6 +228,9 @@ pub(crate) async fn run(
     if command == Command::Updates {
         return updates(state, install, org, user).await;
     }
+    if let Command::Project(name) = command {
+        return project(state, install, user, name.as_deref()).await;
+    }
     if provider.private_conversation(conversation) {
         return Ok("Commands work in channels. In a direct message I answer every message.".into());
     }
@@ -266,8 +282,8 @@ pub(crate) async fn run(
             })
         }
         // Answered before the channel check above.
-        Command::Dm(_) | Command::Pending | Command::Updates => {
-            unreachable!("dm, pending and updates are handled before the channel check")
+        Command::Dm(_) | Command::Pending | Command::Updates | Command::Project(_) => {
+            unreachable!("dm, pending, updates and project are handled before the channel check")
         }
         Command::Unmute(scope) => {
             let thread = thread_of(&scope);
@@ -284,6 +300,181 @@ pub(crate) async fn run(
             })
         }
     }
+}
+
+/// `/hamster project [<name>]`: show or change the linked member's default direct-message project.
+async fn project(
+    state: &AppState,
+    install: Uuid,
+    user: &str,
+    query: Option<&str>,
+) -> AppResult<String> {
+    const LINK_FIRST: &str =
+        "Link your account first: send me a direct message, and I will send you the link.";
+    let row = sqlx::query(
+        "SELECT l.actor_id, l.connection_id, c.org_id, c.project_id, \
+                (c.revoked_at IS NULL AND c.expires_at > now()) AS live \
+         FROM chat_links l \
+         LEFT JOIN agent_connections c ON c.id = l.connection_id \
+         WHERE l.install_id = $1 AND l.external_user_id = $2 AND l.revoked_at IS NULL",
+    )
+    .bind(install)
+    .bind(user)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(row) = row.filter(|r| r.get::<Option<bool>, _>("live") == Some(true)) else {
+        return Ok(LINK_FIRST.into());
+    };
+    let actor_id: Uuid = row.get("actor_id");
+    let connection_id: Uuid = row.get("connection_id");
+    let org_id: Uuid = row.get("org_id");
+    let current_project_id: Uuid = row.get("project_id");
+    let projects = super::project_routing::readable_rows(state, actor_id, org_id, None).await?;
+    if projects.is_empty() {
+        return Ok("You don't have read access to any active projects in this organization.".into());
+    }
+    let Some(query) = query.map(str::trim).filter(|q| !q.is_empty()) else {
+        return Ok(format_project_list(&projects, current_project_id));
+    };
+    match resolve_project(&projects, query) {
+        Ok(target) => {
+            if target.id == current_project_id {
+                return Ok(format!(
+                    "*{}* is already your default direct-message project.",
+                    target.name
+                ));
+            }
+            if !set_default_project(&state.pool, connection_id, org_id, actor_id, target.id).await?
+            {
+                return Ok(LINK_FIRST.into());
+            }
+            Ok(format!(
+                "Your default direct-message project is now *{}*. New direct messages without a named project will use it.",
+                target.name
+            ))
+        }
+        Err(ProjectMatchError::NotFound) => Ok(format!(
+            "I couldn't find a project matching \"{query}\".\n\n{}\n\nRun `/hamster project <name>` to switch.",
+            bullet_projects(&projects, Some(current_project_id))
+        )),
+        Err(ProjectMatchError::Ambiguous(matches)) => {
+            let names: Vec<&str> = matches.iter().map(|p| p.name.as_str()).collect();
+            Ok(format!(
+                "\"{query}\" matches more than one project: {}. Use a more specific name, e.g. `/hamster project {}`.",
+                names.join(", "),
+                names[0]
+            ))
+        }
+    }
+}
+
+/// Persists a new default DM project on the member's active chat connection while preserving
+/// `agent_connection_projects` coverage for the previous home project so existing threads keep
+/// working seamlessly.
+pub(crate) async fn set_default_project(
+    pool: &sqlx::PgPool,
+    connection_id: Uuid,
+    org_id: Uuid,
+    actor_id: Uuid,
+    project_id: Uuid,
+) -> AppResult<bool> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO agent_connection_projects(connection_id, org_id, project_id) \
+         SELECT id, org_id, project_id FROM agent_connections \
+         WHERE id = $1 AND org_id = $2 AND actor_id = $3 \
+           AND revoked_at IS NULL AND expires_at > now() AND project_id <> $4 \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(connection_id)
+    .bind(org_id)
+    .bind(actor_id)
+    .bind(project_id)
+    .execute(&mut *tx)
+    .await?;
+    let updated = sqlx::query(
+        "UPDATE agent_connections SET project_id = $4 \
+         WHERE id = $1 AND org_id = $2 AND actor_id = $3 \
+           AND revoked_at IS NULL AND expires_at > now()",
+    )
+    .bind(connection_id)
+    .bind(org_id)
+    .bind(actor_id)
+    .bind(project_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(updated == 1)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ProjectMatchError<'a> {
+    NotFound,
+    Ambiguous(Vec<&'a super::project_routing::ProjectCandidate>),
+}
+
+/// Resolves `<name>` by case-insensitive exact match (name or slug), then unambiguous prefix match.
+fn resolve_project<'a>(
+    projects: &'a [super::project_routing::ProjectCandidate],
+    query: &str,
+) -> Result<&'a super::project_routing::ProjectCandidate, ProjectMatchError<'a>> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Err(ProjectMatchError::NotFound);
+    }
+    let exact: Vec<_> = projects
+        .iter()
+        .filter(|p| p.name.to_lowercase() == needle || p.slug.to_lowercase() == needle)
+        .collect();
+    if exact.len() == 1 {
+        return Ok(exact[0]);
+    }
+    if exact.len() > 1 {
+        return Err(ProjectMatchError::Ambiguous(exact));
+    }
+    let prefix: Vec<_> = projects
+        .iter()
+        .filter(|p| {
+            p.name.to_lowercase().starts_with(&needle) || p.slug.to_lowercase().starts_with(&needle)
+        })
+        .collect();
+    match prefix.len() {
+        0 => Err(ProjectMatchError::NotFound),
+        1 => Ok(prefix[0]),
+        _ => Err(ProjectMatchError::Ambiguous(prefix)),
+    }
+}
+
+fn bullet_projects(
+    projects: &[super::project_routing::ProjectCandidate],
+    current: Option<Uuid>,
+) -> String {
+    let lines: Vec<String> = projects
+        .iter()
+        .map(|p| {
+            if Some(p.id) == current {
+                format!("• {} (default)", p.name)
+            } else {
+                format!("• {}", p.name)
+            }
+        })
+        .collect();
+    format!("Projects you can read:\n{}", lines.join("\n"))
+}
+
+fn format_project_list(
+    projects: &[super::project_routing::ProjectCandidate],
+    current: Uuid,
+) -> String {
+    let heading = match projects.iter().find(|p| p.id == current) {
+        Some(p) => format!("Your default direct-message project is *{}*.", p.name),
+        None => "Your current default direct-message project is no longer available.".to_owned(),
+    };
+    format!(
+        "{heading}\n\n{}\n\nRun `/hamster project <name>` to switch.",
+        bullet_projects(projects, Some(current))
+    )
 }
 
 /// `/hamster pending`: what waits for the person, read as the member they are linked to.
@@ -564,5 +755,72 @@ mod tests {
         for text in ["30m", "12h", "7d"] {
             assert_eq!(describe(duration(text).unwrap()), text);
         }
+    }
+
+    #[test]
+    fn project_command_parses_no_args_and_multiword_names() {
+        assert_eq!(parse("project", "C1"), Ok(Command::Project(None)));
+        assert_eq!(parse("  PROJECT  ", "D1"), Ok(Command::Project(None)));
+        assert_eq!(
+            parse("project Platform", "D1"),
+            Ok(Command::Project(Some("Platform".into())))
+        );
+        assert_eq!(
+            parse("project  Hamster   OSS ", "C1"),
+            Ok(Command::Project(Some("Hamster OSS".into())))
+        );
+        assert!(USAGE.contains("/hamster project [<name>]"));
+    }
+
+    #[test]
+    fn resolve_project_matches_exact_and_unambiguous_prefix() {
+        use super::super::project_routing::ProjectCandidate;
+        let mk = |name: &str, slug: &str| ProjectCandidate {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            slug: slug.into(),
+            description: None,
+            repositories: vec![],
+            recent_threads: vec![],
+        };
+        let projects = vec![
+            mk("Hamster OSS", "hamster-oss"),
+            mk("Platform Core", "platform-core"),
+            mk("Platform Edge", "platform-edge"),
+        ];
+        // Case-insensitive exact match on name or slug
+        assert_eq!(
+            resolve_project(&projects, "hamster oss").unwrap().id,
+            projects[0].id
+        );
+        assert_eq!(
+            resolve_project(&projects, "PLATFORM-CORE").unwrap().id,
+            projects[1].id
+        );
+        // Unambiguous prefix match
+        assert_eq!(
+            resolve_project(&projects, "ham").unwrap().id,
+            projects[0].id
+        );
+        assert_eq!(
+            resolve_project(&projects, "platform e").unwrap().id,
+            projects[2].id
+        );
+        // Ambiguous prefix
+        match resolve_project(&projects, "plat") {
+            Err(ProjectMatchError::Ambiguous(found)) => assert_eq!(found.len(), 2),
+            other => panic!("expected Ambiguous, got {other:?}"),
+        }
+        // Not found
+        assert_eq!(
+            resolve_project(&projects, "nonexistent"),
+            Err(ProjectMatchError::NotFound)
+        );
+        // List formatting marks the default
+        let list = format_project_list(&projects, projects[0].id);
+        assert!(list.contains("Your default direct-message project is *Hamster OSS*."));
+        assert!(list.contains("• Hamster OSS (default)"));
+        assert!(list.contains("• Platform Core"));
+        assert!(list.contains("/hamster project <name>"));
     }
 }

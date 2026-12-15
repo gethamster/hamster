@@ -108,6 +108,11 @@ async fn save_action(
     if other_team && !from_shared_conversation(state, install, &envelope).await? {
         return Ok(StatusCode::UNAUTHORIZED.into_response());
     }
+    if let Some(click) = super::decision_view::OpenDecisionClick::of(&envelope) {
+        super::decision_view::dispatch_open(state, install, click);
+        tracing::info!(%install, provider = provider.as_str(), %event_id, "chat decision modal dispatched");
+        return Ok(StatusCode::OK.into_response());
+    }
     let queued = sqlx::query(
         "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
     )
@@ -159,7 +164,7 @@ async fn from_shared_conversation(
     ) else {
         return Ok(false);
     };
-    Ok(super::slack::shared_with_others(&install.token, conversation).await == Some(true))
+    Ok(super::slack::shared_with_others_fast(&install.token, conversation).await == Some(true))
 }
 
 /// The URL a provider posts the app's commands to for this organization.
@@ -384,33 +389,38 @@ async fn handle(
     body: &[u8],
 ) -> AppResult<Response> {
     // No active install looks the same as a failed proof to the caller.
-    let active = sqlx::query_as::<_, (Uuid, Option<String>, String)>(
-        "SELECT id,verification_reference,app_user_id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
+    let active = sqlx::query_as::<_, (Uuid, Option<String>, String, bool)>(
+        "SELECT id,verification_reference,app_user_id,verified_at IS NULL FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
     )
     .bind(org)
     .bind(provider.as_str())
     .fetch_optional(&state.pool)
     .await?;
-    let (install, app_user) = match active {
-        Some((install, reference, app_user))
+    let (install, app_user, needs_verify) = match active {
+        Some((install, reference, app_user, needs_verify))
             if proven(provider, install, reference.as_deref(), headers, body).await? =>
         {
-            (install, app_user)
+            (install, app_user, needs_verify)
         }
         // An app Studio made that waits to be allowed may already check its request URL. It
         // gets the handshake answer only; it has no install for events yet.
         _ => return handshake_for_waiting_app(state, provider, org, headers, body).await,
     };
-    // Any proven request shows the provider reaches the request URL.
-    sqlx::query("UPDATE chat_installs SET verified_at=now(), updated_at=now() WHERE id=$1 AND verified_at IS NULL")
-        .bind(install)
-        .execute(&state.pool)
-        .await?;
+    if needs_verify {
+        // Any proven request shows the provider reaches the request URL.
+        sqlx::query("UPDATE chat_installs SET verified_at=now(), updated_at=now() WHERE id=$1 AND verified_at IS NULL")
+            .bind(install)
+            .execute(&state.pool)
+            .await?;
+    }
     match provider.inbound(body) {
         None => Ok(StatusCode::BAD_REQUEST.into_response()),
         Some(Inbound::Handshake(answer)) => Ok(Json(answer).into_response()),
         Some(Inbound::Event { event_id, envelope }) => {
             let event = &envelope["event"];
+            if provider == Provider::Slack {
+                invalidate_slack_caches_for_event(event);
+            }
             let (prewarm_user, handle_inline) = ingress_prewarm(event);
             if let Some(user) = prewarm_user {
                 super::worker::prewarm(state, install, user);
@@ -445,6 +455,39 @@ async fn handle(
             Ok(StatusCode::OK.into_response())
         }
         Some(Inbound::Other) => Ok(StatusCode::OK.into_response()),
+    }
+}
+
+/// Immediately invalidates process-local Slack channel or user caches when Slack delivers a
+/// membership, sharing, or user-profile change event.
+fn invalidate_slack_caches_for_event(event: &serde_json::Value) {
+    match event["type"].as_str() {
+        Some(
+            "member_joined_channel"
+            | "member_left_channel"
+            | "channel_shared"
+            | "channel_unshared"
+            | "channel_archive"
+            | "channel_unarchive"
+            | "group_archive"
+            | "group_unarchive"
+            | "channel_convert_to_private"
+            | "channel_convert_to_public",
+        ) => {
+            if let Some(channel) = event["channel"].as_str().filter(|s| !s.is_empty()) {
+                super::slack::invalidate_channel_caches(channel);
+            }
+        }
+        Some("user_change") => {
+            if let Some(user) = event["user"]["id"]
+                .as_str()
+                .or_else(|| event["user"].as_str())
+                .filter(|s| !s.is_empty())
+            {
+                super::slack::invalidate_user_caches(user);
+            }
+        }
+        _ => {}
     }
 }
 

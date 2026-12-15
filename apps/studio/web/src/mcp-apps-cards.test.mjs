@@ -9,6 +9,7 @@ import {
   changeAct, changeRows, changeStep, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadNote, threadMeta,
   captureStudioUrl, settleChangeOutcome, mediaFromMeta, memberVideoUrl, pictureSource, previewToLoad,
   connectCall, connectContext, connectOutcome,
+  messageReplyPath, questionCard, questionAnswerPath, questionAnswerOutcome, incidentCard,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -1143,10 +1144,11 @@ test("source card shapes connected repositories, disconnected fallback, safe URL
   assert.equal(disconnected.studioUrl, "");
 });
 
-test("a card holds no text field: the host's own message box is the only place to type", () => {
+test("non-reply cards hold no text field: only Question and Message offer inline direct reply", () => {
   const folder = new URL("./mcp-apps/", import.meta.url);
   const chief = new URL("./chief/cards/", import.meta.url);
-  const sources = ["View.tsx", ...readdirSync(new URL("cards/", folder)).map(name => `cards/${name}`)].filter(name => /\.tsx$/.test(name));
+  const ALLOW_INLINE_REPLY = new Set(["cards/Question.tsx", "cards/Message.tsx"]);
+  const sources = ["View.tsx", ...readdirSync(new URL("cards/", folder)).map(name => `cards/${name}`)].filter(name => /\.tsx$/.test(name) && !ALLOW_INLINE_REPLY.has(name));
   assert.ok(sources.length > 5);
   const files = [...sources.map(name => new URL(name, folder)), ...readdirSync(chief).filter(name => /\.tsx$/.test(name)).map(name => new URL(name, chief))];
   for (const file of files) {
@@ -1157,4 +1159,58 @@ test("a card holds no text field: the host's own message box is the only place t
   const timeline = readFileSync(new URL("cards/ThreadTimeline.tsx", folder), "utf8");
   assert.match(timeline, /<TimelineEventLine /);
   assert.doesNotMatch(timeline, /answering/);
+});
+
+test("Question card shapes thread prompt, options, and direct MCP answer path", () => {
+  const card = cardModel("question", ok({
+    threadId: DOC,
+    threadTitle: "Frankfurt cutover dry run",
+    threadState: "waiting",
+    project: { name: "System", slug: "system" },
+    questionId: "q-1",
+    question: "Which abort threshold?",
+    answer: null,
+    options: [{ id: "same", label: "Keep 25%" }, { id: "tighter", label: "Tighten to 1%" }],
+    openCount: 1,
+    studioUrl: `${ORIGIN}/threads/${DOC}`,
+  }));
+  assert.equal(card.kind, "question");
+  assert.equal(card.projectName, "System");
+  assert.equal(card.threadTitle, "Frankfurt cutover dry run");
+  assert.equal(card.options.length, 2);
+  assert.equal(
+    questionAnswerPath(card, "op-123"),
+    `threads/${DOC}/questions/q-1?key=mcp-app:answer-op-123`,
+  );
+  assert.deepEqual(questionAnswerOutcome(ok({ ok: true })), { done: true, message: "", retry: false, refresh: false });
+  const refused = questionAnswerOutcome({ isError: true, structuredContent: { error: { code: "conflict", message: "Already answered" } } });
+  assert.equal(refused.done, false);
+  assert.equal(refused.refresh, true);
+  assert.equal(cardKind(null, "show_question"), "question");
+});
+
+test("Incident card shapes severity, status, summary, impact, and linked thread", () => {
+  const card = cardModel("incident", ok({
+    incidentId: OTHER,
+    title: "Checkout 5xx spike",
+    severity: "critical",
+    status: "open",
+    summary: "Error rate exceeded 5%.",
+    impact: "12% of EU checkouts failing.",
+    service: "checkout-api",
+    environment: "production",
+    threadId: DOC,
+    threadUrl: `${ORIGIN}/threads/${DOC}`,
+    studioUrl: `${ORIGIN}/projects/${PROJECT}/incidents/${OTHER}`,
+  }));
+  assert.equal(card.kind, "incident");
+  assert.equal(card.severityLabel, "Critical");
+  assert.equal(card.statusLabel, "Open");
+  assert.equal(card.impact, "12% of EU checkouts failing.");
+  assert.equal(card.threadUrl, `${ORIGIN}/threads/${DOC}`);
+  assert.equal(cardKind(null, "show_incident"), "incident");
+  assert.equal(
+    messageReplyPath({ messageId: "m-1" }, "op-9"),
+    "messages/m-1?key=mcp-app:reply-op-9",
+  );
 });

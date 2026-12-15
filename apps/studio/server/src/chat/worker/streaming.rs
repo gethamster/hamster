@@ -8,7 +8,7 @@ use crate::integrations::conversations::{
 };
 use tokio::time::Instant;
 
-const FLUSH: Duration = Duration::from_millis(350);
+const FLUSH: Duration = Duration::from_millis(500);
 const MAX_DRAFT: usize = 10_000;
 // Slack can stream more text than it accepts on an edit with a fallback and
 // action blocks (a 4,547-character answer returned msg_too_long in a live thread).
@@ -34,7 +34,7 @@ fn stop_button(thread: &str) -> Value {
 async fn controls(install: &Install, ask: &Ask, ts: &str) {
     if !install.provider.private_conversation(&ask.conversation) {
         let body = json!({"channel":ask.conversation,"ts":ts,"chunks":[stop_button(&ask.thread)]});
-        match api::call(&install.token, "chat.appendStream", body).await {
+        match api::post_stream_once(&install.token, "chat.appendStream", body).await {
             Ok(_) => return,
             Err(error) => tracing::warn!(%error, "Slack could not add the Stop button"),
         }
@@ -412,29 +412,45 @@ pub(super) async fn follow(
             return Ok(());
         }
         if now >= renew || (pending && now >= flush) {
-            // Guard each visible batch, including revocation and continuation of a different
-            // turn in this same conversation. Never keep an authorization guard while idle.
-            let current = sqlx::query_scalar::<_,bool>(
-                "SELECT EXISTS(SELECT 1 FROM chat_asks a JOIN chat_installs i ON i.id=a.install_id
+            // Guard each visible batch with a single lightweight PK-indexed query for ask state,
+            // install revocation, and link revocation. Full connection/conversation authz
+            // re-verification runs on the 10s renew cadence to avoid heavy DB/authz churn every
+            // 500ms flush tick while preserving mid-stream revocation safety.
+            let link_active: Option<bool> = sqlx::query_scalar(
+                "SELECT l.revoked_at IS NULL
+                 FROM chat_asks a
+                 JOIN chat_installs i ON i.id=a.install_id
+                 JOIN chat_links l ON l.id=a.link_id
                  WHERE a.install_id=$1 AND a.invocation_id=$2 AND a.last_event_id=$3 AND a.link_id=$4
-                   AND a.state='working' AND a.next_check_at>now() AND i.revoked_at IS NULL)"
-            ).bind(install.id).bind(invocation).bind(&event).bind(link).fetch_one(&state.pool).await?;
-            if !current {
-                return Ok(());
-            }
-            let Some((connection, org)) = answer_link(state, install.id, link).await? else {
-                notify_invocation_updated(&state.pool, invocation).await;
-                return Ok(());
-            };
-            if connection != grant.id
-                || agent_access::conversation_grant(state, connection, org, invocation)
-                    .await
-                    .is_err()
-            {
-                notify_invocation_updated(&state.pool, invocation).await;
-                return Ok(());
+                   AND a.state='working' AND a.next_check_at>now() AND i.revoked_at IS NULL",
+            )
+            .bind(install.id)
+            .bind(invocation)
+            .bind(&event)
+            .bind(link)
+            .fetch_optional(&state.pool)
+            .await?;
+            match link_active {
+                None => return Ok(()),
+                Some(false) => {
+                    notify_invocation_updated(&state.pool, invocation).await;
+                    return Ok(());
+                }
+                Some(true) => {}
             }
             if now >= renew {
+                let Some((connection, org)) = answer_link(state, install.id, link).await? else {
+                    notify_invocation_updated(&state.pool, invocation).await;
+                    return Ok(());
+                };
+                if connection != grant.id
+                    || agent_access::conversation_grant(state, connection, org, invocation)
+                        .await
+                        .is_err()
+                {
+                    notify_invocation_updated(&state.pool, invocation).await;
+                    return Ok(());
+                }
                 let renewed = sqlx::query("UPDATE chat_asks SET next_check_at=now()+interval '30 seconds'
                     WHERE install_id=$1 AND invocation_id=$2 AND last_event_id=$3 AND state='working'
                     AND started_at>now()-interval '24 hours' AND next_check_at>now()")
@@ -453,7 +469,9 @@ pub(super) async fn follow(
                 let chunks = draft.chunks();
                 if !chunks.is_empty() {
                     let body = json!({"channel":ask.conversation,"ts":stream,"chunks":chunks});
-                    if let Err(error) = api::call(&install.token, "chat.appendStream", body).await {
+                    if let Err(error) =
+                        api::post_stream_once(&install.token, "chat.appendStream", body).await
+                    {
                         tracing::debug!(%error, "Slack draft paused until final reply");
                         ts = None;
                     }
@@ -632,9 +650,21 @@ mod tests {
                 let log = log.clone();
                 async move {
                     let fields: std::collections::HashMap<String, String> =
-                        url::form_urlencoded::parse(body.as_bytes())
-                            .into_owned()
-                            .collect();
+                        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&body) {
+                            map.into_iter()
+                                .map(|(k, v)| {
+                                    let s = match v {
+                                        Value::String(s) => s,
+                                        other => other.to_string(),
+                                    };
+                                    (k, s)
+                                })
+                                .collect()
+                        } else {
+                            url::form_urlencoded::parse(body.as_bytes())
+                                .into_owned()
+                                .collect()
+                        };
                     let thread = fields.get("thread_ts").cloned();
                     log.lock().unwrap().push((uri.path().to_owned(), fields));
                     Json(json!({"ok":true,"channel":"D_TEST","ts":"1700.2","messages":[],"message":{"thread_ts":thread}}))
