@@ -33,6 +33,7 @@ use crate::{AppState, error::AppResult};
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::collections::{BTreeMap, HashMap};
+#[cfg(test)]
 use std::sync::LazyLock;
 use uuid::Uuid;
 
