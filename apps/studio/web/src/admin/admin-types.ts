@@ -34,8 +34,6 @@ export const personLabel = (person: Member) => person.email ? `${person.name} ·
 export const permissions = (actions: string[]) => [...new Set(actions)].map(action => actionLabels[action] || action.replaceAll('_', ' ')).join(', ');
 /** Actions only the Admin role holds; a custom role cannot include them. */
 export const adminOnlyActions = ['manage_access', 'manage_org', 'delegate'];
-/** The account site's role as People names it. */
-export const accountSiteLabels: Record<string, string> = { admin: 'Admin', member: 'Member' };
 /** The tier the account site's role gives: admin is Admin, member is Contributor. */
 export const accountSiteTier: Record<string, number> = { admin: 3, member: 2 };
 /** What each default role allows, in the words People and Roles use. */
