@@ -227,7 +227,7 @@ async fn postgres_bedrock_first_call_uses_derived_connection_and_bounded_admissi
     let scratch = studio_db::test_util::TestSchema::create("bedrock_admission", 4).await?;
     let pool = scratch.pool();
     let result = async {
-        let (state, _, _, session) = super::smoke::seed(pool.clone()).await?;
+        let (state, app, cookie, session) = super::smoke::seed(pool.clone()).await?;
         let actor = super::id(&session["user"], "id")?;
         let org = super::id(&session["organizations"][0], "id")?;
         let scope = super::smoke::conversation(&state, actor, org).await?;
@@ -241,6 +241,10 @@ async fn postgres_bedrock_first_call_uses_derived_connection_and_bounded_admissi
         assert_eq!(row.get::<String,_>("label"),"Amazon Bedrock");
         assert_eq!(row.get::<Option<Value>,_>("provider_binding"),Some(config.value()));
         assert!(row.get::<Option<String>,_>("google_subject").is_none());
+        let endpoint = format!("/api/v1/organizations/{org}/model-connections/{}", super::id(&permit, "connectionId")?);
+        let refused = super::smoke::http(&app, &endpoint, json!({"action":"revoke","revision":1}),
+            None, &cookie, super::text(&session, "csrfToken", 128)?).await;
+        assert_eq!(refused.status(), axum::http::StatusCode::CONFLICT);
         let mut other = args.clone();
         other["modelId"] = json!("gemini-4-hydrogen");
         assert!(execute_scoped(&state, &config, "budget.reserve", &other, None).await.is_err());

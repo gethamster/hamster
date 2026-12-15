@@ -36,7 +36,7 @@ impl Selection {
             "openrouter" => "openrouter.chat",
             "tuara" => "tuara.chat",
             "openai" => "openai.responses",
-            "anthropic" => "anthropic.messages",
+            "anthropic" | "bedrock" => "anthropic.messages",
             "chatgpt" => "codex.responses",
             // The connection names its wire API; older connections default to Chat Completions.
             "openai-compatible" if self.transport.as_deref() == Some("responses") => {
