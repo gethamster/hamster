@@ -529,6 +529,101 @@ fn escape(text: &str) -> String {
     escaped
 }
 
+/// Strips an echoed plain-text "Interactive prototype(s)..." section that Chief sometimes
+/// writes in its own prose (e.g. `Interactive prototype (sign in to Hamster to open):\n• ...`
+/// without any clickable link) when Studio is already appending the authoritative linked
+/// [`created_section`].
+///
+/// Only removes a matching header when every immediately following bullet line (`•`, `-`, `*`)
+/// is plain unlinked text (no Markdown `](http` or Slack `<http` link), leaving real linked
+/// sections and unrelated prose untouched.
+pub(crate) fn strip_echoed_prototype_section(text: &str) -> String {
+    fn is_prototype_header(line: &str) -> bool {
+        let trimmed = line
+            .trim()
+            .trim_start_matches('#')
+            .trim()
+            .trim_matches('*')
+            .trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let Some(rest) = lower
+            .strip_prefix("interactive prototypes")
+            .or_else(|| lower.strip_prefix("interactive prototype"))
+        else {
+            return false;
+        };
+        let rest = rest.trim().trim_matches('*').trim();
+        matches!(
+            rest,
+            "" | ":"
+                | "(sign in to hamster to open)"
+                | "(sign in to hamster to open):"
+        )
+    }
+
+    fn is_unlinked_bullet(line: &str) -> bool {
+        let trimmed = line.trim();
+        let is_bullet = trimmed.starts_with('•')
+            || trimmed.starts_with("- ")
+            || trimmed.starts_with("* ");
+        is_bullet
+            && !trimmed.contains("](http://")
+            && !trimmed.contains("](https://")
+            && !trimmed.contains("<http://")
+            && !trimmed.contains("<https://")
+    }
+
+    let lines: Vec<&str> = text.lines().collect();
+    let mut keep = vec![true; lines.len()];
+    let mut i = 0;
+    while i < lines.len() {
+        if is_prototype_header(lines[i]) {
+            let mut j = i + 1;
+            let mut saw_bullet = false;
+            let mut saw_linked_bullet = false;
+            while j < lines.len() {
+                let t = lines[j].trim();
+                if t.is_empty() {
+                    if saw_bullet {
+                        break;
+                    }
+                    j += 1;
+                    continue;
+                }
+                if is_unlinked_bullet(lines[j]) {
+                    saw_bullet = true;
+                    j += 1;
+                } else {
+                    if t.starts_with('•') || t.starts_with("- ") || t.starts_with("* ") {
+                        saw_linked_bullet = true;
+                    }
+                    break;
+                }
+            }
+            if !saw_linked_bullet && (saw_bullet || j == lines.len()) {
+                for slot in &mut keep[i..j] {
+                    *slot = false;
+                }
+                let mut k = i;
+                while k > 0 && keep[k - 1] && lines[k - 1].trim().is_empty() {
+                    keep[k - 1] = false;
+                    k -= 1;
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    let kept: Vec<&str> = lines
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(line, k)| k.then_some(line))
+        .collect();
+    kept.join("\n").trim_end().to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Item, Shown, escape, inline_link, render, threads_named};
@@ -744,5 +839,28 @@ mod tests {
             super::threads_for_reply(&started_result, "https://s.example", Some("open a thread")),
             vec![started_id]
         );
+    }
+
+    #[test]
+    fn strip_echoed_prototype_section_removes_plain_unlinked_echo_and_keeps_prose() {
+        let echoed = "Built the layout mockup.\n\nInteractive prototype (sign in to Hamster to open):\n• Thread page, original layout: 3-column view";
+        assert_eq!(
+            super::strip_echoed_prototype_section(echoed),
+            "Built the layout mockup."
+        );
+
+        let bold_plural = "Done.\n\n**Interactive prototypes** (sign in to Hamster to open):\n- First mockup\n- Second mockup\n\nLet me know what to tweak.";
+        assert_eq!(
+            super::strip_echoed_prototype_section(bold_plural),
+            "Done.\n\nLet me know what to tweak."
+        );
+
+        // Real linked bullets are preserved.
+        let linked = "Done.\n\n**Interactive prototypes** (sign in to Hamster to open):\n• [Thread page](https://s.example/api/v1/media/123)";
+        assert_eq!(super::strip_echoed_prototype_section(linked), linked);
+
+        // Unrelated prose mentioning "Interactive prototype" in a sentence is preserved.
+        let prose = "Interactive prototype feedback from the team:\n• Keep the rail narrow";
+        assert_eq!(super::strip_echoed_prototype_section(prose), prose);
     }
 }
