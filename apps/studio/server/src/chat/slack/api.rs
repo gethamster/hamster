@@ -1002,6 +1002,30 @@ pub(crate) async fn find_alignment_card_in_history(
     Ok(found)
 }
 
+/// Fetches up to `limit` messages from a Slack thread (`conversations.replies`, single page).
+/// Returns raw message objects including the parent message (so `len() <= 1` means 0 replies).
+pub(crate) async fn thread_replies(
+    token: &str,
+    channel: &str,
+    ts: &str,
+    limit: u32,
+) -> AppResult<Vec<Value>> {
+    let response = call(
+        token,
+        "conversations.replies",
+        json!({
+            "channel": channel,
+            "ts": ts,
+            "limit": limit,
+        }),
+    )
+    .await?;
+    Ok(response["messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default())
+}
+
 /// Replaces the message `ts` in `channel` with `text` and `blocks` (`chat.update`; an edit does
 /// not notify anyone). An empty `blocks` list updates the text as Markdown (or Slack mrkdwn when
 /// over `MARKDOWN_TEXT_MAX`) without sending `blocks: []`, which Slack rejects. Non-empty `blocks`
