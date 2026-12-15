@@ -52,7 +52,8 @@ against the repository containing each file. Startup processes up to 64 direct c
 Before editing in an Our Git checkout from the workspace folder, inspect the matching open
 changes for that repository and compare their paths with the files you plan to edit. The
 workspace edit gate does not fetch those changes. Workspace hooks write no work-file lines,
-record no receipts, cache no lessons and run no end-of-turn check. Keep each checkout's work
+record no receipts, fetch no lesson index and run no end-of-turn check. Edits can still
+match lessons already cached in the checkout that owns the file. Keep each checkout's work
 file as the hamster-oss skill describes, and run the existing end-of-turn check from the
 checkout you worked in. Single checkouts keep their existing hook behavior.
 

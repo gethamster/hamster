@@ -2614,6 +2614,20 @@ class CapyWorkspaceTest(Base):
         self.assertIn("read its guidance first, check for waiting help", context)
         self.assertNotIn("repos --url", context)
 
+    def test_start_prompts_once_for_stale_repository_list(self):
+        self.now += dt.timedelta(days=2)
+        context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertEqual(context.count("repos --url"), 1)
+
+    def test_edit_matches_cache_only_in_the_checkout_that_owns_the_file(self):
+        for root, name in ((self.app, "first"), (self.app2, "second")):
+            self.join(root, joined="yes")
+            (root / ".hamster-oss" / "lesson-index.json").write_text(json.dumps({"lessons": [{
+                "id": name, "paths": ["src"], "fix": f"Use the {name} checkout's fix."}]}))
+        context = self.edit("app2/src/a.txt")["context"]
+        self.assertIn("Use the second checkout's fix.", context)
+        self.assertNotIn("Use the first checkout's fix.", context)
+
     def test_start_skips_inaccessible_checkout(self):
         inaccessible = self.ws / "a-inaccessible" / ".git"
         inaccessible.parent.mkdir()

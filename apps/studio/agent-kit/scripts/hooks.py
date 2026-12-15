@@ -1262,7 +1262,7 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
         "If a call is refused as unauthorized, the sign-in has expired: help the "
         "developer reconnect, then continue."
     )
-    if not workspace and why != "project" and repositories_stale(entry, now):
+    if (workspace or why != "project") and repositories_stale(entry, now):
         lines.append(
             "The instance's repository list on this machine is missing or older than a "
             "day: read source and save it by passing that result as JSON on stdin to "
@@ -2644,7 +2644,19 @@ def workspace_hook(event, folder, payload, home, now, fetch):
             reason = reason.replace("the join records 'joined: yes'",
                                     "after a successful join, record 'joined: yes'")
             return pre_output("capy", f"In {root.name}: {reason}")
-    return None
+    triggers = _lesson_triggers() if by_root else None
+    if not triggers:
+        return None
+    lessons = []
+    for root, paths in by_root.items():
+        try:
+            on, _, _ = switched_on(root, home)
+            hit = triggers.match_edit(root, paths) if on else None
+        except (OSError, ValueError):
+            continue
+        if hit:
+            lessons.append(f"In {root.name}: {hit}")
+    return {"context": "\n\n".join(lessons)} if lessons else None
 
 
 HOOK_CLIENTS = ("claude", "codex", "cursor", "antigravity", "capy")
