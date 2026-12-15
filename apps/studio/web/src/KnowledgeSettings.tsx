@@ -9,7 +9,7 @@ import { LoadingPulse } from "./components/LoadingPulse";
 import { Switch } from "./components/ui/switch";
 import { Button } from "./components/ui/button";
 
-type ActiveRun = { id: string; state: "queued" | "running"; trigger: string; startedAt: string };
+type ActiveRun = { id: string; state: "queued" | "running"; trigger: string; startedAt: string; deferredReason?: string };
 type Dreaming = {
   enabled: boolean;
   comparisons: number;
@@ -66,7 +66,7 @@ function KnowledgeDreaming({ project }: { project: string }) {
   const cooldownMs = data?.cooldownUntil ? new Date(data.cooldownUntil).getTime() : 0;
   const inCooldown = !activeRun && cooldownMs > Date.now();
   const runDescription = activeRun
-    ? `Review ${activeRun.state} (started ${formatClock(activeRun.startedAt)}).`
+    ? activeRun.deferredReason ?? `Review ${activeRun.state} (started ${formatClock(activeRun.startedAt)}).`
     : inCooldown && data?.cooldownUntil
       ? `A review finished recently. Next manual review available at ${formatClock(data.cooldownUntil)}.`
       : data?.lastReview
