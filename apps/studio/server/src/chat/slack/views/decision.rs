@@ -128,6 +128,7 @@ pub(super) async fn form(
         "url":links::document(state.config.origin(),project,&document.to_string())});
     let text = word(&doc["content"]).ok_or(AppError::NotFound)?;
     let body = proposal_body(text);
+    let mut compared = false;
     if let Some(entry) = found["discussion"]
         .as_array()
         .into_iter()
@@ -157,9 +158,10 @@ pub(super) async fn form(
             && let Some(preview) = changed_excerpt(&proposal_body(old), &body)
         {
             blocks.push(section(&preview));
+            compared = true;
         }
     }
-    if !body.trim().is_empty() {
+    if !compared && !body.trim().is_empty() {
         blocks.push(section(body.trim()));
     }
     let mut options = vec![option("Accept", "accept")];
@@ -188,9 +190,9 @@ pub(super) async fn form(
     options.push(option("Reject", "reject"));
     blocks.push(input("Decision", select("choice", options, None), false));
     blocks.push(input(
-        "Reason (required to reject)",
+        "Reason",
         json!({"type":"plain_text_input","action_id":"reason",
-        "multiline":true,"max_length":1000,"placeholder":plain("What should the team know?")}),
+        "multiline":true,"max_length":1000,"placeholder":plain("If you reject this proposal, explain why.")}),
         true,
     ));
     modal(

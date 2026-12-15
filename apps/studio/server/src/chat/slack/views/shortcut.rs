@@ -64,7 +64,11 @@ pub(super) async fn form(
             .await
             .unwrap_or(None)
             .unwrap_or_else(|| author.to_owned());
-        let text = system_secret_redact::redact_secrets(text).into_owned();
+        let (clean, _) = slack::strip_bot_mention(text, &install.app_user_id);
+        let text = system_secret_redact::redact_secrets(clean.trim()).into_owned();
+        if text.is_empty() {
+            return Ok(notice("Choose a message with text to share with Chief."));
+        }
         let quote = Quote {
             channel: channel.to_owned(),
             author: cut(&author, 80),

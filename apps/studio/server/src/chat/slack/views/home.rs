@@ -224,6 +224,9 @@ fn work(
                 open(links::document(origin, project, &doc.to_string()))
             };
         } else if item["kind"] == "question" && item["state"] == "pending" {
+            // The first line is the prompt. Keep choices and background in
+            // the answering surface so one question cannot bury other work.
+            row = section(&cut(title.lines().next().unwrap_or(title), 200));
             if let Some(thread) = word(&item["threadId"]) {
                 row["accessory"] = open(links::thread(origin, thread));
             } else if let Some(url) = word(&item["studioUrl"]) {
@@ -301,6 +304,9 @@ mod tests {
     #[test]
     fn tasks_keep_running_builds_and_decisions_within_slacks_view_limit() {
         let project = Uuid::new_v4();
+        let questions = json!({"mine":{"items":[{"title":"Which heading?\nAnswers: One · Two","kind":"question","state":"pending"}]}});
+        let summary = work("https://example.test", project, &[], &questions, true);
+        assert_eq!(summary[1]["text"]["text"], "Which heading?");
         let threads = vec![
             json!({"id":Uuid::new_v4(),"title":"Ship it","teamWork":{"activity":{"kind":"active"}}});
             90
