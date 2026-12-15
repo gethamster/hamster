@@ -47,6 +47,16 @@ Only in a switched-on repository, outside delivery sandboxes and Chief's workspa
 Where it is on but the client has no MCP server for the matched instance, the start hook
 suggests connecting it once and never blocks. Everywhere else it prints nothing.
 
+In a Capy device workspace, the hooks automatically announce connected instances and check edits
+against the repository containing each file. Startup processes up to 64 direct checkouts.
+Before editing in an Our Git checkout from the workspace folder, inspect the matching open
+changes for that repository and compare their paths with the files you plan to edit. The
+workspace edit gate does not fetch those changes. Workspace hooks write no work-file lines,
+record no receipts, fetch no lesson index and run no end-of-turn check. Edits can still
+match lessons already cached in the checkout that owns the file. Keep each checkout's work
+file as the hamster-oss skill describes, and run the existing end-of-turn check from the
+checkout you worked in. Single checkouts keep their existing hook behavior.
+
 ## Join before code
 
 `hooks.py pre` runs before each file edit (decision 144ffc24, rule 6): Claude Code's `Edit`,
