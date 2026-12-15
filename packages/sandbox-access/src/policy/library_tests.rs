@@ -309,7 +309,7 @@ fn our_git_profile_upgrade_retains_the_exact_repository_rules() {
     for scope in [ExecutionScope::Process, ExecutionScope::Sandbox] {
         let profile =
             system_provider_library::resolve_for_scope("our-git", "token", ID, &public, scope)
-                .unwrap()
+                .expect("provider request")
                 .profile;
         let update = |profile: Json| {
             request_for_scope(
@@ -321,7 +321,9 @@ fn our_git_profile_upgrade_retains_the_exact_repository_rules() {
             )
         };
         assert_eq!(
-            update(profile.clone()).unwrap().our_git_profile_config,
+            update(profile.clone())
+                .expect("profile update")
+                .our_git_profile_config,
             Some(json!(public))
         );
         let mut widened = profile.clone();

@@ -2334,7 +2334,7 @@ async fn unread_exec_responses_do_not_block_another_upstream_response() {
             .header("content-type", "application/grpc")
             .header("authorization", format!("Bearer {}", f.token))
             .body(Body::empty())
-            .unwrap()
+            .expect("upstream request")
     };
     let mut exports = Vec::new();
     for _ in 0..3 {
@@ -2343,18 +2343,23 @@ async fn unread_exec_responses_do_not_block_another_upstream_response() {
                 .upstream
                 .request(request("ExecSandboxInteractive"))
                 .await
-                .unwrap(),
+                .expect("gateway request"),
         );
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let response = f.app.upstream.request(request("Health")).await.unwrap();
+    let response = f
+        .app
+        .upstream
+        .request(request("Health"))
+        .await
+        .expect("health response");
     let result = tokio::time::timeout(Duration::from_secs(2), response.into_body().collect()).await;
     drop(exports);
     assert!(
         result.is_ok(),
         "unread exec streams consumed the shared connection window"
     );
-    assert!(result.unwrap().is_ok());
+    assert!(result.expect("request deadline").is_ok());
 }
 
 #[tokio::test]
