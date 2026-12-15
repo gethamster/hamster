@@ -13078,7 +13078,10 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     assert!(blocks.contains(&format!("/threads/{t_origin}")), "{blocks}");
                     assert!(blocks.contains(&format!("/api/v1/media/{}|See the evidence>", image.id)), "{blocks}");
                     assert_eq!(blocks.matches("See the evidence").count(), 1);
-                    assert!(log[1].1["text"].contains("duplicate customers"));
+                    let milestone = &log[1].1["text"];
+                    assert!(milestone.starts_with("Delivery update\nThe importer catches duplicate customers.\n<"), "{milestone}");
+                    assert!(milestone.ends_with(&format!("/threads/{t_origin}|Open in Hamster>")), "{milestone}");
+                    assert!(!log[1].1.contains_key("blocks"));
                     log.clear();
                 }
 

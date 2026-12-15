@@ -505,14 +505,27 @@ async fn post_full(
             let Some(body) = data["body"]
                 .as_str()
                 .map(str::trim)
-                .filter(|body| !body.is_empty())
+                .filter(|s| !s.is_empty())
             else {
                 return Ok(false);
             };
+            if item == Item::Milestone {
+                let mut text = format!("Delivery update\n{}", list::slack_safe(body));
+                if !public.trim().is_empty() {
+                    let url = list::thread_url_for_origin(&public, thread);
+                    text.push_str(&format!("\n<{url}|Open in Hamster>"));
+                }
+                super::slack::api::post_in_thread_raw_mrkdwn(
+                    &install.token,
+                    &origin.channel,
+                    &origin.thread,
+                    &text,
+                )
+                .await?;
+                return Ok(true);
+            }
             let header = if item == Item::Answer {
                 answer_header(data)
-            } else if item == Item::Milestone {
-                "Delivery update".to_owned()
             } else {
                 format!("{} commented on the thread", actor_name(data))
             };
