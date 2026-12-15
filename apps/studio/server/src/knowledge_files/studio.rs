@@ -789,14 +789,8 @@ async fn decide(
     Path(project): Path<Uuid>,
     Json(input): Json<DecideRequest>,
 ) -> AppResult<Json<Value>> {
-    let org = authority(&state, &user, project).await?;
-    let decision = acceptance::Decide {
-        file_id: input.file_id,
-        revision: input.revision,
-        action: input.action,
-        rationale: input.rationale,
-    };
     if let Some(request) = input.build {
+        let org = authority(&state, &user, project).await?;
         let grant_id = crate::team_work::web_grant_id(&state, user.user_id, org, project).await?;
         let grant = agent_access::active_grant(&state, grant_id, project).await?;
         if grant.actor_id != user.user_id || grant.org_id != org {
@@ -806,13 +800,19 @@ async fn decide(
             &state,
             &grant,
             &input.operation_id,
-            decision,
+            acceptance::Decide {
+                file_id: input.file_id,
+                revision: input.revision,
+                action: input.action,
+                rationale: input.rationale,
+            },
             acceptance::Channel::Studio,
             request,
         )
         .await
         .map(Json);
     }
+    let org = authority(&state, &user, project).await?;
     let mut tx = state.pool.begin().await?;
     let result = acceptance::decide_tx(
         &state,
@@ -822,7 +822,12 @@ async fn decide(
         project,
         None,
         &input.operation_id,
-        decision,
+        acceptance::Decide {
+            file_id: input.file_id,
+            revision: input.revision,
+            action: input.action,
+            rationale: input.rationale,
+        },
         acceptance::Channel::Studio,
     )
     .await?;
