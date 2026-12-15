@@ -736,7 +736,7 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         config: std::sync::Arc::new(member_config),
         ..state.clone()
     };
-    let snapshot = "SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM provider_connections t";
+    let snapshot = "SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY id),'[]'::jsonb) FROM provider_connections t";
     let before_start: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
     let mut owner_attempts = super::oauth::saving_tests::member_attempts(owner).await;
     let mut foreign_attempts = super::oauth::saving_tests::member_attempts(foreign).await;

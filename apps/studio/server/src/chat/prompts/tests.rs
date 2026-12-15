@@ -5478,8 +5478,8 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
                 .rev()
                 .find(|(method, _)| method == "chat.update")
                 .expect("card restored via chat.update");
-            let update_body: Value = serde_json::from_str(&update.1)?;
-            let blocks = update_body["blocks"].as_array().expect("blocks");
+            let fields = url::form_urlencoded::parse(update.1.as_bytes()).collect::<std::collections::HashMap<_, _>>();
+            let blocks: Vec<Value> = serde_json::from_str(&fields["blocks"])?;
             assert!(
                 blocks.iter().any(|b| b["block_id"] == q2_id.to_string()),
                 "restored card must include remaining open Q2"
@@ -5502,8 +5502,8 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
                 .rev()
                 .find(|(method, _)| method == "chat.postMessage")
                 .expect("thread note posted");
-            let note_body: Value = serde_json::from_str(&note.1)?;
-            let note_text = note_body["text"].as_str().unwrap_or_default();
+            let note_body = url::form_urlencoded::parse(note.1.as_bytes()).collect::<std::collections::HashMap<_, _>>();
+            let note_text = &note_body["text"];
             assert!(
                 note_text.contains("already answered") && note_text.contains("remaining"),
                 "expected partial-conflict thread note, got: {note_text}"
@@ -5549,12 +5549,9 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
             .rev()
             .find(|(method, _)| method == "chat.update")
             .expect("final outcome chat.update");
-        let final_body: Value = serde_json::from_str(&final_update.1)?;
+        let final_body = url::form_urlencoded::parse(final_update.1.as_bytes()).collect::<std::collections::HashMap<_, _>>();
         assert!(
-            final_body["text"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("Answered in"),
+            final_body["text"].contains("Answered in"),
             "when 0 questions remain open, card should render Answered in Hamster: {:?}",
             final_body["text"]
         );
