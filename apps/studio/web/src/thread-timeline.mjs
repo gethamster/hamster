@@ -624,6 +624,8 @@ export function exchangeMessages(thread) {
       ...(entry.help?.state ? { help: entry.help } : {}),
       // A claim on an item of the thread's remaining work (`remaining.rs`): the item it names.
       ...(entry.kind === 'comment' && entry.data?.kind === 'claim' && entry.data?.item?.text ? { claim: String(entry.data.item.text) } : {}),
+      // Explicit milestone tag on a comment (`proposed_ux`, `as_built_ux`, `review`, `decision`), when present.
+      ...(entry.kind === 'comment' && typeof entry.data?.milestone === 'string' && entry.data.milestone ? { milestone: entry.data.milestone } : {}),
     };
   });
 }
