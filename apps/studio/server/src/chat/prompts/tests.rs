@@ -4182,7 +4182,8 @@ fn participant_added_loop_in_aims_and_renders_targeted_dm_card_only() {
     let rendered = json!(blocks).to_string();
     assert!(rendered.contains("Edwin Chow looped you in"), "{rendered}");
     assert!(rendered.contains("Webhook dead-letter replay queue"), "{rendered}");
-    assert!(rendered.contains("Why: authored the Slack ambient spec"), "{rendered}");
+    assert!(rendered.contains("authored the Slack ambient spec"), "{rendered}");
+    assert!(!rendered.contains("Why:"), "{rendered}");
     assert!(rendered.contains(&format!("Open in {}", studio_core::PRODUCT_NAME)), "{rendered}");
 
     // Non-addressed bystander gets nothing.

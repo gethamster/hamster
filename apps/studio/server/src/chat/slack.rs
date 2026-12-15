@@ -1955,11 +1955,8 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
     if let Some(why) = why {
         let why_text = why.split_whitespace().collect::<Vec<_>>().join(" ");
         let converted = markdown::gfm_to_slack_mrkdwn_untrusted(&why_text);
-        lines.push(if decision {
-            markdown::truncate_mrkdwn(&converted, 200)
-        } else {
-            format!("Why: {}", markdown::truncate_mrkdwn(&converted, 450))
-        });
+        let why_cap = if decision { 200 } else { 450 };
+        lines.push(markdown::truncate_mrkdwn(&converted, why_cap));
     }
     if !lines.is_empty() {
         blocks
@@ -2072,18 +2069,28 @@ pub(crate) fn alignment_card_blocks(
             "value": format!("{card_id}:reject"),
         }));
     }
+    let mut secondary_open: Option<String> = None;
     if !link.is_empty() {
-        let label = if revises {
-            concat!("Review diff in ", studio_core::product_name!())
+        if !revises && let Some(doc_ref) = super::decision_view::parse_open_decision_value(link) {
+            elements.push(super::decision_view::read_document_button(
+                &doc_ref,
+                "Read proposal",
+                OPEN_DECISION_ACTION_ID,
+            ));
+            secondary_open = Some(format!("<{link}|Open in {PRODUCT_NAME}>"));
         } else {
-            concat!("Open in ", studio_core::product_name!())
-        };
-        elements.push(json!({
-            "type": "button",
-            "action_id": "open_link",
-            "text": {"type": "plain_text", "text": label},
-            "url": link,
-        }));
+            let label = if revises {
+                concat!("Review diff in ", studio_core::product_name!())
+            } else {
+                concat!("Open in ", studio_core::product_name!())
+            };
+            elements.push(json!({
+                "type": "button",
+                "action_id": "open_link",
+                "text": {"type": "plain_text", "text": label},
+                "url": link,
+            }));
+        }
     }
     if let Some(url) = thread_url.filter(|u| !u.is_empty()) {
         elements.push(json!({
@@ -2100,7 +2107,10 @@ pub(crate) fn alignment_card_blocks(
         .as_str()
         .filter(|t| !t.trim().is_empty())
         .unwrap_or("Reply in thread to discuss · mention @Hamster to ask");
-    blocks.push(context(escaped(hint)));
+    match secondary_open {
+        Some(open) => blocks.push(context(format!("{} · {open}", escaped(hint)))),
+        None => blocks.push(context(escaped(hint))),
+    }
     blocks
 }
 
@@ -2401,11 +2411,7 @@ fn card_fallback_text(question: &str, card: &Value) -> String {
     }
     if let Some(why) = words("why") {
         let why_text = why.replace('\n', " ");
-        lines.push(if card["kind"] == "decision" {
-            cut(&why_text, 450)
-        } else {
-            format!("Why: {}", cut(&why_text, 450))
-        });
+        lines.push(cut(&why_text, 450));
     }
     if lines.is_empty() {
         question.to_owned()
