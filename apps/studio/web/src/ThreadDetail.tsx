@@ -598,10 +598,25 @@ export function Detail({
     });
   }
   /**
-   * The thread's own composer is a comment box: a person's words and images for the people on the thread,
-   * which reach its followers. It starts and steers no agent work; a running delivery is steered over MCP.
+   * Comments reach thread followers. During delivery, members with permission to steer
+   * can guide the build directly or send a specific comment from their own agent.
    */
   const commenting = ownConversation;
+  const steering = commenting && thread.permissions?.execute === true
+    && (thread.teamWork?.state === "running" || thread.teamWork?.state === "queued");
+  const agentComments = new Map(thread.conversation?.filter(entry =>
+    entry.kind === "comment" && entry.by?.memberId === currentUserId && entry.data?.agentComment
+    && entry.body?.trim()
+  ).map(entry => [`entry:${entry.entryId}`, entry]));
+  const [sendingComment, setSendingComment] = useState<string | null>(null);
+  async function sendToBuild(entryId: string) {
+    setSendingComment(entryId);
+    try {
+      await runThreadAction(() => command("steer_comment", { entryId }), { toastId: `thread:steer:${entryId}` });
+    } finally {
+      setSendingComment(null);
+    }
+  }
   /** What a comment shows: images and short videos, as thread media. */
   const COMMENT_MEDIA = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
   const [commentSending, setCommentSending] = useState(false);
@@ -1035,15 +1050,20 @@ export function Detail({
               {(() => {
                 const renderTimelineEntry = (m: (typeof displayedConversation.messages)[number], index: number) => {
                   const previous = displayedConversation.messages[index - 1];
+                  const agentComment = m.exchange && m.id && agentComments.get(m.id);
+                  const sendable = steering && agentComment && !agentComment.data?.steering && agentComment.entryId;
                   // Untimed timelines are unsorted, so they get no separators.
                   const timestamp = timed ? timestampBefore(m.at!, previous?.at) : null;
                   const own = !m.sourceId && (m.authorId ? m.authorId === currentUserId : m.author === "You");
                   const badge = conversation.id === thread.id ? messageMilestone(m, thread) : null;
                   const stableId = m.id ?? (m.deliveryId ? `delivery:${m.deliveryId}` : undefined);
-                  const footerContent = badge || m.pickedUp?.length ? (
+                  const footerContent = badge || m.pickedUp?.length || sendable ? (
                     <div className={m.outgoing ? "flex flex-col items-end gap-1" : "flex flex-col items-start gap-1"}>
                       {badge ? <MilestoneBadge badge={badge} outgoing={!!m.outgoing} /> : null}
                       {m.pickedUp?.length ? <PickupNotes pickups={m.pickedUp} outgoing={!!m.outgoing} /> : null}
+                      {sendable && <Button variant="outline" size="xs" disabled={sendingComment !== null} onClick={() => sendToBuild(sendable)}>
+                        {sendingComment === sendable ? "Sending…" : "Send to build"}
+                      </Button>}
                     </div>
                   ) : undefined;
                   return (
@@ -1061,7 +1081,6 @@ export function Detail({
                       {m.claim ? <ClaimLabel item={m.claim} /> : null}
                       {m.about ? <AboutPill about={m.about} onOpenArtifact={openDocument} /> : null}
                     </> : undefined}
-                    // Key milestone pill and which agents acted on a comment or message, quietly under its bubble.
                     footer={footerContent}
                     showAuthor={!!timestamp || !!m.exchange || !sameMessageAuthor(previous, m)}
                     assistant={m.assistant}
@@ -1069,7 +1088,7 @@ export function Detail({
                       m.sourceId && m.sourceId !== conversation.id
                         ? conversations.find((n) => n.id === m.sourceId)
                             ?.title || "Thread"
-                        : own ? "You" : m.author
+                        : agentComment ? "Your agent" : own ? "You" : m.author
                     }
                     outgoing={
                       m.sourceId ? m.sourceId === conversation.id : own
@@ -1211,7 +1230,7 @@ export function Detail({
               value={draft}
               error={composerError?.message ?? outbox.refusal ?? undefined}
               label={commenting ? "Comment on the thread" : "Message the thread"}
-              hint={!commenting && toChief ? (hasQuestionForViewer ? "Chief cannot answer the open question. Use its Answer box." : THREAD_WORDS.askHelp) : undefined}
+              hint={steering ? "Comments guide the running build. Mention a teammate to speak to them only." : !commenting && toChief ? (hasQuestionForViewer ? "Chief cannot answer the open question. Use its Answer box." : THREAD_WORDS.askHelp) : undefined}
               textareaRef={composer}
               onSubmit={send}
               disabled={pending}
@@ -1224,7 +1243,7 @@ export function Detail({
                   ? `mention-option-${activeMention}`
                   : undefined,
                 placeholder: commenting
-                  ? "Leave a comment"
+                  ? steering ? "Comment to guide the build" : "Leave a comment"
                   : toChief
                   ? "Message Chief…"
                   : thread.phase === "discovery"
