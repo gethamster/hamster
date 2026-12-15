@@ -87,7 +87,8 @@ import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { WorkDrawer } from "./components/WorkDrawer";
 import { MilestoneBadge } from "./components/MilestoneBadge";
-import { WhereThingsStand } from "./components/WhereThingsStand";
+import { ThreadOverview } from "./components/ThreadOverview";
+import { deriveVisualAids } from "./thread-overview.mjs";
 import {
   isKeyMediaCard,
   isKeyTimelineEvent,
@@ -192,9 +193,26 @@ export function Detail({
   const joined = conversation.id === thread.id ? mergeJoins(timelineEvents(thread), ordered) : { events: [], messages: ordered };
   const [filterMode, setFilterMode] = useState<"all" | "key">("all");
   useEffect(() => { setFilterMode("all"); }, [conversation.id]);
+  const [surfaceOverride, setSurfaceOverride] = useState<{ id: string; mode: "overview" | "timeline" } | null>(null);
   const milestones = useMemo(
     () => (conversation.id === thread.id ? threadMilestones(thread) : []),
     [conversation.id, thread.id, thread.conversation, thread.media, thread.teamWork, thread.records?.artifacts, thread.knowledgeProposals, thread.holds, thread.members],
+  );
+  const visualAids = useMemo(
+    () => (conversation.id === thread.id ? deriveVisualAids(thread) : { proposed: null, asBuilt: null, totalMediaCount: 0 }),
+    [conversation.id, thread.id, thread.media, thread.conversation],
+  );
+  const hasVisualAids = Boolean(visualAids.proposed || visualAids.asBuilt);
+  const canShowOverview = conversation.id === thread.id && (milestones.length > 0 || hasVisualAids);
+  const defaultSurfaceMode: "overview" | "timeline" = canShowOverview ? "overview" : "timeline";
+  const surfaceMode: "overview" | "timeline" = !canShowOverview
+    ? "timeline"
+    : surfaceOverride?.id === conversation.id
+      ? surfaceOverride.mode
+      : defaultSurfaceMode;
+  const setSurfaceMode = useCallback(
+    (mode: "overview" | "timeline") => setSurfaceOverride({ id: conversation.id, mode }),
+    [conversation.id],
   );
   const mediaById = useMemo(
     () => new Map((thread.media ?? []).filter(Boolean).map(item => [item.id, item])),
@@ -277,13 +295,21 @@ export function Detail({
   );
   const bubbles = pendingBubbles(outbox, conversation.messages, currentUserId);
   useScrollbarSize(scrollRef);
+  const timelineEntryCount = joined.messages.length + joined.events.length + allMedia.length;
   // The conversation reads like a chat: it opens at the latest and follows new activity only while the
   // reader is at the bottom; anything arriving while they read further up waits behind the jump button.
+  // In Overview mode, keep the scroll pinned to the top so Context and Where we're at stay in view.
+  const inactiveScrollRef = useRef<HTMLDivElement>(null);
   const latestMessage = displayedConversation.messages.at(-1);
-  const follow = useFollowLatest(scrollRef, {
-    resetKey: `${conversation.id}:${effectiveFilter}`,
+  const follow = useFollowLatest(surfaceMode === "timeline" ? scrollRef : inactiveScrollRef, {
+    resetKey: `${conversation.id}:${surfaceMode}:${effectiveFilter}`,
     activity: [displayedConversation.messages.length, latestMessage?.id ?? latestMessage?.at ?? "", events.length, previews.length, media.length].join(":"),
   });
+  useLayoutEffect(() => {
+    if (surfaceMode === "overview" && scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [conversation.id, surfaceMode, scrollRef]);
   const messageListRef = useRef<HTMLDivElement>(null);
   const messageWindow = useVirtualWindow({
     count: displayedConversation.messages.length,
@@ -291,7 +317,7 @@ export function Detail({
     estimateRowHeight: 120,
     overscan: 10,
     containerRef: messageListRef,
-    resetKey: `${conversation.id}:${effectiveFilter}`,
+    resetKey: `${conversation.id}:${surfaceMode}:${effectiveFilter}`,
     initialAnchor: "bottom",
     // While following the latest message, the follow logic owns the scroll (and its smooth jump).
     preserveAnchor: () => !follow.pinned.current,
@@ -509,6 +535,12 @@ export function Detail({
       openDocument(target.artifactId);
       return;
     }
+    if (surfaceMode === "overview") {
+      pendingJumpRef.current = target;
+      if (effectiveFilter === "key") setFilterMode("all");
+      setSurfaceMode("timeline");
+      return;
+    }
     // If the target message is hidden by the Key events filter, switch to All first and jump after commit.
     if (effectiveFilter === "key" && target.type === "message" && !displayedConversation.messages.some(m => m.id === target.id)) {
       pendingJumpRef.current = target;
@@ -516,14 +548,15 @@ export function Detail({
       return;
     }
     executeJump(target);
-  }, [displayedConversation.messages, effectiveFilter, executeJump]);
+  }, [displayedConversation.messages, effectiveFilter, executeJump, setSurfaceMode, surfaceMode]);
 
   useEffect(() => {
-    if (!pendingJumpRef.current) return;
+    if (!pendingJumpRef.current || surfaceMode !== "timeline") return;
     const target = pendingJumpRef.current;
     pendingJumpRef.current = null;
-    executeJump(target);
-  }, [effectiveFilter, executeJump]);
+    const frame = window.requestAnimationFrame(() => executeJump(target));
+    return () => window.cancelAnimationFrame(frame);
+  }, [surfaceMode, effectiveFilter, executeJump]);
   /** Retry of a stored message Chief did not receive. A definite failure toasts under its own id,
    * which the next good Retry dismisses; an uncertain one says so at its Retry row (`retryUncertain`,
    * keyed by its operation) until the next Retry or delivery removes the row; an expired session
@@ -810,6 +843,47 @@ export function Detail({
     <div className="thread-work-body flex min-h-0 flex-1 flex-col overflow-auto">{workBody}</div>
   </PageTabs></div>;
 
+  const threadViewTabs = canShowOverview ? (
+    <div
+      role="tablist"
+      aria-label="Thread view"
+      data-thread-view
+      className="inline-flex items-center rounded-pill border border-border bg-surface-subtle p-0.5"
+    >
+      <button
+        type="button"
+        role="tab"
+        data-thread-view-tab="overview"
+        aria-selected={surfaceMode === "overview"}
+        onClick={() => setSurfaceMode("overview")}
+        className={
+          surfaceMode === "overview"
+            ? "h-6 rounded-pill bg-surface-panel px-2.5 text-xs font-medium whitespace-nowrap text-foreground shadow-xs transition-colors"
+            : "h-6 rounded-pill px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground"
+        }
+      >
+        Overview
+      </button>
+      <button
+        type="button"
+        role="tab"
+        data-thread-view-tab="timeline"
+        aria-selected={surfaceMode === "timeline"}
+        onClick={() => setSurfaceMode("timeline")}
+        className={
+          surfaceMode === "timeline"
+            ? "inline-flex h-6 items-center gap-1.5 rounded-pill bg-surface-panel px-2.5 text-xs font-medium whitespace-nowrap text-foreground shadow-xs transition-colors"
+            : "inline-flex h-6 items-center gap-1.5 rounded-pill px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground"
+        }
+      >
+        <span>Full timeline</span>
+        <span className="rounded-pill bg-secondary px-1.5 text-xs text-muted-foreground tabular-nums">
+          {timelineEntryCount}
+        </span>
+      </button>
+    </div>
+  ) : null;
+
   return (
     <article className="thread-detail flow-detail">
       {/* One layout per viewer, shared by every thread: where the side panel is docked and its size. */}
@@ -833,44 +907,7 @@ export function Detail({
             }
             actions={
               <>
-                {conversation.id === thread.id && milestones.length > 0 && (
-                  <div
-                    role="group"
-                    aria-label="Conversation filter"
-                    data-conversation-filter
-                    className="inline-flex items-center rounded-pill border border-border bg-surface-subtle p-0.5"
-                  >
-                    <button
-                      type="button"
-                      data-filter-mode="all"
-                      aria-pressed={effectiveFilter === "all"}
-                      onClick={() => setFilterMode("all")}
-                      className={
-                        effectiveFilter === "all"
-                          ? "h-6 rounded-pill bg-surface-panel px-2.5 text-xs font-medium text-foreground shadow-xs transition-colors"
-                          : "h-6 rounded-pill px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-                      }
-                    >
-                      All
-                    </button>
-                    <button
-                      type="button"
-                      data-filter-mode="key"
-                      aria-pressed={effectiveFilter === "key"}
-                      onClick={() => setFilterMode("key")}
-                      className={
-                        effectiveFilter === "key"
-                          ? "inline-flex h-6 items-center gap-1.5 rounded-pill bg-surface-panel px-2.5 text-xs font-medium text-foreground shadow-xs transition-colors"
-                          : "inline-flex h-6 items-center gap-1.5 rounded-pill px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-                      }
-                    >
-                      <span>Key events</span>
-                      <span className="rounded-pill bg-secondary px-1.5 text-xs text-muted-foreground tabular-nums">
-                        {milestones.length}
-                      </span>
-                    </button>
-                  </div>
-                )}
+                {!stacked && threadViewTabs}
                 {thread.signalIncidentId && thread.projectId && (
                   <Button variant="outline" size="sm" nativeButton={false}
                     render={<a href={`#${signalsHash("incidents", thread.signalIncidentId, { project: thread.projectId })}`} />}>
@@ -894,14 +931,9 @@ export function Detail({
                 {stopSurface === "header" && <ThreadActionsMenu actions={workActions} />}
               </>
             }
-          />
-          {conversation.id === thread.id && milestones.length > 0 && (
-            <WhereThingsStand
-              key={thread.id}
-              milestones={milestones}
-              onSelectMilestone={jumpToTarget}
-            />
-          )}
+          >
+            {stacked && threadViewTabs && <div className="mt-2">{threadViewTabs}</div>}
+          </PageHeader>
           {conversation.id === thread.id && <ThreadStanding help={helpWaiting(thread)} holds={activeHolds(thread)} />}
           {conversation.id === thread.id && <RemainingWork items={remainingWork(thread)} />}
           {conversation.id === thread.id && <FollowsFrom from={thread.followsFrom} />}
@@ -912,6 +944,90 @@ export function Detail({
             <div ref={scrollRef} className="messages">
               <PageContent width="conversation">
               {inbox}
+              {surfaceMode === "overview" ? (
+                <>
+                  <ThreadOverview
+                    key={thread.id}
+                    thread={thread}
+                    projects={projects}
+                    milestones={milestones}
+                    onSelectMilestone={jumpToTarget}
+                    onOpenArtifact={openDocument}
+                  />
+                  {bubbles.map((message, index) => (
+                    <Fragment key={`pending:${message.operationId}`}>
+                      <MessageBubble
+                        showAuthor={index === 0}
+                        author="You"
+                        outgoing
+                        attachments={message.attachments.length ? <MessageAttachments files={message.attachments} /> : undefined}
+                      >
+                        {message.text ? mentionText(message.text) : undefined}
+                      </MessageBubble>
+                      {message.state === "unconfirmed" && (
+                        <RetryRow sentence={`${PRODUCT_NAME} has not confirmed this message.`} disabled={outbox.sending} onRetry={resend} />
+                      )}
+                      {message.notice && <p className={UNDELIVERED} role="status">{message.notice}</p>}
+                    </Fragment>
+                  ))}
+                  <FailedTurn message={failedTurn} />
+                  {agentRefusal && <p role="alert">{agentRefusal}</p>}
+                </>
+              ) : (
+                <>
+                  {canShowOverview && (
+                    <div
+                      data-timeline-bar
+                      className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-panel bg-surface-subtle px-3 py-2 text-xs text-secondary-foreground"
+                    >
+                      <button
+                        type="button"
+                        data-back-to-overview
+                        onClick={() => setSurfaceMode("overview")}
+                        className="font-medium text-foreground underline underline-offset-2 transition-colors hover:text-secondary-foreground"
+                      >
+                        Back to Overview
+                      </button>
+                      {milestones.length > 0 && (
+                        <div
+                          role="group"
+                          aria-label="Conversation filter"
+                          data-conversation-filter
+                          className="inline-flex items-center rounded-pill border border-border bg-surface-panel p-0.5"
+                        >
+                          <button
+                            type="button"
+                            data-filter-mode="all"
+                            aria-pressed={effectiveFilter === "all"}
+                            onClick={() => setFilterMode("all")}
+                            className={
+                              effectiveFilter === "all"
+                                ? "h-6 rounded-pill bg-surface-subtle px-2.5 text-xs font-medium text-foreground transition-colors"
+                                : "h-6 rounded-pill px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                            }
+                          >
+                            All
+                          </button>
+                          <button
+                            type="button"
+                            data-filter-mode="key"
+                            aria-pressed={effectiveFilter === "key"}
+                            onClick={() => setFilterMode("key")}
+                            className={
+                              effectiveFilter === "key"
+                                ? "inline-flex h-6 items-center gap-1.5 rounded-pill bg-surface-subtle px-2.5 text-xs font-medium text-foreground transition-colors"
+                                : "inline-flex h-6 items-center gap-1.5 rounded-pill px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                            }
+                          >
+                            <span>Key events</span>
+                            <span className="rounded-pill bg-secondary px-1.5 text-xs text-muted-foreground tabular-nums">
+                              {milestones.length}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
               {conversation.handoff && (conversation.object?.kind !== "artifact"
                 ? <p className="mb-5 text-sm whitespace-pre-wrap text-secondary-foreground">{conversation.handoff}</p>
                 : panelRecordId !== conversation.object.recordId && <MarkdownView frontmatter={false} omitTitle={conversation.title} content={conversation.handoff} />
@@ -1056,9 +1172,11 @@ export function Detail({
               {/* The thread's own timeline shows its questions in place; a discussion lists them here. */}
               {!ownConversation && <ThreadQuestions work={thread.teamWork} members={thread.members} answering={{ threadId: thread.id, command, currentUserId }} />}
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
+                </>
+              )}
               </PageContent>
             </div>
-            <JumpToLatest visible={follow.away} unseen={follow.unseen} onJump={() => follow.jumpToLatest()} />
+            {surfaceMode === "timeline" && <JumpToLatest visible={follow.away} unseen={follow.unseen} onJump={() => follow.jumpToLatest()} />}
             </div>
             <PageContent width="conversation" className="conversation-composer shrink-0">
             {/* Ended work's status is the timeline's last delivery line, so the bar shows only live or waiting work. */}
