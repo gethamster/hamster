@@ -41,6 +41,10 @@ pub(crate) const MAX_BUTTONS: usize = 5;
 
 /// What [`answer`] says when the answer was recorded.
 pub(crate) const RECORDED: &str = "I recorded your answer.";
+/// Outcome note when a DM prompt's project read access is revoked.
+const PROJECT_ACCESS_REVOKED_NOTE: &str = "Access to this project is no longer available.";
+/// Outcome note when a member can no longer act on a DM prompt (e.g. lost approve permission).
+const PERMISSION_REVOKED_NOTE: &str = "You no longer have permission to act on this item.";
 
 /// One item a member can settle from chat, as the prompt row stores it.
 #[derive(Debug, PartialEq)]
@@ -2042,6 +2046,29 @@ async fn render_outcome(
     if prompt.detail["setCard"] == true {
         return render_set_outcome(state, install, prompt, conversation, ts).await;
     }
+    if prompt.detail["redacted"] == true {
+        let note = prompt.detail["outcome"]["note"]
+            .as_str()
+            .unwrap_or(PROJECT_ACCESS_REVOKED_NOTE);
+        let redacted = json!({
+            "card": {},
+            "outcome": prompt.detail["outcome"],
+        });
+        let card_ts = prompt.detail["cardTs"].as_str().unwrap_or(ts);
+        if let Err(error) = install
+            .provider
+            .show_outcome(install, conversation, card_ts, note, &redacted)
+            .await
+        {
+            tracing::warn!(prompt = %prompt.id, %error, "redacted chat prompt outcome not shown");
+            return Ok(false);
+        }
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}'::jsonb WHERE id=$1")
+            .bind(prompt.id)
+            .execute(&state.pool)
+            .await?;
+        return Ok(true);
+    }
     // A card that holds several messages keeps its look while any of them is still open: the
     // last one to settle shows the outcome.
     let (open, on_card): (Option<bool>, i64) = sqlx::query_as("SELECT bool_or(state='open'),count(*) FROM chat_prompts WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 AND kind='message' AND external_user_id=$4")
@@ -2418,6 +2445,30 @@ async fn render_set_outcome(
 
     if open_rows.is_empty() {
         let all_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+        if let Some(redacted_row) = rows.iter().find(|r| r.detail["redacted"] == true) {
+            let note = redacted_row.detail["outcome"]["note"]
+                .as_str()
+                .unwrap_or(PROJECT_ACCESS_REVOKED_NOTE);
+            let redacted = json!({
+                "card": {},
+                "outcome": redacted_row.detail["outcome"],
+            });
+            if let Err(error) = install
+                .provider
+                .show_outcome(install, conversation, card_ts, note, &redacted)
+                .await
+            {
+                tracing::warn!(prompt = %prompt_row.id, %error, "redacted chat prompt set outcome not shown");
+                return Ok(false);
+            }
+            sqlx::query(
+                "UPDATE chat_prompts SET detail=detail||'{\"shown\":true}'::jsonb WHERE id=ANY($1)",
+            )
+            .bind(&all_ids)
+            .execute(&state.pool)
+            .await?;
+            return Ok(true);
+        }
         let by_user = rows
             .iter()
             .find_map(|r| r.detail["outcome"]["by"].as_str());
@@ -3374,6 +3425,17 @@ pub(crate) async fn answer(
     given: Given,
     operation: &str,
 ) -> AppResult<String> {
+    answer_inner(state, grant, prompt, given, operation, false).await
+}
+
+async fn answer_inner(
+    state: &AppState,
+    grant: &Grant,
+    prompt: &Prompt,
+    given: Given,
+    operation: &str,
+    propagate_forbidden: bool,
+) -> AppResult<String> {
     let origin = state.config.origin().trim_end_matches('/');
     let link = prompt.detail["link"]
         .as_str()
@@ -3619,7 +3681,10 @@ pub(crate) async fn answer(
             touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
             Ok(format!("{note} {}", in_supabuild("Open it", &link)))
         }
-        Err(AppError::Forbidden) => Ok(format!(
+        Err(AppError::Forbidden | AppError::ForbiddenBecause(_)) if propagate_forbidden => {
+            Err(AppError::Forbidden)
+        }
+        Err(AppError::Forbidden | AppError::ForbiddenBecause(_)) => Ok(format!(
             "You cannot answer this as yourself. {}",
             in_supabuild("Open it", &link)
         )),
@@ -3800,6 +3865,121 @@ async fn settle_tx(
     .await?
     .rows_affected()
         == 1)
+}
+
+/// Closes an open DM prompt and strips private content (`card`, `text`, `link`, `options`,
+/// `from`, `build`, `pending`, `shown`, `dirty`) while recording a redacted outcome note so
+/// neither the immediate `chat.update` nor a `show_next` retry can leak private titles or bodies.
+async fn settle_redacted(pool: &sqlx::PgPool, id: Uuid, note: &str) -> AppResult<bool> {
+    let outcome = json!({
+        "note": note,
+        "at": chrono::Utc::now().timestamp(),
+    });
+    Ok(sqlx::query(
+        "UPDATE chat_prompts \
+         SET state='closed', \
+             detail=(detail - 'card' - 'text' - 'link' - 'options' - 'from' - 'build' - 'pending' - 'shown' - 'dirty' - 'decide' - 'freeform' - 'notify' - 'notice') \
+                    || jsonb_build_object('redacted', true, 'outcome', $2::jsonb), \
+             updated_at=now() \
+         WHERE id=$1 AND state='open'",
+    )
+    .bind(id)
+    .bind(outcome)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// Transaction-scoped version of [`settle_redacted`] for multi-row DM question-set cards.
+async fn settle_redacted_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    note: &str,
+    at: i64,
+) -> AppResult<bool> {
+    let outcome = json!({
+        "note": note,
+        "at": at,
+    });
+    Ok(sqlx::query(
+        "UPDATE chat_prompts \
+         SET state='closed', \
+             detail=(detail - 'card' - 'text' - 'link' - 'options' - 'from' - 'build' - 'pending' - 'shown' - 'dirty' - 'decide' - 'freeform' - 'notify' - 'notice') \
+                    || jsonb_build_object('redacted', true, 'outcome', $2::jsonb), \
+             updated_at=now() \
+         WHERE id=$1 AND state='open'",
+    )
+    .bind(id)
+    .bind(outcome)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// Whether `link_id` is still active (not revoked by `Unauthorized` inside `grant_for_project`).
+async fn link_still_live(pool: &sqlx::PgPool, link_id: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_links WHERE id=$1 AND revoked_at IS NULL)",
+    )
+    .bind(link_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Closes and redacts a DM prompt in place when access or permission has been revoked.
+/// Strictly DM-only: callers must only invoke this when `message.direct` is true.
+async fn close_and_redact_dm_prompt(
+    state: &AppState,
+    install: &Install,
+    prompt: &Prompt,
+    note: &str,
+) -> AppResult<()> {
+    if prompt.kind == "overflow" {
+        return Ok(());
+    }
+    if prompt.state == "open" {
+        settle_redacted(&state.pool, prompt.id, note).await?;
+        touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
+    }
+    let _ = show_prompt_outcome(state, install, prompt.id).await?;
+    worker::wake_prompts();
+    Ok(())
+}
+
+/// Closes and redacts all open rows of a DM question-set card in place when access or permission
+/// has been revoked. Strictly DM-only: callers must only invoke this when `message.direct` is true.
+async fn close_and_redact_dm_set(
+    state: &AppState,
+    install: &Install,
+    rows: &[(Prompt, String)],
+    conversation: &str,
+    card_ts: &str,
+    note: &str,
+) -> AppResult<()> {
+    let open_rows: Vec<&Prompt> = rows
+        .iter()
+        .map(|(p, _)| p)
+        .filter(|p| p.state == "open")
+        .collect();
+    let Some((anchor, _)) = rows.first() else {
+        return Ok(());
+    };
+    if !open_rows.is_empty() {
+        let now = chrono::Utc::now().timestamp();
+        let mut tx = state.pool.begin().await?;
+        for row in &open_rows {
+            settle_redacted_tx(&mut tx, row.id, note, now).await?;
+        }
+        tx.commit().await?;
+        touch_summary(&state.pool, anchor.install, &anchor.user, false).await?;
+        let _ = render_set_outcome(state, install, anchor, conversation, card_ts).await?;
+        worker::wake_prompts();
+    } else if rows.iter().any(|(p, _)| p.detail.get("shown").is_none()) {
+        let _ = render_set_outcome(state, install, anchor, conversation, card_ts).await?;
+    }
+    Ok(())
 }
 
 /// The sentence for an answer that came too late: who settled it, when the row knows.
@@ -4732,6 +4912,15 @@ pub(crate) async fn click(
             } else if let Some(first) = candidates.first() {
                 first.id
             } else {
+                if message.direct {
+                    close_and_redact_dm_prompt(
+                        state,
+                        install,
+                        &prompt,
+                        PROJECT_ACCESS_REVOKED_NOTE,
+                    )
+                    .await?;
+                }
                 worker::tell(
                     install,
                     &message,
@@ -4744,6 +4933,10 @@ pub(crate) async fn click(
     };
     let Some(grant) = worker::grant_for_project(state, install, &message, &active, project).await?
     else {
+        if message.direct && link_still_live(&state.pool, active.link).await? {
+            close_and_redact_dm_prompt(state, install, &prompt, PROJECT_ACCESS_REVOKED_NOTE)
+                .await?;
+        }
         return Ok(true);
     };
     if prompt.state != "open" {
@@ -4861,12 +5054,13 @@ pub(crate) async fn click(
             }
         }
     }
-    match answer(
+    match answer_inner(
         state,
         &grant,
         &prompt,
         Given::Option(click.option.clone()),
         &format!("chat:{event_id}"),
+        message.direct,
     )
     .await
     {
@@ -4892,6 +5086,11 @@ pub(crate) async fn click(
                 worker::tell(install, &message, &sentence).await?;
             }
             worker::wake_prompts();
+            Ok(true)
+        }
+        Err(AppError::Forbidden) if message.direct => {
+            close_and_redact_dm_prompt(state, install, &prompt, PERMISSION_REVOKED_NOTE).await?;
+            worker::tell(install, &message, PERMISSION_REVOKED_NOTE).await?;
             Ok(true)
         }
         Err(error) => {
@@ -5234,6 +5433,17 @@ pub(crate) async fn click_set(
             } else if let Some(first) = candidates.first() {
                 first.id
             } else {
+                if message.direct {
+                    close_and_redact_dm_set(
+                        state,
+                        install,
+                        &rows,
+                        &set_click.conversation,
+                        &set_click.message_ts,
+                        PROJECT_ACCESS_REVOKED_NOTE,
+                    )
+                    .await?;
+                }
                 worker::tell(
                     install,
                     &message,
@@ -5246,6 +5456,17 @@ pub(crate) async fn click_set(
     };
     let Some(grant) = worker::grant_for_project(state, install, &message, &active, project).await?
     else {
+        if message.direct && link_still_live(&state.pool, active.link).await? {
+            close_and_redact_dm_set(
+                state,
+                install,
+                &rows,
+                &set_click.conversation,
+                &set_click.message_ts,
+                PROJECT_ACCESS_REVOKED_NOTE,
+            )
+            .await?;
+        }
         return Ok(true);
     };
 
@@ -5470,7 +5691,20 @@ pub(crate) async fn click_set(
             .await?;
             Ok(true)
         }
-        Err(AppError::Forbidden) => {
+        Err(AppError::Forbidden | AppError::ForbiddenBecause(_)) if message.direct => {
+            close_and_redact_dm_set(
+                state,
+                install,
+                &rows,
+                &set_click.conversation,
+                &set_click.message_ts,
+                PERMISSION_REVOKED_NOTE,
+            )
+            .await?;
+            worker::tell(install, &message, PERMISSION_REVOKED_NOTE).await?;
+            Ok(true)
+        }
+        Err(AppError::Forbidden | AppError::ForbiddenBecause(_)) => {
             clear_set_pending(&state.pool, &open_rows, Some(event_id)).await?;
             restore_set_card(
                 state,
