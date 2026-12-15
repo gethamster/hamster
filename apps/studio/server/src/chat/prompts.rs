@@ -3991,6 +3991,9 @@ async fn prepare_summary(
         )).bind(install.id).bind(user).bind(link).bind(connection).bind(grant.actor_id)
             .fetch_optional(&state.pool).await?;
         let Some(review_opt_in) = review_opt_in else { return Ok(None) };
+        if replacement && !review_opt_in {
+            return Ok(None);
+        }
         if allow && !review_opt_in {
             visible = ReadableReviews::default();
         }
@@ -4066,6 +4069,9 @@ async fn render_summary(
                 .update_note(&install, conversation, ts, &text, open_button, show)
                 .await?;
             if !edited && total > 0 {
+                if !agent_access::connection_matches(state, connection, grant.actor_id, grant.org_id).await? {
+                    return Ok(());
+                }
                 let eligible = review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? == Some((link, connection));
                 let (_, fresh) = prepare_summary(state, &install, &prompt.user, link, &grant, eligible, true).await?;
                 let Some((fresh, fresh_incomplete, _)) = fresh? else { return Ok(()) };

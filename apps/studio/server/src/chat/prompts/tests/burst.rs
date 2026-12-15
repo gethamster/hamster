@@ -651,9 +651,14 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"hash\":\"prior\",\"dirty\":true}' WHERE id=$1")
             .bind(summary).execute(&pool).await?;
         let prior = display().await?;
+        let pending_audits = || sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'grantId'=$1 AND data->>'operation'='messages.list'"
+        ).bind(blair.id.to_string()).fetch_one(&pool);
+        let audits_before = pending_audits().await?;
         *refuse_update.lock().unwrap() = Some((pool.clone(), blair.id, revoke_connection));
         make_due(summary).await?;
         assert!(summary_next(&state).await?);
+        assert_eq!(pending_audits().await?, audits_before + 1);
         assert_eq!(display().await?, prior);
         assert_eq!(summary_status().await?.0, 1);
         {
@@ -678,6 +683,21 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
             sent.clear();
         }
         sqlx::query("UPDATE chat_links SET revoked_at=NULL WHERE id=$1").bind(blair_link).execute(&pool).await?;
+        *refuse_update.lock().unwrap() = Some((pool.clone(), blair_link,
+            "INSERT INTO member_notification_profiles(org_id,member_id,target,profile) SELECT i.org_id,l.actor_id,'slack','none' FROM chat_links l JOIN chat_installs i ON i.id=l.install_id WHERE l.id=$1 ON CONFLICT(org_id,member_id,target) DO UPDATE SET profile='none'"));
+        make_due(summary).await?;
+        assert!(summary_next(&state).await?);
+        assert_eq!(display().await?, prior);
+        assert_eq!(live_link(&pool, install_id, "USHARED").await?, Some((blair_link, blair.id)));
+        {
+            let mut sent = calls.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].0, "chat.update");
+            assert!(sent[0].1.to_string().contains("Ordinary original"));
+            sent.clear();
+        }
+        sqlx::query("DELETE FROM member_notification_profiles WHERE org_id=$1 AND member_id=$2 AND target='slack'")
+            .bind(blair.org_id).bind(blair.actor_id).execute(&pool).await?;
         *refuse_update.lock().unwrap() = Some((pool.clone(), ordinary, "UPDATE chat_prompts SET detail=jsonb_set(detail,'{text}',to_jsonb('Ordinary fresh'::text)) WHERE id=$1"));
         make_due(summary).await?;
         assert!(summary_next(&state).await?);
