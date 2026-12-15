@@ -23,7 +23,8 @@ import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from "./componen
 import { Textarea } from "./components/ui/textarea";
 import { Empty, EmptyDescription } from "./components/ui/empty";
 import { useKnowledgeDraft } from "./useKnowledgeDraft";
-import type { DocumentView } from "./knowledge-types";
+import { DecisionBuildActions } from "./components/DecisionBuildActions";
+import type { BuildRequest, DocumentView } from "./knowledge-types";
 import { TermFacts } from "./TermFacts";
 import { TermAnchors } from "./TermAnchors";
 import { LessonMeasureCard } from "./LessonMeasure";
@@ -42,12 +43,13 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
   rationale: string; setRationale: (value: string) => void; decisionError: string; pending: boolean;
   /** A version link's revision: the history opens at it. */ version?: string | null;
   /** The link named a revision, as links did before: the page notes it shows the current version. */ pinned?: boolean;
-  open: (id: string) => void; decide: (action: "accept" | "reject" | "retire", file?: string) => Promise<void>;
+  open: (id: string) => void; decide: (action: "accept" | "reject" | "retire", file?: string, build?: BuildRequest) => Promise<string | void>;
 }) {
   const [section, setSection] = useState<View>(() => version ? "versions" : "document");
   const decisionErrorId = useId();
   const draft = useKnowledgeDraft(projectId, view, onSaved);
   useEffect(() => { if (version) setSection("versions"); }, [version]);
+  const [buildStatus, setBuildStatus] = useState("");
   const [showPending, setShowPending] = useState(false);
   const pending = view.pending;
   const successor = view.document.successor;
@@ -157,7 +159,13 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
       status={settled ? <span className="text-sm text-muted-foreground">{settled}</span>
         : <KnowledgeStanding item={{ ...view.document, standing: pending ? "proposed" : view.document.standing }} showReference label={pending ? "Proposed changes" : undefined} />}
       disabled={busy || unsaved} pending={busy} reason={reasonField} error={decisionError}
-      onDecide={action => void decide(action, pending?.id)} />}
+      onDecide={action => void decide(action, pending?.id)}
+      extra={view.build && !settledHere && (decidable || pending) && view.canDecide
+        ? <DecisionBuildActions choices={view.build} disabled={busy || unsaved} onBuild={async build => {
+            const outcome = await decide("accept", pending?.id, build);
+            if (outcome) setBuildStatus(outcome);
+          }} />
+        : buildStatus && <p className="text-end text-sm text-muted-foreground" role="status">{buildStatus}</p>} />}
   </section>;
 }
 

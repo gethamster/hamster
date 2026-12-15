@@ -222,6 +222,9 @@ pub(super) async fn execute(
                 // The body is already in the graph, so a one-line summary costs no read.
                 .map(|n| {
                     let mut document = graph.summary(n.id);
+                    if document["standing"] == "proposed" {
+                        document["contentSha256"] = json!(digest(n.content.as_bytes()));
+                    }
                     document["snippet"] = json!(graph.snippet(n.id, ""));
                     document["rationale"] = json!(graph.rationale(n.id));
                     document
