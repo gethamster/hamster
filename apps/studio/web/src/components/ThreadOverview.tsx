@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
@@ -67,12 +67,27 @@ function SingleAidCard({
       className="flex min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-surface-panel transition-colors hover:border-stroke-hover"
     >
       <div className="relative aspect-16/10 overflow-hidden border-b border-border bg-surface-subtle">
+        {tile.kind !== "video" && (
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            data-visual-inspect={inspectId}
+            aria-label={`Inspect ${aid.label}: ${tile.name}`}
+            title="Inspect full screen"
+            onClick={() => onInspect(tile, [tile])}
+            className="absolute top-2.5 right-2.5 z-20 size-7 rounded-control border-border bg-surface-panel/95 text-foreground shadow-sm backdrop-blur-xs hover:border-stroke-hover hover:bg-surface-panel"
+          >
+            <Maximize2 className="size-3.5" aria-hidden="true" />
+          </Button>
+        )}
         {tile.kind === "html" ? (
           <HtmlFrame
             src={tile.src}
             title={tile.name}
             className="h-full rounded-none border-0"
             onExpand={() => onInspect(tile, [tile])}
+            hideExpand
           />
         ) : tile.kind === "video" ? (
           <video
@@ -117,19 +132,6 @@ function SingleAidCard({
             <span className={cn("size-1.5 shrink-0 rounded-full", dotClass)} aria-hidden="true" />
             <span>{aid.badge}</span>
           </Badge>
-          {tile.kind !== "video" && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              data-visual-inspect={inspectId}
-              onClick={() => onInspect(tile, [tile])}
-              className="h-6 gap-1 rounded-pill px-2 text-xs text-muted-foreground hover:text-foreground"
-            >
-              <Maximize2 className="size-3" aria-hidden="true" />
-              <span>Inspect</span>
-            </Button>
-          )}
         </div>
       </footer>
     </article>
@@ -155,28 +157,42 @@ function BeforeAfterCard({
       className="flex min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-surface-panel transition-colors hover:border-stroke-hover"
     >
       <div className="relative aspect-16/10 overflow-hidden border-b border-border bg-surface-subtle select-none">
-        <div
-          role="group"
-          aria-label="Compare before and after view"
-          className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-0.5 rounded-pill border border-border bg-surface-panel p-0.5 shadow-xs"
-        >
-          {(["before", "split", "after"] as const).map(option => (
-            <button
-              key={option}
-              type="button"
-              data-ba-toggle={option}
-              aria-pressed={mode === option}
-              onClick={() => setMode(option)}
-              className={cn(
-                "h-5 rounded-pill px-2 text-xs font-medium capitalize transition-colors",
-                mode === option
-                  ? "bg-surface-subtle text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {option}
-            </button>
-          ))}
+        <div className="absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
+          <div
+            role="group"
+            aria-label="Compare before and after view"
+            className="inline-flex items-center gap-0.5 rounded-pill border border-border bg-surface-panel/95 p-0.5 shadow-sm backdrop-blur-xs"
+          >
+            {(["before", "split", "after"] as const).map(option => (
+              <button
+                key={option}
+                type="button"
+                data-ba-toggle={option}
+                aria-pressed={mode === option}
+                onClick={() => setMode(option)}
+                className={cn(
+                  "h-5 rounded-pill px-2 text-xs font-medium capitalize transition-colors",
+                  mode === option
+                    ? "bg-surface-subtle text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {option}
+              </button>
+            ))}
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            data-visual-inspect="asbuilt"
+            aria-label={`Inspect ${aid.label}`}
+            title="Inspect full screen"
+            onClick={() => onInspect(mode === "before" ? aid.before : aid.after, pairImages)}
+            className="size-7 rounded-control border-border bg-surface-panel/95 text-foreground shadow-sm backdrop-blur-xs hover:border-stroke-hover hover:bg-surface-panel"
+          >
+            <Maximize2 className="size-3.5" aria-hidden="true" />
+          </Button>
         </div>
 
         <img
@@ -256,17 +272,6 @@ function BeforeAfterCard({
             <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
             <span>{aid.badge}</span>
           </Badge>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            data-visual-inspect="asbuilt"
-            onClick={() => onInspect(mode === "before" ? aid.before : aid.after, pairImages)}
-            className="h-6 gap-1 rounded-pill px-2 text-xs text-muted-foreground hover:text-foreground"
-          >
-            <Maximize2 className="size-3" aria-hidden="true" />
-            <span>Inspect</span>
-          </Button>
         </div>
       </footer>
     </article>
@@ -381,10 +386,38 @@ export function ThreadOverview({
   const humanComments = useMemo(() => deriveHumanComments(thread), [thread]);
 
   const [expandedMilestones, setExpandedMilestones] = useState<Set<string>>(() => new Set());
+  const milestoneItemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   const [showAllRemaining, setShowAllRemaining] = useState(false);
   const [showAllDone, setShowAllDone] = useState(false);
   const [showEarlierComments, setShowEarlierComments] = useState(false);
   const [lightbox, setLightbox] = useState<{ image: MediaTileImage; images: MediaTileImage[] } | null>(null);
+
+  useEffect(() => {
+    if (expandedMilestones.size === 0 || lightbox !== null) return;
+
+    function handlePointerDown(event: PointerEvent) {
+      const target = event.target as Node | null;
+      if (!target) return;
+      for (const key of expandedMilestones) {
+        const container = milestoneItemRefs.current.get(key);
+        if (container?.contains(target)) return;
+      }
+      setExpandedMilestones(new Set());
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setExpandedMilestones(new Set());
+      }
+    }
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [expandedMilestones, lightbox]);
 
   const remaining = useMemo(() => milestones.filter(item => item.status !== "done"), [milestones]);
   const done = useMemo(() => milestones.filter(item => item.status === "done"), [milestones]);
@@ -425,44 +458,71 @@ export function ThreadOverview({
     const artifacts = milestoneArtifacts[item.key] ?? [];
     const hasArtifacts = artifacts.length > 0;
     const isExpanded = hasArtifacts && expandedMilestones.has(item.key);
-    const changeHref = item.target.type === "change" ? item.target.href : null;
+    const changeHref = item.target?.type === "change" && item.target.href ? item.target.href : null;
+    const rowBody = (
+      <>
+        <span
+          className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", milestoneDotClass(item.status))}
+          aria-hidden="true"
+        />
+        <span className="grid min-w-0 flex-1 gap-0.5">
+          <span className="flex min-w-0 items-baseline gap-1.5 text-sm leading-snug">
+            <span className="shrink-0 text-xs font-medium text-muted-foreground">
+              {item.stageLabel} →
+            </span>
+            <span
+              className={cn(
+                "min-w-0 truncate font-medium",
+                isDone ? "text-secondary-foreground group-hover/row:text-foreground" : "text-foreground",
+              )}
+            >
+              {item.title}
+            </span>
+          </span>
+          {item.meta && (
+            <span className="truncate text-xs text-muted-foreground">{item.meta}</span>
+          )}
+        </span>
+      </>
+    );
+    const rowClass =
+      "group/row flex w-full min-w-0 items-start gap-2.5 rounded-control px-2 py-2 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong";
 
     return (
-      <li key={item.key} className="min-w-0">
-        <button
-          type="button"
-          data-overview-milestone={item.kind}
-          data-overview-milestone-key={item.key}
-          data-overview-group={isDone ? "done" : "remaining"}
-          aria-expanded={hasArtifacts ? isExpanded : undefined}
-          onClick={() => (hasArtifacts ? toggleMilestone(item.key) : onSelectMilestone(item.target))}
-          className="group/row flex w-full min-w-0 items-start gap-2.5 rounded-control px-2 py-2 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
-        >
-          <span
-            className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", milestoneDotClass(item.status))}
-            aria-hidden="true"
-          />
-          <span className="grid min-w-0 flex-1 gap-0.5">
-            <span className="flex min-w-0 items-baseline gap-1.5 text-sm leading-snug">
-              <span className="shrink-0 text-xs font-medium text-muted-foreground">
-                {item.stageLabel} →
-              </span>
-              <span
-                className={cn(
-                  "min-w-0 truncate font-medium",
-                  isDone ? "text-secondary-foreground group-hover/row:text-foreground" : "text-foreground",
-                )}
-              >
-                {item.title}
-              </span>
+      <li
+        key={item.key}
+        ref={node => {
+          if (node) milestoneItemRefs.current.set(item.key, node);
+          else milestoneItemRefs.current.delete(item.key);
+        }}
+        className="min-w-0"
+      >
+        {changeHref && !hasArtifacts ? (
+          <a
+            href={changeHref}
+            data-overview-milestone={item.kind}
+            data-overview-milestone-key={item.key}
+            data-overview-group={isDone ? "done" : "remaining"}
+            className={cn(rowClass, "no-underline")}
+          >
+            {rowBody}
+            <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-control px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors group-hover/row:text-foreground">
+              <span>{milestoneActionLabel(item)}</span>
             </span>
-            {item.meta && (
-              <span className="truncate text-xs text-muted-foreground">{item.meta}</span>
-            )}
-          </span>
-          <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-control px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors group-hover/row:text-foreground">
-            {hasArtifacts ? (
-              <>
+          </a>
+        ) : changeHref && hasArtifacts ? (
+          <div className="group/row flex w-full min-w-0 items-start gap-1 rounded-control transition-colors hover:bg-hover">
+            <button
+              type="button"
+              data-overview-milestone={item.kind}
+              data-overview-milestone-key={item.key}
+              data-overview-group={isDone ? "done" : "remaining"}
+              aria-expanded={isExpanded}
+              onClick={() => toggleMilestone(item.key)}
+              className="flex min-w-0 flex-1 items-start gap-2.5 rounded-control px-2 py-2 text-left focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+            >
+              {rowBody}
+              <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-control px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors group-hover/row:text-foreground">
                 <span className="tabular-nums">
                   {artifacts.length} {artifacts.length === 1 ? "visual" : "visuals"}
                 </span>
@@ -471,12 +531,46 @@ export function ThreadOverview({
                 ) : (
                   <ChevronRight className="size-3.5" aria-hidden="true" />
                 )}
-              </>
-            ) : (
-              <span>{milestoneActionLabel(item)}</span>
-            )}
-          </span>
-        </button>
+              </span>
+            </button>
+            <a
+              href={changeHref}
+              data-overview-change-link={item.key}
+              onClick={event => event.stopPropagation()}
+              className="mt-2.5 mr-2 inline-flex shrink-0 items-center gap-1 rounded-control px-1.5 py-0.5 text-xs font-medium text-muted-foreground no-underline transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+            >
+              <span>{isDone ? "Open change" : "Review"}</span>
+            </a>
+          </div>
+        ) : (
+          <button
+            type="button"
+            data-overview-milestone={item.kind}
+            data-overview-milestone-key={item.key}
+            data-overview-group={isDone ? "done" : "remaining"}
+            aria-expanded={hasArtifacts ? isExpanded : undefined}
+            onClick={() => (hasArtifacts ? toggleMilestone(item.key) : onSelectMilestone(item.target))}
+            className={rowClass}
+          >
+            {rowBody}
+            <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-control px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors group-hover/row:text-foreground">
+              {hasArtifacts ? (
+                <>
+                  <span className="tabular-nums">
+                    {artifacts.length} {artifacts.length === 1 ? "visual" : "visuals"}
+                  </span>
+                  {isExpanded ? (
+                    <ChevronDown className="size-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronRight className="size-3.5" aria-hidden="true" />
+                  )}
+                </>
+              ) : (
+                <span>{milestoneActionLabel(item)}</span>
+              )}
+            </span>
+          </button>
+        )}
 
         {isExpanded && (
           <div
@@ -488,7 +582,11 @@ export function ThreadOverview({
               <button
                 type="button"
                 data-milestone-jump={item.key}
-                onClick={() => onSelectMilestone(item.target)}
+                onClick={() =>
+                  onSelectMilestone(
+                    item.target.type === "change" ? { ...item.target, href: null } : item.target,
+                  )
+                }
                 className="font-medium text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
               >
                 Jump to timeline

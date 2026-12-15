@@ -285,3 +285,59 @@ test('deriveHumanComments surfaces real human comments and filters out automated
   assert.equal(comments[1].about?.kind, 'change');
   assert.deepEqual(comments[1].tiles.map(tile => tile.key), [shotId]);
 });
+
+test('change milestones in Remaining and Done carry direct #releases change hrefs with and without visual artifacts', () => {
+  const shotId = uuid(30);
+  const thread = {
+    id: 'th-change-links',
+    projectId: 'proj-sys',
+    title: 'Direct change row links',
+    media: [
+      { id: shotId, kind: 'image', caption: 'After layout check', side: 'after', at: t(20) },
+    ],
+    conversation: [
+      {
+        entryId: 'e-chg-with-art',
+        kind: 'comment',
+        at: t(20),
+        by: { memberId: 'u1', name: 'Max' },
+        about: { kind: 'change', id: 'chg-with-art', title: 'Change with visual' },
+        body: `Verified visual [media:${shotId}]`,
+        data: { mediaIds: [shotId] },
+      },
+    ],
+    teamWork: {
+      sourceChanges: [
+        { id: 'chg-done', title: 'Merged change without visuals', state: 'merged', raisedAt: t(1), approvedAt: t(2) },
+        { id: 'chg-plain', title: 'Pending change without visuals', state: 'pending', raisedAt: t(3), updatedAt: t(3) },
+        { id: 'chg-with-art', title: 'Pending change with visuals', state: 'pending', raisedAt: t(19), updatedAt: t(20) },
+      ],
+      questions: [],
+    },
+    members: [{ id: 'u1', name: 'Max', role: 'owner' }],
+    records: { artifacts: [] },
+    knowledgeProposals: [],
+  };
+
+  const milestones = threadMilestones(thread);
+  const artifacts = deriveMilestoneArtifacts(thread, milestones);
+
+  const doneChange = milestones.find(m => m.key === 'change:chg-done');
+  const plainPending = milestones.find(m => m.key === 'change:chg-plain');
+  const visualPending = milestones.find(m => m.key === 'change:chg-with-art');
+
+  assert.equal(doneChange?.status, 'done');
+  assert.equal(doneChange?.target.type, 'change');
+  assert.equal(doneChange?.target.href, '#releases?project=proj-sys&change=chg-done');
+  assert.equal((artifacts[doneChange.key] ?? []).length, 0);
+
+  assert.equal(plainPending?.status, 'wait');
+  assert.equal(plainPending?.target.type, 'change');
+  assert.equal(plainPending?.target.href, '#releases?project=proj-sys&change=chg-plain');
+  assert.equal((artifacts[plainPending.key] ?? []).length, 0);
+
+  assert.equal(visualPending?.status, 'wait');
+  assert.equal(visualPending?.target.type, 'change');
+  assert.equal(visualPending?.target.href, '#releases?project=proj-sys&change=chg-with-art');
+  assert.deepEqual(artifacts[visualPending.key]?.map(tile => tile.key), [shotId]);
+});

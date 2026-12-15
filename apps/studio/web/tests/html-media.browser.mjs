@@ -198,9 +198,7 @@ try {
   assert.equal(await page.locator('[data-html-modal-frame]').count(), 0);
   const expandWrap = page.locator('[data-case="chart"] .html-frame-expand');
   const expandButton = page.locator('[data-case="chart"]').getByRole('button', { name: 'Expand chart' });
-  assert.equal(await expandWrap.evaluate(el => getComputedStyle(el).opacity), '0', 'expand button is hidden at rest on desktop');
-  await expandWrap.hover();
-  await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-case="chart"] .html-frame-expand')).opacity === '1');
+  assert.equal(await expandWrap.evaluate(el => getComputedStyle(el).opacity), '1', 'expand button is always visible at rest on desktop');
   await expandButton.click();
   const modal = page.locator('.attachment-lightbox');
   await modal.locator('[data-html-modal-frame="running"] iframe').waitFor();
