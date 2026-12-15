@@ -161,7 +161,8 @@ impl Owner {
                 }
             }
         }
-        let generation = work["generation"].as_i64().context("generation")? + 1;
+        let previous = work["generation"].as_i64().context("generation")?;
+        let generation = previous + 1;
         // A workspace that starts a generation behind the installed image is replaced
         // at this start (`workspace_image.rs`).
         let behind = self.workspace_image_behind(&key);
@@ -214,17 +215,18 @@ impl Owner {
         // A workspace behind its image is copied at this start only from a running
         // sandbox whose files fit one copy; otherwise it boots in place on its image,
         // so a copy that would fail never takes it down (Foundry, 1 Dec 2026).
-        let replace_image = allow_wake
+        // Studio revoked the ended generation's route. Only a copy for that
+        // generation can replace a fresh sync here.
+        if allow_wake
             && behind
             && running
-            && match prior.as_ref() {
-                Some(record) => self.image_copy_fits(&key, record).await,
-                None => false,
-            }
-            && self.transcripts_copied_at_start(&key).await;
-        if replace_image
             && let Some(revision) = self.config.workspace_image_revision.clone()
             && let Some(record) = prior.as_ref()
+            && match self.prepare_image_copy(&key, record, previous).await {
+                image::ImageCopy::Ready => true,
+                image::ImageCopy::Waiting => return Ok(()),
+                image::ImageCopy::Held => false,
+            }
         {
             // The move's own request identity lets its names wrap within the bound.
             let identity = uuid::Uuid::new_v4().to_string();
@@ -242,6 +244,8 @@ impl Owner {
                 Some(&identity),
             )?;
             self.store.update(&key, |r| Record {
+                image_transcripts_generation: None,
+                image_transcript_retry: None,
                 promotion: Some(state::Promotion {
                     target_name,
                     target_id: None,
@@ -263,7 +267,7 @@ impl Owner {
             })?;
             return self.promote(work).await;
         }
-        if allow_wake && !replace_image && prior.as_ref().is_some_and(|p| p.sandbox_id.is_some()) {
+        if allow_wake && prior.as_ref().is_some_and(|p| p.sandbox_id.is_some()) {
             // A lost agent in a surviving sandbox boots its next generation in
             // place, keeping its identity and drafts: a stopped sandbox starts, a
             // running one reboots so its entry consumes the next boot. Repeated
@@ -300,28 +304,6 @@ impl Owner {
             self.store
                 .record(json!({"event": "workspace_source_replaced",
                 "subject": key, "sandboxName": record.name}));
-        }
-    }
-
-    /// Whether a lost workspace's transcripts were copied into Studio before it is
-    /// replaced for its image. What could not be copied is recorded, and the
-    /// workspace boots in place instead: the replacement follows when it next serves
-    /// quiet, after its transcripts are copied (`replace_workspace_image`).
-    async fn transcripts_copied_at_start(&mut self, key: &str) -> bool {
-        match self.copy_transcripts(key).await {
-            Ok(()) => true,
-            Err(error) => {
-                let error = format!("{error:#}").chars().take(400).collect::<String>();
-                tracing::warn!(
-                    subject = key,
-                    error,
-                    "workspace boots in place: its transcripts were not copied before an image update"
-                );
-                self.store
-                    .record(json!({"event": "workspace_transcripts_unsynced",
-                    "subject": key, "error": error}));
-                false
-            }
         }
     }
 
@@ -716,6 +698,8 @@ impl Owner {
             system_principal: Some(principal),
             sandbox_id: Some(sandbox.to_owned()),
             generation: Some(generation),
+            image_transcripts_generation: None,
+            image_transcript_retry: None,
             binding_id: Some(binding.binding_id.clone()),
             execution_sha256: Some(grant.sha256.clone()),
             execution_scope_sha256: Some(grant.scope_sha256),
