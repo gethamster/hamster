@@ -227,6 +227,150 @@ pub(crate) fn discovery_freeform_allowed(request: &Value, has_options: bool) -> 
     })
 }
 
+/// Generic fallback conversation title written by the backfill when no better title exists.
+const GENERIC_CHIEF_TITLE: &str = "Conversation with Chief";
+
+/// Maximum characters stored for a `discovery_input` card's brief context quote.
+const DISCOVERY_CONTEXT_MAX: usize = 320;
+
+fn discovery_project_name(event: &Value) -> Option<String> {
+    let data = &event["data"];
+    data["project"]["name"]
+        .as_str()
+        .or_else(|| data["projectName"].as_str())
+        .or_else(|| event["projectName"].as_str())
+        .map(flat)
+        .filter(|name| !name.is_empty())
+}
+
+fn discovery_context_eyebrow(project: Option<&str>) -> String {
+    match project.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(project) => format!("Input needed · {}", cut_to(project, 60)),
+        None => "Input needed".to_owned(),
+    }
+}
+
+fn usable_discovery_title(candidate: &str) -> Option<String> {
+    let title = flat(candidate);
+    (!title.is_empty() && !title.eq_ignore_ascii_case(GENERIC_CHIEF_TITLE)).then_some(title)
+}
+
+fn discovery_thread_meta(
+    data: &Value,
+    request: &Value,
+    fallback_link: &str,
+) -> Option<(String, Option<String>)> {
+    let link_or = |url: Option<&str>| {
+        url.map(str::trim)
+            .filter(|u| !u.is_empty())
+            .or_else(|| (!fallback_link.is_empty()).then_some(fallback_link))
+            .map(str::to_owned)
+    };
+    if let Some(title) = data["thread"]["title"]
+        .as_str()
+        .and_then(usable_discovery_title)
+    {
+        let url = link_or(
+            data["thread"]["studioUrl"]
+                .as_str()
+                .or_else(|| data["thread"]["url"].as_str()),
+        );
+        return Some((title, url));
+    }
+    if let Some(title) = data["threadTitle"]
+        .as_str()
+        .and_then(usable_discovery_title)
+    {
+        let url = link_or(data["threadUrl"].as_str());
+        return Some((title, url));
+    }
+    if let Some(title) = data["title"].as_str().and_then(usable_discovery_title) {
+        return Some((title, link_or(None)));
+    }
+    // Chief's `ask_question` tool can attach structured links (`action.input.links`) pointing to
+    // the thread or item the question is about.
+    if let Some(links) = request["action"]["input"]["links"].as_array() {
+        let pick = links
+            .iter()
+            .find(|entry| {
+                entry["url"]
+                    .as_str()
+                    .is_some_and(|u| u.contains("/threads/") || u.contains("thread="))
+                    && entry["label"]
+                        .as_str()
+                        .and_then(usable_discovery_title)
+                        .is_some()
+            })
+            .or_else(|| {
+                links.iter().find(|entry| {
+                    entry["label"]
+                        .as_str()
+                        .and_then(usable_discovery_title)
+                        .is_some()
+                })
+            });
+        if let Some(entry) = pick
+            && let Some(title) = entry["label"].as_str().and_then(usable_discovery_title)
+        {
+            return Some((title, link_or(entry["url"].as_str())));
+        }
+    }
+    None
+}
+
+fn is_boilerplate_discovery_summary(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let product_prefix = format!("{} needs your input", PRODUCT_NAME.to_ascii_lowercase());
+    lower.starts_with("chief needs your input")
+        || lower.starts_with("chief has a question for you")
+        || lower.starts_with("a teammate’s discovery ask needs your answer")
+        || lower.starts_with("a teammate's discovery ask needs your answer")
+        || lower.starts_with(&product_prefix)
+}
+
+/// Extracts a concise context snippet for a `discovery_input` card from the request or event
+/// payload, skipping empty text, boilerplate event summaries, and verbatim duplicates of the
+/// question itself.
+fn discovery_context_quote(
+    data: &Value,
+    request: &Value,
+    asked: &str,
+    title: &str,
+) -> Option<String> {
+    let asked_flat = flat(asked);
+    let title_clean = title.trim_end_matches('…').trim();
+    let candidates = [
+        (request["context"].as_str(), false),
+        (request["detail"].as_str(), false),
+        (request["action"]["input"]["context"].as_str(), false),
+        (data["preface"].as_str(), false),
+        (data["context"].as_str(), false),
+        (data["summary"].as_str(), true),
+    ];
+    for (candidate, is_summary) in candidates {
+        let Some(raw) = candidate else { continue };
+        let collapsed = flat(raw);
+        let stripped = collapsed
+            .strip_prefix("Context:")
+            .or_else(|| collapsed.strip_prefix("context:"))
+            .map(str::trim)
+            .unwrap_or(collapsed.as_str());
+        if stripped.is_empty() {
+            continue;
+        }
+        if is_summary && is_boilerplate_discovery_summary(stripped) {
+            continue;
+        }
+        if stripped.eq_ignore_ascii_case(&asked_flat)
+            || (!title_clean.is_empty() && stripped.eq_ignore_ascii_case(title_clean))
+        {
+            continue;
+        }
+        return Some(cut_to(stripped, DISCOVERY_CONTEXT_MAX));
+    }
+    None
+}
+
 fn proposal_item(data: &Value, document: Uuid) -> Item {
     let summary = data["summary"].as_str().unwrap_or_default();
     let link = data["studioUrl"].as_str().unwrap_or_default();
@@ -308,6 +452,8 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
                 return Vec::new();
             };
             let teammate_ask = data["teammateAsk"] == true;
+            let project = discovery_project_name(event);
+            let eyebrow = discovery_context_eyebrow(project.as_deref());
             data["inputRequests"]
                 .as_object()
                 .into_iter()
@@ -315,16 +461,39 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
                 .map(|(id, request)| {
                     let asked = request["prompt"].as_str().unwrap_or_default();
                     let (title, body) = headline(asked);
+                    let thread = discovery_thread_meta(data, request, link);
+                    let quote = discovery_context_quote(data, request, asked, &title);
                     let options = options(&request["options"]);
                     let has_options = options.as_array().is_some_and(|o| !o.is_empty());
                     let freeform = discovery_freeform_allowed(request, has_options);
+                    let mut card = json!({
+                        "kind": "discovery_input",
+                        "context": eyebrow,
+                        "title": title,
+                        "body": body,
+                        "hint": hint(has_options, freeform),
+                    });
+                    if let Some(quote) = quote {
+                        card["quote"] = json!(quote);
+                    }
+                    let mut item_link = link.to_owned();
+                    if let Some((thread_title, thread_url)) = thread {
+                        if item_link.is_empty()
+                            && let Some(url) = thread_url.as_deref().filter(|u| !u.is_empty())
+                        {
+                            item_link = url.to_owned();
+                        }
+                        card["thread"] = match thread_url {
+                            Some(url) => json!({"title": thread_title, "url": url}),
+                            None => json!({"title": thread_title}),
+                        };
+                    }
                     let mut detail = json!({
                         "text": format!("{PRODUCT_NAME} needs your input:\n{asked}"),
-                        "link": link,
+                        "link": item_link,
                         "options": options,
                         "freeform": freeform,
-                        "card": {"context": concat!(studio_core::product_name!(), " needs your input"), "title": title, "body": body,
-                            "hint": hint(has_options, freeform)},
+                        "card": card,
                     });
                     if teammate_ask {
                         detail["teammateAsk"] = json!(true);
@@ -770,6 +939,22 @@ pub(crate) fn elsewhere(event: &Value) -> Value {
             _ => {}
         }
     }
+    // A Discovery ask settled elsewhere: keep the chosen option/answer when a single answered
+    // request is reported so the settled card shows what was chosen.
+    if event["name"] == "discovery.updated"
+        && let Some(answered) = data["answeredRequests"].as_array()
+        && answered.len() == 1
+    {
+        let chosen = answered[0]["answer"]["label"]
+            .as_str()
+            .or_else(|| answered[0]["answer"]["text"].as_str())
+            .or_else(|| answered[0]["answer"]["optionId"].as_str())
+            .map(str::trim)
+            .filter(|a| !a.is_empty());
+        if let Some(chosen) = chosen {
+            outcome["answer"] = json!(chosen);
+        }
+    }
     outcome
 }
 
@@ -973,7 +1158,9 @@ pub(crate) async fn record(
     {
         items.push(notice);
     }
-    // Enrich comment-mention and loop-in cards with the thread's title from workspace_threads.
+    // Enrich comment-mention, loop-in, and discovery_input cards with accessible project/thread
+    // metadata when absent from the event payload.
+    let event_thread_id = uuid(&event["data"]["threadId"]);
     for item in &mut items {
         let needs_mention_title =
             item.kind == "comment_mention" && item.detail["card"].get("thread").is_none();
@@ -1003,6 +1190,99 @@ pub(crate) async fn record(
                 }
             }
         }
+        if item.kind == "discovery_input" {
+            let teammate_ask = item.detail["teammateAsk"] == true;
+            let needs_project = !item.detail["card"]["context"]
+                .as_str()
+                .is_some_and(|c| c.contains(" · "));
+            let needs_thread = item.detail["card"].get("thread").is_none();
+            if needs_project || (needs_thread && !teammate_ask) {
+                type DiscoveryMetaRow = (
+                    Option<String>,
+                    Option<Uuid>,
+                    Option<String>,
+                    Option<String>,
+                );
+                let row: Option<DiscoveryMetaRow> = sqlx::query_as(
+                    "SELECT p.name, \
+                            CASE WHEN c.creator_id = n.actor_id AND r.id IS NOT NULL THEN t.id ELSE NULL END, \
+                            CASE WHEN c.creator_id = n.actor_id AND r.id IS NOT NULL THEN t.title ELSE NULL END, \
+                            CASE WHEN c.creator_id = n.actor_id THEN c.title ELSE NULL END \
+                     FROM agent_conversations c \
+                     JOIN agent_connections n \
+                       ON n.id = $2 \
+                      AND n.org_id = c.org_id \
+                      AND n.revoked_at IS NULL \
+                     LEFT JOIN projects p \
+                       ON p.id = c.project_id \
+                      AND p.org_id = c.org_id \
+                      AND agent_connection_covers(n.id, p.id) \
+                     LEFT JOIN workspace_threads t \
+                       ON t.id = COALESCE(c.thread_id, $3) \
+                     LEFT JOIN resources r \
+                       ON r.id = t.id \
+                      AND r.org_id = c.org_id \
+                      AND (NOT r.private OR c.thread_id = t.id) \
+                      AND (r.project_id IS NULL OR agent_connection_covers(n.id, r.project_id)) \
+                     WHERE c.id = $1",
+                )
+                .bind(item.target)
+                .bind(subscription.grant_id)
+                .bind(event_thread_id)
+                .fetch_optional(&state.pool)
+                .await
+                .ok()
+                .flatten();
+                if let Some((project_name, thread_id, thread_title, conv_title)) = row {
+                    if needs_project
+                        && let Some(project_name) = project_name
+                            .as_deref()
+                            .map(flat)
+                            .filter(|name| !name.is_empty())
+                    {
+                        item.detail["card"]["context"] =
+                            json!(discovery_context_eyebrow(Some(&project_name)));
+                    }
+                    if needs_thread && !teammate_ask {
+                        let origin = state.config.origin().trim_end_matches('/');
+                        let current_link = item.detail["link"].as_str().unwrap_or_default();
+                        if let (Some(tid), Some(title)) = (
+                            thread_id,
+                            thread_title.as_deref().and_then(usable_discovery_title),
+                        ) {
+                            let thread_url = if origin.is_empty() {
+                                current_link.to_owned()
+                            } else {
+                                format!("{origin}/threads/{tid}")
+                            };
+                            item.detail["card"]["thread"] = if thread_url.is_empty() {
+                                json!({"title": title})
+                            } else {
+                                if current_link.is_empty() {
+                                    item.detail["link"] = json!(&thread_url);
+                                }
+                                json!({"title": title, "url": thread_url})
+                            };
+                        } else if let Some(title) =
+                            conv_title.as_deref().and_then(usable_discovery_title)
+                        {
+                            let prompt_title = item.detail["card"]["title"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .trim_end_matches('…')
+                                .trim();
+                            if !title.eq_ignore_ascii_case(prompt_title) {
+                                item.detail["card"]["thread"] = if current_link.is_empty() {
+                                    json!({"title": title})
+                                } else {
+                                    json!({"title": title, "url": current_link})
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     // The member who raised a change never gets its card, even when they are named on it.
     let own_change = event["data"]["sourceChange"]["requestedById"]
@@ -1028,11 +1308,19 @@ pub(crate) async fn record(
             item.detail["hold"] = json!(true);
             item.detail["notify"] = json!(true);
             // The event has no link for it: Chief's chat in Studio is where it is answered.
-            item.detail["link"] = json!(format!(
+            let conv_link = format!(
                 "{}/#system&conversation={}",
                 state.config.origin().trim_end_matches('/'),
                 item.target
-            ));
+            );
+            item.detail["link"] = json!(&conv_link);
+            if item.detail["card"]["thread"].is_object()
+                && item.detail["card"]["thread"]["url"]
+                    .as_str()
+                    .is_none_or(str::is_empty)
+            {
+                item.detail["card"]["thread"]["url"] = json!(&conv_link);
+            }
             item.detail["options"] = json!([]);
             item.detail["freeform"] = json!(false);
             item.detail["card"]["hint"] = json!("");
