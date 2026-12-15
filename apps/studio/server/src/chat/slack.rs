@@ -1190,6 +1190,7 @@ pub(crate) fn inbound(body: &[u8]) -> Option<Inbound> {
     }
 }
 
+pub(crate) const STOP_ANSWER_ACTION_ID: &str = "chief_stop_answer";
 /// Slack `action_id` for per-question radio buttons on a question-set card.
 pub(crate) const PROMPT_RADIO_ACTION_ID: &str = "prompt_radio";
 /// Slack `action_id` for submitting all radio answers on a question-set card.
@@ -1317,6 +1318,28 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     let id = format!("action:{message_ts}:{clicked_at}:{}", click.user_id);
     if id.len() > 128 {
         return None;
+    }
+    // A verified button press and Slack's session Stop use the same authorization
+    // and replay checks. The timestamp comes from Slack's message, never the value.
+    if action_id == STOP_ANSWER_ACTION_ID && action_type == "button" {
+        let thread = action.value.as_deref()?.trim();
+        if thread.is_empty() || thread.len() > 64 {
+            return None;
+        }
+        return Some((
+            id,
+            json!({
+                "team": click.team_id.as_deref()?,
+                "conversation": conversation,
+                "event": {
+                    "type": "agent_session_stopped",
+                    "channel": conversation,
+                    "thread_ts": thread,
+                    "user": click.user_id,
+                    "streaming_message_ts": [message_ts]
+                }
+            }),
+        ));
     }
     if action_id == ALIGNMENT_DECISION_ACCEPT_ACTION_ID
         || action_id == ALIGNMENT_DECISION_REJECT_ACTION_ID

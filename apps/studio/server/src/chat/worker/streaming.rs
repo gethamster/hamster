@@ -10,9 +10,36 @@ use tokio::time::Instant;
 
 const FLUSH: Duration = Duration::from_millis(350);
 const MAX_DRAFT: usize = 10_000;
+// Slack can stream more text than it accepts on an edit with a fallback and
+// action blocks (a 4,547-character answer returned msg_too_long in a live thread).
+const EDIT_TEXT_MAX: usize = 3_000;
 
 fn task(title: &str, status: &str) -> Value {
     json!({"type":"task_update","id":"chief","title":title,"status":status})
+}
+
+const CONTROLS: &str = "chief_live_controls";
+
+fn stop_button(thread: &str) -> Value {
+    json!({"type":"blocks","blocks":[{
+        "type":"actions","block_id":CONTROLS,"elements":[{
+            "type":"button","action_id":crate::chat::slack::STOP_ANSWER_ACTION_ID,
+            "text":{"type":"plain_text","text":"Stop"},"value":thread
+        }]
+    }]})
+}
+
+// Slack's session control is missing on some channel clients. Add a native button
+// once this turn has a durable owner, so even an immediate click can be honored.
+async fn controls(install: &Install, ask: &Ask, ts: &str) {
+    if !install.provider.private_conversation(&ask.conversation) {
+        let body = json!({"channel":ask.conversation,"ts":ts,"chunks":[stop_button(&ask.thread)]});
+        match api::call(&install.token, "chat.appendStream", body).await {
+            Ok(_) => return,
+            Err(error) => tracing::warn!(%error, "Slack could not add the Stop button"),
+        }
+    }
+    session(install, &ask.conversation, &ask.thread, "processing").await;
 }
 
 async fn session(install: &Install, channel: &str, thread: &str, status: &str) {
@@ -98,8 +125,16 @@ pub(super) async fn stop(
     title: &str,
     status: &str,
 ) {
-    let body =
-        json!({"channel":channel, "ts":ts,"chunks":[task(title,status)],"session_status":"active"});
+    let mut chunks = vec![task(title, status)];
+    if !install.provider.private_conversation(channel) {
+        // Reusing the block ID replaces the button even when the turn needs
+        // input and the next card is a separate message.
+        chunks.push(json!({"type":"blocks","blocks":[{
+            "type":"context","block_id":CONTROLS,
+            "elements":[{"type":"plain_text","text":title}]
+        }]}));
+    }
+    let body = json!({"channel":channel,"ts":ts,"chunks":chunks,"session_status":"active"});
     if let Err(error) = api::call(&install.token, "chat.stopStream", body).await {
         // Slack itself ends the stream on Stop. Always release the session as well.
         tracing::debug!(%error, "Slack stream already closed or unavailable");
@@ -160,10 +195,9 @@ pub(super) fn parts(text: &str, origin: &str) -> (String, Vec<String>) {
     let text = crate::system_mcp::links::linkify_settings(text, origin);
     let redacted = system_secret_redact::redact_secrets(&text);
     let safe = unindented(&redacted);
-    if adam_channel_slack::limits::js_length(&safe) <= api::MARKDOWN_TEXT_MAX {
+    if adam_channel_slack::limits::js_length(&safe) <= EDIT_TEXT_MAX {
         return (safe.into_owned(), Vec::new());
     }
-    let limit = api::MARKDOWN_TEXT_MAX;
     let mut rest = safe.as_ref();
     let mut chunks = Vec::new();
     while !rest.is_empty() {
@@ -171,7 +205,7 @@ pub(super) fn parts(text: &str, origin: &str) -> (String, Vec<String>) {
         let mut end = rest.len();
         for (i, ch) in rest.char_indices() {
             length += ch.len_utf16();
-            if length > limit {
+            if length > EDIT_TEXT_MAX {
                 let prefix = &rest[..i];
                 end = prefix
                     .rfind('\n')
@@ -305,7 +339,9 @@ pub(super) async fn follow(
         .execute(&state.pool)
         .await?;
         if attached.rows_affected() == 1 {
-            session(install, &ask.conversation, &ask.thread, "processing").await;
+            if let Some(stream) = ts.as_deref() {
+                controls(install, ask, stream).await;
+            }
             draft.text = live.unfinished_text().await?;
             if draft.text.len() > MAX_DRAFT {
                 draft.text.clear();
@@ -495,6 +531,29 @@ mod tests {
     use std::sync::{Mutex, atomic::Ordering};
 
     #[test]
+    fn channel_stop_uses_slacks_clicker_and_stream_timestamp() {
+        let mut button = stop_button("1700.1")["blocks"][0]["elements"][0].clone();
+        button["action_ts"] = json!("1700.3");
+        let click = json!({
+            "type":"block_actions","user":{"id":"U_MEMBER"},"team":{"id":"T_TEST"},
+            "channel":{"id":"C_TEST"},"message":{"ts":"1700.2"},"actions":[button]
+        });
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &click.to_string())
+            .finish();
+        let (_, envelope) = crate::chat::slack::action(body.as_bytes()).unwrap();
+        assert!(is_fast_event(&envelope));
+        assert_eq!(envelope["team"], "T_TEST");
+        assert_eq!(
+            envelope["event"],
+            json!({
+                "type":"agent_session_stopped","channel":"C_TEST","thread_ts":"1700.1",
+                "user":"U_MEMBER","streaming_message_ts":["1700.2"]
+            })
+        );
+    }
+
+    #[test]
     fn draft_only_streams_visible_words_and_redacts_across_deltas() {
         let mut draft = Draft::default();
         draft.observe(&json!({"type":"action.input.appended","data":{"toolName":"private","input":"private"}}));
@@ -544,7 +603,7 @@ mod tests {
         assert!(
             std::iter::once(&first)
                 .chain(&overflow)
-                .all(|part| adam_channel_slack::limits::js_length(part) <= api::MARKDOWN_TEXT_MAX)
+                .all(|part| adam_channel_slack::limits::js_length(part) <= EDIT_TEXT_MAX)
         );
     }
 
@@ -756,10 +815,8 @@ mod tests {
                 caption: "Checkout".into(),
             }],
         };
-        let long = format!(
-            "First part {} last part",
-            "x".repeat(api::MARKDOWN_TEXT_MAX)
-        );
+        let long = format!("First part {} last part", "x".repeat(4526));
+        assert_eq!(long.len(), 4547);
         ask.post_once_with(
             state,
             install,
