@@ -3,17 +3,18 @@ import { Button } from '@/components/ui/button';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
 import { Choice } from './AdminControls';
-import { accountSiteLabels, accountSiteTier, type Member, type Mutate, type Project, type Tier } from './admin-types';
+import { accountSiteTier, type Member, type Mutate, type Project, type Tier } from './admin-types';
 
 const tierName = (tiers: Tier[], tier: number | undefined) => tiers.find(item => item.tier === tier)?.name;
+const accountSiteRole = (tiers: Tier[], accountSite: string) => tierName(tiers, accountSiteTier[accountSite]) ?? accountSite;
 
-/** A person's workspace role as one line: "Read only (set here; account site: Member)". */
+/** A person's workspace role as one line: "Read only (set here; account site: Contributor)". */
 export function roleSummary(person: Member, tiers: Tier[]): string {
   const access = person.access;
   if (!access?.tier && access?.projects.length && !access.accountSite) return 'Chosen projects only';
-  if (!access?.tier) return access?.accountSite ? `No role (account site: ${accountSiteLabels[access.accountSite]})` : 'No role';
+  if (!access?.tier) return access?.accountSite ? `No role (account site: ${accountSiteRole(tiers, access.accountSite)})` : 'No role';
   const name = tierName(tiers, access.tier.tier) ?? access.tier.name;
-  if (access.tier.source === 'role' && access.accountSite) return `${name} (set here; account site: ${accountSiteLabels[access.accountSite]})`;
+  if (access.tier.source === 'role' && access.accountSite) return `${name} (set here; account site: ${accountSiteRole(tiers, access.accountSite)})`;
   return name;
 }
 
@@ -57,7 +58,7 @@ export function MemberRole({ person, tiers, projects, orgId, base, busy, mutate,
   return <div className="grid gap-4">
     <div className="grid gap-2">
       <Choice label="Workspace role" items={offered} value={workspaceRole} onValueChange={setWorkspaceRole} disabled={busy} />
-      {access?.accountSite && <p className="text-sm text-muted-foreground">The account site makes {person.name} {accountSiteLabels[access.accountSite] === 'Admin' ? 'an Admin' : 'a Member'}. You can lower this role here, but not raise it.</p>}
+      {access?.accountSite && <p className="text-sm text-muted-foreground">The account site gives {person.name} the {accountSiteRole(tiers, access.accountSite)} role. You can lower this role here, but not raise it.</p>}
       <Button size="sm" className="justify-self-start" disabled={busy || !workspaceRole || workspaceRole === access?.tier?.roleId} onClick={() => void saveWorkspaceRole()}>Save workspace role</Button>
     </div>
     <div className="grid gap-2">
