@@ -5,7 +5,9 @@ import { Capture } from "./cards/Capture";
 import { Decision } from "./cards/Decision";
 import { Decisions } from "./cards/Decisions";
 import { Guidance } from "./cards/Guidance";
+import { Incident } from "./cards/Incident";
 import { Message } from "./cards/Message";
+import { Question } from "./cards/Question";
 import { Actions, CardFrame, ErrorState, Skeleton, studioAction } from "./cards/shared";
 import { EmptyList } from "@/components/EmptyList";
 import { Source } from "./cards/Source";
@@ -28,6 +30,8 @@ function Content({ card, kind, full }: { card: Card; kind: string; full: boolean
     case "threads": return <Threads card={card} full={full} />;
     case "guidance": return <Guidance card={card} full={full} />;
     case "source": return <Source card={card} full={full} />;
+    case "question": return <Question card={card} full={full} />;
+    case "incident": return <Incident card={card} full={full} />;
     case "error": return <CardFrame full={full}><ErrorState card={card} /></CardFrame>;
     case "cancelled": return <CardFrame full={full} studioUrl={card.studioUrl}><EmptyList message={card.message} />{!full && <Actions actions={[studioAction(card.studioUrl)]} />}</CardFrame>;
     case "loading": return <CardFrame full={full}>
