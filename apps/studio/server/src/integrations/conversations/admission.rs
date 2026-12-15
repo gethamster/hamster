@@ -439,6 +439,9 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             )
             .await?;
             settled_wake().notify_waiters();
+            if grant.is_some() {
+                crate::chat::worker::notify_invocation_updated(&state.pool, id).await;
+            }
             // An ask the person's own agent relayed over MCP is their words too, for
             // vocabulary; memory takes only what they typed.
             let personal = matches!(source.as_str(), "human" | "external_agent");
@@ -510,6 +513,9 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
                 .await?;
             if status == "rejected" || matches!(error, AppError::WorkspaceStartFailed(_)) {
                 settled_wake().notify_waiters();
+                if grant.is_some() {
+                    crate::chat::worker::notify_invocation_updated(&state.pool, id).await;
+                }
             }
             if matches!(error, AppError::WorkspaceStartFailed(_)) {
                 // The same unavailable workspace blocks later, not-yet-sent input.

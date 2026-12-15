@@ -15926,6 +15926,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     .await?
                     .expect("install");
                 let dm_ask = crate::chat::worker::Ask {
+                    event_id: String::new(),
                     install: install_id,
                     conversation: "D_DM".into(),
                     thread: "1700.0001".into(),
