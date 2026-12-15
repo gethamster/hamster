@@ -379,19 +379,6 @@ pub(crate) fn parse_modal_action_value(value: &str) -> Option<(Uuid, Uuid, Uuid,
     }
 }
 
-/// Builds a Slack Block Kit button that opens the in-Slack decision reader modal for
-/// `(project_id, doc_id)`.
-#[must_use]
-pub(crate) fn open_decision_button(project_id: Uuid, doc_id: Uuid, label: &str) -> Value {
-    let text = slack::cut(label.trim(), 75);
-    json!({
-        "type": "button",
-        "action_id": OPEN_DECISION_ACTION_ID,
-        "text": {"type": "plain_text", "text": if text.is_empty() { "Read proposal".to_owned() } else { text }},
-        "value": format!("{project_id}:{doc_id}"),
-    })
-}
-
 /// Rendered proposal data for the Slack Block Kit modal (pure data -> view).
 #[derive(Debug, Clone)]
 pub(crate) struct DecisionModalData {
@@ -1175,7 +1162,7 @@ async fn find_doc_project_in_org(
     org_id: Uuid,
     doc_id: Uuid,
 ) -> AppResult<Option<Uuid>> {
-    if let Some(proj): Option<Uuid> = sqlx::query_scalar(
+    if let Some(proj) = sqlx::query_scalar::<_, Uuid>(
         "SELECT kp.project_id \
          FROM knowledge_file_proposals kp \
          JOIN projects p ON p.id = kp.project_id \
@@ -1189,7 +1176,7 @@ async fn find_doc_project_in_org(
     {
         return Ok(Some(proj));
     }
-    if let Some(proj): Option<Uuid> = sqlx::query_scalar(
+    if let Some(proj) = sqlx::query_scalar::<_, Uuid>(
         "SELECT a.project_id \
          FROM knowledge_file_acceptances a \
          JOIN projects p ON p.id = a.project_id \
@@ -1347,6 +1334,9 @@ async fn load_decision_modal_data(
         audience: vec![grant.actor_id],
         project_id: Some(project_id),
         resource_id: Some(project_id),
+        policy_revision: 1,
+        external_grant_id: Some(grant.id),
+        capabilities: vec!["knowledge.get".into()],
     };
     let versions = match knowledge_files::native_history(state, &exec_ctx, doc_id, None).await {
         Ok(val) => format_versions(&val),
@@ -1685,10 +1675,11 @@ mod tests {
                     .await?;
             }
             let org_id = state.authz.bootstrap_org(owner).await?;
-            let other_org = state.authz.bootstrap_org(outsider).await?;
+            let mut tx = pool.begin().await?;
+            let other_org = state.authz.personal_org_in_tx(&mut tx, outsider).await?;
+            assert_ne!(other_org, org_id);
             let project_id = Uuid::new_v4();
             let other_project = Uuid::new_v4();
-            let mut tx = pool.begin().await?;
             for (pid, oid, name, slug, creator) in [
                 (project_id, org_id, "Proj", "proj-dv", owner),
                 (other_project, other_org, "OtherProj", "other-proj-dv", outsider),
@@ -1770,7 +1761,7 @@ mod tests {
                 provider: super::super::Provider::Slack,
                 app_user_id: "U_BOT".into(),
                 token: "xoxb-test".into(),
-                project_id,
+                project_id: Some(project_id),
                 app_version: 14,
             };
             let doc_id = Uuid::new_v4();

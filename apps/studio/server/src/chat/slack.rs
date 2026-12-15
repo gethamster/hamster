@@ -1680,7 +1680,7 @@ const VALUE_MAX: usize = 150;
 /// Maximum characters for a single option description line in a question card's mrkdwn section.
 const DESCRIPTION_MAX: usize = 250;
 
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }
@@ -2359,7 +2359,7 @@ pub(crate) fn prompt_set_outcome_blocks(
 }
 
 /// `<`, `>` and `&` as Slack's mrkdwn needs them, so typed words cannot mention or link.
-fn escaped(text: &str) -> String {
+pub(crate) fn escaped(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -4797,10 +4797,9 @@ mod tests {
                 "action_ts": "1700000001.000100",
             }],
         });
-        let form = format!(
-            "payload={}",
-            urlencoding::encode(&open_payload.to_string())
-        );
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &open_payload.to_string())
+            .finish();
         let (id, env) = action(form.as_bytes()).expect("open_decision parsed");
         assert!(id.starts_with("open_decision:"));
         let parsed = super::super::decision_view::OpenDecisionClick::of(&env).expect("click");
@@ -4823,10 +4822,9 @@ mod tests {
                 "action_ts": "1700000001.000150",
             }],
         });
-        let form_url = format!(
-            "payload={}",
-            urlencoding::encode(&open_url_payload.to_string())
-        );
+        let form_url = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &open_url_payload.to_string())
+            .finish();
         let (_, env_url) = action(form_url.as_bytes()).expect("url-based open_decision parsed");
         let parsed_url =
             super::super::decision_view::OpenDecisionClick::of(&env_url).expect("url click");
@@ -4847,10 +4845,9 @@ mod tests {
                 "action_ts": "1700000002.000200",
             }],
         });
-        let form2 = format!(
-            "payload={}",
-            urlencoding::encode(&modal_payload.to_string())
-        );
+        let form2 = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &modal_payload.to_string())
+            .finish();
         let (id2, env2) = action(form2.as_bytes()).expect("modal action parsed");
         assert!(id2.starts_with("decision_view:"));
         let modal_click =

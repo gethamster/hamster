@@ -359,7 +359,7 @@ mod tests {
             url,
         );
         assert_eq!(
-            super::super::slack::markdown::find_quote_indent(&json!({"text": text})),
+            crate::chat::slack::markdown::find_quote_indent(&json!({"text": text})),
             None
         );
         assert!(text.chars().count() <= list::SLACK_FIT);

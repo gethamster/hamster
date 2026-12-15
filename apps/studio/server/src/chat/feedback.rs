@@ -616,24 +616,31 @@ mod tests {
             state.authz.grant_owner_in_tx(&mut tx, org, project, member).await?;
             tx.commit().await?;
 
-            // Create a second project for the outsider so they have a live connection, but NO read
-            // access on `project`.
+            // Create a second isolated org + project for the outsider so they have a live
+            // connection, but NO read access on `project` (bootstrap_org shares `workspace`).
+            let mut tx = pool.begin().await?;
+            let other_org = state.authz.personal_org_in_tx(&mut tx, outsider).await?;
+            tx.commit().await?;
+            assert_ne!(other_org, org);
             let other_project = Uuid::new_v4();
             sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Other','other')")
                 .bind(other_project)
-                .bind(org)
+                .bind(other_org)
                 .execute(&pool)
                 .await?;
             sqlx::query(
                 "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)",
             )
             .bind(other_project)
-            .bind(org)
+            .bind(other_org)
             .bind(outsider)
             .execute(&pool)
             .await?;
             let mut tx = pool.begin().await?;
-            state.authz.grant_owner_in_tx(&mut tx, org, other_project, outsider).await?;
+            state
+                .authz
+                .grant_owner_in_tx(&mut tx, other_org, other_project, outsider)
+                .await?;
             tx.commit().await?;
 
             let member_grant =
@@ -680,8 +687,18 @@ mod tests {
             }
 
             sqlx::query(
-                "INSERT INTO agent_conversations(id,org_id,project_id,actor_id,application_id) \
-                 VALUES($1,$2,$3,$4,'system-agent')",
+                "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) \
+                 VALUES($1,$2,$3,$3,'conversation',$4)",
+            )
+            .bind(invocation)
+            .bind(org)
+            .bind(project)
+            .bind(member)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) \
+                 VALUES($1,$2,$3,$4,'chief','system-agent')",
             )
             .bind(invocation)
             .bind(org)
@@ -691,8 +708,8 @@ mod tests {
             .await?;
 
             sqlx::query(
-                "INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,suggested_mode,posted,detail) \
-                 VALUES($1,$2,'C_TEAM','100.1','Ev1','ambient_engagement','reply',true,'{}'::jsonb)",
+                "INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,outcome,should_engage,suggested_mode,posted,detail) \
+                 VALUES($1,$2,'C_TEAM','100.1','Ev1','ambient_engagement','decided',true,'reply',true,'{}'::jsonb)",
             )
             .bind(decision_id)
             .bind(install_id)
@@ -736,11 +753,12 @@ mod tests {
             assert!(rows[0].2.contains(&invocation.to_string()));
             assert!(rows[0].2.contains("not helpful (thumbs down)"));
             assert!(
-                calls_check
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|(path, body)| path == "/chat.update" && body.contains("Marked+not+helpful")),
+                calls_check.lock().unwrap().iter().any(|(path, body)| {
+                    path == "/chat.update"
+                        && (body.contains("Marked+not+helpful")
+                            || body.contains("Marked%20not%20helpful")
+                            || body.contains("Marked not helpful"))
+                }),
                 "DM feedback click settles card in place via chat.update"
             );
 
