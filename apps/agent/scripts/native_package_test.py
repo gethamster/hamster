@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import os
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
@@ -423,6 +424,59 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
             fixture.write_text("# changed after the inventory\n")
             with self.assertRaisesRegex(ValueError, "changed during staging"):
                 package.stage_source(root, pathlib.Path(temporary) / "app", files)
+
+    def test_every_file_the_agent_embeds_is_packaged(self):
+        # Foundry, 15 December 2026: src/validation.rs began embedding verdict_sqlite.py
+        # with include_str!, the inventory refused it, and every agent build failed.
+        root = pathlib.Path(__file__).resolve().parent.parent
+        inventory = package.source_files(root)
+        embed = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]+)"\s*\)')
+        embedded = set()
+        for name in package.SOURCE_ROOTS:
+            for source in sorted((root / name).rglob("*.rs")):
+                for target in embed.findall(source.read_text()):
+                    path = (source.parent / target).resolve()
+                    # Test-only fixtures elsewhere in the repository are never packaged.
+                    if path.is_relative_to(root):
+                        embedded.add(path.relative_to(root).as_posix())
+        self.assertIn("src/validation/verdict_sqlite.py", embedded)
+        self.assertEqual(sorted(embedded - inventory.keys()), [])
+        with tempfile.TemporaryDirectory(prefix="native-embedded-") as temporary:
+            snapshot = pathlib.Path(temporary) / "app"
+            package.stage_source(root, snapshot, inventory)
+            self.assertEqual(package.source_files(snapshot, generated=True), inventory)
+
+    def test_only_a_file_rust_under_src_embeds_is_accepted_there(self):
+        def tree(root, rust, asset="src/checks/probe.sql"):
+            self.minimal_source(root)
+            (root / "src/checks").mkdir(parents=True)
+            (root / "src/checks.rs").write_text(rust)
+            path = root / asset
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("select 1;\n")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            tree(root, 'const PROBE: &str = include_str!("checks/probe.sql");\n')
+            files = package.source_files(root)
+            self.assertIn("src/checks/probe.sql", files)
+            package.stage_source(root, root / "staged", files)
+            self.assertEqual(package.source_files(root / "staged", generated=True), files)
+        refused = {
+            "named but not embedded": ('// checks/probe.sql\n', "src/checks/probe.sql"),
+            "embedded by another name": ('const P: &str = include_str!("checks/other.sql");\n',
+                                         "src/checks/probe.sql"),
+            "embedded as bytes": ('const P: &[u8] = include_bytes!("checks/probe.sql");\n',
+                                  "src/checks/probe.sql"),
+            "embedded from outside src": ('const P: &str = include_str!("../evals/probe.py");\n',
+                                          "evals/probe.py"),
+        }
+        for case, (rust, asset) in refused.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                root = pathlib.Path(temporary)
+                tree(root, rust, asset)
+                for generated in (False, True):
+                    with self.assertRaisesRegex(ValueError, "Unrecognized authored source"):
+                        package.source_files(root, generated=generated)
 
     def test_unlisted_python_remains_rejected_by_both_inventory_modes(self):
         for name in ("evals/fixtures/other_provider.py", "src/synthetic_oauth_provider.py"):
