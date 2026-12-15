@@ -7,13 +7,14 @@
 //! review: images, human comments, answers to Slack replies, a change raised and a decision proposal.
 //! Ordinary agent/system progress comments and other timeline lines stay off Slack.
 //!
-//! Every post shows its content (titles, images, the change or proposal) to everyone in the
+//! Proposal summaries recheck the audience on every edit (see [`proposal`]). Other posts
+//! show their content (titles, images, the change) to everyone in the
 //! origin conversation, unlinked and outside members included (Max's decision of 6 Dec 2026):
 //! the person who started the thread there chose that audience. The inline-media check
 //! ([`super::audience`]) still governs every other conversation. Each entry posts once per origin (`slack_thread_list_events`, keyed
 //! [`origin_key`]), and an entry that came from Slack never posts back. A Closed thread gets
-//! nothing. A conversation shared with other organizations (Slack Connect) is treated as any
-//! other origin conversation.
+//! nothing. Slack Connect is excluded from proposal summaries.
+mod proposal;
 use serde_json::Value;
 use sqlx::Row;
 use uuid::Uuid;
@@ -149,6 +150,9 @@ pub(crate) fn item(data: &Value) -> Option<Item> {
         "comment" if has_body(data) && !from_agent_or_system(data) => Some(Item::Comment),
         "change" => Some(Item::Change),
         "proposal" => Some(Item::Proposal),
+        "revision" | "decision" if data["about"]["kind"] == "document" => {
+            (data["data"]["amended"] != true).then_some(Item::Proposal)
+        }
         _ => None,
     }
 }
@@ -202,7 +206,7 @@ pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
         return Ok(());
     }
     let Some(owner) = sqlx::query(
-        "SELECT r.project_id, \
+        "SELECT r.org_id, r.project_id, \
                 EXISTS(SELECT 1 FROM thread_closures k WHERE k.thread_id=r.id AND k.state='closed') \
                   OR COALESCE(t.phase='closed', false) AS closed \
          FROM resources r LEFT JOIN workspace_threads t ON t.id=r.id WHERE r.id=$1",
@@ -218,6 +222,25 @@ pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
         return Ok(());
     }
     let project: Option<Uuid> = owner.get("project_id");
+    // A comment on a reference document stays an ordinary comment. Only public
+    // discussion attached to this proposal joins the editable reply.
+    let item = if item == Item::Comment
+        && data["about"]["kind"] == "document"
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM thread_activity
+             WHERE thread_id=$1 AND subject_kind='document'
+               AND ((kind='proposal' AND subject_id=$2)
+                 OR (kind='revision' AND data->>'documentId'=$2 AND data->>'amended' IS DISTINCT FROM 'true')))",
+        )
+        .bind(thread)
+        .bind(data["about"]["id"].as_str())
+        .fetch_one(&state.pool)
+        .await?
+    {
+        Item::Proposal
+    } else {
+        item
+    };
     let key = origin_key(entry);
     let event_media = if item == Item::Media {
         list::event_media_ids(data)
@@ -230,6 +253,27 @@ pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
         };
         // An admin can switch the loop off per install (`origin_switch`).
         if !super::origin_switch::enabled(&state.pool, install.id).await? {
+            continue;
+        }
+        if item == Item::Proposal {
+            if let Some(project) = project
+                && let Err(error) = proposal::sync(
+                    state,
+                    &install,
+                    &origin,
+                    owner.get("org_id"),
+                    project,
+                    thread,
+                    data,
+                )
+                .await
+            {
+                if !list::is_permanent_list_error(&error) && !super::slack::api::lost_thread(&error)
+                {
+                    return Err(error);
+                }
+                tracing::warn!(%error, install = %install.id, "origin proposal reply unavailable");
+            }
             continue;
         }
         let already_mirrored = if item == Item::Media && !event_media.is_empty() {
@@ -491,11 +535,9 @@ async fn post_full(
             .await?;
             Ok(true)
         }
-        Item::Change | Item::Proposal => {
-            let linked = match item {
-                Item::Change => list::change_activity_mrkdwn(data, &public, project),
-                _ => list::proposal_decision_activity_mrkdwn(data, &public, project),
-            };
+        Item::Proposal => unreachable!("proposal replies are edited in place"),
+        Item::Change => {
+            let linked = list::change_activity_mrkdwn(data, &public, project);
             let text = linked.unwrap_or_else(|| {
                 let url = list::thread_url_for_origin(&public, thread);
                 let line = data["line"].as_str().unwrap_or_default().trim();
