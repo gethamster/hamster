@@ -25,24 +25,35 @@ pub const HANDOVER_VARIABLE: &str = "SYSTEM_SHUTDOWN_HANDOVER_SECONDS";
 /// configured handover time plus the grace, or the platform kills the process first.
 pub const LONGEST_HANDOVER: Duration = Duration::from_secs(60);
 
+/// The environment variable with the time, in whole seconds, that open requests get to
+/// finish after the stop signal begins shutdown.
+pub const GRACE_VARIABLE: &str = "SYSTEM_SHUTDOWN_GRACE_SECONDS";
+
 /// How long open requests get to finish after the stop signal, unless
-/// `SYSTEM_SHUTDOWN_GRACE_SECONDS` says otherwise. Kubernetes kills a pod 30 seconds
+/// [`GRACE_VARIABLE`] says otherwise. Kubernetes kills a pod 30 seconds
 /// after SIGTERM by default, so the process ends by itself before that.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(25);
 
-/// The configured grace: `SYSTEM_SHUTDOWN_GRACE_SECONDS`, or [`DEFAULT_GRACE`].
+/// Shortest configurable grace when [`GRACE_VARIABLE`] is set.
+pub const MIN_GRACE: Duration = Duration::from_secs(1);
+
+/// Longest configurable grace when [`GRACE_VARIABLE`] is set.
+pub const MAX_GRACE: Duration = Duration::from_secs(600);
+
+/// The configured grace: [`GRACE_VARIABLE`] clamped to [`MIN_GRACE`]..=[`MAX_GRACE`],
+/// or [`DEFAULT_GRACE`] when unset or invalid.
 pub fn grace() -> Duration {
-    grace_from(
-        std::env::var("SYSTEM_SHUTDOWN_GRACE_SECONDS")
-            .ok()
-            .as_deref(),
-    )
+    grace_from(std::env::var(GRACE_VARIABLE).ok().as_deref())
 }
 
 fn grace_from(configured: Option<&str>) -> Duration {
-    configured
-        .and_then(|value| value.parse().ok())
-        .map(Duration::from_secs)
+    let Some(value) = configured.map(str::trim).filter(|value| !value.is_empty()) else {
+        return DEFAULT_GRACE;
+    };
+    value
+        .parse::<u64>()
+        .ok()
+        .map(|secs| Duration::from_secs(secs.clamp(MIN_GRACE.as_secs(), MAX_GRACE.as_secs())))
         .unwrap_or(DEFAULT_GRACE)
 }
 
@@ -316,9 +327,30 @@ mod tests {
     }
 
     #[test]
-    fn the_grace_is_configurable_in_whole_seconds() {
+    fn the_grace_is_configurable_clamped_and_ignores_invalid_values() {
+        // Default when unset or blank.
         assert_eq!(grace_from(None), DEFAULT_GRACE);
+        assert_eq!(grace_from(Some("")), DEFAULT_GRACE);
+        assert_eq!(grace_from(Some("   ")), DEFAULT_GRACE);
+
+        // Valid custom values (including boundaries and surrounding whitespace).
+        assert_eq!(grace_from(Some("1")), MIN_GRACE);
         assert_eq!(grace_from(Some("90")), Duration::from_secs(90));
-        assert_eq!(grace_from(Some("soon")), DEFAULT_GRACE);
+        assert_eq!(grace_from(Some(" 120 ")), Duration::from_secs(120));
+        assert_eq!(grace_from(Some("600")), MAX_GRACE);
+
+        // Out-of-range values clamp into 1..=600 seconds.
+        assert_eq!(grace_from(Some("0")), MIN_GRACE);
+        assert_eq!(grace_from(Some("601")), MAX_GRACE);
+        assert_eq!(grace_from(Some("99999")), MAX_GRACE);
+
+        // Invalid values fall back to the default 25s grace.
+        for invalid in ["soon", "-1", "25s", "1.5"] {
+            assert_eq!(
+                grace_from(Some(invalid)),
+                DEFAULT_GRACE,
+                "invalid input: {invalid}"
+            );
+        }
     }
 }

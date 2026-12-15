@@ -1662,7 +1662,8 @@ fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
         "From local work on oss-system branch b"
     );
     assert_eq!(blocks[4]["type"], "actions");
-    assert_eq!(blocks[4]["elements"][2]["action_id"], "open_decision");
+    assert_eq!(blocks[4]["elements"].as_array().unwrap().len(), 3);
+    assert_eq!(blocks[4]["elements"][2]["action_id"], "hamster_review_card");
     assert!(!statement_block.contains("Why:"));
     // The full title appears exactly once in the card (not truncated and restated).
     let all = texts(&blocks);
@@ -1886,16 +1887,31 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         ctx.contains("The OpenShell gateway never refuses work"),
         "{ctx}"
     );
-    let open_btn = pending_blocks
+    let action_els = pending_blocks
         .iter()
         .find(|b| b["type"] == "actions")
         .and_then(|b| b["elements"].as_array())
-        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_decision"))
-        .expect("Open in Hamster button");
-    assert_eq!(open_btn["url"], doc_in_thread_url);
-    assert_eq!(
-        open_btn["text"]["text"],
-        concat!("Open in ", studio_core::product_name!())
+        .expect("actions elements");
+    let review_btn = action_els
+        .iter()
+        .find(|e| e["action_id"] == "hamster_review_card")
+        .expect("single Review & decide modal button");
+    assert!(review_btn.get("url").is_none(), "in-Slack modal button must not open a browser tab");
+    assert_eq!(review_btn["text"]["text"], "Review & decide");
+    assert!(
+        !action_els.iter().any(|e| e["action_id"] == "open_decision"),
+        "pending DM decision cards must not duplicate Review & decide with a second Read proposal button"
+    );
+    let pending_footer = pending_blocks
+        .last()
+        .and_then(|b| b["elements"][0]["text"].as_str())
+        .expect("secondary footer link");
+    assert!(
+        pending_footer.contains(&format!(
+            "<{doc_in_thread_url}|Open in {}>",
+            studio_core::PRODUCT_NAME
+        )),
+        "secondary footer must keep Open in Hamster link: {pending_footer}"
     );
 
     // Resolved card (accepted): preserves clickable thread link and thread-context URL.
@@ -1951,13 +1967,48 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         fallback_blocks[1]["elements"][0]["text"],
         "Decision for you · proposed by Max"
     );
-    let fallback_btn = fallback_blocks
+    let fallback_els = fallback_blocks
         .iter()
         .find(|b| b["type"] == "actions")
         .and_then(|b| b["elements"].as_array())
-        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_decision"))
-        .expect("fallback button");
-    assert_eq!(fallback_btn["url"], standalone_url);
+        .expect("fallback actions elements");
+    let fallback_btn = fallback_els
+        .iter()
+        .find(|e| e["action_id"] == "hamster_review_card")
+        .expect("fallback Review & decide button");
+    assert!(fallback_btn.get("url").is_none());
+    assert_eq!(fallback_btn["text"]["text"], "Review & decide");
+    assert!(
+        !fallback_els.iter().any(|e| e["action_id"] == "open_decision"),
+        "no duplicate decision modal button on fallback pending card"
+    );
+    let fallback_footer = fallback_blocks
+        .last()
+        .and_then(|b| b["elements"][0]["text"].as_str())
+        .expect("fallback footer link");
+    assert!(
+        fallback_footer.contains(&format!(
+            "<{standalone_url}|Open in {}>",
+            studio_core::PRODUCT_NAME
+        )),
+        "{fallback_footer}"
+    );
+
+    // Non-decision knowledge cards keep the generalized in-Slack document reader button.
+    let doc_card = json!({
+        "kind": "note",
+        "context": "Shared note",
+        "title": "Telemetry notes",
+    });
+    let doc_blocks = prompt_card_blocks(&doc_card, Uuid::nil(), &[], &standalone_url);
+    let doc_btn = doc_blocks
+        .iter()
+        .find(|b| b["type"] == "actions")
+        .and_then(|b| b["elements"].as_array())
+        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_document"))
+        .expect("non-decision knowledge card keeps Read document button");
+    assert_eq!(doc_btn["text"]["text"], "Read document");
+    assert!(doc_btn.get("url").is_none());
 }
 
 fn submitted() -> Value {
@@ -2050,8 +2101,7 @@ fn a_question_and_a_chief_input_card_keep_buttons_and_hint() {
         "",
     ));
     assert!(
-        all.contains(concat!(studio_core::product_name!(), " needs your input"))
-            && all.contains("Which repo?"),
+        all.contains("Input needed") && all.contains("Which repo?"),
         "{all}"
     );
     assert!(!all.contains("Chief"), "{all}");
@@ -3926,7 +3976,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     );
     let prog_all = texts(&prog_blocks);
     assert!(
-        prog_all.contains(concat!(studio_core::product_name!(), " needs your input"))
+        prog_all.contains("Input needed")
             && prog_all.contains(long_prompt)
             && prog_all.contains("Recording *All 5 at once*…"),
         "{prog_all}"
@@ -3939,7 +3989,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     let (_, disc_out_blocks) = outcome_blocks(&lead(&disc_detail), &disc_detail);
     let disc_out_all = texts(&disc_out_blocks);
     assert!(
-        disc_out_all.contains(concat!(studio_core::product_name!(), " needs your input"))
+        disc_out_all.contains("Input needed")
             && disc_out_all.contains(long_prompt)
             && disc_out_all.contains("*All 5 at once* — answered by <@UEDWIN>"),
         "{disc_out_all}"
@@ -3951,7 +4001,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     let (_, studio_blocks) = outcome_blocks(&lead(&disc_detail), &disc_detail);
     let studio_all = texts(&studio_blocks);
     assert!(
-        studio_all.contains(concat!(studio_core::product_name!(), " needs your input"))
+        studio_all.contains("Input needed")
             && studio_all.contains(long_prompt)
             && studio_all.contains(":white_check_mark: Answered in <https://s/#chief|Hamster>"),
         "{studio_all}"
@@ -4245,7 +4295,8 @@ fn participant_added_loop_in_aims_and_renders_targeted_dm_card_only() {
     let rendered = json!(blocks).to_string();
     assert!(rendered.contains("Edwin Chow looped you in"), "{rendered}");
     assert!(rendered.contains("Webhook dead-letter replay queue"), "{rendered}");
-    assert!(rendered.contains("Why: authored the Slack ambient spec"), "{rendered}");
+    assert!(rendered.contains("authored the Slack ambient spec"), "{rendered}");
+    assert!(!rendered.contains("Why:"), "{rendered}");
     assert!(rendered.contains(&format!("Open in {}", studio_core::PRODUCT_NAME)), "{rendered}");
 
     // Non-addressed bystander gets nothing.
@@ -6134,6 +6185,11 @@ async fn postgres_approval_card_updates_in_place_across_pushes_instead_of_postin
         assert_eq!(post_count, 1, "expected exactly 1 DM card post");
         assert_eq!(update_blocks.len(), 1, "expected exactly 1 in-place chat.update");
         assert!(update_blocks[0].contains("3 files, +65 −2"), "{}", update_blocks[0]);
+        assert!(
+            update_blocks[0].contains("\"Approve\"") && update_blocks[0].contains("\"Reject\""),
+            "refresh_next must preserve prompt_options buttons instead of stripping them: {}",
+            update_blocks[0]
+        );
         Ok(())
     })
     .await
@@ -6226,10 +6282,7 @@ fn in_thread_and_web_dm_discovery_cards_have_product_copy_and_expected_links() {
     });
     let item = &items(&event)[0];
     assert_eq!(item.target, conversation_id);
-    assert_eq!(
-        item.detail["card"]["context"],
-        concat!(studio_core::product_name!(), " needs your input")
-    );
+    assert_eq!(item.detail["card"]["context"], "Input needed");
     assert!(
         item.detail["text"]
             .as_str()
@@ -6243,7 +6296,7 @@ fn in_thread_and_web_dm_discovery_cards_have_product_copy_and_expected_links() {
         super::super::slack::prompt_card_blocks(&item.detail["card"], Uuid::nil(), opts, "");
     let in_thread_json = serde_json::to_string(&in_thread_blocks).unwrap();
     assert!(
-        in_thread_json.contains(&format!("{PRODUCT_NAME} needs your input"))
+        in_thread_json.contains("Input needed")
             && in_thread_json.contains("Staging")
             && in_thread_json.contains("Production"),
         "{in_thread_json}"
@@ -6264,7 +6317,7 @@ fn in_thread_and_web_dm_discovery_cards_have_product_copy_and_expected_links() {
         super::super::slack::prompt_card_blocks(&dm_card, Uuid::nil(), &[], &deep_link);
     let dm_json = serde_json::to_string(&dm_blocks).unwrap();
     assert!(
-        dm_json.contains(&format!("{PRODUCT_NAME} needs your input"))
+        dm_json.contains("Input needed")
             && dm_json.contains(&format!("Answer in {PRODUCT_NAME}"))
             && dm_json.contains(&deep_link),
         "{dm_json}"
@@ -7507,5 +7560,1214 @@ async fn postgres_dm_prompt_redaction_and_button_removal_on_revoked_access() -> 
         Ok(())
         })
     })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        std::env::set_var(
+            "STUDIO_SECRETS_KEYS",
+            "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+    }
+    studio_db::test_util::isolated("chat_prompt_alignment_review_guard", |pool| async move {
+        crate::variables::sealed::register(&pool);
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install_id = app(&pool, &bob).await?;
+        let token_ref =
+            crate::variables::secret_store::store(install_id, Uuid::new_v4(), "xoxb-test").await?;
+        sqlx::query("UPDATE chat_installs SET token_reference=$2 WHERE id=$1")
+            .bind(install_id)
+            .bind(&token_ref)
+            .execute(&pool)
+            .await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let subscription = chat_subscription(&bob);
+        let thread = Uuid::new_v4();
+
+        let review_event = |doc_id: Uuid, rev: Uuid, title: &str| {
+            json!({
+                "name": "thread.activity",
+                "timestamp": "2026-12-15T20:00:00Z",
+                "data": {
+                    "change": "review_requested",
+                    "threadId": thread,
+                    "summary": format!("Alice asked you to review “{title}”."),
+                    "by": {"name": "Alice"},
+                    "about": {"kind": "document", "id": doc_id, "title": title},
+                    "reviewWith": {"tool": "read"},
+                    "data": {"revision": rev, "studioUrl": "https://studio.example/#doc"},
+                }
+            })
+            .to_string()
+        };
+
+        // 1. Posted open Alignment card suppresses `kind == "review"` DM at record time.
+        let doc_posted = Uuid::new_v4();
+        let rev_posted = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO slack_alignment_cards \
+                 (id, install_id, project_id, document_id, asked_revision, channel_id, message_ts, detail) \
+             VALUES ($1,$2,$3,$4,$5,'C_ALIGN','1700000001.000100',$6)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(install_id)
+        .bind(bob.project_id)
+        .bind(doc_posted)
+        .bind(rev_posted)
+        .bind(json!({"decide": true, "text": "Posted", "card": {"title": "Posted"}}))
+        .execute(&pool)
+        .await?;
+
+        record(
+            &state,
+            &subscription,
+            &review_event(doc_posted, rev_posted, "Team decision posted"),
+        )
+        .await?;
+        let posted_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM chat_prompts WHERE install_id=$1 AND target_id=$2",
+        )
+        .bind(install_id)
+        .bind(doc_posted)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            posted_count, 0,
+            "posted open alignment card must suppress review DM at record time"
+        );
+
+        // 2. Unposted open Alignment card holds `kind == "review"` DM in `post_next`, and
+        //    once the alignment card posts, `post_next` closes the queued review DM with zero leak.
+        let doc_held = Uuid::new_v4();
+        let rev_held = Uuid::new_v4();
+        let held_card_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO slack_alignment_cards \
+                 (id, install_id, project_id, document_id, asked_revision, channel_id, detail) \
+             VALUES ($1,$2,$3,$4,$5,'C_ALIGN',$6)",
+        )
+        .bind(held_card_id)
+        .bind(install_id)
+        .bind(bob.project_id)
+        .bind(doc_held)
+        .bind(rev_held)
+        .bind(json!({"decide": true, "text": "Held", "card": {"title": "Held"}}))
+        .execute(&pool)
+        .await?;
+
+        record(
+            &state,
+            &subscription,
+            &review_event(doc_held, rev_held, "Team decision unposted"),
+        )
+        .await?;
+        assert!(
+            !post_next(&state).await?,
+            "review DM must be held while alignment card is unposted"
+        );
+        let (held_state, held_attempts, held_ts): (String, i32, Option<String>) = sqlx::query_as(
+            "SELECT state, attempts, message_ts FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND kind='review'",
+        )
+        .bind(install_id)
+        .bind(doc_held)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(held_state, "open");
+        assert_eq!(held_attempts, 0);
+        assert!(held_ts.is_none());
+
+        sqlx::query(
+            "UPDATE slack_alignment_cards SET message_ts='1700000002.000100' WHERE id=$1",
+        )
+        .bind(held_card_id)
+        .execute(&pool)
+        .await?;
+        assert!(
+            !post_next(&state).await?,
+            "once alignment card posts, post_next must close queued review DM without posting"
+        );
+        let (closed_state, closed_attempts, closed_ts): (String, i32, Option<String>) =
+            sqlx::query_as(
+                "SELECT state, attempts, message_ts FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND kind='review'",
+            )
+            .bind(install_id)
+            .bind(doc_held)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(closed_state, "closed");
+        assert_eq!(closed_attempts, 0);
+        assert!(closed_ts.is_none());
+
+        // 3. If an unposted Alignment card fails closed, the held `kind == "review"` DM is released.
+        let doc_fallback = events::propose(&state, &bob, "alignment-fallback", "Alignment fallback review").await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": doc_fallback})).await?;
+        let rev_fallback = uuid(&read["revision"]).unwrap();
+        let fallback_card_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO slack_alignment_cards \
+                 (id, install_id, project_id, document_id, asked_revision, channel_id, detail) \
+             VALUES ($1,$2,$3,$4,$5,'C_ALIGN',$6)",
+        )
+        .bind(fallback_card_id)
+        .bind(install_id)
+        .bind(bob.project_id)
+        .bind(doc_fallback)
+        .bind(rev_fallback)
+        .bind(json!({"decide": true, "text": "Fallback", "card": {"title": "Fallback"}}))
+        .execute(&pool)
+        .await?;
+
+        record(
+            &state,
+            &subscription,
+            &review_event(doc_fallback, rev_fallback, "Fallback review"),
+        )
+        .await?;
+        assert!(
+            !post_next(&state).await?,
+            "fallback review DM must stay held while alignment card is unposted"
+        );
+        sqlx::query("UPDATE slack_alignment_cards SET state='closed' WHERE id=$1")
+            .bind(fallback_card_id)
+            .execute(&pool)
+            .await?;
+        let review_due = |delay| sqlx::query("UPDATE chat_prompts SET updated_at=now()+make_interval(secs=>$3) WHERE install_id=$1 AND target_id=$2 AND kind='review'")
+            .bind(install_id).bind(doc_fallback).bind(delay).execute(&pool);
+        review_due(180.0_f64).await?;
+        assert!(!post_next(&state).await?, "a released review still must be due");
+        review_due(-1.0_f64).await?;
+        assert!(
+            post_next(&state).await?,
+            "closing unposted alignment card must release a due review DM"
+        );
+        let fallback_ts: Option<String> = sqlx::query_scalar(
+            "SELECT message_ts FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND kind='review'",
+        )
+        .bind(install_id)
+        .bind(doc_fallback)
+        .fetch_one(&pool)
+        .await?;
+        assert!(fallback_ts.is_some(), "released review DM must post to Slack");
+
+        // 4. Targeted `kind == "review"` DM without an Alignment card sends normally.
+        let doc_targeted = events::propose(&state, &bob, "alignment-targeted", "Alignment targeted review").await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": doc_targeted})).await?;
+        let rev_targeted = uuid(&read["revision"]).unwrap();
+        record(
+            &state,
+            &subscription,
+            &review_event(doc_targeted, rev_targeted, "Targeted doc review"),
+        )
+        .await?;
+        assert!(
+            post_next(&state).await?,
+            "targeted review DM without an alignment card must post normally"
+        );
+        let targeted_ts: Option<String> = sqlx::query_scalar(
+            "SELECT message_ts FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND kind='review'",
+        )
+        .bind(install_id)
+        .bind(doc_targeted)
+        .fetch_one(&pool)
+        .await?;
+        assert!(targeted_ts.is_some());
+
+        // 5. Change-review (`kind == "approval"`) DM is unaffected even when an alignment card exists.
+        let change_event = json!({
+            "name": "thread.activity",
+            "timestamp": "2026-12-15T20:05:00Z",
+            "data": {
+                "change": "review_requested",
+                "threadId": thread,
+                "summary": "Asked to review change.",
+                "about": {"kind": "change", "id": "submission:align-1"},
+                "reviewWith": {"tool": "read"},
+                "data": {
+                    "state": "pending",
+                    "headSha": "deadbeef",
+                    "title": "Change unaffected",
+                    "studioUrl": "https://studio.example/#change",
+                    "threadTitle": "Alignment thread"
+                }
+            }
+        })
+        .to_string();
+        record(&state, &subscription, &change_event).await?;
+        assert!(
+            post_next(&state).await?,
+            "change approval DM must remain unaffected"
+        );
+        let approval_ts: Option<String> = sqlx::query_scalar(
+            "SELECT message_ts FROM chat_prompts WHERE install_id=$1 AND kind='approval' AND request_id='submission:align-1'",
+        )
+        .bind(install_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(approval_ts.is_some());
+
+        let post_calls = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.postMessage")
+            .count();
+        assert_eq!(
+            post_calls, 3,
+            "only fallback review, targeted review, and change approval should post DMs"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[test]
+fn discovery_input_card_renders_project_thread_link_and_context_quote() {
+    let ask = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+    let thread_url =
+        "https://foundry.tryhamster.dev/threads/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let event = json!({
+        "name": "discovery.updated",
+        "data": {
+            "change": "input_required",
+            "invocationId": ask,
+            "project": {"id": Uuid::nil(), "slug": "system", "name": "System", "home": true},
+            "thread": {
+                "title": "Slack Settings UX cleanup: auto-save channel pickers",
+                "studioUrl": thread_url,
+            },
+            "summary": "Chief needs your input: “Keep this new record thread, or fold the work into your finished Slack routing thread?”.",
+            "answerWith": {"tool": "update"},
+            "inputRequests": {
+                "req-1": {
+                    "prompt": "Keep this new record thread, or fold the work into your finished Slack routing thread?",
+                    "context": "New local branch `chowed/slack-settings-autosave-cleanup` overlaps in topic with finished thread _“Slack Alignment / Decisions channel”_ (`635ecfdb`).",
+                    "options": [
+                        {"id": "keep", "label": "Keep new thread", "style": "primary"},
+                        {"id": "fold", "label": "Fold into finished thread"},
+                    ],
+                    "allowFreeform": true,
+                }
+            }
+        }
+    });
+
+    let item = &items(&event)[0];
+    let card = &item.detail["card"];
+    assert_eq!(card["kind"], "discovery_input");
+    assert_eq!(card["context"], "Input needed · System");
+    assert_eq!(
+        card["thread"]["title"],
+        "Slack Settings UX cleanup: auto-save channel pickers"
+    );
+    assert_eq!(card["thread"]["url"], thread_url);
+    assert!(card["body"].is_null());
+    assert_eq!(
+        card["quote"],
+        "New local branch `chowed/slack-settings-autosave-cleanup` overlaps in topic with finished thread _“Slack Alignment / Decisions channel”_ (`635ecfdb`)."
+    );
+    assert_eq!(item.detail["link"], thread_url);
+
+    let options = item.detail["options"].as_array().unwrap();
+    let open_blocks = super::super::slack::prompt_card_blocks(
+        card,
+        Uuid::nil(),
+        options,
+        item.detail["link"].as_str().unwrap(),
+    );
+    let open_json = serde_json::to_string(&open_blocks).unwrap();
+    assert!(
+        open_json.contains(&format!(
+            "Input needed · System · on <{thread_url}|Slack Settings UX cleanup: auto-save channel pickers>"
+        )),
+        "{open_json}"
+    );
+    assert!(
+        open_json.contains("*Keep this new record thread, or fold the work into your finished Slack routing thread?*"),
+        "{open_json}"
+    );
+    assert!(
+        open_json.contains("> *Context:* New local branch `chowed/slack-settings-autosave-cleanup`"),
+        "{open_json}"
+    );
+    assert!(
+        open_json.contains("Keep new thread")
+            && open_json.contains("Fold into finished thread")
+            && open_json.contains(&format!("Open in {PRODUCT_NAME}")),
+        "{open_json}"
+    );
+
+    // Settled elsewhere via `discovery.updated` (`answered`): keeps eyebrow, context quote,
+    // chosen option, and `Open thread` link.
+    let answered_event = json!({
+        "name": "discovery.updated",
+        "data": {
+            "change": "answered",
+            "invocationId": ask,
+            "answeredRequests": [{
+                "requestId": "req-1",
+                "prompt": "Keep this new record thread, or fold the work into your finished Slack routing thread?",
+                "answer": {"optionId": "keep", "label": "Keep new thread"},
+            }],
+        }
+    });
+    let mut settled_detail = item.detail.clone();
+    settled_detail["outcome"] = elsewhere(&answered_event);
+    assert_eq!(settled_detail["outcome"]["answer"], "Keep new thread");
+    let (_, settled_blocks) =
+        super::super::slack::outcome_blocks(&lead(&settled_detail), &settled_detail);
+    let settled_json = serde_json::to_string(&settled_blocks).unwrap();
+    assert!(
+        settled_json.contains(&format!(
+            "Input needed · System · on <{thread_url}|Slack Settings UX cleanup: auto-save channel pickers>"
+        )),
+        "{settled_json}"
+    );
+    assert!(
+        settled_json.contains("> *Context:* New local branch `chowed/slack-settings-autosave-cleanup`"),
+        "{settled_json}"
+    );
+    assert!(
+        settled_json.contains(":white_check_mark: Answered: *Keep new thread*")
+            && settled_json.contains(&format!("<{thread_url}|Open thread>")),
+        "{settled_json}"
+    );
+    assert!(!settled_json.contains("\"type\":\"actions\""), "{settled_json}");
+
+    // Settled by Slack button click: also keeps eyebrow and `Open thread` link.
+    let mut clicked_detail = item.detail.clone();
+    clicked_detail["outcome"] =
+        json!({"answer": "Keep new thread", "by": "U123", "at": 1_795_653_908});
+    let (_, clicked_blocks) =
+        super::super::slack::outcome_blocks(&lead(&clicked_detail), &clicked_detail);
+    let clicked_json = serde_json::to_string(&clicked_blocks).unwrap();
+    assert!(
+        clicked_json.contains("*Keep new thread* — answered by <@U123>")
+            && clicked_json.contains(&format!("<{thread_url}|Open thread>")),
+        "{clicked_json}"
+    );
+}
+
+#[test]
+fn discovery_input_card_reads_action_input_links_and_degrades_gracefully_without_metadata() {
+    let ask = Uuid::new_v4();
+    let thread_url =
+        "https://foundry.tryhamster.dev/threads/186e9471-88d0-4edb-ae5d-9cc4aa4a6d71";
+    // Structured links & context from Chief's `ask_question` tool call.
+    let from_tool = json!({
+        "name": "discovery.updated",
+        "data": {
+            "change": "input_required",
+            "invocationId": ask,
+            "projectName": "System",
+            "answerWith": {"tool": "update"},
+            "inputRequests": {
+                "call_1": {
+                    "prompt": "Join that thread, or open a separate record thread?",
+                    "action": {
+                        "kind": "tool-call",
+                        "input": {
+                            "context": "Context: Existing thread is already in progress on this topic.",
+                            "links": [{"url": thread_url, "label": "Slack decisions get buttons plus a typed reply"}],
+                        }
+                    },
+                    "options": [{"id": "join", "label": "Join that thread", "style": "primary"}],
+                }
+            }
+        }
+    });
+    let tool_item = &items(&from_tool)[0];
+    assert_eq!(tool_item.detail["card"]["context"], "Input needed · System");
+    assert_eq!(
+        tool_item.detail["card"]["thread"]["title"],
+        "Slack decisions get buttons plus a typed reply"
+    );
+    assert_eq!(tool_item.detail["card"]["thread"]["url"], thread_url);
+    // Leading "Context:" is stripped so the renderer never prints "*Context:* Context: ...".
+    assert_eq!(
+        tool_item.detail["card"]["quote"],
+        "Existing thread is already in progress on this topic."
+    );
+    assert_eq!(tool_item.detail["link"], thread_url);
+
+    // Sparse single-line prompt with no project, no thread, boilerplate summary, and duplicate
+    // context degrades cleanly with no empty separators or duplicated quote.
+    let sparse = json!({
+        "name": "discovery.updated",
+        "data": {
+            "change": "input_required",
+            "invocationId": ask,
+            "title": "Conversation with Chief",
+            "summary": "Chief needs your input: “Which region?”.",
+            "answerWith": {"tool": "update"},
+            "inputRequests": {
+                "req-sparse": {
+                    "prompt": "Which region?",
+                    "context": "Which region?",
+                }
+            }
+        }
+    });
+    let sparse_item = &items(&sparse)[0];
+    let sparse_card = &sparse_item.detail["card"];
+    assert_eq!(sparse_card["context"], "Input needed");
+    assert!(!sparse_card["context"].as_str().unwrap().contains(" · "));
+    assert!(sparse_card.get("thread").is_none());
+    assert!(sparse_card.get("quote").is_none());
+    let blocks = super::super::slack::prompt_card_blocks(sparse_card, Uuid::nil(), &[], "");
+    let rendered = serde_json::to_string(&blocks).unwrap();
+    assert!(rendered.contains("Input needed") && rendered.contains("*Which region?*"));
+    assert!(!rendered.contains(" · "), "no empty middot separators: {rendered}");
+    assert!(!rendered.contains("*Context:*"), "no duplicate quote: {rendered}");
+}
+
+#[test]
+fn approval_item_populates_inline_approve_and_reject_options_when_head_sha_is_present() {
+    let thread = Uuid::new_v4();
+    let with_sha = json!({
+        "name": "thread.updated",
+        "timestamp": "2026-12-15T01:00:00Z",
+        "data": {
+            "change": "submitted",
+            "threadId": thread,
+            "title": "Inline review actions",
+            "summary": "A change waits.",
+            "sourceChange": {
+                "id": "submission:chg-inline",
+                "forReviewer": true,
+                "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "title": "Add inline Approve and Reject buttons",
+                "studioUrl": "https://foundry.tryhamster.dev/#chg-inline",
+                "fileCount": 2,
+                "additions": 42,
+                "deletions": 7
+            }
+        }
+    });
+    let item = &items(&with_sha)[0];
+    assert_eq!(item.kind, "approval");
+    assert_eq!(item.request, "submission:chg-inline");
+    assert_eq!(
+        item.detail["headSha"],
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    let opts = prompt_options(&item.detail);
+    assert_eq!(opts.len(), 2, "expected Approve and Reject options: {opts:?}");
+    assert_eq!(opts[0]["id"], "approve");
+    assert_eq!(opts[0]["label"], "Approve");
+    assert_eq!(opts[0]["style"], "primary");
+    assert_eq!(opts[1]["id"], "reject");
+    assert_eq!(opts[1]["label"], "Reject");
+    assert_eq!(opts[1]["style"], "danger");
+
+    // Slack card renders Approve, Reject, and Review in Hamster alongside each other.
+    let prompt_id = Uuid::new_v4();
+    let blocks = super::super::slack::prompt_card_blocks(
+        &item.detail["card"],
+        prompt_id,
+        opts,
+        "https://foundry.tryhamster.dev/#chg-inline",
+    );
+    let rendered = json!(blocks).to_string();
+    assert!(rendered.contains(&format!("{prompt_id}:approve")), "{rendered}");
+    assert!(rendered.contains(&format!("{prompt_id}:reject")), "{rendered}");
+    assert!(
+        rendered.contains(concat!("Review in ", studio_core::product_name!())),
+        "{rendered}"
+    );
+
+    // click_choice_label recognizes approve and reject on approval prompts.
+    let fake_prompt = Prompt {
+        id: prompt_id,
+        install: Uuid::new_v4(),
+        user: "U1".into(),
+        kind: "approval".into(),
+        target: thread,
+        request: item.request.clone(),
+        detail: item.detail.clone(),
+        state: "open".into(),
+    };
+    assert_eq!(
+        click_choice_label(&fake_prompt, "approve").as_deref(),
+        Some("Approve")
+    );
+    assert_eq!(
+        click_choice_label(&fake_prompt, "reject").as_deref(),
+        Some("Reject")
+    );
+    assert_eq!(click_choice_label(&fake_prompt, "other"), None);
+
+    // URL-only fallback when headSha is absent.
+    let mut without_sha = with_sha;
+    without_sha["data"]["sourceChange"]
+        .as_object_mut()
+        .unwrap()
+        .remove("headSha");
+    let fallback = &items(&without_sha)[0];
+    assert!(
+        prompt_options(&fallback.detail).is_empty(),
+        "URL-only fallback must have no inline action options when headSha is absent"
+    );
+
+    // size() handles changes.get `files` arrays as well as event summaries.
+    assert_eq!(
+        size(&json!({
+            "files": [
+                {"path": "a.rs", "additions": 10, "deletions": 2},
+                {"path": "b.rs", "additions": 5, "deletions": 1}
+            ]
+        }))
+        .as_deref(),
+        Some("2 files, +15 −3")
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_approval_inline_approve_reject_moved_head_and_forbidden() -> anyhow::Result<()> {
+    use std::{
+        path::Path as FsPath,
+        process::{Command, Stdio},
+        time::Duration,
+    };
+
+    fn run_git(root: &FsPath, args: &[&str]) -> anyhow::Result<String> {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Review Fixture")
+            .env("GIT_AUTHOR_EMAIL", "review@localhost")
+            .env("GIT_COMMITTER_NAME", "Review Fixture")
+            .env("GIT_COMMITTER_EMAIL", "review@localhost")
+            .output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "fixture git failed: {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?.trim().into())
+    }
+
+    fn commit_file(root: &FsPath, file: &str, contents: &str, msg: &str) -> anyhow::Result<String> {
+        std::fs::write(root.join(file), contents)?;
+        run_git(root, &["add", "."])?;
+        run_git(root, &["commit", "--quiet", "-m", msg])?;
+        run_git(root, &["rev-parse", "HEAD"])
+    }
+
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "approval-inline-fixture");
+        std::env::set_var(
+            "STUDIO_SECRETS_KEYS",
+            "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+    }
+
+    studio_db::test_util::isolated("chat_approval_inline_actions", |pool| Box::pin(async move {
+        crate::variables::sealed::register(&pool);
+        let state = events::state_for(pool.clone()).await?;
+
+        // Bootstrap org, project, merger (git_read/git_write/git_merge), and reader (git_read only).
+        let owner = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner')")
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Reviews','reviews')")
+            .bind(project)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) \
+             VALUES($1,$2,$1,$2,'project',$3)",
+        )
+        .bind(project)
+        .bind(org)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        async fn grant_member(
+            pool: &sqlx::PgPool,
+            org: Uuid,
+            project: Uuid,
+            name: &str,
+            actions: &[&str],
+        ) -> anyhow::Result<Grant> {
+            let (user, role) = (Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                .bind(user)
+                .bind(name)
+                .execute(pool)
+                .await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(org)
+                .bind(user)
+                .execute(pool)
+                .await?;
+            sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,$3,$4)")
+                .bind(role)
+                .bind(org)
+                .bind(format!("{name} role"))
+                .bind(actions)
+                .execute(pool)
+                .await?;
+            sqlx::query(
+                "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+                 VALUES($1,$2,$2,'user',$3,$4,'allow')",
+            )
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(user)
+            .bind(role)
+            .execute(pool)
+            .await?;
+            let grant = Grant {
+                id: Uuid::new_v4(),
+                actor_id: user,
+                org_id: org,
+                project_id: project,
+                client_id: "other".into(),
+            };
+            sqlx::query(
+                "INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) \
+                 VALUES($1,$2,$3,$4,'other','Slack',$5,now()+interval '1 hour')",
+            )
+            .bind(grant.id)
+            .bind(user)
+            .bind(org)
+            .bind(project)
+            .bind(Uuid::new_v4().to_string())
+            .execute(pool)
+            .await?;
+            Ok(grant)
+        }
+
+        let merger = grant_member(
+            &pool,
+            org,
+            project,
+            "Merger",
+            &["read", "comment", "git_read", "git_write", "git_merge"],
+        )
+        .await?;
+        let reader = grant_member(&pool, org, project, "Reader", &["read", "comment", "git_read"])
+            .await?;
+
+        let install_id = app(&pool, &merger).await?;
+        let token_ref =
+            crate::variables::secret_store::store(install_id, Uuid::new_v4(), "xoxb-test").await?;
+        sqlx::query("UPDATE chat_installs SET token_reference=$2 WHERE id=$1")
+            .bind(install_id)
+            .bind(&token_ref)
+            .execute(&pool)
+            .await?;
+        link(&pool, install_id, "UMERGER", &merger).await?;
+        link(&pool, install_id, "UREADER", &reader).await?;
+        let install_row = install(&state, install_id).await?.unwrap();
+
+        // Local bare Git repo + git-daemon serving Our Git.
+        let root = tempfile::tempdir()?;
+        run_git(
+            root.path(),
+            &["init", "--bare", "--quiet", "--initial-branch=main", "repo.git"],
+        )?;
+        let bare = root.path().join("repo.git");
+        run_git(
+            root.path(),
+            &["init", "--quiet", "--initial-branch=main", "work"],
+        )?;
+        let work = root.path().join("work");
+        commit_file(&work, "README.md", "base\n", "initial commit")?;
+        let bare_path = bare.to_str().unwrap();
+        run_git(&work, &["push", "--quiet", bare_path, "main"])?;
+
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let exec_path = run_git(&work, &["--exec-path"])?;
+        let mut _daemon = tokio::process::Command::new(FsPath::new(&exec_path).join("git-daemon"))
+            .args([
+                "--export-all",
+                "--reuseaddr",
+                "--enable=receive-pack",
+                "--listen=127.0.0.1",
+            ])
+            .arg(format!("--port={port}"))
+            .arg(format!("--base-path={}", root.path().display()))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let address = format!("127.0.0.1:{port}");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while tokio::net::TcpStream::connect(&address).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+
+        let repository = Uuid::new_v4();
+        let key = repository.simple().to_string();
+        let remote = format!("git://{address}/repo.git");
+        sqlx::query(
+            "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) \
+             VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$5,$6,$7,'active')",
+        )
+        .bind(repository)
+        .bind(format!("source-{repository}"))
+        .bind(org)
+        .bind(owner)
+        .bind(system_provider_library::connection_name(&key))
+        .bind(system_provider_library::profile_name(&key))
+        .bind(json!({"remote": remote}))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) \
+             VALUES($1,$2,'fixture/repo','main',true)",
+        )
+        .bind(repository)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+
+        // Helper to raise a branch-following change on a fresh thread.
+        let raise_change = |thread: Uuid, branch: &str, head: &str, title: &str| {
+            let (state, merger, pool) = (state.clone(), merger.clone(), pool.clone());
+            let (branch, head, title, remote) = (
+                branch.to_owned(),
+                head.to_owned(),
+                title.to_owned(),
+                remote.clone(),
+            );
+            async move {
+                sqlx::query(
+                    "INSERT INTO thread_source_bindings(thread_id,project_id,repositories) \
+                     VALUES($1,$2,$3)",
+                )
+                .bind(thread)
+                .bind(project)
+                .bind(json!([{
+                    "provider": "our_git",
+                    "repositoryId": repository.to_string(),
+                    "fullName": "fixture/repo",
+                    "defaultBranch": "main",
+                    "remote": remote
+                }]))
+                .execute(&pool)
+                .await?;
+                let raised = Box::pin(crate::source::raise_as_member(
+                    &state,
+                    &merger,
+                    thread,
+                    repository.to_string(),
+                    branch,
+                    Some("main".to_owned()),
+                    head,
+                    Some(title),
+                    None,
+                    None,
+                    Vec::new(),
+                    Uuid::new_v4(),
+                ))
+                .await?;
+                anyhow::Ok(raised["changeId"].as_str().unwrap().to_owned())
+            }
+        };
+
+        let make_approval_event = |thread: Uuid, change_id: &str, sha: &str, title: &str| {
+            json!({
+                "name": "thread.updated",
+                "timestamp": "2026-12-15T01:00:00Z",
+                "data": {
+                    "change": "submitted",
+                    "threadId": thread,
+                    "title": title,
+                    "summary": "A change waits.",
+                    "sourceChange": {
+                        "id": change_id,
+                        "forReviewer": true,
+                        "headSha": sha,
+                        "title": title,
+                        "studioUrl": format!("https://foundry.tryhamster.dev/#change={change_id}"),
+                        "fileCount": 1,
+                        "additions": 1,
+                        "deletions": 0
+                    }
+                }
+            })
+        };
+
+        async fn create_thread(pool: &sqlx::PgPool, grant: &Grant) -> anyhow::Result<Uuid> {
+            let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+            let mut tx = pool.begin().await?;
+            sqlx::query(
+                "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) \
+                 VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)",
+            )
+            .bind(thread)
+            .bind(grant.org_id)
+            .bind(grant.project_id)
+            .bind(grant.actor_id)
+            .bind(conversation)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Review','Brief')")
+                .bind(thread)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) \
+                 VALUES($1,$2,$3,$4,$5,$6)",
+            )
+            .bind(conversation)
+            .bind(grant.org_id)
+            .bind(thread)
+            .bind(grant.project_id)
+            .bind(grant.actor_id)
+            .bind(thread.to_string())
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) \
+                 VALUES($1,$2,$3,$4,$5,$6,'start','fixture')",
+            )
+            .bind(thread)
+            .bind(grant.org_id)
+            .bind(grant.project_id)
+            .bind(conversation)
+            .bind(grant.actor_id)
+            .bind(grant.id)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(thread)
+        }
+
+        // --- Scenario 1 & 2 & 3: Forbidden, Moved headSha in-place refresh, and Approve ---
+        let thread1 = create_thread(&pool, &merger).await?;
+        run_git(&work, &["checkout", "--quiet", "-b", "feat/inline-1", "main"])?;
+        let head1 = commit_file(&work, "a.txt", "v1\n", "first commit")?;
+        run_git(&work, &["push", "--quiet", bare_path, "feat/inline-1"])?;
+        let change1 = raise_change(thread1, "feat/inline-1", &head1, "Inline approve test").await?;
+
+        // Post approval DM card for Reader (lacks git_merge / git_write) and Merger.
+        let item1 = items(&make_approval_event(
+            thread1,
+            &change1,
+            &head1,
+            "Inline approve test",
+        ))
+        .remove(0);
+        assert_eq!(insert(&pool, install_id, "UREADER", &item1).await?, Inserted::New);
+        assert_eq!(insert(&pool, install_id, "UMERGER", &item1).await?, Inserted::New);
+        assert!(post_next(&state).await?);
+        assert!(post_next(&state).await?);
+
+        let (reader_prompt_id, reader_conv, reader_ts): (Uuid, String, String) = sqlx::query_as(
+            "SELECT id,conversation_id,message_ts FROM chat_prompts \
+             WHERE install_id=$1 AND external_user_id='UREADER' AND kind='approval' AND target_id=$2",
+        )
+        .bind(install_id)
+        .bind(thread1)
+        .fetch_one(&pool)
+        .await?;
+        let (merger_prompt_id, merger_conv, merger_ts): (Uuid, String, String) = sqlx::query_as(
+            "SELECT id,conversation_id,message_ts FROM chat_prompts \
+             WHERE install_id=$1 AND external_user_id='UMERGER' AND kind='approval' AND target_id=$2",
+        )
+        .bind(install_id)
+        .bind(thread1)
+        .fetch_one(&pool)
+        .await?;
+
+        // (1) Unauthorized click (Forbidden) fails closed without altering state.
+        let before_forbid = calls.lock().await.len();
+        Box::pin(click(
+            &state,
+            &install_row,
+            Click {
+                user: "UREADER".into(),
+                conversation: reader_conv.clone(),
+                message_ts: reader_ts.clone(),
+                prompt: reader_prompt_id,
+                option: "approve".into(),
+            },
+            "evt-forbid-approve",
+        ))
+        .await?;
+        let (reader_state, reader_detail): (String, Value) =
+            sqlx::query_as("SELECT state,detail FROM chat_prompts WHERE id=$1")
+                .bind(reader_prompt_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(reader_state, "open", "Forbidden click must leave prompt open");
+        assert!(
+            reader_detail.get("outcome").is_none() && reader_detail.get("pending").is_none(),
+            "Forbidden click must not leave outcome or pending state: {reader_detail}"
+        );
+        {
+            let log = calls.lock().await;
+            assert!(
+                log[before_forbid..].iter().any(|(m, b)| m == "chat.postMessage"
+                    && b.contains("permission+to+act+on+this+change")),
+                "expected clear permission refusal in Slack reply: {:?}",
+                &log[before_forbid..]
+            );
+        }
+
+        // (2) Push a new commit to feat/inline-1 so headSha moves -> ConflictWithRecovery.
+        let head2 = commit_file(&work, "a.txt", "v1\nv2\n", "second commit")?;
+        run_git(&work, &["push", "--quiet", bare_path, "feat/inline-1"])?;
+        // Trigger branch follow (as changes.get / background follow does) so source_submissions
+        // advances to head2 while the posted DM card still holds head1.
+        let latest = worker::run(&state, &merger, "changes.get", json!({"changeId": change1})).await?;
+        assert_eq!(latest["headSha"], head2);
+
+        let before_moved = calls.lock().await.len();
+        Box::pin(click(
+            &state,
+            &install_row,
+            Click {
+                user: "UMERGER".into(),
+                conversation: merger_conv.clone(),
+                message_ts: merger_ts.clone(),
+                prompt: merger_prompt_id,
+                option: "approve".into(),
+            },
+            "evt-stale-approve",
+        ))
+        .await?;
+        let (moved_state, moved_detail): (String, Value) =
+            sqlx::query_as("SELECT state,detail FROM chat_prompts WHERE id=$1")
+                .bind(merger_prompt_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            moved_state, "open",
+            "moved headSha must NOT close the card to a link-only dead end"
+        );
+        assert_eq!(moved_detail["headSha"], head2);
+        assert!(moved_detail.get("pending").is_none());
+        assert_eq!(prompt_options(&moved_detail).len(), 2);
+        {
+            let log = calls.lock().await;
+            let slice = &log[before_moved..];
+            let last_update = slice
+                .iter()
+                .rev()
+                .find(|(m, _)| m == "chat.update")
+                .map(|(_, b)| {
+                    url::form_urlencoded::parse(b.as_bytes())
+                        .find(|(k, _)| k == "blocks")
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+            assert!(
+                last_update.contains(&format!("{merger_prompt_id}:approve"))
+                    && last_update.contains(&format!("{merger_prompt_id}:reject")),
+                "in-place refreshed card must keep working Approve/Reject buttons: {last_update}"
+            );
+            assert!(
+                slice.iter().any(|(m, b)| m == "chat.postMessage"
+                    && b.contains("New+commits+were+pushed")),
+                "expected moved-head notice in Slack reply: {slice:?}"
+            );
+        }
+
+        // (3) Click Approve again on the refreshed card -> approves at head2 and settles card!
+        let before_approve = calls.lock().await.len();
+        Box::pin(click(
+            &state,
+            &install_row,
+            Click {
+                user: "UMERGER".into(),
+                conversation: merger_conv.clone(),
+                message_ts: merger_ts.clone(),
+                prompt: merger_prompt_id,
+                option: "approve".into(),
+            },
+            "evt-fresh-approve",
+        ))
+        .await?;
+        let (approved_state, approved_detail): (String, Value) =
+            sqlx::query_as("SELECT state,detail FROM chat_prompts WHERE id=$1")
+                .bind(merger_prompt_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(approved_state, "answered");
+        let approved_ans = approved_detail["outcome"]["answer"].as_str().unwrap_or_default();
+        assert!(
+            approved_ans.starts_with("Approved"),
+            "expected Approved outcome, got: {approved_detail}"
+        );
+        {
+            let log = calls.lock().await;
+            let slice = &log[before_approve..];
+            let last_update = slice
+                .iter()
+                .rev()
+                .find(|(m, _)| m == "chat.update")
+                .map(|(_, b)| {
+                    url::form_urlencoded::parse(b.as_bytes())
+                        .find(|(k, _)| k == "blocks")
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+            assert!(
+                !last_update.contains(&format!("{merger_prompt_id}:approve")),
+                "settled card must remove Approve/Reject buttons: {last_update}"
+            );
+        }
+
+        // --- Scenario 4: Already-merged change on stale card settles cleanly ---
+        let thread2 = create_thread(&pool, &merger).await?;
+        run_git(&work, &["fetch", "--quiet", bare_path, "main"])?;
+        run_git(&work, &["checkout", "--quiet", "-b", "feat/inline-2", "FETCH_HEAD"])?;
+        let head3 = commit_file(&work, "b.txt", "merged-change\n", "merged change")?;
+        run_git(&work, &["push", "--quiet", bare_path, "feat/inline-2"])?;
+        let change2 = raise_change(thread2, "feat/inline-2", &head3, "Already merged change").await?;
+        let item2 = items(&make_approval_event(
+            thread2,
+            &change2,
+            &head1,
+            "Already merged change",
+        ))
+        .remove(0);
+        assert_eq!(insert(&pool, install_id, "UMERGER", &item2).await?, Inserted::New);
+        assert!(post_next(&state).await?);
+        let (p2_id, p2_conv, p2_ts): (Uuid, String, String) = sqlx::query_as(
+            "SELECT id,conversation_id,message_ts FROM chat_prompts \
+             WHERE install_id=$1 AND external_user_id='UMERGER' AND kind='approval' AND target_id=$2",
+        )
+        .bind(install_id)
+        .bind(thread2)
+        .fetch_one(&pool)
+        .await?;
+        // Mark submission merged externally while the Slack card still holds an older headSha.
+        let sub2: Uuid = change2.strip_prefix("submission:").unwrap().parse()?;
+        sqlx::query("UPDATE source_submissions SET state='merged', merge_sha=head_sha WHERE id=$1")
+            .bind(sub2)
+            .execute(&pool)
+            .await?;
+        let before_merged = calls.lock().await.len();
+        Box::pin(click(
+            &state,
+            &install_row,
+            Click {
+                user: "UMERGER".into(),
+                conversation: p2_conv,
+                message_ts: p2_ts,
+                prompt: p2_id,
+                option: "approve".into(),
+            },
+            "evt-already-merged",
+        ))
+        .await?;
+        let (p2_state, p2_detail): (String, Value) =
+            sqlx::query_as("SELECT state,detail FROM chat_prompts WHERE id=$1")
+                .bind(p2_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(p2_state, "closed");
+        assert_eq!(
+            p2_detail["outcome"]["note"],
+            "This change is already merged."
+        );
+        {
+            let log = calls.lock().await;
+            let slice = &log[before_merged..];
+            let last_update = slice
+                .iter()
+                .rev()
+                .find(|(m, _)| m == "chat.update")
+                .map(|(_, b)| {
+                    url::form_urlencoded::parse(b.as_bytes())
+                        .find(|(k, _)| k == "blocks")
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+            assert!(
+                last_update.contains("already merged")
+                    && !last_update.contains(&format!("{p2_id}:approve")),
+                "already-merged card must settle cleanly removing dead buttons: {last_update}"
+            );
+        }
+
+        // --- Scenario 5: Inline Reject executes changes.reject and settles card ---
+        let thread3 = create_thread(&pool, &merger).await?;
+        run_git(&work, &["fetch", "--quiet", bare_path, "main"])?;
+        run_git(&work, &["checkout", "--quiet", "-b", "feat/inline-3", "FETCH_HEAD"])?;
+        let head4 = commit_file(&work, "c.txt", "reject-me\n", "reject change")?;
+        run_git(&work, &["push", "--quiet", bare_path, "feat/inline-3"])?;
+        let change3 = raise_change(thread3, "feat/inline-3", &head4, "Reject inline test").await?;
+        let item3 = items(&make_approval_event(
+            thread3,
+            &change3,
+            &head4,
+            "Reject inline test",
+        ))
+        .remove(0);
+        assert_eq!(insert(&pool, install_id, "UMERGER", &item3).await?, Inserted::New);
+        assert!(post_next(&state).await?);
+        let (p3_id, p3_conv, p3_ts): (Uuid, String, String) = sqlx::query_as(
+            "SELECT id,conversation_id,message_ts FROM chat_prompts \
+             WHERE install_id=$1 AND external_user_id='UMERGER' AND kind='approval' AND target_id=$2",
+        )
+        .bind(install_id)
+        .bind(thread3)
+        .fetch_one(&pool)
+        .await?;
+        Box::pin(click(
+            &state,
+            &install_row,
+            Click {
+                user: "UMERGER".into(),
+                conversation: p3_conv,
+                message_ts: p3_ts,
+                prompt: p3_id,
+                option: "reject".into(),
+            },
+            "evt-inline-reject",
+        ))
+        .await?;
+        let (p3_state, p3_detail): (String, Value) =
+            sqlx::query_as("SELECT state,detail FROM chat_prompts WHERE id=$1")
+                .bind(p3_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(p3_state, "answered");
+        assert_eq!(p3_detail["outcome"]["answer"], "Rejected");
+        let sub3: Uuid = change3.strip_prefix("submission:").unwrap().parse()?;
+        let sub3_state: String =
+            sqlx::query_scalar("SELECT state FROM source_submissions WHERE id=$1")
+                .bind(sub3)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(sub3_state, "rejected");
+
+        Ok(())
+    }))
     .await
 }

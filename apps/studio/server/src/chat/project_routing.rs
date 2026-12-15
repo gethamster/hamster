@@ -178,7 +178,7 @@ pub(crate) async fn readable_candidates(
 }
 
 /// The non-archived projects `actor_id` can read, without repositories or threads.
-async fn readable_rows(
+pub(super) async fn readable_rows(
     state: &AppState,
     actor_id: Uuid,
     org_id: Uuid,
@@ -1592,13 +1592,20 @@ mod tests {
 
     #[test]
     fn ask_reply_blocks_adds_subtle_project_cue_only_when_present() {
-        assert!(
-            crate::chat::slack::ask_reply_blocks("All green.", &[], None, None).is_none(),
-            "single-project reply without images uses plain text"
-        );
-        let blocks =
-            crate::chat::slack::ask_reply_blocks("All green.", &[], None, Some("Project: Platform"))
-                .expect("multi-project reply builds blocks");
+        let plain = crate::chat::slack::ask_reply_blocks("All green.", &[], None, None, None)
+            .expect("single-project reply renders native markdown block");
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0]["type"], "markdown");
+        assert_eq!(plain[0]["text"], "All green.");
+
+        let blocks = crate::chat::slack::ask_reply_blocks(
+            "All green.",
+            &[],
+            None,
+            Some("Project: Platform"),
+            None,
+        )
+        .expect("multi-project reply builds blocks");
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0]["type"], "markdown");
         assert_eq!(blocks[0]["text"], "All green.");
@@ -1610,6 +1617,7 @@ mod tests {
             &[],
             None,
             Some("Projects: System, Platform"),
+            None,
         )
         .expect("multi-project cited cue builds blocks");
         assert_eq!(multi[1]["elements"][0]["text"], "Projects: System, Platform");

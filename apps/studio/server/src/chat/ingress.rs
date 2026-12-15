@@ -79,7 +79,7 @@ async fn save_action(
     org: Uuid,
     headers: &HeaderMap,
     body: &[u8],
-) -> AppResult<StatusCode> {
+) -> AppResult<Response> {
     let active = sqlx::query_as::<_, (Uuid, Option<String>, String)>(
         "SELECT id,verification_reference,workspace_id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
     )
@@ -88,7 +88,7 @@ async fn save_action(
     .fetch_optional(&state.pool)
     .await?;
     let Some((install, reference, workspace)) = active else {
-        return Ok(StatusCode::UNAUTHORIZED);
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
     };
     let secret = match reference {
         Some(reference) => Some(verification_secret(install, &reference).await?),
@@ -96,14 +96,17 @@ async fn save_action(
     };
     let (event_id, envelope, other_team) =
         match click(provider, secret.as_deref(), &workspace, headers, body) {
-            Err(status) => return Ok(status),
-            Ok(None) => return Ok(StatusCode::OK),
+            Err(status) => return Ok(status.into_response()),
+            Ok(None) => return Ok(StatusCode::OK.into_response()),
             Ok(Some(click)) => click,
         };
+    if envelope["kind"] == super::slack::views::INTERACTION {
+        return super::slack::views::receive(state, install, &workspace, envelope).await;
+    }
     // A person from another organization clicks from their own workspace. That is taken only in
     // a conversation shared with other organizations (Slack Connect), as for their messages.
     if other_team && !from_shared_conversation(state, install, &envelope).await? {
-        return Ok(StatusCode::UNAUTHORIZED);
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
     }
     let queued = sqlx::query(
         "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
@@ -117,7 +120,7 @@ async fn save_action(
         super::worker::wake_actions();
     }
     tracing::info!(%install, provider = provider.as_str(), %event_id, replay = queued.rows_affected() == 0, "chat action queued");
-    Ok(StatusCode::OK)
+    Ok(StatusCode::OK.into_response())
 }
 
 /// The click a request carries, once the provider's proof checks with `secret`, and whether the
@@ -408,16 +411,13 @@ async fn handle(
         Some(Inbound::Handshake(answer)) => Ok(Json(answer).into_response()),
         Some(Inbound::Event { event_id, envelope }) => {
             let event = &envelope["event"];
-            if matches!(
-                event["type"].as_str(),
-                Some("app_home_opened" | "assistant_thread_started")
-            ) {
-                if let Some(user) = event["user"]
-                    .as_str()
-                    .or_else(|| event["assistant_thread"]["user_id"].as_str())
-                {
-                    super::worker::prewarm(state, install, user);
-                }
+            let (prewarm_user, handle_inline) = ingress_prewarm(event);
+            if let Some(user) = prewarm_user {
+                super::worker::prewarm(state, install, user);
+            }
+            if handle_inline {
+                // Publish without queuing a copy of the previous private view.
+                super::slack::views::opened(state, install, &envelope);
                 return Ok(StatusCode::OK.into_response());
             }
             if !acted_on(state, provider, install, &app_user, &envelope).await? {
@@ -448,6 +448,25 @@ async fn handle(
     }
 }
 
+/// Returns `(prewarm_user, handle_inline_without_queue)` for Slack surface-open events.
+///
+/// `app_home_opened` prewarms and publishes Home inline without queuing into `chat_events`.
+/// `assistant_thread_started` also prewarms immediately, but must fall through to `acted_on()`
+/// and `chat_events` so the worker runs `assistant::handle` (dynamic `setSuggestedPrompts` and
+/// initial viewed-channel context capture).
+fn ingress_prewarm(event: &serde_json::Value) -> (Option<&str>, bool) {
+    match event["type"].as_str() {
+        Some("app_home_opened") => (event["user"].as_str(), true),
+        Some("assistant_thread_started") => (
+            event["user"]
+                .as_str()
+                .or_else(|| event["assistant_thread"]["user_id"].as_str()),
+            false,
+        ),
+        _ => (None, false),
+    }
+}
+
 /// Whether the app acts on the event, so only those are stored: a channel message is kept only
 /// when it asks the app, replies in a thread that holds an ask, or replies under a thread-list
 /// parent; a negative Slack reaction (`thumbsdown` / `mute`) is kept for offer calibration.
@@ -462,6 +481,7 @@ async fn acted_on(
         || is_calibration_reaction(envelope)
         || super::slack::link_shared(envelope).is_some()
         || super::slack::entity_details_requested(envelope).is_some()
+        || super::slack::assistant::parse_event(envelope).is_some()
     {
         return Ok(true);
     }
@@ -833,5 +853,186 @@ mod tests {
             0,
             "install should not be loaded when response_url succeeds"
         );
+    }
+
+    #[test]
+    fn assistant_thread_started_prewarms_and_falls_through_while_app_home_returns_early() {
+        let home = serde_json::json!({
+            "type": "event_callback",
+            "event_id": "EvHome1",
+            "event": {
+                "type": "app_home_opened",
+                "user": "U_HOME",
+                "tab": "home"
+            }
+        });
+        assert_eq!(super::ingress_prewarm(&home["event"]), (Some("U_HOME"), true));
+
+        let started = serde_json::json!({
+            "type": "event_callback",
+            "event_id": "EvAsst1",
+            "event": {
+                "type": "assistant_thread_started",
+                "assistant_thread": {
+                    "user_id": "U_SPLIT",
+                    "channel_id": "D_SPLIT",
+                    "thread_ts": "1700.1",
+                    "context": { "channel_id": "C_CTX" }
+                }
+            }
+        });
+        // Prewarms the opening user, does NOT short-circuit before acted_on/chat_events,
+        // parses as an assistant event, and wakes the fast action worker.
+        assert_eq!(
+            super::ingress_prewarm(&started["event"]),
+            (Some("U_SPLIT"), false)
+        );
+        assert!(crate::chat::slack::assistant::parse_event(&started).is_some());
+        assert!(crate::chat::worker::is_fast_event(&started));
+
+        let changed = serde_json::json!({
+            "type": "event_callback",
+            "event_id": "EvAsst2",
+            "event": {
+                "type": "assistant_thread_context_changed",
+                "assistant_thread": {
+                    "user_id": "U_SPLIT",
+                    "channel_id": "D_SPLIT",
+                    "thread_ts": "1700.1",
+                    "context": { "channel_id": "C_NEXT" }
+                }
+            }
+        });
+        assert_eq!(super::ingress_prewarm(&changed["event"]), (None, false));
+        assert!(crate::chat::slack::assistant::parse_event(&changed).is_some());
+        assert!(crate::chat::worker::is_fast_event(&changed));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn postgres_assistant_thread_started_queues_chat_event_and_app_home_does_not()
+    -> anyhow::Result<()> {
+        const CHILD: &str = "STUDIO_SLACK_INGRESS_ASSISTANT_CHILD";
+        let name = "chat::ingress::tests::postgres_assistant_thread_started_queues_chat_event_and_app_home_does_not";
+        if std::env::var(CHILD).as_deref() != Ok(name) {
+            let result = tokio::process::Command::new(std::env::current_exe()?)
+                .args([name, "--exact", "--ignored", "--nocapture"])
+                .env(CHILD, name)
+                .env(
+                    "STUDIO_SECRETS_KEYS",
+                    "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                )
+                .output()
+                .await?;
+            anyhow::ensure!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return Ok(());
+        }
+        studio_db::test_util::isolated("chat_ingress_assistant", |pool| async move {
+            use axum::http::StatusCode;
+            use tower::ServiceExt;
+
+            crate::variables::sealed::register(&pool);
+            let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+            let (org_id, install_id) = crate::chat::worker::tests::install(&pool).await?;
+            let secret = "assistant-ingress-signing-secret";
+            let secret_ref = crate::variables::secret_store::store(
+                install_id,
+                uuid::Uuid::new_v4(),
+                secret,
+            )
+            .await?;
+            sqlx::query(
+                "UPDATE chat_installs SET verification_reference=$2, workspace_id='T_ASST' WHERE id=$1",
+            )
+            .bind(install_id)
+            .bind(&secret_ref)
+            .execute(&pool)
+            .await?;
+
+            let post = |body: String| {
+                let state = state.clone();
+                async move {
+                    let at = chrono::Utc::now().timestamp().to_string();
+                    let sig = crate::chat::slack::verify::sign(
+                        secret.as_bytes(),
+                        &at,
+                        body.as_bytes(),
+                    )
+                    .unwrap();
+                    let req = axum::http::Request::post(format!(
+                        "/api/v1/chat/slack/events/{org_id}"
+                    ))
+                    .header("x-slack-request-timestamp", at)
+                    .header("x-slack-signature", sig)
+                    .body(axum::body::Body::from(body))
+                    .unwrap();
+                    super::router().with_state(state).oneshot(req).await.unwrap()
+                }
+            };
+
+            let started_id = format!("EvAsstStart-{}", uuid::Uuid::new_v4());
+            let started_body = serde_json::json!({
+                "type": "event_callback",
+                "team_id": "T_ASST",
+                "event_id": started_id,
+                "event": {
+                    "type": "assistant_thread_started",
+                    "assistant_thread": {
+                        "user_id": "U_SPLIT",
+                        "channel_id": "D_SPLIT",
+                        "thread_ts": "1700.1",
+                        "context": { "channel_id": "C_CTX" }
+                    }
+                }
+            })
+            .to_string();
+            let resp = post(started_body).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let queued_started: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM chat_events WHERE install_id=$1 AND event_id=$2",
+            )
+            .bind(install_id)
+            .bind(&started_id)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(
+                queued_started, 1,
+                "assistant_thread_started must fall through to acted_on and queue in chat_events"
+            );
+
+            let home_id = format!("EvHomeOnly-{}", uuid::Uuid::new_v4());
+            let home_body = serde_json::json!({
+                "type": "event_callback",
+                "team_id": "T_ASST",
+                "event_id": home_id,
+                "event": {
+                    "type": "app_home_opened",
+                    "user": "U_HOME",
+                    "tab": "home"
+                }
+            })
+            .to_string();
+            let home_resp = post(home_body).await;
+            assert_eq!(home_resp.status(), StatusCode::OK);
+            let queued_home: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM chat_events WHERE install_id=$1 AND event_id=$2",
+            )
+            .bind(install_id)
+            .bind(&home_id)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(
+                queued_home, 0,
+                "app_home_opened must still handle inline without queuing"
+            );
+            Ok(())
+        })
+        .await
     }
 }

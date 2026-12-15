@@ -104,6 +104,52 @@ pub(crate) async fn placed(state: &AppState, conversation: Uuid) -> AppResult<bo
     )
 }
 
+/// Best-effort pre-warm of an active project's Chief team workspace (for example when a linked
+/// member opens Slack's agent split pane). Wakes a sleeping/stopping workspace or activates an
+/// idle one without starting any Chief turn; returns `Ok(true)` when a wake/activation was
+/// recorded.
+pub(crate) async fn prewarm_project(pool: &sqlx::PgPool, project_id: Uuid) -> AppResult<bool> {
+    let mut tx = pool.begin().await?;
+    let Some((phase, archived, has_failure)) = sqlx::query_as::<_, (String, bool, bool)>(
+        "SELECT w.phase, p.archived_at IS NOT NULL, w.start_failure_class IS NOT NULL \
+         FROM team_workspaces w JOIN projects p ON p.id = w.project_id \
+         WHERE w.project_id = $1 FOR UPDATE OF w",
+    )
+    .bind(project_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(false);
+    };
+    if archived || has_failure {
+        tx.commit().await?;
+        return Ok(false);
+    }
+    let warmed = match phase.as_str() {
+        "idle" => {
+            sqlx::query(
+                "UPDATE team_workspaces SET phase='active', last_activity_at=now(), updated_at=now() WHERE project_id=$1",
+            )
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+            true
+        }
+        "suspended" | "stopping" => {
+            sqlx::query(
+                "UPDATE team_workspaces SET wake_requested_at=COALESCE(wake_requested_at,now()), updated_at=now() WHERE project_id=$1",
+            )
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+            true
+        }
+        _ => false,
+    };
+    tx.commit().await?;
+    Ok(warmed)
+}
+
 /// Active binding and key for a verified workspace callback.
 pub(crate) async fn active(state: &AppState, id: Uuid) -> AppResult<(Binding, String)> {
     let row = sqlx::query("SELECT b.project_id,b.application_revision,w.org_id FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id AND w.generation=b.generation WHERE b.id=$1 AND b.state='active' AND w.phase IN ('starting','active')")

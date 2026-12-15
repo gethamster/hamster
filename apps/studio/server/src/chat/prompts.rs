@@ -7,9 +7,10 @@
 //!   once per app and chat user, also across a new link. The worker posts rows that have no
 //!   message yet ([`post_next`]), checking that prompts still reach that person.
 //! - **Back.** A reply in the thread under a prompt, or a click on its button, answers it
-//!   ([`reply`], [`click`]) through the operation an MCP client uses (`team.answer`,
-//!   `chief.update`, `messages.respond`), with the grant of the member who replied. Proposals
-//!   and approvals carry only their Studio link.
+//!   (`reply`, `click`) through the operation an MCP client uses (`team.answer`,
+//!   `chief.update`, `messages.respond`, `changes.approve`, `changes.reject`), with the grant of
+//!   the member who replied. Proposals and pending changes with a known `headSha` carry inline
+//!   action buttons alongside their Studio link.
 //! - **Limits.** At most [`HOURLY`] prompts per member and hour; past that, one message says more
 //!   wait. `/hamster dm off` stores a Slack profile of `none` and stops them. A profile of
 //!   `none` sends nothing. The organization's direct-message switch does not.
@@ -227,6 +228,150 @@ pub(crate) fn discovery_freeform_allowed(request: &Value, has_options: bool) -> 
     })
 }
 
+/// Generic fallback conversation title written by the backfill when no better title exists.
+const GENERIC_CHIEF_TITLE: &str = "Conversation with Chief";
+
+/// Maximum characters stored for a `discovery_input` card's brief context quote.
+const DISCOVERY_CONTEXT_MAX: usize = 320;
+
+fn discovery_project_name(event: &Value) -> Option<String> {
+    let data = &event["data"];
+    data["project"]["name"]
+        .as_str()
+        .or_else(|| data["projectName"].as_str())
+        .or_else(|| event["projectName"].as_str())
+        .map(flat)
+        .filter(|name| !name.is_empty())
+}
+
+fn discovery_context_eyebrow(project: Option<&str>) -> String {
+    match project.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(project) => format!("Input needed · {}", cut_to(project, 60)),
+        None => "Input needed".to_owned(),
+    }
+}
+
+fn usable_discovery_title(candidate: &str) -> Option<String> {
+    let title = flat(candidate);
+    (!title.is_empty() && !title.eq_ignore_ascii_case(GENERIC_CHIEF_TITLE)).then_some(title)
+}
+
+fn discovery_thread_meta(
+    data: &Value,
+    request: &Value,
+    fallback_link: &str,
+) -> Option<(String, Option<String>)> {
+    let link_or = |url: Option<&str>| {
+        url.map(str::trim)
+            .filter(|u| !u.is_empty())
+            .or_else(|| (!fallback_link.is_empty()).then_some(fallback_link))
+            .map(str::to_owned)
+    };
+    if let Some(title) = data["thread"]["title"]
+        .as_str()
+        .and_then(usable_discovery_title)
+    {
+        let url = link_or(
+            data["thread"]["studioUrl"]
+                .as_str()
+                .or_else(|| data["thread"]["url"].as_str()),
+        );
+        return Some((title, url));
+    }
+    if let Some(title) = data["threadTitle"]
+        .as_str()
+        .and_then(usable_discovery_title)
+    {
+        let url = link_or(data["threadUrl"].as_str());
+        return Some((title, url));
+    }
+    if let Some(title) = data["title"].as_str().and_then(usable_discovery_title) {
+        return Some((title, link_or(None)));
+    }
+    // Chief's `ask_question` tool can attach structured links (`action.input.links`) pointing to
+    // the thread or item the question is about.
+    if let Some(links) = request["action"]["input"]["links"].as_array() {
+        let pick = links
+            .iter()
+            .find(|entry| {
+                entry["url"]
+                    .as_str()
+                    .is_some_and(|u| u.contains("/threads/") || u.contains("thread="))
+                    && entry["label"]
+                        .as_str()
+                        .and_then(usable_discovery_title)
+                        .is_some()
+            })
+            .or_else(|| {
+                links.iter().find(|entry| {
+                    entry["label"]
+                        .as_str()
+                        .and_then(usable_discovery_title)
+                        .is_some()
+                })
+            });
+        if let Some(entry) = pick
+            && let Some(title) = entry["label"].as_str().and_then(usable_discovery_title)
+        {
+            return Some((title, link_or(entry["url"].as_str())));
+        }
+    }
+    None
+}
+
+fn is_boilerplate_discovery_summary(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let product_prefix = format!("{} needs your input", PRODUCT_NAME.to_ascii_lowercase());
+    lower.starts_with("chief needs your input")
+        || lower.starts_with("chief has a question for you")
+        || lower.starts_with("a teammate’s discovery ask needs your answer")
+        || lower.starts_with("a teammate's discovery ask needs your answer")
+        || lower.starts_with(&product_prefix)
+}
+
+/// Extracts a concise context snippet for a `discovery_input` card from the request or event
+/// payload, skipping empty text, boilerplate event summaries, and verbatim duplicates of the
+/// question itself.
+fn discovery_context_quote(
+    data: &Value,
+    request: &Value,
+    asked: &str,
+    title: &str,
+) -> Option<String> {
+    let asked_flat = flat(asked);
+    let title_clean = title.trim_end_matches('…').trim();
+    let candidates = [
+        (request["context"].as_str(), false),
+        (request["detail"].as_str(), false),
+        (request["action"]["input"]["context"].as_str(), false),
+        (data["preface"].as_str(), false),
+        (data["context"].as_str(), false),
+        (data["summary"].as_str(), true),
+    ];
+    for (candidate, is_summary) in candidates {
+        let Some(raw) = candidate else { continue };
+        let collapsed = flat(raw);
+        let stripped = collapsed
+            .strip_prefix("Context:")
+            .or_else(|| collapsed.strip_prefix("context:"))
+            .map(str::trim)
+            .unwrap_or(collapsed.as_str());
+        if stripped.is_empty() {
+            continue;
+        }
+        if is_summary && is_boilerplate_discovery_summary(stripped) {
+            continue;
+        }
+        if stripped.eq_ignore_ascii_case(&asked_flat)
+            || (!title_clean.is_empty() && stripped.eq_ignore_ascii_case(title_clean))
+        {
+            continue;
+        }
+        return Some(cut_to(stripped, DISCOVERY_CONTEXT_MAX));
+    }
+    None
+}
+
 fn proposal_item(data: &Value, document: Uuid) -> Item {
     let summary = data["summary"].as_str().unwrap_or_default();
     let link = data["studioUrl"].as_str().unwrap_or_default();
@@ -308,6 +453,8 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
                 return Vec::new();
             };
             let teammate_ask = data["teammateAsk"] == true;
+            let project = discovery_project_name(event);
+            let eyebrow = discovery_context_eyebrow(project.as_deref());
             data["inputRequests"]
                 .as_object()
                 .into_iter()
@@ -315,16 +462,39 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
                 .map(|(id, request)| {
                     let asked = request["prompt"].as_str().unwrap_or_default();
                     let (title, body) = headline(asked);
+                    let thread = discovery_thread_meta(data, request, link);
+                    let quote = discovery_context_quote(data, request, asked, &title);
                     let options = options(&request["options"]);
                     let has_options = options.as_array().is_some_and(|o| !o.is_empty());
                     let freeform = discovery_freeform_allowed(request, has_options);
+                    let mut card = json!({
+                        "kind": "discovery_input",
+                        "context": eyebrow,
+                        "title": title,
+                        "body": body,
+                        "hint": hint(has_options, freeform),
+                    });
+                    if let Some(quote) = quote {
+                        card["quote"] = json!(quote);
+                    }
+                    let mut item_link = link.to_owned();
+                    if let Some((thread_title, thread_url)) = thread {
+                        if item_link.is_empty()
+                            && let Some(url) = thread_url.as_deref().filter(|u| !u.is_empty())
+                        {
+                            item_link = url.to_owned();
+                        }
+                        card["thread"] = match thread_url {
+                            Some(url) => json!({"title": thread_title, "url": url}),
+                            None => json!({"title": thread_title}),
+                        };
+                    }
                     let mut detail = json!({
                         "text": format!("{PRODUCT_NAME} needs your input:\n{asked}"),
-                        "link": link,
+                        "link": item_link,
                         "options": options,
                         "freeform": freeform,
-                        "card": {"context": concat!(studio_core::product_name!(), " needs your input"), "title": title, "body": body,
-                            "hint": hint(has_options, freeform)},
+                        "card": card,
                     });
                     if teammate_ask {
                         detail["teammateAsk"] = json!(true);
@@ -428,8 +598,8 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
                         "hint": "Reply with a comment"}}),
             }]
         }
-        // Link only. A named reviewer gets the card even when they cannot merge. The button
-        // stays a review link, with no approve button.
+        // Named reviewer gets a Change Review card with inline Approve / Reject buttons when
+        // `headSha` and `changeId` are present, falling back to a Review link otherwise.
         ("thread.updated", "submitted") if data["sourceChange"]["forReviewer"] == true => {
             match uuid(&data["threadId"]) {
                 Some(thread) => vec![approval_item(
@@ -587,10 +757,11 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
     }
 }
 
-/// One link-only approval card. `change` carries the title, head, link and size.
+/// One Change Review card. `change` carries the title, head, link and size.
 /// Keyed by the stable `change_id` (capped at 512 chars for `chat_prompts.request_id`) rather than
 /// `headSha`, so pushing new commits to the same change updates the existing DM card in place
-/// instead of posting duplicate cards.
+/// instead of posting duplicate cards. Populates inline `Approve` / `Reject` options when both
+/// `changeId` and `headSha` are present, keeping a URL-only fallback when `headSha` is absent.
 fn approval_item(
     thread: Uuid,
     thread_title: &Value,
@@ -615,10 +786,15 @@ fn approval_item(
         .as_str()
         .map(str::trim)
         .filter(|sha| !sha.is_empty());
+    let options = if head_sha.is_some() && !stable_id.is_empty() {
+        APPROVAL_OPTIONS.clone()
+    } else {
+        json!([])
+    };
     let mut detail = json!({
         "text": summary,
         "link": open,
-        "options": [],
+        "options": options,
         "freeform": false,
         "changeId": stable_id,
         "card": {"kind": "approval",
@@ -637,16 +813,49 @@ fn approval_item(
     }
 }
 
-/// How big a change is: "2 files, +81 −3".
+/// How big a change is: "2 files, +81 −3". Accepts both event summaries (`fileCount`/`additions`/
+/// `deletions`) and `changes.get` payloads (`files` array).
 fn size(change: &Value) -> Option<String> {
-    let files = change["fileCount"].as_u64().filter(|count| *count > 0)?;
-    let plural = if files == 1 { "" } else { "s" };
-    Some(
-        match (change["additions"].as_u64(), change["deletions"].as_u64()) {
-            (Some(added), Some(removed)) => format!("{files} file{plural}, +{added} −{removed}"),
-            _ => format!("{files} file{plural}"),
-        },
-    )
+    if let Some(files) = change["fileCount"].as_u64().filter(|count| *count > 0) {
+        let plural = if files == 1 { "" } else { "s" };
+        return Some(
+            match (change["additions"].as_u64(), change["deletions"].as_u64()) {
+                (Some(added), Some(removed)) => {
+                    format!("{files} file{plural}, +{added} −{removed}")
+                }
+                _ => format!("{files} file{plural}"),
+            },
+        );
+    }
+    let files = change["files"].as_array().filter(|list| !list.is_empty())?;
+    let count = files.len();
+    let plural = if count == 1 { "" } else { "s" };
+    let has_counts = files
+        .iter()
+        .any(|f| f["additions"].as_u64().is_some() || f["deletions"].as_u64().is_some());
+    Some(if has_counts {
+        let added: u64 = files.iter().filter_map(|f| f["additions"].as_u64()).sum();
+        let removed: u64 = files.iter().filter_map(|f| f["deletions"].as_u64()).sum();
+        format!("{count} file{plural}, +{added} −{removed}")
+    } else {
+        format!("{count} file{plural}")
+    })
+}
+
+/// A pending change's two inline review actions.
+static APPROVAL_OPTIONS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    json!([
+        {"id": "approve", "label": "Approve", "style": "primary"},
+        {"id": "reject", "label": super::surface::label("reject"), "style": "danger"},
+    ])
+});
+
+/// The prompt's interactive button options stored in `detail["options"]`.
+fn prompt_options(detail: &Value) -> &[Value] {
+    detail["options"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
 }
 
 /// A proposal's two answers, as option ids [`acceptance::action_named`] reads.
@@ -768,6 +977,22 @@ pub(crate) fn elsewhere(event: &Value) -> Value {
             Some("merged") => outcome["answer"] = json!("Approved · merged"),
             Some("rejected") => outcome["answer"] = json!("Rejected"),
             _ => {}
+        }
+    }
+    // A Discovery ask settled elsewhere: keep the chosen option/answer when a single answered
+    // request is reported so the settled card shows what was chosen.
+    if event["name"] == "discovery.updated"
+        && let Some(answered) = data["answeredRequests"].as_array()
+        && answered.len() == 1
+    {
+        let chosen = answered[0]["answer"]["label"]
+            .as_str()
+            .or_else(|| answered[0]["answer"]["text"].as_str())
+            .or_else(|| answered[0]["answer"]["optionId"].as_str())
+            .map(str::trim)
+            .filter(|a| !a.is_empty());
+        if let Some(chosen) = chosen {
+            outcome["answer"] = json!(chosen);
         }
     }
     outcome
@@ -986,7 +1211,9 @@ pub(crate) async fn record(
     {
         items.push(notice);
     }
-    // Enrich comment-mention and loop-in cards with the thread's title from workspace_threads.
+    // Enrich comment-mention, loop-in, and discovery_input cards with accessible project/thread
+    // metadata when absent from the event payload.
+    let event_thread_id = uuid(&event["data"]["threadId"]);
     for item in &mut items {
         let needs_mention_title =
             item.kind == "comment_mention" && item.detail["card"].get("thread").is_none();
@@ -1016,6 +1243,99 @@ pub(crate) async fn record(
                 }
             }
         }
+        if item.kind == "discovery_input" {
+            let teammate_ask = item.detail["teammateAsk"] == true;
+            let needs_project = !item.detail["card"]["context"]
+                .as_str()
+                .is_some_and(|c| c.contains(" · "));
+            let needs_thread = item.detail["card"].get("thread").is_none();
+            if needs_project || (needs_thread && !teammate_ask) {
+                type DiscoveryMetaRow = (
+                    Option<String>,
+                    Option<Uuid>,
+                    Option<String>,
+                    Option<String>,
+                );
+                let row: Option<DiscoveryMetaRow> = sqlx::query_as(
+                    "SELECT p.name, \
+                            CASE WHEN c.creator_id = n.actor_id AND r.id IS NOT NULL THEN t.id ELSE NULL END, \
+                            CASE WHEN c.creator_id = n.actor_id AND r.id IS NOT NULL THEN t.title ELSE NULL END, \
+                            CASE WHEN c.creator_id = n.actor_id THEN c.title ELSE NULL END \
+                     FROM agent_conversations c \
+                     JOIN agent_connections n \
+                       ON n.id = $2 \
+                      AND n.org_id = c.org_id \
+                      AND n.revoked_at IS NULL \
+                     LEFT JOIN projects p \
+                       ON p.id = c.project_id \
+                      AND p.org_id = c.org_id \
+                      AND agent_connection_covers(n.id, p.id) \
+                     LEFT JOIN workspace_threads t \
+                       ON t.id = COALESCE(c.thread_id, $3) \
+                     LEFT JOIN resources r \
+                       ON r.id = t.id \
+                      AND r.org_id = c.org_id \
+                      AND (NOT r.private OR c.thread_id = t.id) \
+                      AND (r.project_id IS NULL OR agent_connection_covers(n.id, r.project_id)) \
+                     WHERE c.id = $1",
+                )
+                .bind(item.target)
+                .bind(subscription.grant_id)
+                .bind(event_thread_id)
+                .fetch_optional(&state.pool)
+                .await
+                .ok()
+                .flatten();
+                if let Some((project_name, thread_id, thread_title, conv_title)) = row {
+                    if needs_project
+                        && let Some(project_name) = project_name
+                            .as_deref()
+                            .map(flat)
+                            .filter(|name| !name.is_empty())
+                    {
+                        item.detail["card"]["context"] =
+                            json!(discovery_context_eyebrow(Some(&project_name)));
+                    }
+                    if needs_thread && !teammate_ask {
+                        let origin = state.config.origin().trim_end_matches('/');
+                        let current_link = item.detail["link"].as_str().unwrap_or_default();
+                        if let (Some(tid), Some(title)) = (
+                            thread_id,
+                            thread_title.as_deref().and_then(usable_discovery_title),
+                        ) {
+                            let thread_url = if origin.is_empty() {
+                                current_link.to_owned()
+                            } else {
+                                format!("{origin}/threads/{tid}")
+                            };
+                            item.detail["card"]["thread"] = if thread_url.is_empty() {
+                                json!({"title": title})
+                            } else {
+                                if current_link.is_empty() {
+                                    item.detail["link"] = json!(&thread_url);
+                                }
+                                json!({"title": title, "url": thread_url})
+                            };
+                        } else if let Some(title) =
+                            conv_title.as_deref().and_then(usable_discovery_title)
+                        {
+                            let prompt_title = item.detail["card"]["title"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .trim_end_matches('…')
+                                .trim();
+                            if !title.eq_ignore_ascii_case(prompt_title) {
+                                item.detail["card"]["thread"] = if current_link.is_empty() {
+                                    json!({"title": title})
+                                } else {
+                                    json!({"title": title, "url": current_link})
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     // The member who raised a change never gets its card, even when they are named on it.
     let own_change = event["data"]["sourceChange"]["requestedById"]
@@ -1025,7 +1345,7 @@ pub(crate) async fn record(
         if item.kind == "approval" && own_change.is_some() && own_change == viewer.as_deref() {
             continue;
         }
-        if item.kind == "proposal"
+        if matches!(item.kind, "proposal" | "review")
             && super::alignment::has_posted_open_card(&state.pool, install, item.target).await?
         {
             continue;
@@ -1050,11 +1370,19 @@ pub(crate) async fn record(
             item.detail["hold"] = json!(true);
             item.detail["notify"] = json!(true);
             // The event has no link for it: Chief's chat in Studio is where it is answered.
-            item.detail["link"] = json!(format!(
+            let conv_link = format!(
                 "{}/#system&conversation={}",
                 state.config.origin().trim_end_matches('/'),
                 item.target
-            ));
+            );
+            item.detail["link"] = json!(&conv_link);
+            if item.detail["card"]["thread"].is_object()
+                && item.detail["card"]["thread"]["url"]
+                    .as_str()
+                    .is_none_or(str::is_empty)
+            {
+                item.detail["card"]["thread"]["url"] = json!(&conv_link);
+            }
             item.detail["options"] = json!([]);
             item.detail["freeform"] = json!(false);
             item.detail["card"]["hint"] = json!("");
@@ -1204,13 +1532,24 @@ fn merge_approval_detail(existing: &Value, incoming: &Value) -> (Value, bool) {
     {
         merged["headSha"] = json!(existing_sha);
     }
+    // Keep inline Approve / Reject options whenever both `changeId` and `headSha` are known.
+    let has_change_id = merged["changeId"]
+        .as_str()
+        .is_some_and(|id| !id.trim().is_empty());
+    let has_head_sha = merged["headSha"]
+        .as_str()
+        .is_some_and(|sha| !sha.trim().is_empty());
+    if has_change_id && has_head_sha && prompt_options(&merged).is_empty() {
+        merged["options"] = APPROVAL_OPTIONS.clone();
+    }
 
     let changed = existing["card"]["title"] != merged["card"]["title"]
         || existing["card"]["body"] != merged["card"]["body"]
         || existing["card"]["source"] != merged["card"]["source"]
         || existing["card"]["context"] != merged["card"]["context"]
         || existing["link"] != merged["link"]
-        || existing["headSha"] != merged["headSha"];
+        || existing["headSha"] != merged["headSha"]
+        || existing["options"] != merged["options"];
 
     if !changed && !existing["card"]["at"].is_null() {
         merged["card"]["at"] = existing["card"]["at"].clone();
@@ -1680,10 +2019,11 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
     // end with it: they were tried with it.
     sqlx::query("UPDATE chat_prompts q SET state='closed',updated_at=now() FROM chat_prompts p WHERE p.state='open' AND p.message_ts IS NULL AND p.attempts>=$1 AND NOT p.detail ?| array['quiet','summary'] AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.id=p.id OR (p.kind='message' AND q.kind='message' AND q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.detail->>'sender'=p.detail->>'sender'))")
         .bind(MAX_POSTS).execute(&state.pool).await?;
-    // Close any queued proposal DMs once their shared Alignment Channel card has been posted.
+    // Close any queued proposal or document-review DMs once their shared Alignment Channel card
+    // has been posted.
     sqlx::query(
         "UPDATE chat_prompts p SET state='closed',updated_at=now() \
-         WHERE p.state='open' AND p.message_ts IS NULL AND p.kind='proposal' \
+         WHERE p.state='open' AND p.message_ts IS NULL AND p.kind IN ('proposal','review') \
            AND EXISTS(SELECT 1 FROM slack_alignment_cards a \
                       WHERE a.install_id=p.install_id AND a.document_id=p.target_id \
                         AND a.state='open' AND a.message_ts IS NOT NULL)",
@@ -1691,7 +2031,7 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
     .execute(&state.pool)
     .await?;
     let Some(row) = sqlx::query(&format!(
-        "UPDATE chat_prompts SET attempts=attempts+1,updated_at=now() WHERE id=(SELECT id FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (p.kind<>'review' OR updated_at<=now()) AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) AND (p.kind<>'proposal' OR NOT EXISTS(SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id AND a.state='open' AND a.message_ts IS NULL)) AND (p.kind<>'discovery_input' OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='discovery_input' AND q.target_id=p.target_id AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.created_at, q.id) < (p.created_at, p.id))) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT},updated_at",
+        "UPDATE chat_prompts SET attempts=attempts+1,updated_at=now() WHERE id=(SELECT id FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (p.kind<>'review' OR updated_at<=now()) AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) AND (p.kind NOT IN ('proposal','review') OR NOT EXISTS(SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id AND a.state='open' AND a.message_ts IS NULL)) AND (p.kind<>'discovery_input' OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='discovery_input' AND q.target_id=p.target_id AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.created_at, q.id) < (p.created_at, p.id))) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT},updated_at",
         *MESSAGE_DUE
     ))
     .fetch_optional(&state.pool)
@@ -2110,25 +2450,31 @@ pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
         .as_str()
         .filter(|l| !l.is_empty())
         .unwrap_or(&origin);
-    let card = prompt.detail.get("card").filter(|c| c.is_object());
-    let text = match card {
+    let options = prompt_options(&prompt.detail);
+    let fits = !super::slack::prompt_blocks("", prompt.id, options).is_empty();
+    let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
+    let card = prompt
+        .detail
+        .get("card")
+        .filter(|c| c.is_object() && actions && (options.is_empty() || fits));
+    let buttons: &[Value] = if actions && fits { options } else { &[] };
+    let mut shown = prompt.detail.clone();
+    shown["buttons"] = json!(!buttons.is_empty());
+    let fallback = match card {
         Some(card) => card_text(card),
         None => text(&prompt.detail, None),
     };
-    let section = text.clone();
+    let section = text(&shown, None);
     if let Err(error) = install
         .provider
         .restore_prompt(
             &install,
             &conversation,
             &ts,
-            &text,
+            &fallback,
             &section,
             prompt.id,
-            prompt.detail["options"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
+            buttons,
             card.map(|c| (c, link)),
         )
         .await
@@ -3827,12 +4173,54 @@ async fn answer_inner(
             )
             .await
         }
+        "approval" => {
+            let action = match &given {
+                Given::Option(id) if matches!(id.as_str(), "approve" | "reject") => id.as_str(),
+                Given::Option(_) => return Ok("That choice is no longer offered.".into()),
+                Given::Text(_) => return Ok(in_supabuild("Review this change", &link)),
+            };
+            let change_id = approval_change_id(prompt);
+            let head_sha = prompt.detail["headSha"]
+                .as_str()
+                .map(str::trim)
+                .filter(|sha| !sha.is_empty());
+            let Some(head_sha) = head_sha.filter(|_| !change_id.is_empty()) else {
+                return Ok(in_supabuild("Review this change", &link));
+            };
+            let op = if action == "approve" {
+                "changes.approve"
+            } else {
+                "changes.reject"
+            };
+            shown = if action == "approve" {
+                "Approved".into()
+            } else {
+                "Rejected".into()
+            };
+            worker::run(
+                state,
+                grant,
+                op,
+                json!({
+                    "changeId": change_id,
+                    "headSha": head_sha,
+                    "operationId": operation,
+                }),
+            )
+            .await
+        }
         // The summary names many items; none of them is answered by a reply under it.
         "overflow" => return Ok(in_supabuild("Open a message to answer it", origin)),
         _ => return Ok(in_supabuild("Decide this", &link)),
     };
     match outcome {
         Ok(receipt) => {
+            if prompt.kind == "approval"
+                && shown == "Approved"
+                && receipt["state"].as_str() == Some("merged")
+            {
+                shown = "Approved · merged".into();
+            }
             let mut answered =
                 json!({"answer": shown, "by": prompt.user, "at": chrono::Utc::now().timestamp()});
             if let Some(status) = receipt["buildStatus"].as_str() {
@@ -3891,6 +4279,15 @@ async fn answer_inner(
             refresh_changed(state, grant, prompt, via_reply).await?;
             Ok(CHANGED.into())
         }
+        Err(AppError::ConflictWithRecovery { message, .. } | AppError::Conflict(message))
+            if prompt.kind == "approval" =>
+        {
+            let change_id = approval_change_id(prompt);
+            if change_id.is_empty() {
+                return Ok(in_supabuild("Review this change", &link));
+            }
+            reconcile_approval_conflict(state, grant, prompt, change_id, message, &link).await
+        }
         Err(AppError::Conflict(_)) => {
             settle(&state.pool, prompt.id, "closed", json!({"elsewhere": true})).await?;
             Ok(already(&prompt.detail))
@@ -3923,6 +4320,12 @@ async fn answer_inner(
             .await?;
             touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
             Ok(format!("{note} {}", in_supabuild("Open it", &link)))
+        }
+        Err(AppError::Forbidden | AppError::ForbiddenBecause(_)) if prompt.kind == "approval" => {
+            Ok(format!(
+                "You do not have permission to act on this change. {}",
+                in_supabuild("Review it", &link)
+            ))
         }
         Err(AppError::Forbidden | AppError::ForbiddenBecause(_)) if propagate_forbidden => {
             Err(AppError::Forbidden)
@@ -3988,7 +4391,7 @@ pub(super) async fn decide_proposal(
     .await
 }
 
-async fn decide_reviewed(
+pub(super) async fn decide_reviewed(
     state: &AppState,
     grant: &Grant,
     operation: &str,
@@ -4074,6 +4477,122 @@ async fn decide(
 /// Why a proposal is not decided from a message that shows an older text of it.
 const CHANGED: &str =
     "This proposal changed. No decision was recorded. Review the latest version before deciding.";
+
+/// Notice sent when a reviewer clicks Approve or Reject on a change card whose branch moved to a
+/// newer commit before the click landed.
+const APPROVAL_MOVED: &str = "New commits were pushed — card updated to the latest commit.";
+
+/// Stable `changeId` for an `approval` prompt row (`detail["changeId"]`, falling back to `request`).
+fn approval_change_id(prompt: &Prompt) -> &str {
+    prompt.detail["changeId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(prompt.request.trim())
+}
+
+/// Reconciles an approval card when `changes.approve` or `changes.reject` returns a conflict (such
+/// as a moved `headSha` or a change already merged/closed elsewhere). Never closes a still-pending
+/// change to a link-only dead end: updates `detail` with the latest commit, title, diff size, and
+/// working `Approve` / `Reject` buttons so `click()` or `refresh_next()` updates the card in place.
+/// Settles the prompt row as `"closed"` only when the change is already terminal.
+async fn reconcile_approval_conflict(
+    state: &AppState,
+    grant: &Grant,
+    prompt: &Prompt,
+    change_id: &str,
+    fallback_message: String,
+    link: &str,
+) -> AppResult<String> {
+    let latest = match worker::run(state, grant, "changes.get", json!({"changeId": change_id})).await
+    {
+        Ok(change) => change,
+        Err(AppError::NotFound) => {
+            let note = "This change is no longer available.";
+            settle(
+                &state.pool,
+                prompt.id,
+                "closed",
+                json!({
+                    "note": note,
+                    "at": chrono::Utc::now().timestamp(),
+                }),
+            )
+            .await?;
+            touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
+            return Ok(format!("{note} {}", in_supabuild("Open it", link)));
+        }
+        Err(AppError::Forbidden | AppError::ForbiddenBecause(_)) => {
+            return Ok(format!(
+                "You do not have permission to act on this change. {}",
+                in_supabuild("Review it", link)
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+
+    let state_str = latest["state"].as_str().unwrap_or_default();
+    if matches!(state_str, "pending" | "awaiting_approval")
+        && let Some(new_sha) = latest["headSha"]
+            .as_str()
+            .map(str::trim)
+            .filter(|sha| !sha.is_empty())
+    {
+        let old_sha = prompt.detail["headSha"].as_str().map(str::trim);
+        let moved = old_sha != Some(new_sha);
+        let mut detail = prompt.detail.clone();
+        if let Some(obj) = detail.as_object_mut() {
+            obj.remove("pending");
+            obj.insert("headSha".into(), json!(new_sha));
+            obj.insert("options".into(), APPROVAL_OPTIONS.clone());
+            obj.insert("dirty".into(), json!(true));
+        }
+        if let Some(card) = detail.get_mut("card").and_then(Value::as_object_mut) {
+            if let Some(named) = latest["title"].as_str().filter(|t| !t.trim().is_empty()) {
+                let (title, body) = headline(named);
+                card.insert("title".into(), json!(title));
+                card.insert("body".into(), json!(body));
+            }
+            if let Some(diff_size) = size(&latest) {
+                card.insert("source".into(), json!(diff_size));
+            }
+        }
+        sqlx::query(
+            "UPDATE chat_prompts SET detail=$2, attempts=0, updated_at=now() WHERE id=$1 AND state='open'",
+        )
+        .bind(prompt.id)
+        .bind(&detail)
+        .execute(&state.pool)
+        .await?;
+        return Ok(if moved {
+            APPROVAL_MOVED.into()
+        } else {
+            fallback_message
+        });
+    }
+
+    if matches!(state_str, "merged" | "closed" | "rejected" | "approved") {
+        let (answer_label, note) = match state_str {
+            "merged" => (Some("Approved · merged"), "This change is already merged."),
+            "approved" => (Some("Approved"), "This change is already approved."),
+            "rejected" => (Some("Rejected"), "This change was already rejected."),
+            _ => (None, "This change is already closed."),
+        };
+        let mut outcome = json!({
+            "note": note,
+            "at": chrono::Utc::now().timestamp(),
+        });
+        if let Some(ans) = answer_label {
+            outcome["answer"] = json!(ans);
+        }
+        settle(&state.pool, prompt.id, "closed", outcome).await?;
+        touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
+        return Ok(note.into());
+    }
+
+    clear_click_pending(&state.pool, prompt.id, None).await?;
+    Ok(fallback_message)
+}
 
 /// Closes an open prompt and records what settled it, for [`show_next`] to show on its
 /// message. Returns whether this call closed it.
@@ -4878,6 +5397,10 @@ fn click_choice_label(prompt: &Prompt, option: &str) -> Option<String> {
             .then(|| label(&options, option)),
         "proposal" if matches!(option, "build" | "local") => Some(label(&options, option)),
         "proposal" => acceptance::action_named(option).map(|action| label(&options, action)),
+        "approval" if matches!(option, "approve" | "reject") => options
+            .iter()
+            .any(|o| o["id"] == option)
+            .then(|| label(&options, option)),
         _ => None,
     }
 }
@@ -5029,17 +5552,14 @@ async fn restore_prompt_card(
         .as_str()
         .filter(|l| !l.is_empty())
         .unwrap_or(origin);
-    let options = prompt.detail["options"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let fits = !super::slack::prompt_blocks("", prompt.id, &options).is_empty();
+    let options = prompt_options(&prompt.detail);
+    let fits = !super::slack::prompt_blocks("", prompt.id, options).is_empty();
     let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
     let card = prompt
         .detail
         .get("card")
         .filter(|c| c.is_object() && actions && (options.is_empty() || fits));
-    let buttons = if actions && fits { options } else { Vec::new() };
+    let buttons: &[Value] = if actions && fits { options } else { &[] };
     let mut shown = prompt.detail.clone();
     shown["buttons"] = json!(!buttons.is_empty());
     let fallback = match card {
@@ -5056,7 +5576,7 @@ async fn restore_prompt_card(
             &fallback,
             &section,
             prompt.id,
-            &buttons,
+            buttons,
             card.map(|c| (c, link)),
         )
         .await
@@ -5064,7 +5584,7 @@ async fn restore_prompt_card(
         tracing::warn!(prompt = %prompt.id, %error, "chat prompt buttons not restored");
         // A failed edit must not strand the transient progress message. Let the
         // normal bounded refresh worker retry only this still-open revision.
-        if prompt.kind == "proposal" {
+        if matches!(prompt.kind.as_str(), "proposal" | "approval") {
             if let Err(error) = sqlx::query(
                 "UPDATE chat_prompts SET detail=detail||'{\"dirty\":true}'::jsonb,attempts=0,updated_at=now()
                  WHERE id=$1 AND request_id=$2 AND state='open'",
@@ -5078,6 +5598,13 @@ async fn restore_prompt_card(
             }
             worker::wake_prompts();
         }
+    } else if prompt.detail["dirty"] == true {
+        let _ = sqlx::query(
+            "UPDATE chat_prompts SET detail=detail-'dirty',updated_at=now() WHERE id=$1 AND state='open'",
+        )
+        .bind(prompt.id)
+        .execute(&state.pool)
+        .await;
     }
 }
 

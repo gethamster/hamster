@@ -42,6 +42,13 @@ const MAX_POST_ATTEMPTS: i32 = 5;
 /// In-flight multi-pod claim lease duration (seconds) held in `detail.claimedUntil` while a pod
 /// executes Slack HTTP I/O, preventing concurrent pods from double-posting or double-replying.
 const CLAIM_LEASE_SECS: i64 = 30;
+/// Grace window (seconds) before posting a newly published alignment card to Slack.
+/// Team decisions are async visibility, not urgent — 60s catches both same-turn agent
+/// create+accept and a human publishing + immediately self-accepting or fixing a quick typo.
+const POST_GRACE_SECS: i64 = 60;
+/// Window (seconds) after card creation during which an already-posted self-accepted card
+/// with 0 replies is cleaned up via `chat.delete` instead of edited in place.
+const SELF_ACCEPT_DELETE_WINDOW_SECS: i64 = 180;
 /// Short TTL for cached `(install_id, channel_id)` health and membership checks in `post_next`.
 const CHANNEL_HEALTH_TTL: Duration = Duration::from_secs(60);
 
@@ -706,6 +713,7 @@ async fn on_files_published_inner(
                     .await?;
                     let detail = build_card_detail(
                         &concept,
+                        actor_id,
                         actor_name.as_deref(),
                         project_name.as_deref().filter(|_| multi_project),
                         &link,
@@ -783,6 +791,20 @@ async fn on_proposal_decided_inner(
     action: &str,
     rationale: &str,
 ) -> AppResult<()> {
+    // Close any unposted held proposal/review DM prompts FIRST so `prompts::post_next` can never
+    // leak individual DMs to approvers during the sweep gap after an unposted alignment card closes.
+    sqlx::query(
+        "UPDATE chat_prompts \
+         SET state = 'closed', updated_at = now() \
+         WHERE target_id = $1 \
+           AND kind IN ('proposal', 'review') \
+           AND state = 'open' \
+           AND message_ts IS NULL",
+    )
+    .bind(document_id)
+    .execute(pool)
+    .await?;
+
     let actor_name = match actor_id {
         Some(id) => sqlx::query_scalar::<_, String>("SELECT name FROM users WHERE id=$1")
             .bind(id)
@@ -790,12 +812,26 @@ async fn on_proposal_decided_inner(
             .await?,
         None => None,
     };
+    let is_accept = matches!(
+        action.trim().to_ascii_lowercase().as_str(),
+        "accept" | "accepted"
+    );
+    let actor_id_str = actor_id.map(|id| id.to_string());
     let outcome = build_outcome_json(action, rationale, actor_name.as_deref(), None);
     let stale_before = chrono::Utc::now().timestamp() - PENDING_STALE_SECS;
     let updated = sqlx::query(
         "UPDATE slack_alignment_cards \
          SET state = CASE WHEN message_ts IS NULL THEN 'closed' ELSE 'settled' END, \
-             detail = (detail - 'shown' - 'needsRefresh') || jsonb_build_object('outcome', $3::jsonb), \
+             detail = (detail - 'shown' - 'needsRefresh') \
+                      || jsonb_build_object('outcome', $3::jsonb) \
+                      || CASE WHEN message_ts IS NOT NULL \
+                                   AND $5 \
+                                   AND $6::text IS NOT NULL \
+                                   AND detail->>'proposedById' = $6::text \
+                                   AND created_at >= now() - make_interval(secs => $7) \
+                              THEN jsonb_build_object('deleteIfEmpty', true) \
+                              ELSE '{}'::jsonb \
+                         END, \
              updated_at = now() \
          WHERE project_id = $1 AND document_id = $2 AND state = 'open' \
            AND (NOT detail ? 'pending' OR COALESCE((detail->'pending'->>'at')::bigint, 0) < $4)",
@@ -804,6 +840,9 @@ async fn on_proposal_decided_inner(
     .bind(document_id)
     .bind(&outcome)
     .bind(stale_before)
+    .bind(is_accept)
+    .bind(actor_id_str.as_deref())
+    .bind(SELF_ACCEPT_DELETE_WINDOW_SECS as f64)
     .execute(pool)
     .await?
     .rows_affected();
@@ -869,6 +908,7 @@ async fn proposal_thread_info(
 
 fn build_card_detail(
     concept: &okf::Concept,
+    proposer_id: Uuid,
     proposer_name: Option<&str>,
     project_name: Option<&str>,
     link: &str,
@@ -912,6 +952,7 @@ fn build_card_detail(
         "text": format!("Team decision: {title}"),
         "link": link,
         "revises": revises,
+        "proposedById": proposer_id.to_string(),
         "card": card,
     });
     if let Some(url) = thread_url {
@@ -943,8 +984,14 @@ async fn upsert_open_card(
 
     if let Some((id, message_ts, old_detail)) = existing {
         let mut merged = detail.clone();
+        if let Some(proposed_by) = old_detail.get("proposedById").filter(|v| !v.is_null()) {
+            merged["proposedById"] = proposed_by.clone();
+        }
         if let Some(pending) = old_detail.get("pending") {
             merged["pending"] = pending.clone();
+        }
+        if let Some(has_replies) = old_detail.get("hasReplies") {
+            merged["hasReplies"] = has_replies.clone();
         }
         if message_ts.is_some() {
             merged["needsRefresh"] = json!(true);
@@ -954,12 +1001,18 @@ async fn upsert_open_card(
         }
         sqlx::query(
             "UPDATE slack_alignment_cards \
-             SET asked_revision=$2, detail=$3, updated_at=now() \
-             WHERE id=$1 AND state='open'",
+             SET asked_revision = $2, \
+                 detail = CASE WHEN message_ts IS NULL \
+                               THEN $3 || jsonb_build_object('nextAttemptAt', to_jsonb(now() + make_interval(secs => $4))) \
+                               ELSE ($3 - 'nextAttemptAt') || jsonb_build_object('needsRefresh', true) \
+                          END, \
+                 updated_at = now() \
+             WHERE id = $1 AND state = 'open'",
         )
         .bind(id)
         .bind(asked_revision)
         .bind(&merged)
+        .bind(POST_GRACE_SECS as f64)
         .execute(pool)
         .await?;
         return Ok(id);
@@ -969,12 +1022,21 @@ async fn upsert_open_card(
     let returned: Uuid = sqlx::query_scalar(
         "INSERT INTO slack_alignment_cards \
              (id, install_id, project_id, document_id, asked_revision, channel_id, detail) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         VALUES ( \
+             $1, $2, $3, $4, $5, $6, \
+             $7 || jsonb_build_object('nextAttemptAt', to_jsonb(now() + make_interval(secs => $8))) \
+         ) \
          ON CONFLICT (install_id, document_id) WHERE state = 'open' \
          DO UPDATE SET asked_revision = EXCLUDED.asked_revision, \
-                       detail = CASE WHEN slack_alignment_cards.message_ts IS NOT NULL \
-                                     THEN EXCLUDED.detail || jsonb_build_object('needsRefresh', true) \
-                                     ELSE EXCLUDED.detail END, \
+                       detail = ( \
+                           CASE WHEN slack_alignment_cards.message_ts IS NOT NULL \
+                                THEN (EXCLUDED.detail - 'nextAttemptAt') || jsonb_build_object('needsRefresh', true) \
+                                ELSE EXCLUDED.detail \
+                           END \
+                       ) || CASE WHEN slack_alignment_cards.detail ? 'proposedById' \
+                                 THEN jsonb_build_object('proposedById', slack_alignment_cards.detail->'proposedById') \
+                                 ELSE '{}'::jsonb \
+                            END, \
                        updated_at = now() \
          RETURNING id",
     )
@@ -985,6 +1047,7 @@ async fn upsert_open_card(
     .bind(asked_revision)
     .bind(channel_id)
     .bind(detail)
+    .bind(POST_GRACE_SECS as f64)
     .fetch_one(pool)
     .await?;
     Ok(returned)
@@ -1522,6 +1585,52 @@ async fn settle_card_with_install(
         mark_outcome_shown(pool, card.id).await?;
         return Ok(());
     };
+
+    if card.detail["deleteIfEmpty"].as_bool() == Some(true)
+        && card.detail["hasReplies"].as_bool() != Some(true)
+    {
+        match slack::api::thread_replies(&install.token, &card.channel_id, ts, 2).await {
+            Ok(replies) if replies.len() <= 1 => {
+                match slack::api::delete_message(&install.token, &card.channel_id, ts).await {
+                    Ok(
+                        slack::api::DeleteOutcome::Deleted
+                        | slack::api::DeleteOutcome::AlreadyGone,
+                    ) => {
+                        mark_outcome_deleted(pool, card.id).await?;
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        if is_permanent_slack_error(&error.to_string()) {
+                            tracing::info!(
+                                card = %card.id,
+                                %error,
+                                "self-accept chat.delete hit permanent Slack error; falling back to chat.update"
+                            );
+                        } else {
+                            schedule_retry_backoff(pool, card.id, 1).await?;
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+            Ok(_) => {
+                // Thread has >= 1 reply; preserve the card and settle in place via chat.update.
+            }
+            Err(error) => {
+                if is_permanent_slack_error(&error.to_string()) {
+                    tracing::info!(
+                        card = %card.id,
+                        %error,
+                        "conversations.replies hit permanent Slack error; falling back to chat.update"
+                    );
+                } else {
+                    schedule_retry_backoff(pool, card.id, 1).await?;
+                    return Err(error);
+                }
+            }
+        }
+    }
+
     let question = card.detail["text"].as_str().unwrap_or("Team decision");
     let (fallback, blocks) = slack::outcome_blocks(question, &card.detail);
     match slack::api::update_blocks(&install.token, &card.channel_id, ts, &fallback, blocks).await {
@@ -1545,10 +1654,26 @@ async fn settle_card_with_install(
     Ok(())
 }
 
+async fn mark_outcome_deleted(pool: &PgPool, id: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE slack_alignment_cards \
+         SET state = 'closed', \
+             detail = (detail - 'claimedUntil' - 'nextAttemptAt' - 'deleteIfEmpty') \
+                      || jsonb_build_object('shown', true, 'deleted', true), \
+             updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 async fn mark_outcome_shown(pool: &PgPool, id: Uuid) -> AppResult<()> {
     sqlx::query(
         "UPDATE slack_alignment_cards \
-         SET detail = (detail - 'claimedUntil' - 'nextAttemptAt') || jsonb_build_object('shown', true), \
+         SET detail = (detail - 'claimedUntil' - 'nextAttemptAt' - 'deleteIfEmpty') \
+                      || jsonb_build_object('shown', true), \
              updated_at = now() \
          WHERE id = $1",
     )
@@ -1562,6 +1687,10 @@ pub(crate) fn is_permanent_slack_error(error: &str) -> bool {
     thread_list::posting_stop_reason(error).is_some()
         || error.contains("message_not_found")
         || error.contains("cant_update_message")
+        || error.contains("cant_delete_message")
+        || error.contains("compliance_exports_prevent_deletion")
+        || error.contains("missing_scope")
+        || error.contains("thread_not_found")
         || error.contains("edit_window_closed")
 }
 
@@ -2109,6 +2238,17 @@ pub(crate) async fn handle_reply(
         return Ok(false);
     }
 
+    // Fast local reply flag so self-accept cleanup knows the thread has discussion without even
+    // needing a round-trip (`settle_card_with_install` still verifies via `conversations.replies`).
+    let _ = sqlx::query(
+        "UPDATE slack_alignment_cards \
+         SET detail = detail || jsonb_build_object('hasReplies', true), updated_at = now() \
+         WHERE id = $1 AND COALESCE((detail->>'hasReplies')::boolean, false) = false",
+    )
+    .bind(card.id)
+    .execute(&state.pool)
+    .await;
+
     // Check active link without spamming unlinked users on every reply.
     let linked = audience::linked_actor(state, install.id, &message.user).await?;
     if linked.is_none() {
@@ -2269,7 +2409,22 @@ mod tests {
         assert!(is_permanent_slack_error("Slack refused chat.update: not_in_channel"));
         assert!(is_permanent_slack_error("Slack refused chat.update: is_archived"));
         assert!(is_permanent_slack_error("Slack refused chat.update: message_not_found"));
+        assert!(is_permanent_slack_error("Slack refused chat.delete (cant_delete_message)."));
+        assert!(is_permanent_slack_error("Slack refused conversations.replies (missing_scope)."));
+        assert!(is_permanent_slack_error("Slack refused conversations.replies (thread_not_found)."));
         assert!(!is_permanent_slack_error("Slack refused chat.update: ratelimited"));
+    }
+
+    async fn expire_post_grace(pool: &PgPool, card_id: Uuid) -> AppResult<()> {
+        sqlx::query(
+            "UPDATE slack_alignment_cards \
+             SET detail = detail - 'nextAttemptAt' \
+             WHERE id = $1",
+        )
+        .bind(card_id)
+        .execute(pool)
+        .await?;
+        Ok(())
     }
 
     #[test]
@@ -2312,12 +2467,17 @@ mod tests {
         let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
         let history_card_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let fail_update_permanent: Arc<Mutex<bool>> = Arc::new(Mutex::new(false));
+        let mock_thread_replies: Arc<Mutex<Vec<Value>>> =
+            Arc::new(Mutex::new(vec![json!({"ts": "1700000001.000100"})]));
+        let delete_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
         let recorded = calls.clone();
         let s3_put = s3_objects.clone();
         let s3_get = s3_objects.clone();
         let hist_id = history_card_id.clone();
         let fail_upd = fail_update_permanent.clone();
+        let replies_state = mock_thread_replies.clone();
+        let del_err = delete_error.clone();
 
         let app = Router::new()
             .route(
@@ -2352,6 +2512,8 @@ mod tests {
                     let recorded = recorded.clone();
                     let hist_id = hist_id.clone();
                     let fail_upd = fail_upd.clone();
+                    let replies_state = replies_state.clone();
+                    let del_err = del_err.clone();
                     async move {
                         let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| {
                             let mut map = serde_json::Map::new();
@@ -2431,6 +2593,17 @@ mod tests {
                                     Json(json!({ "ok": true, "ts": parsed["ts"] }))
                                 }
                             }
+                            "conversations.replies" => {
+                                let msgs = replies_state.lock().unwrap().clone();
+                                Json(json!({ "ok": true, "messages": msgs }))
+                            }
+                            "chat.delete" => {
+                                if let Some(err) = del_err.lock().unwrap().clone() {
+                                    Json(json!({ "ok": false, "error": err }))
+                                } else {
+                                    Json(json!({ "ok": true, "channel": parsed["channel"], "ts": parsed["ts"] }))
+                                }
+                            }
                             "chat.postEphemeral" => Json(json!({ "ok": true })),
                             "conversations.open" => {
                                 Json(json!({ "ok": true, "channel": { "id": "D_DM" } }))
@@ -2460,6 +2633,8 @@ mod tests {
             let calls = calls.clone();
             let history_card_id = history_card_id.clone();
             let fail_update_permanent = fail_update_permanent.clone();
+            let mock_thread_replies = mock_thread_replies.clone();
+            let delete_error = delete_error.clone();
             async move {
                 clear_health_cache();
                 let state = thread_list::tests::test_state(pool.clone()).await;
@@ -3226,6 +3401,476 @@ mod tests {
                     claim_next_settle(&pool).await?.is_none(),
                     "concurrent pod must not double-settle leased card"
                 );
+
+                // Clean up leftover open cards from earlier sections so grace-window claim checks
+                // only observe the newly published cards below.
+                sqlx::query("UPDATE slack_alignment_cards SET state='closed' WHERE state='open'")
+                    .execute(&pool)
+                    .await?;
+
+                // ── 13. 60s grace window blocks immediate post_next, posts after expiry ──────
+                calls.lock().unwrap().clear();
+                let grace_doc = Uuid::new_v4();
+                let grace_content = format!(
+                    "---\nid: {grace_doc}\ntype: decision\ntitle: \"Grace Window Rule\"\nsupabuild:\n  status: proposed\n  deciders: [\"team\"]\n---\nGrace body.\n"
+                );
+                let head_before_grace: Uuid = sqlx::query_scalar(
+                    "SELECT revision FROM knowledge_file_heads WHERE project_id=$1",
+                )
+                .bind(project)
+                .fetch_one(&pool)
+                .await?;
+                let pub_grace = knowledge_files::execute(
+                    &state,
+                    &approver1_grant,
+                    "knowledge.publish",
+                    &json!({
+                        "operationId": "align-pub-grace",
+                        "expectedRevision": head_before_grace,
+                        "changed": [{ "id": grace_doc, "path": "decisions/grace.md", "content": grace_content }]
+                    }),
+                )
+                .await?;
+                let _rev_grace = Uuid::parse_str(pub_grace["revision"].as_str().unwrap())?;
+                let (grace_card_id, grace_detail): (Uuid, Value) = sqlx::query_as(
+                    "SELECT id, detail FROM slack_alignment_cards WHERE install_id=$1 AND document_id=$2",
+                )
+                .bind(install_id)
+                .bind(grace_doc)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(
+                    grace_detail["proposedById"].as_str(),
+                    Some(approver1.to_string().as_str()),
+                    "published card must record proposedById"
+                );
+                assert!(
+                    grace_detail.get("nextAttemptAt").is_some(),
+                    "published card must set 60s grace nextAttemptAt"
+                );
+                // Immediately after publish, claim_next_unposted / post_next must NOT claim or post.
+                assert!(
+                    !post_next(&state).await?,
+                    "60s grace window must block immediate post_next"
+                );
+                assert!(
+                    !calls.lock().unwrap().iter().any(|(m, _)| m == "chat.postMessage"),
+                    "no Slack message may be posted during 60s grace window"
+                );
+                // After grace expiry, claim_next_unposted succeeds and posts the card.
+                expire_post_grace(&pool, grace_card_id).await?;
+                let claimed_grace = claim_next_unposted(&pool)
+                    .await?
+                    .expect("card must be claimable once grace window expires");
+                assert_eq!(claimed_grace.id, grace_card_id);
+                post_card_with_install(&state, &install, &claimed_grace).await?;
+                assert!(
+                    calls.lock().unwrap().iter().any(|(m, _)| m == "chat.postMessage"),
+                    "card must post to Slack after grace window expires"
+                );
+
+                // ── 14. Self-accept within grace window closes unposted card + held Case-3 DMs ─
+                calls.lock().unwrap().clear();
+                let silent_doc = Uuid::new_v4();
+                let silent_content = format!(
+                    "---\nid: {silent_doc}\ntype: decision\ntitle: \"Dictated Rule\"\nsupabuild:\n  status: proposed\n  deciders: [\"team\"]\n---\nDictated body.\n"
+                );
+                let head_before_silent: Uuid = sqlx::query_scalar(
+                    "SELECT revision FROM knowledge_file_heads WHERE project_id=$1",
+                )
+                .bind(project)
+                .fetch_one(&pool)
+                .await?;
+                let pub_silent = knowledge_files::execute(
+                    &state,
+                    &approver1_grant,
+                    "knowledge.publish",
+                    &json!({
+                        "operationId": "align-pub-silent",
+                        "expectedRevision": head_before_silent,
+                        "changed": [{ "id": silent_doc, "path": "decisions/silent.md", "content": silent_content }]
+                    }),
+                )
+                .await?;
+                let rev_silent = Uuid::parse_str(pub_silent["revision"].as_str().unwrap())?;
+                // Simulate Case-3 held DM queued while alignment card is unposted.
+                let silent_dm_event = json!({
+                    "name": "decision.requested",
+                    "timestamp": "2026-12-15T20:00:00Z",
+                    "data": {
+                        "change": "requested",
+                        "awaited": true,
+                        "decideWith": "update knowledge/decision",
+                        "documentId": silent_doc,
+                        "revision": rev_silent,
+                        "title": "Dictated Rule",
+                        "summary": "Team decision"
+                    }
+                })
+                .to_string();
+                prompts::record(&state, &sub, &silent_dm_event).await?;
+                let held_dm_open: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND state='open' AND message_ts IS NULL",
+                )
+                .bind(install_id)
+                .bind(silent_doc)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(held_dm_open, 1, "held Case-3 DM row must exist before self-accept");
+
+                // Self-accept within grace window.
+                knowledge_files::acceptance::decide_as_member(
+                    &state,
+                    &approver1_grant,
+                    "studio-silent-self-accept",
+                    knowledge_files::acceptance::Decide {
+                        file_id: silent_doc,
+                        revision: rev_silent,
+                        action: "accept".into(),
+                        rationale: String::new(),
+                    },
+                    knowledge_files::acceptance::Channel::Studio,
+                )
+                .await?;
+                let (silent_state, silent_ts): (String, Option<String>) = sqlx::query_as(
+                    "SELECT state, message_ts FROM slack_alignment_cards WHERE install_id=$1 AND document_id=$2",
+                )
+                .bind(install_id)
+                .bind(silent_doc)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(silent_state, "closed");
+                assert!(silent_ts.is_none(), "unposted self-accepted card must never get a message_ts");
+                let held_dm_after: String = sqlx::query_scalar(
+                    "SELECT state FROM chat_prompts WHERE install_id=$1 AND target_id=$2",
+                )
+                .bind(install_id)
+                .bind(silent_doc)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(
+                    held_dm_after, "closed",
+                    "held Case-3 unposted chat_prompts must be closed on decision so 0 DMs leak"
+                );
+                assert!(
+                    !calls.lock().unwrap().iter().any(|(m, _)| m == "chat.postMessage"),
+                    "self-accept within grace window must produce 0 Slack posts"
+                );
+
+                // ── 15. Self-accept after post with 0 replies calls chat.delete & deleted=true ─
+                calls.lock().unwrap().clear();
+                *mock_thread_replies.lock().unwrap() = vec![json!({"ts": "1700000001.000100"})];
+                *delete_error.lock().unwrap() = None;
+                let del_doc = Uuid::new_v4();
+                let del_content = format!(
+                    "---\nid: {del_doc}\ntype: decision\ntitle: \"Delete Empty Self-Accept\"\nsupabuild:\n  status: proposed\n  deciders: [\"team\"]\n---\nDelete body.\n"
+                );
+                let head_before_del: Uuid = sqlx::query_scalar(
+                    "SELECT revision FROM knowledge_file_heads WHERE project_id=$1",
+                )
+                .bind(project)
+                .fetch_one(&pool)
+                .await?;
+                let pub_del = knowledge_files::execute(
+                    &state,
+                    &approver1_grant,
+                    "knowledge.publish",
+                    &json!({
+                        "operationId": "align-pub-del",
+                        "expectedRevision": head_before_del,
+                        "changed": [{ "id": del_doc, "path": "decisions/del.md", "content": del_content }]
+                    }),
+                )
+                .await?;
+                let rev_del = Uuid::parse_str(pub_del["revision"].as_str().unwrap())?;
+                let del_card_id: Uuid = sqlx::query_scalar(
+                    "SELECT id FROM slack_alignment_cards WHERE install_id=$1 AND document_id=$2",
+                )
+                .bind(install_id)
+                .bind(del_doc)
+                .fetch_one(&pool)
+                .await?;
+                expire_post_grace(&pool, del_card_id).await?;
+                let del_claimed = claim_next_unposted(&pool).await?.expect("claim del card");
+                post_card_with_install(&state, &install, &del_claimed).await?;
+                calls.lock().unwrap().clear();
+
+                knowledge_files::acceptance::decide_as_member(
+                    &state,
+                    &approver1_grant,
+                    "studio-del-self-accept",
+                    knowledge_files::acceptance::Decide {
+                        file_id: del_doc,
+                        revision: rev_del,
+                        action: "accept".into(),
+                        rationale: String::new(),
+                    },
+                    knowledge_files::acceptance::Channel::Studio,
+                )
+                .await?;
+                let del_settled = card_from_row(
+                    sqlx::query(
+                        "SELECT id, install_id, project_id, document_id, asked_revision, \
+                                channel_id, message_ts, state, detail, attempts \
+                         FROM slack_alignment_cards WHERE id=$1",
+                    )
+                    .bind(del_card_id)
+                    .fetch_one(&pool)
+                    .await?,
+                );
+                assert_eq!(del_settled.detail["deleteIfEmpty"], json!(true));
+                settle_card_with_install(&pool, &install, &del_settled).await?;
+                let (del_state, del_detail): (String, Value) = sqlx::query_as(
+                    "SELECT state, detail FROM slack_alignment_cards WHERE id=$1",
+                )
+                .bind(del_card_id)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(del_state, "closed");
+                assert_eq!(del_detail["shown"], json!(true));
+                assert_eq!(del_detail["deleted"], json!(true));
+                assert!(del_detail.get("deleteIfEmpty").is_none());
+                {
+                    let log = calls.lock().unwrap();
+                    assert!(log.iter().any(|(m, _)| m == "conversations.replies"));
+                    assert!(log.iter().any(|(m, _)| m == "chat.delete"));
+                    assert!(
+                        !log.iter().any(|(m, _)| m == "chat.update"),
+                        "empty self-accept must delete rather than update; calls={log:?}"
+                    );
+                }
+
+                // ── 16. Self-accept after post with >=1 reply keeps message & uses chat.update ─
+                // 16a: Thread reply detected via `conversations.replies` (even without local flag).
+                calls.lock().unwrap().clear();
+                *mock_thread_replies.lock().unwrap() = vec![
+                    json!({"ts": "1700000010.000100"}),
+                    json!({"ts": "1700000010.000200", "text": "Wait, let us discuss"}),
+                ];
+                let replied_card_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO slack_alignment_cards \
+                         (id, install_id, project_id, document_id, asked_revision, channel_id, message_ts, state, detail) \
+                     VALUES ($1,$2,$3,$4,$5,'C_ALIGN','1700000010.000100','settled',$6)",
+                )
+                .bind(replied_card_id)
+                .bind(install_id)
+                .bind(project)
+                .bind(Uuid::new_v4())
+                .bind(Uuid::new_v4())
+                .bind(json!({
+                    "decide": true,
+                    "text": "Replied Card",
+                    "proposedById": approver1.to_string(),
+                    "deleteIfEmpty": true,
+                    "outcome": {"answer": "Accepted", "name": "Approver One", "at": 1700000000},
+                    "card": {"title": "Replied Card"}
+                }))
+                .execute(&pool)
+                .await?;
+                let replied_row = card_from_row(
+                    sqlx::query(
+                        "SELECT id, install_id, project_id, document_id, asked_revision, \
+                                channel_id, message_ts, state, detail, attempts \
+                         FROM slack_alignment_cards WHERE id=$1",
+                    )
+                    .bind(replied_card_id)
+                    .fetch_one(&pool)
+                    .await?,
+                );
+                settle_card_with_install(&pool, &install, &replied_row).await?;
+                let (replied_state, replied_detail): (String, Value) = sqlx::query_as(
+                    "SELECT state, detail FROM slack_alignment_cards WHERE id=$1",
+                )
+                .bind(replied_card_id)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(replied_state, "settled");
+                assert_eq!(replied_detail["shown"], json!(true));
+                assert!(replied_detail.get("deleted").is_none());
+                {
+                    let log = calls.lock().unwrap();
+                    assert!(log.iter().any(|(m, _)| m == "conversations.replies"));
+                    assert!(!log.iter().any(|(m, _)| m == "chat.delete"));
+                    assert!(log.iter().any(|(m, _)| m == "chat.update"));
+                }
+
+                // 16b: Local `hasReplies` flag set by `handle_reply` skips `conversations.replies` & `chat.delete`.
+                let card_has_replies: Option<bool> = sqlx::query_scalar(
+                    "SELECT (detail->>'hasReplies')::boolean FROM slack_alignment_cards WHERE id=$1",
+                )
+                .bind(card.id)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(
+                    card_has_replies,
+                    Some(true),
+                    "handle_reply in section 5 must set detail.hasReplies = true"
+                );
+
+                // ── 17. chat.delete permanent error (cant_delete_message) falls back to chat.update ─
+                calls.lock().unwrap().clear();
+                *mock_thread_replies.lock().unwrap() = vec![json!({"ts": "1700000011.000100"})];
+                *delete_error.lock().unwrap() = Some("cant_delete_message".into());
+                let cant_del_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO slack_alignment_cards \
+                         (id, install_id, project_id, document_id, asked_revision, channel_id, message_ts, state, detail) \
+                     VALUES ($1,$2,$3,$4,$5,'C_ALIGN','1700000011.000100','settled',$6)",
+                )
+                .bind(cant_del_id)
+                .bind(install_id)
+                .bind(project)
+                .bind(Uuid::new_v4())
+                .bind(Uuid::new_v4())
+                .bind(json!({
+                    "decide": true,
+                    "text": "Cant Delete Card",
+                    "proposedById": approver1.to_string(),
+                    "deleteIfEmpty": true,
+                    "outcome": {"answer": "Accepted", "name": "Approver One", "at": 1700000000},
+                    "card": {"title": "Cant Delete Card"}
+                }))
+                .execute(&pool)
+                .await?;
+                let cant_del_row = card_from_row(
+                    sqlx::query(
+                        "SELECT id, install_id, project_id, document_id, asked_revision, \
+                                channel_id, message_ts, state, detail, attempts \
+                         FROM slack_alignment_cards WHERE id=$1",
+                    )
+                    .bind(cant_del_id)
+                    .fetch_one(&pool)
+                    .await?,
+                );
+                settle_card_with_install(&pool, &install, &cant_del_row).await?;
+                *delete_error.lock().unwrap() = None;
+                let (cant_del_state, cant_del_detail): (String, Value) = sqlx::query_as(
+                    "SELECT state, detail FROM slack_alignment_cards WHERE id=$1",
+                )
+                .bind(cant_del_id)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(cant_del_state, "settled");
+                assert_eq!(cant_del_detail["shown"], json!(true));
+                assert!(cant_del_detail.get("deleted").is_none());
+                {
+                    let log = calls.lock().unwrap();
+                    assert!(log.iter().any(|(m, _)| m == "chat.delete"));
+                    assert!(
+                        log.iter().any(|(m, _)| m == "chat.update"),
+                        "cant_delete_message must gracefully fall back to chat.update; calls={log:?}"
+                    );
+                }
+
+                // ── 18. Different decider or outside 3-min window uses normal chat.update ────
+                // 18a: Different decider (approver2 accepts approver1's posted card).
+                calls.lock().unwrap().clear();
+                let diff_doc = Uuid::new_v4();
+                let diff_card_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO slack_alignment_cards \
+                         (id, install_id, project_id, document_id, asked_revision, channel_id, message_ts, state, detail) \
+                     VALUES ($1,$2,$3,$4,$5,'C_ALIGN','1700000012.000100','open',$6)",
+                )
+                .bind(diff_card_id)
+                .bind(install_id)
+                .bind(project)
+                .bind(diff_doc)
+                .bind(Uuid::new_v4())
+                .bind(json!({
+                    "decide": true,
+                    "text": "Different Decider Card",
+                    "proposedById": approver1.to_string(),
+                    "card": {"title": "Different Decider Card"}
+                }))
+                .execute(&pool)
+                .await?;
+                on_proposal_decided(
+                    &pool,
+                    org,
+                    project,
+                    diff_doc,
+                    Some(approver2),
+                    "accept",
+                    "",
+                )
+                .await;
+                let diff_row = card_from_row(
+                    sqlx::query(
+                        "SELECT id, install_id, project_id, document_id, asked_revision, \
+                                channel_id, message_ts, state, detail, attempts \
+                         FROM slack_alignment_cards WHERE id=$1",
+                    )
+                    .bind(diff_card_id)
+                    .fetch_one(&pool)
+                    .await?,
+                );
+                assert!(
+                    diff_row.detail.get("deleteIfEmpty").is_none(),
+                    "different decider must NOT set deleteIfEmpty"
+                );
+                settle_card_with_install(&pool, &install, &diff_row).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert!(!log.iter().any(|(m, _)| m == "conversations.replies"));
+                    assert!(!log.iter().any(|(m, _)| m == "chat.delete"));
+                    assert!(log.iter().any(|(m, _)| m == "chat.update"));
+                }
+
+                // 18b: Same decider outside 3-minute window (created_at backdated 200s).
+                calls.lock().unwrap().clear();
+                let old_doc = Uuid::new_v4();
+                let old_card_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO slack_alignment_cards \
+                         (id, install_id, project_id, document_id, asked_revision, channel_id, message_ts, state, detail, created_at) \
+                     VALUES ($1,$2,$3,$4,$5,'C_ALIGN','1700000013.000100','open',$6, now() - interval '200 seconds')",
+                )
+                .bind(old_card_id)
+                .bind(install_id)
+                .bind(project)
+                .bind(old_doc)
+                .bind(Uuid::new_v4())
+                .bind(json!({
+                    "decide": true,
+                    "text": "Old Self-Accept Card",
+                    "proposedById": approver1.to_string(),
+                    "card": {"title": "Old Self-Accept Card"}
+                }))
+                .execute(&pool)
+                .await?;
+                on_proposal_decided(
+                    &pool,
+                    org,
+                    project,
+                    old_doc,
+                    Some(approver1),
+                    "accept",
+                    "",
+                )
+                .await;
+                let old_row = card_from_row(
+                    sqlx::query(
+                        "SELECT id, install_id, project_id, document_id, asked_revision, \
+                                channel_id, message_ts, state, detail, attempts \
+                         FROM slack_alignment_cards WHERE id=$1",
+                    )
+                    .bind(old_card_id)
+                    .fetch_one(&pool)
+                    .await?,
+                );
+                assert!(
+                    old_row.detail.get("deleteIfEmpty").is_none(),
+                    "self-accept outside 3-min window must NOT set deleteIfEmpty"
+                );
+                settle_card_with_install(&pool, &install, &old_row).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert!(!log.iter().any(|(m, _)| m == "conversations.replies"));
+                    assert!(!log.iter().any(|(m, _)| m == "chat.delete"));
+                    assert!(log.iter().any(|(m, _)| m == "chat.update"));
+                }
 
                 Ok(())
             }

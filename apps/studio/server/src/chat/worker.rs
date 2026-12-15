@@ -386,18 +386,26 @@ async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
 /// Envelope kinds claimed by the interactive action fast-lane worker so Slack clicks run well
 /// inside Slack's 3-second `trigger_id` window.
 const FAST_ACTION_KINDS: &[&str] = &[
+    super::slack::views::DECIDE,
     super::prompts::Click::KIND,
     super::prompts::SetClick::KIND,
     super::unfurl::FlexpaneDecisionClick::KIND,
+    super::notice::review::KIND,
     SourceSelectClick::KIND,
+    super::feedback::FeedbackClick::KIND,
+    super::decision_view::OpenDecisionClick::KIND,
+    super::decision_view::DecisionViewActionClick::KIND,
 ];
 
 /// Slack event types claimed by the interactive action fast-lane worker (`entity_details_requested`
-/// has a tight `trigger_id` window; `link_shared` unfurls stay snappy without blocking messages).
+/// has a tight `trigger_id` window; `link_shared` unfurls, Stop clicks, and assistant split-pane
+/// lifecycle events stay snappy without blocking messages).
 const FAST_EVENT_TYPES: &[&str] = &[
     "entity_details_requested",
     "link_shared",
     "agent_session_stopped",
+    "assistant_thread_started",
+    "assistant_thread_context_changed",
 ];
 
 /// Whether an inbound `chat_events` envelope belongs to the interactive fast lane.
@@ -832,7 +840,7 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     let received_at: chrono::DateTime<chrono::Utc> = row.get("received_at");
     let is_click = matches!(
         envelope["kind"].as_str(),
-        Some(super::prompts::Click::KIND | super::prompts::SetClick::KIND)
+        Some(super::prompts::Click::KIND | super::prompts::SetClick::KIND | super::slack::views::DECIDE)
     );
     let hard_limit = if is_click {
         MAX_STARTING_ATTEMPTS
@@ -1035,6 +1043,17 @@ async fn fail_message(
     let Some(install) = install(state, install_id).await? else {
         return Ok(());
     };
+    if let Some(kind @ (super::slack::views::SUBMIT | super::slack::views::DECIDE)) =
+        envelope["kind"].as_str()
+        && let Some(user) = envelope["form"]["user"].as_str()
+    {
+        let text = if kind == super::slack::views::DECIDE {
+            "Hamster couldn't confirm your response. Check the latest card before trying again."
+        } else {
+            "Hamster couldn't confirm your request. Check your direct messages before trying again."
+        };
+        return super::slack::post_direct(&install.token, user, text).await;
+    }
     let Some(message) = install.provider.message(envelope, &install.app_user_id) else {
         return Ok(());
     };
@@ -1082,6 +1101,14 @@ async fn act(
     if let Some(outcome) = streaming::event(state, &install, envelope).await? {
         return Ok(outcome);
     }
+    if matches!(
+        envelope["kind"].as_str(),
+        Some(super::slack::views::SUBMIT | super::slack::views::DECIDE)
+    ) {
+        return super::slack::views::submit(state, &install, event_id, envelope)
+            .await
+            .map(EventOutcome::from_acted);
+    }
     // A click on "Ask this as my own question" or "Ask Supabuild" names the message it is for.
     if let Some(click) = AskClick::of(envelope) {
         return ask_click(state, &install, click).await;
@@ -1089,6 +1116,11 @@ async fn act(
     // A button click on an ambient brainstorm-to-thread offer card.
     if let Some(click) = super::ambient::offer::OfferClick::of(envelope) {
         return super::ambient::offer::handle_click(state, &install, click, event_id)
+            .await
+            .map(EventOutcome::from_acted);
+    }
+    if envelope["kind"] == super::notice::review::KIND {
+        return super::notice::review::handle(state, &install, envelope)
             .await
             .map(EventOutcome::from_acted);
     }
@@ -1113,6 +1145,30 @@ async fn act(
     // A Save click on an inline Slack `CardKind::Source` repository picker.
     if let Some(click) = SourceSelectClick::of(envelope) {
         return source_select_click(state, &install, click)
+            .await
+            .map(EventOutcome::from_acted);
+    }
+    // A thumbs-up / thumbs-down click on a Chief reply or ambient channel note.
+    if let Some(click) = super::feedback::FeedbackClick::of(envelope) {
+        return super::feedback::handle_click(state, &install, click)
+            .await
+            .map(EventOutcome::from_acted);
+    }
+    // Opening a proposal/decision inside Slack as an expanded modal (`open_decision`).
+    if let Some(click) = super::decision_view::OpenDecisionClick::of(envelope) {
+        return super::decision_view::handle_open(state, &install, click)
+            .await
+            .map(EventOutcome::from_acted);
+    }
+    // Accept / Accept & build / Reject clicked inside the open Slack decision modal.
+    if let Some(click) = super::decision_view::DecisionViewActionClick::of(envelope) {
+        return super::decision_view::handle_action(state, &install, click, event_id)
+            .await
+            .map(EventOutcome::from_acted);
+    }
+    // A Slack native agent split-pane open or channel-context switch event.
+    if let Some(assistant_event) = super::slack::assistant::parse_event(envelope) {
+        return super::slack::assistant::handle(state, &install, assistant_event)
             .await
             .map(EventOutcome::from_acted);
     }
@@ -1899,7 +1955,7 @@ async fn release_deferred_busy(
 /// Stage 1's ephemeral status is shown. Returns `Ok(true)` once `chat_asks` is written, or
 /// `Ok(false)` on any early exit before `chat_asks` is written (triggering status cleanup).
 #[allow(clippy::too_many_arguments)]
-async fn route_chief_turn(
+pub(super) async fn route_chief_turn(
     state: &AppState,
     install: &Install,
     event_id: &str,
@@ -1912,6 +1968,11 @@ async fn route_chief_turn(
     mut turn_channel: super::audience::TurnChannel,
 ) -> AppResult<bool> {
     let link = active.link;
+    let assistant_ctx = if message.direct {
+        super::slack::assistant::context_for(install.id, &message.conversation, &message.thread)
+    } else {
+        None
+    };
     let project = if let Some(pinned) = renamed_project.or(pinned_project) {
         pinned
     } else {
@@ -1919,12 +1980,16 @@ async fn route_chief_turn(
             && turn_channel
                 .is_external(install, &message.conversation)
                 .await;
+        let home_hint = assistant_ctx
+            .as_ref()
+            .and_then(|ctx| ctx.project_id)
+            .or(Some(active.home_project_id));
         match super::project_routing::resolve_for_message(
             state,
             install,
             active.actor_id,
             active.org_id,
-            Some(active.home_project_id),
+            home_hint,
             external,
             message,
         )
@@ -1982,11 +2047,18 @@ async fn route_chief_turn(
     };
     match ask {
         None => {
-            let PreparedChief::Send { text, media_ids } =
+            let PreparedChief::Send { mut text, media_ids } =
                 prepare_chief_message(state, install, message, &grant, event_id, false).await?
             else {
                 return Ok(false);
             };
+            if let Some(hint) = assistant_ctx
+                .as_ref()
+                .and_then(super::slack::assistant::format_channel_hint)
+            {
+                text.push_str("\n\n");
+                text.push_str(&hint);
+            }
             narrow_with_turn(
                 state,
                 install,
@@ -1997,6 +2069,13 @@ async fn route_chief_turn(
                 &mut turn_channel,
             )
             .await?;
+            super::slack::assistant::maybe_set_title(
+                install,
+                &message.conversation,
+                &message.thread,
+                message.in_thread,
+                &message.text,
+            );
             let mut args = json!({"idempotencyKey": key, "message": text});
             if !media_ids.is_empty() {
                 args["mediaIds"] = json!(media_ids);
@@ -2045,11 +2124,18 @@ async fn route_chief_turn(
                 || widened_or_narrowed
                 || renamed_project.is_some() =>
         {
-            let PreparedChief::Send { text, media_ids } =
+            let PreparedChief::Send { mut text, media_ids } =
                 prepare_chief_message(state, install, message, &grant, event_id, false).await?
             else {
                 return Ok(false);
             };
+            if let Some(hint) = assistant_ctx
+                .as_ref()
+                .and_then(super::slack::assistant::format_channel_hint)
+            {
+                text.push_str("\n\n");
+                text.push_str(&hint);
+            }
             narrow_with_turn(
                 state,
                 install,
@@ -2060,6 +2146,13 @@ async fn route_chief_turn(
                 &mut turn_channel,
             )
             .await?;
+            super::slack::assistant::maybe_set_title(
+                install,
+                &message.conversation,
+                &message.thread,
+                message.in_thread,
+                &message.text,
+            );
             let mut args = json!({"idempotencyKey": key, "message": text});
             if !media_ids.is_empty() {
                 args["mediaIds"] = json!(media_ids);
@@ -3300,6 +3393,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 Some(&media),
                 reply_action,
                 project_cue.label.as_deref(),
+                Some(super::feedback::FeedbackTarget::ChiefAnswer(invocation)),
             )
             .await?;
             // Post the interactive repository picker as its own follow-up card in the same
@@ -3364,6 +3458,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 Some(&media),
                 None,
                 project_cue.label.as_deref(),
+                None,
             )
             .await?;
         }
@@ -3727,15 +3822,28 @@ async fn media_section(
     out
 }
 
-/// Clears the ephemeral working status in `thread` when a turn exits early or fails before
-/// `chat_asks` is written. Best-effort: never masks the caller's outcome.
-async fn clear_working_status(install: &Install, conversation: &str, thread: &str) {
+/// Clears the ephemeral working status in `thread` when a turn exits early, fails, or reaches a
+/// terminal or waiting state. Best-effort: never masks the caller's outcome.
+pub(super) async fn clear_working_status(install: &Install, conversation: &str, thread: &str) {
     if let Err(error) = install
         .provider
         .show_working(install, conversation, thread, "")
         .await
     {
         tracing::debug!(%error, "chat working status not cleared");
+    }
+}
+
+/// Clears the ephemeral working status whenever an ask transitions to a terminal or waiting state
+/// (`answered`, `failed`, `cancelled`, `waiting`). Best-effort: errors are swallowed.
+pub(super) async fn clear_working_status_for_transition(
+    install: &Install,
+    conversation: &str,
+    thread: &str,
+    to: &str,
+) {
+    if matches!(to, "answered" | "failed" | "cancelled" | "waiting") {
+        clear_working_status(install, conversation, thread).await;
     }
 }
 
@@ -3764,17 +3872,25 @@ async fn post_working_fallback(
         .await
 }
 
-/// The working status from an ask's progress, as Studio shows it, short enough for a status line.
+/// The working status from an ask's progress in plain words, as Studio shows it, short enough
+/// for a status line: "is searching your team's records (3 steps)…". The step count goes first
+/// when the line would be too long for Slack.
 fn status_line(progress: &Value) -> String {
     let steps = progress["stepsCompleted"].as_u64().unwrap_or(0);
-    let last = progress["recentTools"]
-        .as_array()
-        .and_then(|t| t.last())
-        .and_then(Value::as_str);
-    let line = match last {
+    let activity = progress["activity"].as_str().filter(|a| !a.is_empty());
+    let line = match activity {
         None if steps == 0 => "is thinking…".to_owned(),
         None => format!("is working ({steps} steps done)…"),
-        Some(tool) => format!("is working: {tool} ({steps} steps done)…"),
+        Some(activity) if steps == 0 => format!("is {activity}…"),
+        Some(activity) => {
+            let counted = format!("is {activity} ({steps} steps)…");
+            if counted.chars().count() <= adam_channel_slack::limits::SLACK_TYPING_STATUS_MAX_LENGTH
+            {
+                counted
+            } else {
+                format!("is {activity}…")
+            }
+        }
     };
     // Slack's assistant status is short; adam applies its limit and Markdown stripping.
     adam_channel_slack::limits::truncate_typing_status(&line)
@@ -4147,21 +4263,38 @@ async fn post_ask(
     images: &[super::media::Image],
     action: Option<&super::slack::AskActionButton>,
     project_cue: Option<&str>,
+    feedback: Option<super::feedback::FeedbackTarget>,
 ) -> AppResult<()> {
     let mut fallback = ask_reply_fallback(text, action, project_cue);
     let block_action = buttons(install).then_some(action).flatten();
-    let mut blocks = super::slack::ask_reply_blocks(text, images, block_action, project_cue)
-        // An app without interactivity keeps the action as a safe link in its text.
-        .filter(|_| action.is_none() || block_action.is_some())
-        .unwrap_or_default();
+    let block_feedback = buttons(install).then_some(feedback).flatten();
+    let mut blocks = super::slack::ask_reply_blocks(
+        text,
+        images,
+        block_action,
+        project_cue,
+        block_feedback,
+    )
+    // An app without interactivity keeps the action as a safe link in its text.
+    .filter(|_| action.is_none() || block_action.is_some())
+    .unwrap_or_default();
     if let Some(edit) = &stream {
         if blocks.is_empty() {
-            blocks.push(json!({"type":"markdown","text":text}));
+            blocks.push(json!({
+                "type": "markdown",
+                "text": super::slack::markdown::strip_quote_indents(text),
+            }));
         }
         if let Some(url) = &edit.conversation_url {
-            blocks.push(json!({"type":"context","elements":[
+            let link_block = json!({"type":"context","elements":[
                 {"type":"mrkdwn","text":format!("<{url}|Full conversation>")}
-            ]}));
+            ]});
+            if blocks.last().is_some_and(|b| b["type"] == "context_actions") {
+                let idx = blocks.len() - 1;
+                blocks.insert(idx, link_block);
+            } else {
+                blocks.push(link_block);
+            }
             fallback.push_str(&format!("\n\n[Full conversation]({url})"));
         }
     }
@@ -4242,13 +4375,13 @@ impl Ask {
         to: &str,
         text: &str,
     ) -> AppResult<()> {
-        self.post_once_with(state, install, from, to, text, None, None, None)
+        self.post_once_with(state, install, from, to, text, None, None, None, None)
             .await
     }
 
     /// [`Ask::post_once`] with the authorized media section, an optional primary URL
-    /// `action` button (e.g. GitHub Source setup), and an optional subtle `project_cue` footer
-    /// in multi-project organizations.
+    /// `action` button (e.g. GitHub Source setup), an optional subtle `project_cue` footer
+    /// in multi-project organizations, and optional quiet `feedback_buttons`.
     #[allow(clippy::too_many_arguments)]
     async fn post_once_with(
         &self,
@@ -4260,6 +4393,7 @@ impl Ask {
         media: Option<&super::media::Section>,
         action: Option<&super::slack::AskActionButton>,
         project_cue: Option<&str>,
+        feedback: Option<super::feedback::FeedbackTarget>,
     ) -> AppResult<()> {
         let owned: Option<(Option<String>, Uuid)> = sqlx::query_as(
             "UPDATE chat_asks SET state='posting',updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4 AND last_event_id=$5 RETURNING slack_stream_ts,invocation_id"
@@ -4310,6 +4444,7 @@ impl Ask {
                 images,
                 action,
                 project_cue,
+                feedback,
             )
             .await;
             if let Err(error) = posted {
@@ -4339,6 +4474,7 @@ impl Ask {
                                 == 1;
                             if !moved {
                                 self.set(state, "posting", "failed").await?;
+                                clear_working_status(install, &self.conversation, &thread).await;
                                 return Ok(());
                             }
                             thread = new_ts;
@@ -4351,6 +4487,7 @@ impl Ask {
                                 images,
                                 action,
                                 project_cue,
+                                feedback,
                             )
                             .await
                             {
@@ -4369,6 +4506,7 @@ impl Ask {
                         }
                         Ok(None) => {
                             self.set(state, "posting", "failed").await?;
+                            clear_working_status(install, &self.conversation, &thread).await;
                             return Ok(());
                         }
                         Err(error) => {
@@ -4404,6 +4542,9 @@ impl Ask {
             .await?
             .rows_affected()
                 == 1;
+            if updated {
+                clear_working_status_for_transition(install, &self.conversation, &thread, to).await;
+            }
             if updated && matches!(to, "answered" | "failed" | "waiting") {
                 release_deferred_busy(&state.pool, self.install, &self.conversation, &thread).await;
             }
@@ -4437,6 +4578,7 @@ fn answer(result: &Value) -> String {
 /// One channel thread is one piece of work (`intelligence_channel_threads`, keyed
 /// `<channel>:<thread>`). A second delivery or record-only thread in that same Slack thread
 /// updates `resource_id` and `last_notice` so comments on the newer thread still mirror back.
+/// A new delivery gets a new card. Replaying the same ask keeps its message and buttons.
 /// The phase already on the thread is the baseline: the answer itself says it started.
 pub(super) async fn remember_deliveries(
     state: &AppState,
@@ -4473,7 +4615,10 @@ pub(super) async fn remember_deliveries(
         // The install id is the channel connection. The member who asked is the audience
         // this row records; a missing resource is not an origin yet, so the answer still posts.
         sqlx::query(
-            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread,external) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3,$7 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT (org_id, connection_id, provider_workspace, thread_key) DO UPDATE SET resource_id = EXCLUDED.resource_id, last_notice = EXCLUDED.last_notice",
+            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread,external) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3,$7 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT (org_id, connection_id, provider_workspace, thread_key) DO UPDATE SET
+               resource_id = EXCLUDED.resource_id, last_notice = EXCLUDED.last_notice,
+               notice_card = CASE WHEN intelligence_channel_threads.resource_id = EXCLUDED.resource_id
+                                  THEN intelligence_channel_threads.notice_card END",
         )
         .bind(ask.install)
         .bind(&ask.conversation)
@@ -4522,6 +4667,13 @@ pub(super) fn bridge_key(change: &str, data: &Value) -> String {
         .and_then(|questions| questions.first())
         .and_then(|question| question["id"].as_str())
         .unwrap_or("");
+    // The same submission follows a branch across pushes. A new head needs a
+    // fresh review, even if its previous version was already submitted.
+    if matches!(change, "submitted" | "held")
+        && let Some(head) = data["sourceChange"]["headSha"].as_str()
+    {
+        return format!("{change}:{source}:{head}");
+    }
     format!("{change}:{source}:{question}")
 }
 
@@ -5281,12 +5433,30 @@ pub(in crate::chat) mod tests {
             "is thinking…"
         );
         assert_eq!(
-            super::status_line(&json!({"stepsCompleted":3,"recentTools":["read","search"]})),
-            "is working: search (3 steps done)…"
+            super::status_line(&json!({"stepsCompleted":3,"recentTools":["read","search"],
+                "activity":"searching your team's records"})),
+            "is searching your team's records (3 steps)…"
         );
-        let long = super::status_line(
-            &json!({"stepsCompleted":12,"recentTools":["a_very_long_tool_name_that_overflows_the_status"]}),
+        let long_activity = super::status_line(&json!({"stepsCompleted":12,
+            "activity":"reading and publishing your project's knowledge"}));
+        assert!(
+            long_activity.starts_with("is reading and publishing")
+                && !long_activity.contains("steps")
+                && long_activity.chars().count()
+                    <= adam_channel_slack::limits::SLACK_TYPING_STATUS_MAX_LENGTH,
+            "{long_activity}"
         );
+        assert_eq!(
+            super::status_line(&json!({"stepsCompleted":0,"activity":"checking the current time"})),
+            "is checking the current time…"
+        );
+        // A Studio from before `activity` still answers with a working line.
+        assert_eq!(
+            super::status_line(&json!({"stepsCompleted":2,"recentTools":["search"]})),
+            "is working (2 steps done)…"
+        );
+        let long = super::status_line(&json!({"stepsCompleted":12,
+            "activity":"reading and publishing your project's knowledge with a very long description"}));
         assert!(
             long.chars().count() <= adam_channel_slack::limits::SLACK_TYPING_STATUS_MAX_LENGTH,
             "{long}"
@@ -6983,10 +7153,11 @@ pub(in crate::chat) mod tests {
             &[],
             action.as_ref(),
             cue.as_deref(),
+            None,
         )
         .expect("reply blocks with multi-project footer");
-        assert_eq!(blocks.len(), 2, "only markdown body + multi-project context footer");
-        assert_eq!(blocks[0]["type"], "markdown");
+        assert_eq!(blocks.len(), 2, "native table block + multi-project context footer");
+        assert_eq!(blocks[0]["type"], "table");
         assert_eq!(blocks[1]["type"], "context");
         assert_eq!(blocks[1]["elements"][0]["text"], "Projects: System, Platform");
     }
@@ -7025,7 +7196,7 @@ pub(in crate::chat) mod tests {
         );
 
         // Block Kit markdown block carries the real clickable markdown hyperlink.
-        let blocks = super::super::slack::ask_reply_blocks(&bounded, &[], None, Some("System"))
+        let blocks = super::super::slack::ask_reply_blocks(&bounded, &[], None, Some("System"), None)
             .expect("markdown block with project cue");
         assert_eq!(blocks[0]["type"], "markdown");
         assert_eq!(blocks[0]["text"], bounded);

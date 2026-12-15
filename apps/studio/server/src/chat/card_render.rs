@@ -295,7 +295,7 @@ pub fn fallback_blocks(descriptor: &Descriptor) -> Option<Vec<Value>> {
     if summary.is_empty() {
         return None;
     }
-    super::slack::ask_reply_blocks(summary, &[], Some(&action), None)
+    super::slack::ask_reply_blocks(summary, &[], Some(&action), None, None)
 }
 
 /// Sanitizes link label text for Slack Markdown `[label](url)` fallbacks:

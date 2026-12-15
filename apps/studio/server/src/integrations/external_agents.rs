@@ -845,6 +845,50 @@ async fn execute_observed(
             )
             .await
         }
+        "changes.get" => {
+            let change_id = text(args, "changeId")?.to_owned();
+            Box::pin(crate::source::change_as_member(state, grant, &change_id)).await
+        }
+        "changes.approve" => {
+            let change_id = text(args, "changeId")?.to_owned();
+            let head_sha = text(args, "headSha")?.to_owned();
+            let op_key = text(args, "operationId")?;
+            let operation =
+                crate::system_mcp::change_operation("changes.approve", grant, op_key);
+            let base_sha = args
+                .get("baseSha")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let merge_method = args
+                .get("mergeMethod")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            Box::pin(crate::source::approve_as_member(
+                state,
+                grant,
+                &change_id,
+                head_sha,
+                base_sha,
+                merge_method,
+                operation,
+            ))
+            .await
+        }
+        "changes.reject" => {
+            let change_id = text(args, "changeId")?.to_owned();
+            let head_sha = text(args, "headSha")?.to_owned();
+            let op_key = text(args, "operationId")?;
+            let operation =
+                crate::system_mcp::change_operation("changes.reject", grant, op_key);
+            Box::pin(crate::source::reject_as_member(
+                state, grant, &change_id, head_sha, operation,
+            ))
+            .await
+        }
         _ => Err(AppError::Invalid("Unsupported agent operation.".into())),
     }
 }

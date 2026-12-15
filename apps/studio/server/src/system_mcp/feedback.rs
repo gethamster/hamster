@@ -364,6 +364,48 @@ pub(super) async fn record(
     record_report(state, grant, client, report, maintenance_project_id()).await
 }
 
+/// Records thumbs-up or thumbs-down feedback clicked on a Chief answer in Slack through the same
+/// `mcp_feedback` path (deduplicated per actor/project/message within 24 hours, rate-limited by
+/// `PER_HOUR`, and forwarded to the maintenance project or hosted feedback outbox when configured).
+pub(crate) async fn record_slack_answer_feedback(
+    state: &AppState,
+    grant: &Grant,
+    invocation_id: Uuid,
+    helpful: bool,
+    conversation: &str,
+    message_ts: &str,
+) -> AppResult<Value> {
+    let (kind, verdict) = if helpful {
+        ("idea", "helpful (thumbs up)")
+    } else {
+        ("confusing", "not helpful (thumbs down)")
+    };
+    let clean = |s: &str| -> String {
+        s.chars()
+            .filter(|c| !c.is_control())
+            .take(128)
+            .collect()
+    };
+    let body = format!(
+        "Slack feedback on Chief answer: marked {verdict} (conversation {invocation_id}, Slack channel {}, message {}).",
+        clean(conversation),
+        clean(message_ts),
+    );
+    let mut report = Report {
+        about: About::Product,
+        kind: kind.to_owned(),
+        body,
+        tool: None,
+        expected: None,
+        error: None,
+        image: None,
+        digest: String::new(),
+    };
+    report.digest = report.fingerprint();
+    let client = Implementation::new("Slack", "feedback_buttons");
+    record(state, grant, Some(&client), report).await
+}
+
 #[cfg(test)]
 tokio::task_local! { pub(super) static TEST_MAINTENANCE_PROJECT: Option<Uuid>; }
 
