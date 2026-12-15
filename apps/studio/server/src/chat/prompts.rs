@@ -16,6 +16,8 @@
 //!   `none` sends nothing. The organization's direct-message switch does not.
 //!   An unlinked chat user gets nothing.
 use super::{Install, Message, install, worker};
+
+mod ended;
 use crate::{
     AppState, agent_access,
     agent_access::Grant,
@@ -331,7 +333,8 @@ fn is_boilerplate_discovery_summary(text: &str) -> bool {
 
 /// Extracts a concise context snippet for a `discovery_input` card from the request or event
 /// payload, skipping empty text, boilerplate event summaries, and verbatim duplicates of the
-/// question itself.
+/// question itself. The question's own `context` is background Chief writes for agents, never
+/// shown to the person (`ask_question`'s definition).
 fn discovery_context_quote(
     data: &Value,
     request: &Value,
@@ -341,9 +344,7 @@ fn discovery_context_quote(
     let asked_flat = flat(asked);
     let title_clean = title.trim_end_matches('…').trim();
     let candidates = [
-        (request["context"].as_str(), false),
         (request["detail"].as_str(), false),
-        (request["action"]["input"]["context"].as_str(), false),
         (data["preface"].as_str(), false),
         (data["context"].as_str(), false),
         (data["summary"].as_str(), true),
@@ -4896,6 +4897,21 @@ pub(crate) async fn reply(
                     return Ok(Some(multi_question_reply_guidance(open_rows.len(), link)));
                 }
                 if let Some(only) = open_rows.into_iter().next() {
+                    // A question that ended before it was answered: the reply carries it on.
+                    if ended::is_ended(state, &only).await? {
+                        return Ok(Some(
+                            ended::carry_on(
+                                state,
+                                install,
+                                grant,
+                                &only,
+                                message,
+                                &message.text,
+                                event_id,
+                            )
+                            .await?,
+                        ));
+                    }
                     let sentence = answer(
                         state,
                         grant,
@@ -5138,6 +5154,24 @@ pub(crate) async fn clicked(
         .bind(click.prompt).bind(install).bind(&click.conversation).bind(&click.message_ts).bind(&click.user)
         .fetch_optional(pool).await?;
     Ok(row.as_ref().map(prompt))
+}
+
+/// Why a click matched no prompt of this app for the person who clicked: the card asks another
+/// person, or it is no longer known here (for example a card posted before the app was
+/// reconnected to another workspace). Never says someone else is asked when nobody else is.
+async fn click_refusal(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    click: &Click,
+) -> AppResult<&'static str> {
+    let asks_another: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE id=$1 AND install_id=$2 AND conversation_id=$3 AND external_user_id<>$4)")
+        .bind(click.prompt).bind(install).bind(&click.conversation).bind(&click.user)
+        .fetch_one(pool).await?;
+    Ok(if asks_another {
+        "You cannot answer this. It asks someone else."
+    } else {
+        "This question is no longer open here. Reply in this thread to carry on."
+    })
 }
 
 /// How long an in-flight click lock stays active before a new click may supersede it (exceeds the
@@ -5464,12 +5498,8 @@ pub(crate) async fn click(
         files: Vec::new(),
     };
     let Some(prompt) = clicked(&state.pool, install.id, &click).await? else {
-        worker::tell(
-            install,
-            &message,
-            "You cannot answer this. It asks someone else.",
-        )
-        .await?;
+        let refusal = click_refusal(&state.pool, install.id, &click).await?;
+        worker::tell(install, &message, refusal).await?;
         return Ok(true);
     };
     let Some(active) = worker::active_link(state, install, &message, None, false).await? else {
@@ -5528,6 +5558,20 @@ pub(crate) async fn click(
         }
         if !same_click_event(&prompt.detail, event_id) {
             worker::tell(install, &message, &already(&prompt.detail)).await?;
+        }
+        return Ok(true);
+    }
+    // A question that ended before it was answered carries the answer on as a follow-up.
+    if ended::is_ended(state, &prompt).await? {
+        let options = prompt.detail["options"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let words = ended::button_follow_up(&prompt, &label(&options, &click.option));
+        let sentence =
+            ended::carry_on(state, install, &grant, &prompt, &message, &words, event_id).await?;
+        if !sentence.is_empty() {
+            worker::tell(install, &message, &sentence).await?;
         }
         return Ok(true);
     }
@@ -6392,30 +6436,15 @@ pub(crate) enum Asked {
     Settled,
 }
 
-/// Builds the preface shown before an `input_required` question from `result["preface"]` and any
-/// `action.input.context` on `request` (or across `result["inputRequests"]` when `request` is
-/// `None`). Deduplicates identical entries.
-pub(crate) fn question_preface(result: &Value, request: Option<&Value>) -> Option<String> {
-    fn push<'a>(parts: &mut Vec<&'a str>, candidate: Option<&'a str>) {
-        if let Some(text) = candidate.map(str::trim).filter(|t| !t.is_empty())
-            && !parts.contains(&text)
-        {
-            parts.push(text);
-        }
-    }
-    let mut parts: Vec<&str> = Vec::new();
-    push(&mut parts, result["preface"].as_str());
-    match request {
-        Some(req) => push(&mut parts, req["action"]["input"]["context"].as_str()),
-        None => {
-            if let Some(requests) = result["inputRequests"].as_object() {
-                for req in requests.values() {
-                    push(&mut parts, req["action"]["input"]["context"].as_str());
-                }
-            }
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join("\n\n"))
+/// The preface shown before an `input_required` question: what Chief wrote for the person
+/// before asking (`result["preface"]`). The question's own `context` is background for agents
+/// and is never shown to the person (`ask_question`'s definition).
+pub(crate) fn question_preface(result: &Value) -> Option<String> {
+    result["preface"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
 }
 
 /// Asks the question of an ask that started in a chat thread there, and records it as a prompt
@@ -6496,7 +6525,7 @@ pub(crate) async fn ask_in_thread(
     let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
     let fits = !super::slack::prompt_blocks("", prompt_id, opts_slice).is_empty();
     let use_card = actions && fits;
-    let preface = question_preface(result, Some(request));
+    let preface = question_preface(result);
     if let Some(ref preface_text) = preface
         && (use_card || preface_text.chars().count() > PREFACE_INLINE_MAX)
         && !preface_posted
@@ -6594,7 +6623,7 @@ pub(crate) async fn ask_set_in_thread(
         let freeform = discovery_freeform_allowed(request, !opts_slice.is_empty());
         prepared.push((prompt_id, req_id.clone(), asked, opts, freeform));
     }
-    let preface = question_preface(result, None);
+    let preface = question_preface(result);
     let mut preface_posted = false;
     if let Some(ref preface_text) = preface
         && let Some((_, first_req_id, _, _, _)) = prepared.first()

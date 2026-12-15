@@ -2771,6 +2771,54 @@ async fn continue_ask(
     Ok(true)
 }
 
+/// Carries a person's answer to a question that ended on as a follow-up in that question's
+/// conversation `invocation`, from the Slack thread that asked it (`message.thread`). Returns
+/// `Ok(false)` when no follow-up was sent: the person has no live link here, or a turn is
+/// already running in the thread.
+pub(crate) async fn carry_on(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    grant: &Grant,
+    invocation: Uuid,
+    event_id: &str,
+) -> AppResult<bool> {
+    let link: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND actor_id=$3 AND revoked_at IS NULL",
+    )
+    .bind(install.id)
+    .bind(&message.user)
+    .bind(grant.actor_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(link) = link else {
+        return Ok(false);
+    };
+    // The thread that asked keeps following the conversation; nothing waits on the ended question.
+    let ask = sqlx::query(
+        "INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state) VALUES($1,$2,$3,$4,$5,$6,'answered') \
+         ON CONFLICT(install_id,conversation_id,thread_id) DO UPDATE SET state=CASE WHEN chat_asks.state='waiting' THEN 'answered' ELSE chat_asks.state END,updated_at=now() \
+         RETURNING state,last_event_id",
+    )
+    .bind(install.id)
+    .bind(&message.conversation)
+    .bind(&message.thread)
+    .bind(link)
+    .bind(invocation)
+    .bind(event_id)
+    .fetch_one(&state.pool)
+    .await?;
+    let ask_state: String = ask.get("state");
+    if matches!(ask_state.as_str(), "working" | "posting") {
+        return Ok(false);
+    }
+    let key = format!("chat:{event_id}");
+    continue_ask(
+        state, install, message, grant, link, invocation, &key, event_id, false,
+    )
+    .await
+}
+
 /// Deep-link URL to a Chief conversation in Hamster.
 fn conversation_url(origin: &str, invocation: Uuid) -> String {
     format!(

@@ -396,8 +396,22 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
         .await?;
     assert_eq!(
         input_reason_in_connection(state, &mut tx, &current, &conversation, &ordinary_row).await?,
-        Some("A source changed or is no longer accessible."),
-        "Question answers still require the exact reviewed source versions"
+        None,
+        "An ordinary question approves nothing: a source it read that changed does not end it"
+    );
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
+        .bind(Uuid::new_v4()).bind(org).bind(source).bind(actor).execute(&mut *tx).await?;
+    assert!(
+        !runtime_limits::valid(
+            state,
+            &mut tx,
+            &current,
+            &conversation,
+            &question,
+            &json!([{"sourceId":source,"sourceVersion":1}]),
+        )
+        .await?,
+        "Losing access to a source the question read still ends it"
     );
     tx.rollback().await?;
     Box::pin(exercise_mid_run_drift(state, actor, org, &origin)).await?;
@@ -418,9 +432,9 @@ async fn exercise_mid_run_drift(
     origin: &str,
 ) -> anyhow::Result<()> {
     // Mid-run version drift on a cited cross-project resource:
-    // - Pending `ask_question` captures cleanly (no Forbidden), records `source_gone` in
-    //   `conversation_question_endings`, retains observed `sourceVersion = 1`, and fails
-    //   `snapshot_valid`.
+    // - Pending `ask_question` captures cleanly (no Forbidden) and stays answerable: an ordinary
+    //   question approves nothing, so a changed source does not end it. It retains observed
+    //   `sourceVersion = 1`, which still fails the version-exact `snapshot_valid`.
     // - `tool-approval` and direct `capture_source_snapshot` still return `Err(AppError::Forbidden)`.
     let home_proj = Uuid::new_v4();
     let other_proj = Uuid::new_v4();
@@ -587,9 +601,13 @@ async fn exercise_mid_run_drift(
     let drift_history = json!({"events": [drift_q_event]});
     let open_after_drift =
         channel_requests_from_history(&drift_fenced, actor, drift_conv, &drift_history).await?;
-    assert!(
-        open_after_drift.is_empty(),
-        "drifted ask_question must not be returned as an open answerable request"
+    assert_eq!(
+        open_after_drift
+            .iter()
+            .map(|request| request["requestId"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!("drift-q-1")],
+        "a drifted ordinary ask_question stays an open answerable request"
     );
     let ending_reason: Option<String> = sqlx::query_scalar(
         "SELECT reason FROM conversation_question_endings WHERE conversation_id = $1 AND input_request_id = 'drift-q-1'",
@@ -597,7 +615,10 @@ async fn exercise_mid_run_drift(
     .bind(drift_conv)
     .fetch_optional(&state.pool)
     .await?;
-    assert_eq!(ending_reason.as_deref(), Some("source_gone"));
+    assert_eq!(
+        ending_reason, None,
+        "a changed source does not end an ordinary question"
+    );
     let stored_snap: Value = sqlx::query_scalar(
         "SELECT source_snapshot FROM intelligence_native_inputs WHERE conversation_id = $1 AND input_request_id = 'drift-q-1'",
     )
@@ -617,6 +638,19 @@ async fn exercise_mid_run_drift(
         assert!(
             !snapshot_valid(&drift_fenced, &mut tx, &drift_ctx, &stored_snap).await?,
             "snapshot_valid must remain false after version drift"
+        );
+        let drifted = conversations::load(&drift_fenced, actor, drift_conv, "read").await?;
+        assert!(
+            runtime_limits::valid(
+                &drift_fenced,
+                &mut tx,
+                &drift_ctx,
+                &drifted,
+                &drift_q_req,
+                &stored_snap,
+            )
+            .await?,
+            "an ordinary question's answer is still accepted after a source it read changed"
         );
         assert!(
             matches!(
