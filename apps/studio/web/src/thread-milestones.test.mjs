@@ -14,7 +14,7 @@ import {
 
 const t = minutes => new Date(Date.parse('2026-12-09T10:00:00Z') + minutes * 60_000).toISOString();
 
-test('evidence.html and verification HTML before first change are NEVER misclassified as proposed_ux', () => {
+test('evidence.html and verification HTML artifacts are NEVER classified as proposed_ux or as_built_ux', () => {
   const evidenceItems = [
     { id: 'm1', kind: 'html', caption: 'evidence.html — verification report', at: t(1) },
     { id: 'm2', kind: 'html', caption: 'Before/After comparison of thread layout', at: t(2) },
@@ -23,7 +23,7 @@ test('evidence.html and verification HTML before first change are NEVER misclass
     { id: 'm5', kind: 'html', caption: 'Regression test results for timeline', at: t(5) },
   ];
   for (const item of evidenceItems) {
-    assert.equal(classifyMediaMilestone(item), 'as_built_ux', `expected as_built_ux for: ${item.caption}`);
+    assert.equal(classifyMediaMilestone(item), null, `expected null (excluded) for: ${item.caption}`);
   }
 
   // Generic HTML without design-specific cues before any change must NOT become proposed_ux.
@@ -31,7 +31,7 @@ test('evidence.html and verification HTML before first change are NEVER misclass
   // Bare "proposal" (not UX/layout proposal) must NOT become proposed_ux.
   assert.equal(classifyMediaMilestone({ id: 'm7', kind: 'html', caption: 'Database migration proposal', at: t(7) }), null);
 
-  // Thread with evidence.html uploaded before its first change: zero proposed_ux milestones.
+  // Thread with evidence.html uploaded before its first change: zero proposed_ux and zero as_built_ux milestones.
   const thread = {
     id: 'th-ev',
     title: 'Verification thread',
@@ -47,8 +47,7 @@ test('evidence.html and verification HTML before first change are NEVER misclass
   };
   const ms = threadMilestones(thread);
   assert.equal(ms.filter(m => m.kind === 'proposed_ux').length, 0);
-  assert.equal(ms.filter(m => m.kind === 'as_built_ux').length, 1);
-  assert.equal(ms.find(m => m.kind === 'as_built_ux').stageLabel, 'As-built');
+  assert.equal(ms.filter(m => m.kind === 'as_built_ux').length, 0);
 });
 
 test('explicit data.milestone takes precedence over heuristics', () => {
@@ -117,9 +116,112 @@ test('side=after and walkthrough classify as as_built_ux; design-specific phrase
     assert.equal(classifyMediaMilestone({ id: 'p', kind: 'html', caption, at: t(4) }), 'proposed_ux', `expected proposed_ux for: ${caption}`);
   }
 
-  // If a caption mentions BOTH "prototype" and "evidence", evidence exclusion wins!
+  // If an HTML caption mentions BOTH "prototype" and "evidence", it is excluded as a verification artifact.
   assert.equal(
     classifyMediaMilestone({ id: 'p-ev', kind: 'html', caption: 'Verification evidence for prototype layout', at: t(5) }),
+    null,
+  );
+});
+
+test('conversational prose mentioning evidence.html or as-built/prototype is not misclassified; headings and explicit tags work', () => {
+  const mediaById = new Map([
+    ['m-ev', { id: 'm-ev', kind: 'html', caption: 'evidence.html — Thread Visual Overview', at: t(1) }],
+    ['m-after', { id: 'm-after', kind: 'image', side: 'after', caption: 'Overview light', at: t(2) }],
+    ['m-walk', { id: 'm-walk', kind: 'image', source: 'walkthrough', caption: 'Step 1', at: t(3) }],
+    ['m-generic', { id: 'm-generic', kind: 'image', caption: 'Terminal output', at: t(4) }],
+  ]);
+
+  // Conversational comment mentioning feedback / as-built / evidence.html / ready for review must NOT become as_built_ux.
+  assert.equal(
+    classifyCommentMilestone({
+      entryId: 'c1',
+      kind: 'comment',
+      at: t(5),
+      body: 'Hey @Max — took your feedback and pushed the as-built update. Updated evidence.html is ready for review.',
+      data: { mediaIds: ['m-ev'] },
+    }, mediaById),
+    null,
+  );
+  assert.equal(
+    classifyCommentMilestone({
+      entryId: 'c2',
+      kind: 'comment',
+      at: t(6),
+      body: 'Verified after pushing the fix — screenshot attached for reference.',
+      data: { mediaIds: ['m-generic'] },
+    }, mediaById),
+    null,
+  );
+  // Conversational prose mentioning prototype/mockup must NOT become proposed_ux.
+  assert.equal(
+    classifyCommentMilestone({
+      entryId: 'c3',
+      kind: 'comment',
+      at: t(7),
+      body: 'Hey @Max — I checked the prototype and mockup notes and updated spacing.',
+    }, mediaById),
+    null,
+  );
+
+  // Explicit heading/prefix comments classify when not referencing evidence.html.
+  assert.equal(
+    classifyCommentMilestone({
+      entryId: 'c4',
+      kind: 'comment',
+      at: t(8),
+      body: '## As-built UX\nShipped the updated header with before/after shots.',
+    }, mediaById),
+    'as_built_ux',
+  );
+  assert.equal(
+    classifyCommentMilestone({
+      entryId: 'c5',
+      kind: 'comment',
+      at: t(9),
+      body: 'As-built UX: see evidence.html for the verification report.',
+      data: { mediaIds: ['m-ev'] },
+    }, mediaById),
+    null,
+  );
+  assert.equal(
+    classifyCommentMilestone({
+      entryId: 'c6',
+      kind: 'comment',
+      at: t(10),
+      body: 'Proposed UX: compact milestone summary card',
+    }, mediaById),
+    'proposed_ux',
+  );
+
+  // Explicit data.milestone === 'as_built_ux' and real side='after' / source='walkthrough' media still classify as as_built_ux.
+  assert.equal(
+    classifyCommentMilestone({
+      entryId: 'c7',
+      kind: 'comment',
+      at: t(11),
+      body: 'Updated screenshots from staging',
+      data: { milestone: 'as_built_ux' },
+    }, mediaById),
+    'as_built_ux',
+  );
+  assert.equal(
+    classifyCommentMilestone({
+      entryId: 'c8',
+      kind: 'comment',
+      at: t(12),
+      body: 'Sharing the latest capture',
+      data: { mediaIds: ['m-after'] },
+    }, mediaById),
+    'as_built_ux',
+  );
+  assert.equal(
+    classifyCommentMilestone({
+      entryId: 'c9',
+      kind: 'comment',
+      at: t(13),
+      body: 'Sharing walkthrough frame',
+      data: { mediaIds: ['m-walk'] },
+    }, mediaById),
     'as_built_ux',
   );
 });
@@ -231,6 +333,12 @@ test('messageMilestone, isKeyTimelineEvent, isKeyMediaCard, and activityItems ha
   assert.equal(
     messageMilestone({ text: 'Evidence verification for filter pills', mediaIds: ['m1'] }, {
       media: [{ id: 'm1', kind: 'html', caption: 'evidence.html' }],
+    }),
+    null,
+  );
+  assert.equal(
+    messageMilestone({ text: 'Updated capture', mediaIds: ['m2'] }, {
+      media: [{ id: 'm2', kind: 'image', side: 'after', caption: 'Filter pills after' }],
     })?.kind,
     'as_built_ux',
   );
@@ -249,6 +357,13 @@ test('messageMilestone, isKeyTimelineEvent, isKeyMediaCard, and activityItems ha
     isKeyMediaCard(
       { label: null, rows: [[{ key: 'm1', kind: 'html', name: 'evidence.html' }]] },
       new Map([['m1', { id: 'm1', kind: 'html', caption: 'evidence.html' }]]),
+    ),
+    false,
+  );
+  assert.equal(
+    isKeyMediaCard(
+      { label: null, rows: [[{ key: 'm3', kind: 'image', name: 'After · Overview' }]] },
+      new Map([['m3', { id: 'm3', kind: 'image', side: 'after', caption: 'Overview' }]]),
     ),
     true,
   );

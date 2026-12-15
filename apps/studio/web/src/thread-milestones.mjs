@@ -16,17 +16,26 @@ const time = at => Date.parse(at);
 const EXPLICIT_MILESTONES = new Set(['proposed_ux', 'as_built_ux', 'review', 'decision']);
 
 /**
- * Evidence / as-built exclusion regex — MUST be checked BEFORE proposed_ux heuristics
- * so verification artifacts like `evidence.html`, benchmarks, or before/after captures
- * are never misclassified as Proposed UX.
+ * Evidence / as-built exclusion regex — identifies verification artifacts like
+ * `evidence.html`, benchmarks, or before/after HTML reports.
  */
 export const AS_BUILT_EXCLUSION_RE = /\b(evidence|verification|benchmark|before[ /-]after|as[- ]built|walkthrough|test results?|regression|perf(ormance)?)\b/i;
 
+const EVIDENCE_FILE_RE = /\bevidence(\.html)?\b/i;
+
 /**
- * Tightened design-specific heuristic for Proposed UX.
+ * Tightened design-specific heuristic for Proposed UX media captions.
  * Intentionally excludes bare `\bproposal\b` and never classifies arbitrary HTML media.
  */
 const PROPOSED_UX_RE = /\b(proposed\s+ux|ux\s+proposal|prototype|mockup|wireframe|design\s+concept|layout\s+proposal)\b/i;
+
+/**
+ * Heading/prefix heuristics for untagged comments without explicit `data.milestone`.
+ * Prevents conversational prose mentioning "as-built", "after", "verified", or "prototype"
+ * from being misclassified as UX milestones.
+ */
+const AS_BUILT_HEADING_RE = /^as[- ]built(?:\s+ux)?(?:\s*[:—–-]|\s|$)/i;
+const PROPOSED_UX_HEADING_RE = /^(?:proposed\s+ux|ux\s+proposal|interactive\s+prototype|prototype|mockup|wireframe|design\s+concept|layout\s+proposal)(?:\s*[:—–-]|\s|$)/i;
 
 /** Review verdict cues on comments. */
 const REVIEW_CUE_RE = /\b(ready to merge|changes requested|review findings?|lgtm|looks good to merge|approved)\b/i;
@@ -59,13 +68,29 @@ export function explicitMilestoneKind(value) {
 }
 
 /**
+ * Exclude `evidence.html` and HTML verification/benchmark reports from visual aids,
+ * milestone classification, and inline milestone artifact previews.
+ */
+export function isExcludedVisualArtifact(item) {
+  if (!item || typeof item !== 'object') return true;
+  const caption = typeof item.caption === 'string' ? item.caption.trim() : '';
+  if (!caption) return true;
+  if (EVIDENCE_FILE_RE.test(caption)) return true;
+  if (item.kind === 'html' && AS_BUILT_EXCLUSION_RE.test(caption)) return true;
+  return false;
+}
+
+/**
  * Classify a single media item as `'as_built_ux'`, `'proposed_ux'`, or `null`.
- * Evidence/as-built exclusion and `side === 'after'` / `source === 'walkthrough'`
- * are ALWAYS evaluated before `proposed_ux`.
+ * Excluded visual artifacts (`evidence.html` and HTML verification/benchmark reports)
+ * are NEVER classified as `proposed_ux` or `as_built_ux`.
  */
 export function classifyMediaMilestone(item) {
   if (!item || typeof item !== 'object') return null;
   const caption = typeof item.caption === 'string' ? item.caption.trim() : '';
+  if (caption && isExcludedVisualArtifact(item)) {
+    return null;
+  }
   if (item.side === 'after' || item.source === 'walkthrough') {
     return 'as_built_ux';
   }
@@ -112,44 +137,67 @@ function entryMediaIds(entry) {
   return [...new Set([...fromData, ...fromBody])];
 }
 
+/** First non-empty line stripped of media markers, markdown heading markers, and prefix emphasis. */
+function leadingHeadingText(text) {
+  const line = String(text ?? '')
+    .replace(MEDIA_MARK, '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map(part => part.trim())
+    .find(Boolean);
+  if (!line) return '';
+  return line
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^(\*\*|__|[*_])+/, '')
+    .replace(/(\*\*|__|[*_])+(?=\s*[:—–-]|$)/g, '')
+    .trim();
+}
+
+function classifyUntaggedMilestone(body, attached, about) {
+  const text = String(body ?? '');
+  const heading = leadingHeadingText(text);
+  const mentionsEvidenceFile = EVIDENCE_FILE_RE.test(text);
+
+  // 1. As-built UX: real non-excluded as_built_ux media, or an explicit heading/prefix
+  //    (never a review/evidence-only note mentioning evidence.html).
+  if (attached.some(item => classifyMediaMilestone(item) === 'as_built_ux')) {
+    return 'as_built_ux';
+  }
+  if (heading && AS_BUILT_HEADING_RE.test(heading) && !mentionsEvidenceFile) {
+    return 'as_built_ux';
+  }
+
+  // 2. Proposed UX: real non-excluded proposed_ux media, or an explicit design heading/prefix.
+  if (attached.some(item => classifyMediaMilestone(item) === 'proposed_ux')) {
+    return 'proposed_ux';
+  }
+  if (heading && PROPOSED_UX_HEADING_RE.test(heading) && !mentionsEvidenceFile && !AS_BUILT_EXCLUSION_RE.test(text)) {
+    return 'proposed_ux';
+  }
+
+  // 3. Review comments on changes or carrying explicit review verdict cues.
+  if (about?.kind === 'change') {
+    return 'review';
+  }
+  if (REVIEW_CUE_RE.test(text)) {
+    return 'review';
+  }
+
+  return null;
+}
+
 /**
  * Classify a conversation comment entry.
- * Explicit `entry.data?.milestone` always wins; otherwise evaluates evidence/as-built
- * exclusion first, then proposed_ux heuristics, then review cues.
+ * Explicit `entry.data?.milestone` always wins; otherwise evaluates non-excluded media
+ * and heading-level UX prefixes before review cues.
  */
 export function classifyCommentMilestone(entry, mediaById = new Map()) {
   if (!entry || entry.kind !== 'comment') return null;
   const explicit = explicitMilestoneKind(entry.data?.milestone);
   if (explicit) return explicit;
 
-  const body = String(entry.body ?? '');
   const attached = entryMediaIds(entry).map(id => mediaById.get(id)).filter(Boolean);
-
-  // 1. Evidence / as-built exclusion ALWAYS runs before proposed_ux.
-  if (attached.some(item => classifyMediaMilestone(item) === 'as_built_ux')) {
-    return 'as_built_ux';
-  }
-  if (AS_BUILT_EXCLUSION_RE.test(body) && attached.length > 0) {
-    return 'as_built_ux';
-  }
-
-  // 2. Design-specific Proposed UX heuristics (caption or body).
-  if (attached.some(item => classifyMediaMilestone(item) === 'proposed_ux')) {
-    return 'proposed_ux';
-  }
-  if (PROPOSED_UX_RE.test(body) && !AS_BUILT_EXCLUSION_RE.test(body)) {
-    return 'proposed_ux';
-  }
-
-  // 3. Review comments on changes or carrying explicit review verdict cues.
-  if (entry.about?.kind === 'change') {
-    return 'review';
-  }
-  if (REVIEW_CUE_RE.test(body)) {
-    return 'review';
-  }
-
-  return null;
+  return classifyUntaggedMilestone(entry.body, attached, entry.about);
 }
 
 /** Flatten folded conversation entries in chronological order. */
@@ -431,25 +479,13 @@ export function messageMilestone(message, thread) {
   const mediaById = new Map(mediaList.map(item => [item?.id, item]));
   const ids = Array.isArray(message.mediaIds) ? message.mediaIds : [];
   const attached = ids.map(id => mediaById.get(id)).filter(Boolean);
-  const text = String(message.text ?? '');
-
-  // Evidence / as-built exclusion first.
-  if (attached.some(item => classifyMediaMilestone(item) === 'as_built_ux')) {
-    return { kind: 'as_built_ux', label: MILESTONE_BADGE_LABELS.as_built_ux, status: 'done' };
-  }
-  if (AS_BUILT_EXCLUSION_RE.test(text) && attached.length > 0) {
-    return { kind: 'as_built_ux', label: MILESTONE_BADGE_LABELS.as_built_ux, status: 'done' };
-  }
-  if (attached.some(item => classifyMediaMilestone(item) === 'proposed_ux')) {
-    return { kind: 'proposed_ux', label: MILESTONE_BADGE_LABELS.proposed_ux, status: 'open' };
-  }
-  if (PROPOSED_UX_RE.test(text) && !AS_BUILT_EXCLUSION_RE.test(text)) {
-    return { kind: 'proposed_ux', label: MILESTONE_BADGE_LABELS.proposed_ux, status: 'open' };
-  }
-  if (message.about?.kind === 'change' || REVIEW_CUE_RE.test(text)) {
-    return { kind: 'review', label: MILESTONE_BADGE_LABELS.review, status: 'done' };
-  }
-  return null;
+  const kind = classifyUntaggedMilestone(message.text, attached, message.about);
+  if (!kind) return null;
+  return {
+    kind,
+    label: MILESTONE_BADGE_LABELS[kind],
+    status: kind === 'proposed_ux' ? 'open' : 'done',
+  };
 }
 
 /** Whether a timeline event is a high-signal key event (shown in "Key events" mode and accented on the Activity rail). */
