@@ -5348,6 +5348,7 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
             conversation_id,
             bob.actor_id,
             &open_rows,
+            None,
         )
         .await?;
 
@@ -5434,6 +5435,7 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
             conversation_id,
             bob.actor_id,
             &open_rows2,
+            None,
         )
         .await?;
         let q2_state_after: String =
@@ -6179,6 +6181,421 @@ fn in_thread_and_web_dm_discovery_cards_have_product_copy_and_expected_links() {
         "{dm_json}"
     );
     assert!(!dm_json.contains("Chief"), "{dm_json}");
+}
+
+#[test]
+fn outcome_note_renders_on_proposal_card_and_already_returns_it() {
+    let detail = json!({
+        "decide": true,
+        "link": "https://foundry.tryhamster.dev/knowledge/doc-1",
+        "card": {
+            "kind": "proposal",
+            "context": "Decision requested",
+            "title": "Use one queue"
+        },
+        "outcome": {
+            "note": "Proposal changed — review latest in Hamster",
+            "at": 1_795_653_908
+        }
+    });
+    assert_eq!(
+        already(&detail),
+        "Proposal changed — review latest in Hamster"
+    );
+    let (fallback, blocks) = super::super::slack::outcome_blocks("Use one queue", &detail);
+    let blocks_json = serde_json::to_string(&blocks).unwrap();
+    assert!(
+        blocks_json.contains("Proposal changed — review latest in Hamster"),
+        "expected outcome note in blocks: {blocks_json}"
+    );
+    assert!(
+        !blocks_json.contains("Withdrawn"),
+        "proposal with outcome.note must not render as Withdrawn: {blocks_json}"
+    );
+    assert!(
+        !blocks_json.contains("\"type\":\"actions\""),
+        "settled card must remove actions block: {blocks_json}"
+    );
+    assert!(
+        fallback.contains("Proposal changed — review latest in Hamster"),
+        "expected outcome note in fallback: {fallback}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_revised_proposal_stays_open_and_missing_prompt_settles_with_500_retry()
+-> anyhow::Result<()> {
+    use axum::{
+        Router,
+        body::Bytes,
+        extract::{Path, Query},
+        http::{HeaderMap, HeaderValue, StatusCode},
+        routing::{post, put},
+    };
+    use std::collections::HashMap;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use tokio::sync::Mutex;
+
+    type S3Store = Arc<Mutex<HashMap<(String, Option<String>), Bytes>>>;
+
+    studio_db::test_util::isolated("chat_prompt_stale_and_retry", |pool| async move {
+        let s3_store: S3Store = Arc::new(Mutex::new(HashMap::new()));
+        let s3_put = s3_store.clone();
+        let s3_get = s3_store.clone();
+        let fail_updates = Arc::new(AtomicBool::new(false));
+        let calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let calls_u = calls.clone();
+        let fail_u = fail_updates.clone();
+        let calls_p = calls.clone();
+        let calls_e = calls.clone();
+        let router = Router::new()
+            .route(
+                "/chat.update",
+                post(move |body: String| {
+                    let calls = calls_u.clone();
+                    let fail = fail_u.clone();
+                    async move {
+                        calls.lock().await.push(("chat.update".into(), body));
+                        if fail.load(Ordering::SeqCst) {
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                r#"{"ok":false,"error":"internal_error"}"#,
+                            )
+                        } else {
+                            (StatusCode::OK, r#"{"ok":true,"channel":"DBOB","ts":"1.0"}"#)
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/chat.postMessage",
+                post(move |body: String| {
+                    let calls = calls_p.clone();
+                    async move {
+                        calls.lock().await.push(("chat.postMessage".into(), body));
+                        r#"{"ok":true,"channel":"DBOB","ts":"2.0"}"#
+                    }
+                }),
+            )
+            .route(
+                "/chat.postEphemeral",
+                post(move |body: String| {
+                    let calls = calls_e.clone();
+                    async move {
+                        calls
+                            .lock()
+                            .await
+                            .push(("chat.postEphemeral".into(), body));
+                        r#"{"ok":true,"message_ts":"2.1"}"#
+                    }
+                }),
+            )
+            .route(
+                "/{*key}",
+                put(move |Path(key): Path<String>, body: Bytes| {
+                    let store = s3_put.clone();
+                    async move {
+                        let ver = Uuid::new_v4().to_string();
+                        let mut guard = store.lock().await;
+                        guard.insert((key.clone(), Some(ver.clone())), body.clone());
+                        guard.insert((key, None), body);
+                        let mut headers = HeaderMap::new();
+                        headers.insert("etag", HeaderValue::from_static("\"test-etag\""));
+                        headers.insert(
+                            "x-amz-version-id",
+                            HeaderValue::from_str(&ver).unwrap(),
+                        );
+                        (StatusCode::OK, headers, Bytes::new())
+                    }
+                })
+                .get(
+                    move |Path(key): Path<String>, Query(q): Query<HashMap<String, String>>| {
+                        let store = s3_get.clone();
+                        async move {
+                            let ver = q.get("versionId").cloned();
+                            let guard = store.lock().await;
+                            let bytes = guard
+                                .get(&(key.clone(), ver))
+                                .or_else(|| guard.get(&(key, None)))
+                                .cloned();
+                            match bytes {
+                                Some(bytes) => (StatusCode::OK, bytes),
+                                None => (StatusCode::NOT_FOUND, Bytes::new()),
+                            }
+                        }
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let fake_gcloud = std::env::temp_dir().join(format!("fake-gcloud-{}", Uuid::new_v4()));
+        std::fs::write(&fake_gcloud, "#!/bin/sh\nprintf '%s' xoxb-test-token\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_gcloud, std::fs::Permissions::from_mode(0o755))?;
+        }
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", format!("http://{addr}"));
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test-key");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", "test-secret");
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &fake_gcloud);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+        }
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, olga) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        sqlx::query("UPDATE chat_installs SET token_reference=$2,app_version=$3 WHERE id=$1")
+            .bind(install_id)
+            .bind(format!("system-project-{install_id}-{}", Uuid::new_v4()))
+            .bind(super::super::slack::MANIFEST_VERSION_ACTIONS)
+            .execute(&pool)
+            .await?;
+        let loaded_install = install(&state, install_id).await?.expect("install");
+
+        // Link Bob's Slack user UBOB to bob's connection.
+        sqlx::query(
+            "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+             VALUES($1,$2,'UBOB',$3,$4)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(install_id)
+        .bind(bob.actor_id)
+        .bind(bob.id)
+        .execute(&pool)
+        .await?;
+
+        // 1. Outdated proposal click (proposal text changed since asked_revision) settles prompt
+        //    and updates the card in place with no Accept/Reject buttons.
+        let document = events::propose(&state, &olga, "stale-prop", "Original proposal text").await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
+        let asked_rev = read["revision"].as_str().unwrap().to_owned();
+        let event = json!({"name": "decision.requested", "data": {
+            "change": "requested", "documentId": document, "revision": asked_rev,
+            "awaited": true, "summary": "Olga proposes: original text.",
+            "decideWith": {"tool": "update"}
+        }});
+        let item = items(&event).remove(0);
+        insert(&pool, install_id, "UBOB", &item).await?;
+        let prompt_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND external_user_id='UBOB'",
+        )
+        .bind(install_id)
+        .bind(document)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("UPDATE chat_prompts SET conversation_id='DBOB',message_ts='1.0' WHERE id=$1")
+            .bind(prompt_id)
+            .execute(&pool)
+            .await?;
+
+        // Revise the proposal content so asked_rev is now outdated (triggers CHANGED).
+        events::knowledge(
+            &state,
+            &olga,
+            "knowledge.revise",
+            json!({
+                "operationId": "revise-stale-prop",
+                "id": document,
+                "revision": asked_rev,
+                "reason": "Clarify scope",
+                "content": "---\ntype: Decision\ntitle: \"Stale prop\"\nsupabuild:\n  status: proposed\n---\nUpdated proposal text.\n"
+            }),
+        )
+        .await?;
+
+        // 1. Clicking a revised proposal (old wording, CHANGED) rejects the click and tells the
+        //    user, but keeps the prompt open so the same Slack message can be refreshed in place
+        //    with working buttons for the new text.
+        let acted = click(
+            &state,
+            &loaded_install,
+            Click {
+                user: "UBOB".into(),
+                conversation: "DBOB".into(),
+                message_ts: "1.0".into(),
+                prompt: prompt_id,
+                option: "accept".into(),
+            },
+            "ev-revised-1",
+        )
+        .await?;
+        assert!(acted);
+
+        let (st, detail): (String, Value) =
+            sqlx::query_as("SELECT state, detail FROM chat_prompts WHERE id=$1")
+                .bind(prompt_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            st, "open",
+            "revised proposal prompt must stay open for in-place refresh"
+        );
+        assert!(
+            detail.get("outcome").is_none(),
+            "revised proposal must not record a closed outcome: {detail}"
+        );
+        assert!(
+            detail.get("pending").is_none(),
+            "revised proposal click must clear pending lock: {detail}"
+        );
+        {
+            let recorded = calls.lock().await;
+            assert!(
+                recorded.iter().any(|(m, b)| {
+                    m == "chat.postMessage"
+                        && (b.contains("proposal+changed") || b.contains("proposal changed"))
+                }),
+                "revised proposal click must tell the user the wording changed: {:?}",
+                *recorded
+            );
+        }
+
+        // 2. Missing proposal (NotFound) settles closed with outcome.note; simulate chat.update
+        //    500 during click() so detail.shown stays unset for show_next retry.
+        let missing_doc = Uuid::new_v4();
+        let missing_item = Item {
+            kind: "proposal",
+            target: missing_doc,
+            request: Uuid::new_v4().to_string(),
+            detail: json!({
+                "decide": true,
+                "card": {"kind": "proposal", "context": "Decision requested", "title": "Removed proposal"},
+                "link": "https://foundry.tryhamster.dev/knowledge/missing",
+                "options": [{"id": "accept", "label": "Accept"}, {"id": "reject", "label": "Reject"}]
+            }),
+        };
+        insert(&pool, install_id, "UBOB", &missing_item).await?;
+        let missing_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND external_user_id='UBOB'",
+        )
+        .bind(install_id)
+        .bind(missing_doc)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("UPDATE chat_prompts SET conversation_id='DBOB',message_ts='2.0' WHERE id=$1")
+            .bind(missing_id)
+            .execute(&pool)
+            .await?;
+
+        fail_updates.store(true, Ordering::SeqCst);
+        let acted = click(
+            &state,
+            &loaded_install,
+            Click {
+                user: "UBOB".into(),
+                conversation: "DBOB".into(),
+                message_ts: "2.0".into(),
+                prompt: missing_id,
+                option: "accept".into(),
+            },
+            "ev-missing-1",
+        )
+        .await?;
+        assert!(acted);
+
+        let (missing_state, missing_detail): (String, Value) =
+            sqlx::query_as("SELECT state, detail FROM chat_prompts WHERE id=$1")
+                .bind(missing_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(missing_state, "closed", "NotFound must close the stale prompt");
+        assert_eq!(
+            missing_detail["outcome"]["note"],
+            "This item is no longer available."
+        );
+        assert!(
+            missing_detail.get("shown").is_none(),
+            "shown must NOT be persisted when chat.update failed with 500: {missing_detail}"
+        );
+
+        // 3. Recover chat.update -> show_next reconciles the card and sets shown: true.
+        fail_updates.store(false, Ordering::SeqCst);
+        assert!(show_next(&state).await?, "show_next must retry unshown card");
+        let detail_after: Value =
+            sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE id=$1")
+                .bind(missing_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(detail_after["shown"], true);
+        {
+            let recorded = calls.lock().await;
+            let last_update = recorded
+                .iter()
+                .rev()
+                .find(|(m, _)| m == "chat.update")
+                .expect("chat.update recorded");
+            assert!(
+                last_update.1.contains("no+longer+available")
+                    || last_update.1.contains("no longer available"),
+                "reconciled card must show outcome note: {}",
+                last_update.1
+            );
+            assert!(
+                !last_update.1.contains("%22actions%22")
+                    && !last_update.1.contains("\"type\":\"actions\""),
+                "reconciled card must remove dead Accept/Reject buttons: {}",
+                last_update.1
+            );
+        }
+
+        // 4. Re-click on an already-settled prompt with shown == None (and !same_click_event)
+        //    must call show_prompt_outcome immediately AND send tell.
+        sqlx::query("UPDATE chat_prompts SET detail=detail-'shown' WHERE id=$1")
+            .bind(missing_id)
+            .execute(&pool)
+            .await?;
+        let before_updates = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .count();
+        click(
+            &state,
+            &loaded_install,
+            Click {
+                user: "UBOB".into(),
+                conversation: "DBOB".into(),
+                message_ts: "2.0".into(),
+                prompt: missing_id,
+                option: "reject".into(),
+            },
+            "ev-different-reclick",
+        )
+        .await?;
+        let after_updates = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .count();
+        assert_eq!(
+            after_updates,
+            before_updates + 1,
+            "re-clicking settled unshown card with different event must immediately update card"
+        );
+        let detail_reclick: Value =
+            sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE id=$1")
+                .bind(missing_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(detail_reclick["shown"], true);
+
+        let _ = std::fs::remove_file(&fake_gcloud);
+        Ok(())
+    })
+    .await
 }
 
 mod burst;
