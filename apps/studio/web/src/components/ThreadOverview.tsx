@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ExternalLink,
   Film,
@@ -12,7 +13,7 @@ import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { HtmlFrame } from "./HtmlFrame";
-import { ImageLightbox } from "./ImageLightbox";
+import { ImageLightbox, useStudioTheme } from "./ImageLightbox";
 import { AboutPill } from "./MessageAbout";
 import { milestoneDotClass } from "./MilestoneBadge";
 import { MarkdownView } from "../MarkdownView";
@@ -51,11 +52,13 @@ function SingleAidCard({
   aid,
   inspectId,
   dotClass,
+  fullWidth = false,
   onInspect,
 }: {
   aid: SingleVisualAid;
   inspectId: string;
   dotClass: string;
+  fullWidth?: boolean;
   onInspect: (tile: MediaTileImage, group: MediaTileImage[]) => void;
 }) {
   const { tile } = aid;
@@ -63,7 +66,10 @@ function SingleAidCard({
   return (
     <article
       data-visual-card={inspectId}
-      className="flex min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-surface-panel transition-colors hover:border-stroke-hover"
+      className={cn(
+        "flex min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-surface-panel transition-colors hover:border-stroke-hover",
+        fullWidth && "sm:col-span-2",
+      )}
     >
       <header
         data-visual-card-header={inspectId}
@@ -98,7 +104,12 @@ function SingleAidCard({
           )}
         </div>
       </header>
-      <div className="relative aspect-16/10 overflow-hidden bg-surface-subtle">
+      <div
+        className={cn(
+          "relative aspect-16/10 overflow-hidden bg-surface-subtle",
+          fullWidth && "max-h-72",
+        )}
+      >
         {tile.kind === "html" ? (
           <HtmlFrame
             src={tile.src}
@@ -106,6 +117,7 @@ function SingleAidCard({
             className="h-full rounded-none border-0"
             onExpand={() => onInspect(tile, [tile])}
             hideExpand
+            hideShowMore
           />
         ) : tile.kind === "video" ? (
           <video
@@ -152,17 +164,45 @@ function BeforeAfterCard({
   aid: BeforeAfterVisualAid;
   onInspect: (tile: MediaTileImage, group: MediaTileImage[]) => void;
 }) {
-  const [mode, setMode] = useState<"before" | "split" | "after">("split");
+  const [mode, setMode] = useState<"side-by-side" | "split">("side-by-side");
   const [split, setSplit] = useState(50);
-  const effectiveSplit = mode === "before" ? 100 : mode === "after" ? 0 : split;
-  const pairImages = [aid.before, aid.after];
-  const dateLabel = aid.at ? shortDate(aid.at) : "";
+  const pairs = useMemo(
+    () =>
+      aid.pairs.length > 0
+        ? aid.pairs
+        : [
+            {
+              id: "default",
+              caption: aid.caption,
+              before: aid.before,
+              after: aid.after,
+              at: aid.at,
+              orientation: "unknown" as const,
+              theme: null,
+            },
+          ],
+    [aid],
+  );
+  const pairsKey = useMemo(() => pairs.map(pair => pair.id).join("|"), [pairs]);
+  const [pairIndex, setPairIndex] = useState(0);
+
+  useEffect(() => {
+    setPairIndex(0);
+  }, [pairsKey]);
+
+  const safeIndex = Math.min(pairIndex, pairs.length - 1);
+  const activePair = pairs[safeIndex];
+  const isPortrait = activePair.orientation === "portrait";
+  const pairImages = [activePair.before, activePair.after];
+  const dateLabel = activePair.at ? shortDate(activePair.at) : "";
 
   return (
     <article
       data-visual-card="asbuilt"
       data-ba-mode={mode}
-      className="flex min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-surface-panel transition-colors hover:border-stroke-hover"
+      data-ba-pair-id={activePair.id}
+      data-ba-orientation={activePair.orientation}
+      className="flex min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-surface-panel transition-colors hover:border-stroke-hover sm:col-span-2"
     >
       <header
         data-visual-card-header="asbuilt"
@@ -174,27 +214,64 @@ function BeforeAfterCard({
             {aid.label}
           </span>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {pairs.length > 1 && (
+            <div
+              role="group"
+              aria-label="Switch before and after pair"
+              className="inline-flex items-center gap-0.5 rounded-pill border border-border bg-surface-subtle p-0.5"
+            >
+              <button
+                type="button"
+                data-ba-pair-prev
+                aria-label="Previous comparison pair"
+                onClick={() => setPairIndex(current => (current - 1 + pairs.length) % pairs.length)}
+                className="inline-flex size-5 items-center justify-center rounded-pill text-muted-foreground transition-colors hover:bg-surface-panel hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+              >
+                <ChevronLeft className="size-3.5" aria-hidden="true" />
+              </button>
+              <span
+                data-ba-pair-counter
+                className="px-1 text-xs font-medium text-muted-foreground tabular-nums"
+              >
+                {safeIndex + 1} / {pairs.length}
+              </span>
+              <button
+                type="button"
+                data-ba-pair-next
+                aria-label="Next comparison pair"
+                onClick={() => setPairIndex(current => (current + 1) % pairs.length)}
+                className="inline-flex size-5 items-center justify-center rounded-pill text-muted-foreground transition-colors hover:bg-surface-panel hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+              >
+                <ChevronRight className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
           <div
             role="group"
             aria-label="Compare before and after view"
             className="inline-flex items-center gap-0.5 rounded-pill border border-border bg-surface-subtle p-0.5"
           >
-            {(["before", "split", "after"] as const).map(option => (
+            {(
+              [
+                { id: "side-by-side", label: "Side-by-side" },
+                { id: "split", label: "Split" },
+              ] as const
+            ).map(option => (
               <button
-                key={option}
+                key={option.id}
                 type="button"
-                data-ba-toggle={option}
-                aria-pressed={mode === option}
-                onClick={() => setMode(option)}
+                data-ba-toggle={option.id}
+                aria-pressed={mode === option.id}
+                onClick={() => setMode(option.id)}
                 className={cn(
-                  "h-5 rounded-pill px-2 text-xs font-medium capitalize transition-colors",
-                  mode === option
+                  "h-5 rounded-pill px-2 text-xs font-medium transition-colors",
+                  mode === option.id
                     ? "bg-surface-panel text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                {option}
+                {option.label}
               </button>
             ))}
           </div>
@@ -205,7 +282,7 @@ function BeforeAfterCard({
             data-visual-inspect="asbuilt"
             aria-label={`Inspect ${aid.label}`}
             title="Inspect full screen"
-            onClick={() => onInspect(mode === "before" ? aid.before : aid.after, pairImages)}
+            onClick={() => onInspect(activePair.after, pairImages)}
             className="size-6 rounded-control border-border bg-surface-panel text-foreground hover:border-stroke-hover hover:bg-hover"
           >
             <Maximize2 className="size-3.5" aria-hidden="true" />
@@ -213,72 +290,108 @@ function BeforeAfterCard({
         </div>
       </header>
 
-      <div className="relative aspect-16/10 overflow-hidden bg-surface-subtle select-none">
-        <img
-          src={aid.after.src}
-          alt={aid.after.name}
-          width={aid.after.width}
-          height={aid.after.height}
-          loading="lazy"
-          className="absolute inset-0 block h-full w-full object-contain"
-        />
-
+      {mode === "side-by-side" ? (
         <div
-          className="absolute inset-0 overflow-hidden"
-          style={{ clipPath: `inset(0 ${100 - effectiveSplit}% 0 0)` }}
+          data-ba-stage="side-by-side"
+          className="grid grid-cols-1 divide-y divide-border bg-surface-subtle sm:grid-cols-2 sm:divide-x sm:divide-y-0"
+        >
+          {(
+            [
+              { side: "before", label: "Before", tile: activePair.before },
+              { side: "after", label: "After", tile: activePair.after },
+            ] as const
+          ).map(pane => (
+            <button
+              key={pane.side}
+              type="button"
+              data-ba-pane={pane.side}
+              onClick={() => onInspect(pane.tile, pairImages)}
+              aria-label={`Inspect ${pane.label}: ${pane.tile.name}`}
+              className={cn(
+                "group/stage relative block w-full cursor-zoom-in overflow-hidden bg-surface-subtle p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong",
+                isPortrait ? "aspect-3/4 max-h-112" : "aspect-16/10",
+              )}
+            >
+              <img
+                src={pane.tile.src}
+                alt={pane.tile.name}
+                width={pane.tile.width}
+                height={pane.tile.height}
+                loading="lazy"
+                className="block h-full w-full object-contain"
+              />
+              <span className="pointer-events-none absolute bottom-2 left-2 z-10 rounded-control border border-border bg-surface-panel/95 px-1.5 py-0.5 text-label font-medium text-muted-foreground shadow-xs backdrop-blur-xs">
+                {pane.label}
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div
+          data-ba-stage="split"
+          className={cn(
+            "relative overflow-hidden bg-surface-subtle select-none",
+            isPortrait ? "aspect-4/3 max-h-112" : "aspect-16/10",
+          )}
         >
           <img
-            src={aid.before.src}
-            alt={aid.before.name}
-            width={aid.before.width}
-            height={aid.before.height}
+            src={activePair.after.src}
+            alt={activePair.after.name}
+            width={activePair.after.width}
+            height={activePair.after.height}
             loading="lazy"
-            className="block h-full w-full object-contain"
+            className="absolute inset-0 block h-full w-full object-contain"
           />
-        </div>
 
-        {mode === "split" && (
-          <>
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 z-10 w-0.5 bg-foreground"
-              style={{ left: `${split}%` }}
+          <div
+            className="absolute inset-0 overflow-hidden"
+            style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}
+          >
+            <img
+              src={activePair.before.src}
+              alt={activePair.before.name}
+              width={activePair.before.width}
+              height={activePair.before.height}
+              loading="lazy"
+              className="block h-full w-full object-contain"
             />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 z-10 flex size-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-surface-panel text-secondary-foreground shadow-xs"
-              style={{ left: `${split}%` }}
-            >
-              <MoveHorizontal className="size-3" />
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={split}
-              data-ba-slider
-              aria-label="Compare before and after"
-              onChange={event => setSplit(Number(event.target.value))}
-              className="absolute inset-0 z-10 m-0 h-full w-full cursor-ew-resize opacity-0"
-            />
-          </>
-        )}
+          </div>
 
-        {mode !== "after" && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 z-10 w-0.5 bg-foreground"
+            style={{ left: `${split}%` }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 z-10 flex size-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-surface-panel text-secondary-foreground shadow-xs"
+            style={{ left: `${split}%` }}
+          >
+            <MoveHorizontal className="size-3" />
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={split}
+            data-ba-slider
+            aria-label="Compare before and after"
+            onChange={event => setSplit(Number(event.target.value))}
+            className="absolute inset-0 z-10 m-0 h-full w-full cursor-ew-resize opacity-0"
+          />
+
           <span className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 rounded-control border border-border bg-surface-panel px-1.5 py-0.5 text-label font-medium text-muted-foreground">
             Before
           </span>
-        )}
-        {mode !== "before" && (
           <span className="pointer-events-none absolute right-2.5 bottom-2.5 z-10 rounded-control border border-border bg-surface-panel px-1.5 py-0.5 text-label font-medium text-muted-foreground">
             After
           </span>
-        )}
-      </div>
+        </div>
+      )}
 
       <footer className="flex items-center justify-between gap-2 border-t border-border bg-surface-panel px-3 py-2 text-xs text-muted-foreground">
-        <span className="min-w-0 truncate" title={aid.caption}>
-          {aid.caption}
+        <span className="min-w-0 truncate" title={activePair.caption}>
+          {activePair.caption}
         </span>
         <div className="flex shrink-0 items-center gap-1.5">
           {dateLabel && <span className="tabular-nums">{dateLabel}</span>}
@@ -392,9 +505,10 @@ export function ThreadOverview({
   onSelectMilestone: (target: MilestoneTarget) => void;
   onOpenArtifact: (id: string) => void;
 }) {
+  const theme = useStudioTheme() === "dark" ? "dark" : "light";
   const context = useMemo(() => deriveThreadContext(thread, projects), [thread, projects]);
   const whereWereAt = useMemo(() => deriveWhereWereAt(thread, milestones), [thread, milestones]);
-  const visualAids = useMemo(() => deriveVisualAids(thread), [thread]);
+  const visualAids = useMemo(() => deriveVisualAids(thread, { theme }), [thread, theme]);
   const milestoneArtifacts = useMemo(
     () => deriveMilestoneArtifacts(thread, milestones),
     [thread, milestones],
@@ -450,6 +564,7 @@ export function ThreadOverview({
 
   const hasBothVisuals = Boolean(visualAids.proposed && visualAids.asBuilt);
   const hasAnyVisual = Boolean(visualAids.proposed || visualAids.asBuilt);
+  const hasFullWidthAsBuilt = visualAids.asBuilt?.mode === "before_after";
 
   const metaParts = [
     context.starter ? `Started by ${context.starter}` : null,
@@ -669,6 +784,7 @@ export function ThreadOverview({
                 aid={visualAids.proposed}
                 inspectId="proposed"
                 dotClass="bg-info"
+                fullWidth={hasFullWidthAsBuilt}
                 onInspect={openLightbox}
               />
             )}

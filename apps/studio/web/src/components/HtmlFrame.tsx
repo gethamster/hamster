@@ -19,8 +19,8 @@ const AHEAD = "200px 0px";
  * never scrolls inside its frame. An always-visible expand button at the top right opens
  * the page in the shared near-full-screen modal.
  */
-export function HtmlFrame({ src, title, className, onExpand, hideExpand = false }: {
-  src: string; title: string; className?: string; onExpand?: () => void; hideExpand?: boolean;
+export function HtmlFrame({ src, title, className, onExpand, hideExpand = false, hideShowMore = false }: {
+  src: string; title: string; className?: string; onExpand?: () => void; hideExpand?: boolean; hideShowMore?: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -63,9 +63,9 @@ export function HtmlFrame({ src, title, className, onExpand, hideExpand = false 
     return () => window.removeEventListener("message", message);
   }, [running, theme]);
 
-  return <div className="flex min-w-0 flex-col gap-1.5"><div ref={box} data-html-frame={stopped ? "stopped" : running ? "running" : "paused"}
+  return <div className={cn("flex min-w-0 flex-col gap-1.5", hideShowMore && "h-full")}><div ref={box} data-html-frame={stopped ? "stopped" : running ? "running" : "paused"}
     className={cn("html-frame group relative w-full overflow-hidden rounded-md border bg-background", className)}
-    style={stopped ? undefined : { height: long && !open ? FOLDED_HEIGHT : height }}>
+    style={stopped || hideShowMore ? undefined : { height: long && !open ? FOLDED_HEIGHT : height }}>
     {running && <iframe key={theme} ref={frame} src={themed} title={title} sandbox="allow-scripts" referrerPolicy="no-referrer"
       className="block w-full border-0" style={{ height }}
       onLoad={() => {
@@ -84,7 +84,7 @@ export function HtmlFrame({ src, title, className, onExpand, hideExpand = false 
       <a className="underline" href={src} target="_blank" rel="noopener noreferrer">Open in full</a>
     </p>}
   </div>
-  {long && <Button type="button" variant="link" size="xs" className="html-frame-toggle h-auto self-start px-0 text-muted-foreground"
+  {long && !hideShowMore && <Button type="button" variant="link" size="xs" className="html-frame-toggle h-auto self-start px-0 text-muted-foreground"
     aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show less" : "Show more"}</Button>}
   {!onExpand && <ImageLightbox image={expanded ? { src, name: title, kind: "html" } : null} onClose={() => setExpanded(false)} />}
   </div>;

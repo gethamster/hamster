@@ -27,6 +27,16 @@ export interface SingleVisualAid {
   at: string | null;
 }
 
+export interface BeforeAfterPair {
+  id: string;
+  caption: string;
+  before: MediaTileImage;
+  after: MediaTileImage;
+  at: string | null;
+  orientation: 'landscape' | 'portrait' | 'unknown';
+  theme: 'light' | 'dark' | null;
+}
+
 export interface BeforeAfterVisualAid {
   mode: 'before_after';
   label: string;
@@ -35,6 +45,7 @@ export interface BeforeAfterVisualAid {
   before: MediaTileImage;
   after: MediaTileImage;
   at: string | null;
+  pairs: BeforeAfterPair[];
 }
 
 export type VisualAid = SingleVisualAid | BeforeAfterVisualAid;
@@ -43,6 +54,10 @@ export interface ThreadVisualAids {
   proposed: VisualAid | null;
   asBuilt: VisualAid | null;
   totalMediaCount: number;
+}
+
+export interface DeriveVisualAidsOptions {
+  theme?: 'light' | 'dark' | null;
 }
 
 export function isExcludedVisualArtifact(item: Partial<ThreadMedia> | null | undefined): boolean;
@@ -54,7 +69,10 @@ export function deriveWhereWereAt(
   thread: Partial<ThreadDetail> | null | undefined,
   milestones?: ThreadMilestone[] | null,
 ): WhereWereAtSummary;
-export function deriveVisualAids(thread: Partial<ThreadDetail> | null | undefined): ThreadVisualAids;
+export function deriveVisualAids(
+  thread: Partial<ThreadDetail> | null | undefined,
+  options?: DeriveVisualAidsOptions,
+): ThreadVisualAids;
 export interface HumanComment {
   id: string;
   author: string;
