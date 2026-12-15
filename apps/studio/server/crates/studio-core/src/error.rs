@@ -120,6 +120,10 @@ pub enum AppError {
     /// The agent has not yet made a new session ready; the message was not delivered.
     #[error("The agent session is starting. Retry with the same operation ID.")]
     AgentSessionStarting,
+    #[error(
+        "Chief's workspace agent is older than this Studio; reviews resume after the agent updates"
+    )]
+    KnowledgeReviewUnsupported,
     /// No connection to the agent was made, or the relay in front of it had no agent to
     /// give the message to (a restart or a release); the message was not delivered.
     #[error("The agent did not receive the message. Retry with the same operation ID.")]
@@ -327,9 +331,10 @@ impl AppError {
             Self::AgentSessionEnded | Self::AnswerSessionEnded => {
                 (StatusCode::GONE, self.to_string())
             }
-            Self::AgentSessionStarting | Self::AgentUnreachable | Self::IdentityUnanswered => {
-                (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
-            }
+            Self::KnowledgeReviewUnsupported
+            | Self::AgentSessionStarting
+            | Self::AgentUnreachable
+            | Self::IdentityUnanswered => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),
             Self::SlackRateLimited { .. } => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
             Self::WorkspaceStartFailed(message) => (StatusCode::FAILED_DEPENDENCY, message.clone()),

@@ -1217,6 +1217,62 @@ pub(crate) fn message_body(text: &str, files: &[Value]) -> Value {
     parts.extend_from_slice(files);
     Value::Array(parts)
 }
+/// Check the same signed workspace generation that will receive the session POST.
+/// A generation change during either request goes through the usual route repair.
+async fn check_review_agent(
+    clients: &Clients,
+    conversation: &Conversation,
+    actor: Uuid,
+) -> AppResult<Option<Upstream>> {
+    enum Probe {
+        Version,
+        Review,
+        Ordinary,
+    }
+    let mut target = conversation.clone();
+    let mut probe = Probe::Version;
+    loop {
+        let path: &[&str] = match probe {
+            Probe::Version => &["version"],
+            _ => &["eve", "v1", "info"],
+        };
+        let request =
+            clients.conversation_request(reqwest::Method::GET, path, &target, actor, None)?;
+        let (status, body) = clients::receive(request.send().await).await?;
+        if status == StatusCode::UNAUTHORIZED {
+            return Ok(Some(Upstream::Unverified));
+        }
+        if matches!(probe, Probe::Review) && status == StatusCode::FORBIDDEN {
+            // A bad grant or revision also refuses the ordinary signed read.
+            // Never remove the review claim from a session request.
+            target.dream_run = None;
+            probe = Probe::Ordinary;
+            continue;
+        }
+        let reply = clients::interpret(status, &body)?;
+        match probe {
+            Probe::Version if reply["component"] == "agent" => {
+                if let Some(max) = reply["interfaces"]["agent-harness"]["serves"]["max"].as_u64() {
+                    return if max >= 6 {
+                        Ok(None)
+                    } else {
+                        Err(AppError::KnowledgeReviewUnsupported)
+                    };
+                }
+                // Shipped L4–L6 binaries return an empty interfaces map. The info
+                // route verifies the same signed dream_run as session creation.
+                // Its own version describes the info document, not agent-harness.
+                probe = Probe::Review;
+            }
+            Probe::Review if reply["kind"] == "eve-agent-info" => return Ok(None),
+            Probe::Ordinary if reply["kind"] == "eve-agent-info" => {
+                return Err(AppError::KnowledgeReviewUnsupported);
+            }
+            _ => return Err(AppError::AgentUnreachable),
+        }
+    }
+}
+
 async fn send_upstream_once(
     state: &AppState,
     actor: Uuid,
@@ -1286,6 +1342,12 @@ async fn send_upstream_once(
     let conversation = &current;
     let mut seed = None;
     let route = conversation.minion.as_ref().map(|r| r.binding);
+    if existing.is_none()
+        && conversation.dream_run == Some("knowledge")
+        && let Some(retry) = check_review_agent(&clients, conversation, actor).await?
+    {
+        return Ok(retry);
+    }
     let session = match existing {
         Some(session) => {
             transcripts::bind(&state.pool, conversation.id, &session, route).await?;
