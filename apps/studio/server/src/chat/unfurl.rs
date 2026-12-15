@@ -49,6 +49,9 @@ const FLEXPANE_MESSAGE_MAX_CHARS: usize = 1200;
 /// Maximum length of an open-question snippet inside a thread Flexpane description.
 const FLEXPANE_QUESTION_MAX_CHARS: usize = 600;
 
+/// Maximum length of a `note` custom field in a Slack Work Object Flexpane view.
+const FLEXPANE_NOTE_MAX_CHARS: usize = 300;
+
 /// Queued Accept or Reject button click from Slack's Work Object Flexpane on a proposed
 /// knowledge document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1701,6 +1704,101 @@ fn parse_external_ref(ref_type: &str, ref_id: &str) -> Option<UnfurlTarget> {
     }
 }
 
+async fn present_entity_error_best_effort(
+    token: &str,
+    trigger_id: &str,
+    title: &str,
+    message: &str,
+    context: &'static str,
+) -> bool {
+    match super::slack::api::present_entity_error(token, trigger_id, title, message).await {
+        Ok(presented) => presented,
+        Err(error) => {
+            tracing::warn!(%error, context, "entity.presentDetails error presentation failed");
+            false
+        }
+    }
+}
+
+async fn present_entity_details_or_error(
+    token: &str,
+    trigger_id: &str,
+    metadata: Option<Value>,
+    fallback_title: &str,
+    fallback_message: &str,
+    context: &'static str,
+) -> bool {
+    match metadata {
+        Some(metadata) => {
+            match super::slack::api::present_entity_details(token, trigger_id, metadata).await {
+                Ok(presented) => presented,
+                Err(error) => {
+                    tracing::warn!(%error, context, "entity.presentDetails metadata presentation failed");
+                    false
+                }
+            }
+        }
+        None => {
+            present_entity_error_best_effort(
+                token,
+                trigger_id,
+                fallback_title,
+                fallback_message,
+                context,
+            )
+            .await
+        }
+    }
+}
+
+fn flexpane_conflict_or_invalid_notice(err: &crate::error::AppError) -> &str {
+    match err {
+        crate::error::AppError::Conflict(msg) => {
+            let trimmed = msg.trim();
+            if trimmed.is_empty() {
+                "This proposal is already decided."
+            } else {
+                trimmed
+            }
+        }
+        crate::error::AppError::ConflictWithRecovery { message, .. } => {
+            let trimmed = message.trim();
+            if trimmed.is_empty() {
+                "This proposal is already decided."
+            } else {
+                trimmed
+            }
+        }
+        crate::error::AppError::Invalid(_) => {
+            "This proposal changed after you opened it. Review the latest text before deciding."
+        }
+        _ => "This proposal changed after you opened it. Review the latest text before deciding.",
+    }
+}
+
+fn build_flexpane_knowledge_note(
+    can_approve: bool,
+    is_truncated: bool,
+    extra_note: Option<&str>,
+) -> Option<String> {
+    let extra = extra_note.map(str::trim).filter(|s| !s.is_empty());
+    let truncation_note = (can_approve && is_truncated).then(|| {
+        format!(
+            "Truncated — open in {} to read full text and decide",
+            studio_core::product_name!()
+        )
+    });
+    match (extra, truncation_note) {
+        (Some(extra), Some(trunc)) => {
+            let combined = format!("{extra} · {trunc}");
+            Some(fit_chars(&combined, FLEXPANE_NOTE_MAX_CHARS))
+        }
+        (Some(extra), None) => Some(fit_chars(extra, FLEXPANE_NOTE_MAX_CHARS)),
+        (None, Some(trunc)) => Some(fit_chars(&trunc, FLEXPANE_NOTE_MAX_CHARS)),
+        (None, None) => None,
+    }
+}
+
 /// Handles a Slack `entity_details_requested` event by loading the full entity for the clicking
 /// user and presenting it in Slack's Flexpane via `entity.presentDetails`.
 pub(crate) async fn handle_entity_details(
@@ -1709,6 +1807,7 @@ pub(crate) async fn handle_entity_details(
     req: EntityDetailsRequestedEvent,
 ) -> AppResult<bool> {
     let public_origin = super::public_origin(state);
+    let product = studio_core::product_name!();
     let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
         "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
     )
@@ -1720,17 +1819,35 @@ pub(crate) async fn handle_entity_details(
     };
 
     let Some(actor_id) = super::audience::linked_actor(state, install.id, &req.user).await? else {
+        present_entity_error_best_effort(
+            &install.token,
+            &req.trigger_id,
+            &format!("Link your {product} account"),
+            &format!(
+                "Your Slack account is not linked to {product}. Check your direct messages from {product} to link it."
+            ),
+            "entity_details_unlinked",
+        )
+        .await;
         maybe_nudge_unlinked_user(state, install, &req.user).await;
-        return Ok(false);
+        return Ok(true);
     };
 
     let Some(target) = parse_external_ref(&req.external_ref_type, &req.external_ref_id) else {
-        return Ok(false);
+        present_entity_error_best_effort(
+            &install.token,
+            &req.trigger_id,
+            "Details unavailable",
+            &format!("{product} cannot load this item. Open it in {product}."),
+            "entity_details_invalid_ref",
+        )
+        .await;
+        return Ok(true);
     };
 
-    let metadata = match target {
+    let metadata_result = match target {
         UnfurlTarget::Thread(thread_id) => {
-            flexpane_thread(state, install_org_id, actor_id, &public_origin, thread_id).await?
+            flexpane_thread(state, install_org_id, actor_id, &public_origin, thread_id).await
         }
         UnfurlTarget::Change {
             project,
@@ -1744,7 +1861,7 @@ pub(crate) async fn handle_entity_details(
                 project,
                 submission,
             )
-            .await?
+            .await
         }
         UnfurlTarget::Knowledge { project, doc } => {
             flexpane_knowledge(
@@ -1756,7 +1873,7 @@ pub(crate) async fn handle_entity_details(
                 doc,
                 None,
             )
-            .await?
+            .await
         }
         UnfurlTarget::Incident { project, incident } => {
             flexpane_incident(
@@ -1767,15 +1884,56 @@ pub(crate) async fn handle_entity_details(
                 project,
                 incident,
             )
-            .await?
+            .await
+        }
+    };
+
+    let metadata = match metadata_result {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                ref_type = %req.external_ref_type,
+                ref_id = %req.external_ref_id,
+                "Flexpane entity details load failed"
+            );
+            present_entity_error_best_effort(
+                &install.token,
+                &req.trigger_id,
+                "Details unavailable",
+                &format!(
+                    "{product} could not load this item right now. Try again in a moment, or open it in {product}."
+                ),
+                "entity_details_load_error",
+            )
+            .await;
+            return Ok(true);
         }
     };
 
     let Some(metadata) = metadata else {
-        return Ok(false);
+        present_entity_error_best_effort(
+            &install.token,
+            &req.trigger_id,
+            "Details unavailable",
+            &format!(
+                "{product} cannot show this item. Open it in {product}, or ask an organization admin for access."
+            ),
+            "entity_details_unavailable",
+        )
+        .await;
+        return Ok(true);
     };
 
-    super::slack::api::present_entity_details(&install.token, &req.trigger_id, metadata).await
+    Ok(present_entity_details_or_error(
+        &install.token,
+        &req.trigger_id,
+        Some(metadata),
+        "Details unavailable",
+        &format!("{product} cannot show this item. Open it in {product}."),
+        "entity_details_present",
+    )
+    .await)
 }
 
 fn open_in_hamster_action(canonical_url: &str) -> Value {
@@ -1828,6 +1986,41 @@ pub(crate) async fn handle_flexpane_decision(
     click: FlexpaneDecisionClick,
     event_id: &str,
 ) -> AppResult<bool> {
+    let product = studio_core::product_name!();
+    match handle_flexpane_decision_inner(state, install, &click, event_id).await {
+        Ok(acted) => Ok(acted),
+        Err(error) => {
+            // Slack's `trigger_id` expires in 3 seconds, so returning `Err` to `worker.rs`
+            // (which retries after 15s+) guarantees the Flexpane hangs on a spinner and can
+            // never show an error. Present the error immediately while `trigger_id` is valid.
+            tracing::warn!(
+                %error,
+                doc = %click.doc_id,
+                project = %click.project_id,
+                action = %click.action,
+                "Flexpane proposal decision failed unexpectedly"
+            );
+            present_entity_error_best_effort(
+                &install.token,
+                &click.trigger_id,
+                "Could not save decision",
+                &format!(
+                    "{product} could not save your decision right now. Try again in a moment, or open it in {product}."
+                ),
+                "flexpane_decision_unexpected_error",
+            )
+            .await;
+            Ok(true)
+        }
+    }
+}
+
+async fn handle_flexpane_decision_inner(
+    state: &AppState,
+    install: &Install,
+    click: &FlexpaneDecisionClick,
+    event_id: &str,
+) -> AppResult<bool> {
     let public_origin = super::public_origin(state);
     let product = studio_core::product_name!();
     let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
@@ -1847,11 +2040,12 @@ pub(crate) async fn handle_flexpane_decision(
             .fetch_optional(&state.pool)
             .await?;
     if project_org != Some(install_org_id) {
-        let _ = super::slack::api::present_entity_error(
+        present_entity_error_best_effort(
             &install.token,
             &click.trigger_id,
             "Access required",
             &format!("You do not have access to this document. Open it in {product}."),
+            "flexpane_decision_cross_org",
         )
         .await;
         return Ok(true);
@@ -1867,24 +2061,26 @@ pub(crate) async fn handle_flexpane_decision(
     {
         super::worker::FlexpaneGrant::Granted(grant) => grant,
         super::worker::FlexpaneGrant::Unlinked => {
-            let _ = super::slack::api::present_entity_error(
+            present_entity_error_best_effort(
                 &install.token,
                 &click.trigger_id,
                 &format!("Link your {product} account"),
                 &format!(
                     "Your Slack account is not linked to {product}. Check your direct messages from {product} to link it."
                 ),
+                "flexpane_decision_unlinked",
             )
             .await;
             maybe_nudge_unlinked_user(state, install, &click.user).await;
             return Ok(true);
         }
         super::worker::FlexpaneGrant::NoAccess => {
-            let _ = super::slack::api::present_entity_error(
+            present_entity_error_best_effort(
                 &install.token,
                 &click.trigger_id,
                 "Access required",
                 "You cannot access this project. Ask an organization admin for access.",
+                "flexpane_decision_no_access",
             )
             .await;
             return Ok(true);
@@ -1901,7 +2097,7 @@ pub(crate) async fn handle_flexpane_decision(
         let note = format!(
             "This proposal revises an accepted document. Open it in {product} to review the diff and decide."
         );
-        if let Some(metadata) = flexpane_knowledge(
+        let metadata = match flexpane_knowledge(
             state,
             install_org_id,
             grant.actor_id,
@@ -1910,15 +2106,23 @@ pub(crate) async fn handle_flexpane_decision(
             click.doc_id,
             Some(&note),
         )
-        .await?
+        .await
         {
-            let _ = super::slack::api::present_entity_details(
-                &install.token,
-                &click.trigger_id,
-                metadata,
-            )
-            .await;
-        }
+            Ok(metadata) => metadata,
+            Err(error) => {
+                tracing::warn!(%error, doc = %click.doc_id, "Flexpane metadata load failed for REVISES guard");
+                None
+            }
+        };
+        present_entity_details_or_error(
+            &install.token,
+            &click.trigger_id,
+            metadata,
+            &format!("Review in {product}"),
+            &note,
+            "flexpane_decision_revises",
+        )
+        .await;
         return Ok(true);
     }
 
@@ -1937,7 +2141,7 @@ pub(crate) async fn handle_flexpane_decision(
         Ok(_) => {
             // Decision committed. Refresh Flexpane best-effort so an expired `trigger_id`
             // or transient Slack error after commit never causes the event to retry.
-            if let Ok(Some(metadata)) = flexpane_knowledge(
+            let metadata = match flexpane_knowledge(
                 state,
                 install_org_id,
                 grant.actor_id,
@@ -1947,35 +2151,46 @@ pub(crate) async fn handle_flexpane_decision(
                 None,
             )
             .await
-                && let Err(error) = super::slack::api::present_entity_details(
-                    &install.token,
-                    &click.trigger_id,
-                    metadata,
-                )
-                .await
             {
-                tracing::warn!(%error, doc = %click.doc_id, "Flexpane refresh failed after decision commit");
-            }
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    tracing::warn!(%error, doc = %click.doc_id, "Flexpane metadata load failed after decision commit");
+                    None
+                }
+            };
+            present_entity_details_or_error(
+                &install.token,
+                &click.trigger_id,
+                metadata,
+                "Decision saved",
+                &format!(
+                    "Your decision was saved, but {product} could not refresh this view. Open it in {product}."
+                ),
+                "flexpane_decision_post_commit",
+            )
+            .await;
             Ok(true)
         }
         Err(crate::error::AppError::Forbidden) => {
-            let _ = super::slack::api::present_entity_error(
+            present_entity_error_best_effort(
                 &install.token,
                 &click.trigger_id,
                 "Approval permission required",
                 "You cannot decide this proposal. Ask an organization admin for approval access.",
+                "flexpane_decision_forbidden",
             )
             .await;
             Ok(true)
         }
         Err(crate::error::AppError::NotFound) => {
-            let _ = super::slack::api::present_entity_error(
+            present_entity_error_best_effort(
                 &install.token,
                 &click.trigger_id,
                 "Document not found",
                 &format!(
                     "{product} cannot find this proposal. Open {product} to view current documents."
                 ),
+                "flexpane_decision_not_found",
             )
             .await;
             Ok(true)
@@ -1985,15 +2200,8 @@ pub(crate) async fn handle_flexpane_decision(
             | crate::error::AppError::ConflictWithRecovery { .. }
             | crate::error::AppError::Invalid(_)),
         ) => {
-            let notice = match &err {
-                crate::error::AppError::Conflict(_) => "This proposal is already decided.",
-                crate::error::AppError::ConflictWithRecovery { message, .. } => message.as_str(),
-                crate::error::AppError::Invalid(_) => {
-                    "This proposal changed after you opened it. Review the latest text before deciding."
-                }
-                _ => unreachable!(),
-            };
-            if let Some(metadata) = flexpane_knowledge(
+            let notice = flexpane_conflict_or_invalid_notice(&err);
+            let metadata = match flexpane_knowledge(
                 state,
                 install_org_id,
                 grant.actor_id,
@@ -2002,15 +2210,23 @@ pub(crate) async fn handle_flexpane_decision(
                 click.doc_id,
                 Some(notice),
             )
-            .await?
+            .await
             {
-                let _ = super::slack::api::present_entity_details(
-                    &install.token,
-                    &click.trigger_id,
-                    metadata,
-                )
-                .await;
-            }
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    tracing::warn!(%error, doc = %click.doc_id, "Flexpane metadata load failed after conflict/invalid");
+                    None
+                }
+            };
+            present_entity_details_or_error(
+                &install.token,
+                &click.trigger_id,
+                metadata,
+                "Could not save decision",
+                notice,
+                "flexpane_decision_conflict_or_invalid",
+            )
+            .await;
             Ok(true)
         }
         Err(error) => Err(error),
@@ -2860,18 +3076,11 @@ async fn flexpane_knowledge(
     } else {
         default_flexpane_actions(&canonical_url)
     };
-    if can_approve && is_truncated {
+    if let Some(note_value) = build_flexpane_knowledge_note(can_approve, is_truncated, note) {
         custom_fields.push(json!({
             "key": "note",
             "label": "Note",
-            "value": format!("Truncated — open in {} to read full text and decide", studio_core::product_name!()),
-            "type": "string",
-        }));
-    } else if let Some(extra_note) = note {
-        custom_fields.push(json!({
-            "key": "note",
-            "label": "Note",
-            "value": extra_note,
+            "value": note_value,
             "type": "string",
         }));
     }
@@ -3157,6 +3366,121 @@ fn capitalize(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flexpane_conflict_or_invalid_notice_preserves_non_empty_conflict() {
+        assert_eq!(
+            flexpane_conflict_or_invalid_notice(&crate::error::AppError::Conflict(
+                "Proposal was already rejected by another approver.".into()
+            )),
+            "Proposal was already rejected by another approver."
+        );
+        assert_eq!(
+            flexpane_conflict_or_invalid_notice(&crate::error::AppError::Conflict(
+                "  Already accepted on revision 4.  ".into()
+            )),
+            "Already accepted on revision 4."
+        );
+        assert_eq!(
+            flexpane_conflict_or_invalid_notice(&crate::error::AppError::Conflict(String::new())),
+            "This proposal is already decided."
+        );
+        assert_eq!(
+            flexpane_conflict_or_invalid_notice(&crate::error::AppError::Conflict("   ".into())),
+            "This proposal is already decided."
+        );
+        assert_eq!(
+            flexpane_conflict_or_invalid_notice(&crate::error::AppError::ConflictWithRecovery {
+                message: "Decision already recorded.".into(),
+                recovery: "Refresh the page.".into(),
+            }),
+            "Decision already recorded."
+        );
+        assert_eq!(
+            flexpane_conflict_or_invalid_notice(&crate::error::AppError::Invalid("changed".into())),
+            "This proposal changed after you opened it. Review the latest text before deciding."
+        );
+    }
+
+    #[test]
+    fn build_flexpane_knowledge_note_preserves_extra_note_when_truncated() {
+        let extra = "This proposal changed after you opened it. Review the latest text before deciding.";
+        let combined = build_flexpane_knowledge_note(true, true, Some(extra))
+            .expect("must emit combined note");
+        assert!(
+            combined.starts_with(extra),
+            "extra_note must be prioritized at the front, got: {combined}"
+        );
+        assert!(
+            combined.contains("Truncated — open in Hamster"),
+            "truncation hint must also be preserved when space allows, got: {combined}"
+        );
+        assert!(combined.chars().count() <= FLEXPANE_NOTE_MAX_CHARS);
+
+        let long_extra = "X".repeat(FLEXPANE_NOTE_MAX_CHARS + 50);
+        let bounded = build_flexpane_knowledge_note(true, true, Some(&long_extra))
+            .expect("must emit bounded note");
+        assert!(bounded.starts_with("XXXX"));
+        assert!(bounded.chars().count() <= FLEXPANE_NOTE_MAX_CHARS);
+
+        let trunc_only = build_flexpane_knowledge_note(true, true, None)
+            .expect("must emit truncation note");
+        assert!(trunc_only.contains("Truncated — open in Hamster"));
+
+        assert_eq!(
+            build_flexpane_knowledge_note(false, false, Some("Conflict message")).as_deref(),
+            Some("Conflict message")
+        );
+        assert_eq!(build_flexpane_knowledge_note(false, false, None), None);
+    }
+
+    static SLACK_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
+    async fn present_entity_details_or_error_falls_back_to_error_on_none() {
+        let _env_guard = SLACK_ENV_LOCK.lock().await;
+        let (slack_url, calls) = stub_slack_unfurl().await;
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: test restores env var before exit.
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        }
+
+        let presented = present_entity_details_or_error(
+            "xoxb-test",
+            "TRIG_FALLBACK_NONE",
+            None,
+            "Could not save decision",
+            "This proposal is already decided.",
+            "test_none_fallback",
+        )
+        .await;
+
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+
+        assert!(presented);
+        let sent: Vec<Value> = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == "entity.presentDetails")
+            .map(|(_, b)| b.clone())
+            .collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["trigger_id"], "TRIG_FALLBACK_NONE");
+        assert!(sent[0].get("metadata").is_none());
+        assert_eq!(sent[0]["error"]["status"], "custom_partial_view");
+        assert_eq!(sent[0]["error"]["custom_title"], "Could not save decision");
+        assert_eq!(
+            sent[0]["error"]["custom_message"],
+            "This proposal is already decided."
+        );
+    }
 
     #[test]
     fn parse_unfurl_url_accepts_all_entity_shapes() {
@@ -4600,7 +4924,8 @@ mod tests {
                     );
                 }
 
-                // 9b. Flexpane for unauthorized user or cross-org entity → fail closed
+                // 9b. Flexpane for unauthorized user, cross-org entity, or unlinked user →
+                //     fail closed on entity metadata AND present explicit Flexpane error!
                 for (user, ref_id, label) in [
                     ("U_NO_ACCESS", thread_id.to_string(), "unauthorized user"),
                     ("U_OWNER", other_thread.to_string(), "cross-org thread"),
@@ -4617,14 +4942,55 @@ mod tests {
                         },
                     )
                     .await?;
-                    assert!(!ok, "Flexpane for {label} must fail closed");
+                    assert!(ok, "Flexpane error presentation for {label} should return Ok(true)");
+                    let recorded = calls.lock().unwrap();
+                    let details: Vec<_> = recorded
+                        .iter()
+                        .filter(|(m, _)| m == "entity.presentDetails")
+                        .collect();
+                    assert_eq!(details.len(), 1, "{label} must send explicit Flexpane error");
                     assert!(
-                        calls
-                            .lock()
-                            .unwrap()
-                            .iter()
-                            .all(|(m, _)| m != "entity.presentDetails"),
-                        "{label}"
+                        details[0].1.get("metadata").is_none(),
+                        "{label} must never leak entity metadata"
+                    );
+                    assert_eq!(
+                        details[0].1["error"]["status"], "custom_partial_view",
+                        "{label} must use custom_partial_view error"
+                    );
+                }
+
+                // 9c. Flexpane for unlinked user → explicit link-account Flexpane error + DM nudge
+                calls.lock().unwrap().clear();
+                let ok = handle_entity_details(
+                    &state,
+                    &install,
+                    EntityDetailsRequestedEvent {
+                        user: "U_UNLINKED_FLEX".into(),
+                        trigger_id: "TRIG_UNLINKED_FLEX".into(),
+                        external_ref_type: "thread".into(),
+                        external_ref_id: thread_id.to_string(),
+                    },
+                )
+                .await?;
+                assert!(ok, "unlinked Flexpane request should present link-account error");
+                {
+                    let recorded = calls.lock().unwrap();
+                    let details: Vec<_> = recorded
+                        .iter()
+                        .filter(|(m, _)| m == "entity.presentDetails")
+                        .collect();
+                    assert_eq!(details.len(), 1);
+                    assert!(details[0].1.get("metadata").is_none());
+                    assert_eq!(details[0].1["error"]["status"], "custom_partial_view");
+                    assert!(
+                        details[0].1["error"]["custom_title"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .contains("Link your Hamster account")
+                    );
+                    assert!(
+                        recorded.iter().any(|(m, _)| m == "chat.postMessage"),
+                        "unlinked entity_details_requested should still send DM nudge"
                     );
                 }
 
@@ -4852,6 +5218,7 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
+        let _env_guard = SLACK_ENV_LOCK.lock().await;
         let prev = std::env::var("STUDIO_SLACK_API_URL").ok();
         unsafe {
             std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
@@ -5320,6 +5687,36 @@ mod tests {
                             .contains("Truncated")
                 }));
 
+                // 6b. Approver + Truncated (>4,000 chars) Proposed doc WITH extra_note → MUST keep extra_note!
+                let conflict_note = "This proposal changed after you opened it. Review the latest text before deciding.";
+                let meta_long_with_note = flexpane_knowledge(
+                    &state,
+                    org,
+                    owner,
+                    origin,
+                    project,
+                    doc_long,
+                    Some(conflict_note),
+                )
+                .await?
+                .expect("metadata");
+                let fields_with_note = meta_long_with_note["entity_payload"]["custom_fields"]
+                    .as_array()
+                    .unwrap();
+                let note_val = fields_with_note
+                    .iter()
+                    .find(|f| f["key"] == "note")
+                    .and_then(|f| f["value"].as_str())
+                    .expect("note field must be present on truncated doc with extra_note");
+                assert!(
+                    note_val.contains(conflict_note),
+                    "truncated doc must never drop extra_note, got: {note_val}"
+                );
+                assert!(
+                    note_val.contains("Truncated"),
+                    "truncated doc should retain truncation guidance alongside extra_note, got: {note_val}"
+                );
+
                 // ── B. handle_flexpane_decision tests ────────────────────────────────
                 // 1. Unlinked user → present_entity_error + nudge DM
                 calls.lock().unwrap().clear();
@@ -5579,6 +5976,69 @@ mod tests {
                     Some(knowledge_files::okf::Status::Proposed),
                     "changed proposal must stay proposed on stale click"
                 );
+
+                // 10. Transient/unexpected failure during handle_flexpane_decision → immediately
+                //     calls present_entity_error ("Could not save decision") while trigger_id is
+                //     valid and returns Ok(true) instead of Err (no 15s+ retry past 3s TTL).
+                calls.lock().unwrap().clear();
+                let saved_s3_ep = std::env::var("SYSTEM_KNOWLEDGE_S3_ENDPOINT").ok();
+                // SAFETY: ignored test runs serialized with --test-threads=1.
+                unsafe {
+                    std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", "http://127.0.0.1:1");
+                }
+                let transient_res = handle_flexpane_decision(
+                    &state,
+                    &install,
+                    FlexpaneDecisionClick {
+                        action: "accept".into(),
+                        user: "U_OWNER".into(),
+                        trigger_id: "TRIG_TRANSIENT_ERR".into(),
+                        project_id: project,
+                        doc_id: doc_edited,
+                        revision: graph_edited.revision,
+                    },
+                    "ev-transient-err",
+                )
+                .await;
+                unsafe {
+                    match saved_s3_ep {
+                        Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", v),
+                        None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT"),
+                    }
+                }
+                assert!(
+                    transient_res?,
+                    "transient/unexpected error must return Ok(true) to avoid retrying past trigger_id TTL"
+                );
+                let sent_err = present_calls(&calls);
+                assert_eq!(sent_err.len(), 1);
+                assert_eq!(sent_err[0]["trigger_id"], "TRIG_TRANSIENT_ERR");
+                assert!(sent_err[0].get("metadata").is_none());
+                assert_eq!(sent_err[0]["error"]["status"], "custom_partial_view");
+                assert_eq!(sent_err[0]["error"]["custom_title"], "Could not save decision");
+
+                // 11. entity_details_requested for missing knowledge doc (`Ok(None)`) →
+                //     falls back to present_entity_error instead of silent skip.
+                calls.lock().unwrap().clear();
+                let missing_doc = Uuid::new_v4();
+                let ok = handle_entity_details(
+                    &state,
+                    &install,
+                    EntityDetailsRequestedEvent {
+                        user: "U_OWNER".into(),
+                        trigger_id: "TRIG_MISSING_DOC".into(),
+                        external_ref_type: "knowledge".into(),
+                        external_ref_id: format!("{project}:{missing_doc}"),
+                    },
+                )
+                .await?;
+                assert!(ok);
+                let sent_missing = present_calls(&calls);
+                assert_eq!(sent_missing.len(), 1);
+                assert_eq!(sent_missing[0]["trigger_id"], "TRIG_MISSING_DOC");
+                assert!(sent_missing[0].get("metadata").is_none());
+                assert_eq!(sent_missing[0]["error"]["status"], "custom_partial_view");
+                assert_eq!(sent_missing[0]["error"]["custom_title"], "Details unavailable");
 
                 // ── C. claim_action fast-lane test ───────────────────────────────────
                 sqlx::query(
