@@ -5002,19 +5002,28 @@ mod tests {
             None
         );
 
-        // 5. Delivery question notice card.
+        // 5. Delivery question notice card & lightweight thread prompt.
+        let question_data = json!({"change": "question", "questions": [{"id": "q1", "question": "> Keep the old export?"}]});
         let notice_card = super::super::notice::card(
             super::super::Provider::Slack,
             "question",
-            &json!({"change": "question", "questions": [{"id": "q1", "question": "> Keep the old export?"}]}),
+            &question_data,
             &super::super::notice::CardState::default(),
             None,
-            false,
             false,
         );
         let notice_blocks = card_blocks(&notice_card, MANIFEST_VERSION);
         assert_eq!(
             markdown::find_quote_indent(&json!({"channel": "C1", "blocks": notice_blocks})),
+            None
+        );
+        let prompt_card = super::super::notice::question_prompt(
+            super::super::Provider::Slack,
+            &question_data,
+        );
+        let prompt_blocks = card_blocks(&prompt_card, MANIFEST_VERSION);
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"channel": "C1", "blocks": prompt_blocks})),
             None
         );
 
